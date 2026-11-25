@@ -56,6 +56,8 @@ clause goes to the Mac. The Mac also replies from a template instead of running 
 one of those tools. Texts and calls stay on the Mac with confirmation."
 
 The owner rejected a lenient matcher (B), an on-device model or router (C), and a Mac-only change (D alone).
+- Media commands answer with an earcon on success and no speech; only a failure gets a short spoken reply
+  (decided 2026-11-25).
 
 ## The design
 
@@ -300,7 +302,7 @@ The phone goes on to the contact check and the grammar; the Mac stops here.
 | Alarm | `Alarm set for {time}.` | "Alarm set for 7:30 AM." |
 | Battery | `Battery is at {level} percent.`, or `... percent and charging.` | "Battery is at 64 percent and charging." |
 | Flashlight | `Flashlight on.` / `Flashlight off.` | |
-| Media | `Playing.` / `Paused.` / `Stopped.` / `Next track.` / `Previous track.` | |
+| Media | On the phone, an earcon and no speech (a failure gets the failure template). The text is still recorded in the chat, and the Mac's template path, which has no earcon, speaks it: `Playing.` / `Paused.` / `Stopped.` / `Next track.` / `Previous track.` | |
 | The time (phone only) | `It's {time}.` | "It's 6:42 PM." |
 | Attempted and failed (phone only) | `I couldn't {action}.` | "I couldn't set that timer." |
 
@@ -367,8 +369,6 @@ tests, following the `docs/specs/audio-contract.json` precedent.
 - A fast-path record never promotes a hidden chat, is not counted in `user_turns`, and gets only the stand-in
   title.
 - A fast-path reply carries no transcript label.
-- Media commands get a spoken one- or two-word reply over the ducked music. The alternative is an earcon and no
-  speech, which may be nicer for "next track"; the owner should pick.
 - Typed turns use the Mac's template replies but not the phone matcher.
 - The Mac's template path needs exactly one call, a first step with no text, and a user message that passes the
   shared screen (normalize, strip, 14 words or fewer, veto list) without the grammar. The screen is defined once

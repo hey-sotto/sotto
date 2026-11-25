@@ -1,0 +1,598 @@
+{
+  "title": "Sotto production readiness",
+  "version": "Version 1 (draft)",
+  "date": "2026-11-25",
+  "agreed": false,
+  "goal": "The owner uses Sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
+  "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
+  "forge": {
+    "kind": "github",
+    "host": "github.com",
+    "project": "doyled-it/sotto"
+  },
+  "gates": {
+    "D": "Design agreed with the owner before building",
+    "R": "Independent review, every finding fixed and re-checked, CI green on the exact head",
+    "S": "Screen gate: the owner's on-device check of every changed screen, including TalkBack and the largest font",
+    "M": "Merged to main",
+    "U": "The owner's explicit approval"
+  },
+  "epics": [
+    {
+      "id": "reliability",
+      "name": "Daily reliability",
+      "note": "Diagnostics first, then the fast path and the voice, connection and plumbing bugs."
+    },
+    {
+      "id": "security",
+      "name": "Security hardening",
+      "note": "Key mismatch and rotation, caps-gated tools, per-phone routing, honest lock state. Runs alongside reliability."
+    },
+    {
+      "id": "install",
+      "name": "Installable by others",
+      "note": "Starts when reliability and security are done. Ends with the first public release."
+    },
+    {
+      "id": "evidence",
+      "name": "Evidence-driven fixes",
+      "note": "Opens after a week of diagnostics data. Does not block install."
+    }
+  ],
+  "issues": [
+    {
+      "id": "gpu-ci-switch",
+      "title": "Gate GPU CI behind a repository switch",
+      "detail": "ci-gpu.yml runs only when GPU_CI_ENABLED is true; off for this program so no PR loads the 31B on the mini",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [],
+      "gates": [
+        "R",
+        "M"
+      ]
+    },
+    {
+      "id": "diagnostics",
+      "title": "Phone diagnostics log",
+      "detail": "Local, bounded log of link events, wake near misses and per-turn timing on a Settings screen; export as text; wiped by Erase everything; never sent to the Mac",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "S",
+        "M"
+      ]
+    },
+    {
+      "id": "fast-path-matcher",
+      "title": "Fast path: phone matcher and replies",
+      "detail": "Strict whole-sentence templates for timers, alarms, flashlight, media, battery and the time, answered on the phone in under 1 s; media answers with a sound, failures speak",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "diagnostics"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "S",
+        "M"
+      ]
+    },
+    {
+      "id": "fast-path-record",
+      "title": "Fast path: record phone-handled turns on the Mac",
+      "detail": "POST /v1/local-turns with a phone outbox, so phone-handled exchanges reach their chat and the audit trail",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "fast-path-matcher"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ]
+    },
+    {
+      "id": "fast-path-templates",
+      "title": "Fast path: Mac template replies",
+      "detail": "When the Mac model calls a covered tool for a simple request, reply from a template instead of a second model pass",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ]
+    },
+    {
+      "id": "voice-engine-owner",
+      "title": "One voice surface owns the dictation engine",
+      "detail": "Fix two surfaces fighting over the recognizer",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#440",
+      "url": "https://github.com/doyled-it/sotto/issues/440"
+    },
+    {
+      "id": "confirm-config-change",
+      "title": "Keep a confirmation question alive across a configuration change",
+      "detail": "Rotation or a dark-mode switch no longer denies the spoken question",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "S",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#441",
+      "url": "https://github.com/doyled-it/sotto/issues/441"
+    },
+    {
+      "id": "link-socket-close",
+      "title": "Close the sidecar socket when a data-plane read is cancelled",
+      "detail": "A half-open link can no longer hang a read",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#448",
+      "url": "https://github.com/doyled-it/sotto/issues/448"
+    },
+    {
+      "id": "fgs-budget",
+      "title": "Fit the tool loop to Android 14 foreground-service limits",
+      "detail": "The tool link survives Android 14 background limits",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#438",
+      "url": "https://github.com/doyled-it/sotto/issues/438"
+    },
+    {
+      "id": "idempotent-turn",
+      "title": "Make a retried completion turn idempotent",
+      "detail": "A retry no longer stores or runs a turn twice",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#445",
+      "url": "https://github.com/doyled-it/sotto/issues/445"
+    },
+    {
+      "id": "launch-transcript",
+      "title": "Stop merging project-less chats into the launch transcript",
+      "detail": "Launch shows one conversation, not a merge",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#446",
+      "url": "https://github.com/doyled-it/sotto/issues/446"
+    },
+    {
+      "id": "real-store-import",
+      "title": "Importing orchestrator.main no longer migrates the real store",
+      "detail": "Tests and tools cannot touch the owner's store by importing the app",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#454",
+      "url": "https://github.com/doyled-it/sotto/issues/454"
+    },
+    {
+      "id": "alpn-log",
+      "title": "Log a sidecar that does not echo the control ALPN",
+      "detail": "Make an old sidecar visible in the orchestrator log",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#443",
+      "url": "https://github.com/doyled-it/sotto/issues/443"
+    },
+    {
+      "id": "flaky-policy-test",
+      "title": "Fix the intermittent ToolPolicyStoreTest timeout",
+      "detail": "setEnabledNeverStampsBehindTheStoredEdit stops timing out",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#447",
+      "url": "https://github.com/doyled-it/sotto/issues/447"
+    },
+    {
+      "id": "key-mismatch",
+      "title": "Detect a wrong store key at unlock",
+      "detail": "Sealed canary; /v1/unlock answers key_mismatch and stays locked; the phone shows a clear message (#372 step 1)",
+      "epic": "security",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#372",
+      "url": "https://github.com/doyled-it/sotto/issues/372"
+    },
+    {
+      "id": "key-rotation",
+      "title": "Rotate the store key with a re-encrypt migration",
+      "detail": "Phone-triggered rotation that rewrites every sealed column; verified on a throwaway store; real store backed up first (#372 step 2)",
+      "epic": "security",
+      "status": "to_do",
+      "depends_on": [
+        "key-mismatch"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M",
+        "U"
+      ]
+    },
+    {
+      "id": "caps-gate",
+      "title": "Gate tool exposure on the live caps report",
+      "detail": "Tools the phone reports ungranted are not offered to the model",
+      "epic": "security",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#437",
+      "url": "https://github.com/doyled-it/sotto/issues/437"
+    },
+    {
+      "id": "multi-phone",
+      "title": "Route tool calls to the right phone",
+      "detail": "With several phones paired, a call reaches the phone whose turn it is",
+      "epic": "security",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#439",
+      "url": "https://github.com/doyled-it/sotto/issues/439"
+    },
+    {
+      "id": "locked-report",
+      "title": "Report an encrypted store booted without its key as locked",
+      "detail": "Health and the sync acceptor say locked rather than failing reads",
+      "epic": "security",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch"
+      ],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#442",
+      "url": "https://github.com/doyled-it/sotto/issues/442"
+    },
+    {
+      "id": "orchestrator-bundle",
+      "title": "Self-contained orchestrator in the .dmg",
+      "detail": "Bundle the orchestrator so the app no longer needs SOTTO_ORCHESTRATOR_BIN; signed under the hardened runtime",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch",
+        "diagnostics",
+        "fast-path-matcher",
+        "fast-path-record",
+        "fast-path-templates",
+        "voice-engine-owner",
+        "confirm-config-change",
+        "link-socket-close",
+        "fgs-budget",
+        "idempotent-turn",
+        "launch-transcript",
+        "real-store-import",
+        "alpn-log",
+        "flaky-policy-test",
+        "key-mismatch",
+        "key-rotation",
+        "caps-gate",
+        "multi-phone",
+        "locked-report"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ]
+    },
+    {
+      "id": "first-run-model",
+      "title": "First-run model-selection step",
+      "detail": "Wizard picks a model with sensible defaults; verified with a fake engine or small model, never the 31B",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch",
+        "diagnostics",
+        "fast-path-matcher",
+        "fast-path-record",
+        "fast-path-templates",
+        "voice-engine-owner",
+        "confirm-config-change",
+        "link-socket-close",
+        "fgs-budget",
+        "idempotent-turn",
+        "launch-transcript",
+        "real-store-import",
+        "alpn-log",
+        "flaky-policy-test",
+        "key-mismatch",
+        "key-rotation",
+        "caps-gate",
+        "multi-phone",
+        "locked-report"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "S",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#378",
+      "url": "https://github.com/doyled-it/sotto/issues/378"
+    },
+    {
+      "id": "ollama-attach",
+      "title": "Attach to an existing Ollama or run the pinned MLX-capable one",
+      "detail": "New installs target the engine the evaluation pins (0.32.5)",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch",
+        "diagnostics",
+        "fast-path-matcher",
+        "fast-path-record",
+        "fast-path-templates",
+        "voice-engine-owner",
+        "confirm-config-change",
+        "link-socket-close",
+        "fgs-budget",
+        "idempotent-turn",
+        "launch-transcript",
+        "real-store-import",
+        "alpn-log",
+        "flaky-policy-test",
+        "key-mismatch",
+        "key-rotation",
+        "caps-gate",
+        "multi-phone",
+        "locked-report"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "S",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#380",
+      "url": "https://github.com/doyled-it/sotto/issues/380"
+    },
+    {
+      "id": "pairing-states",
+      "title": "Per-side 'confirmed, waiting' pairing state",
+      "detail": "Both devices show where the ceremony stands before 'Device paired'",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch",
+        "diagnostics",
+        "fast-path-matcher",
+        "fast-path-record",
+        "fast-path-templates",
+        "voice-engine-owner",
+        "confirm-config-change",
+        "link-socket-close",
+        "fgs-budget",
+        "idempotent-turn",
+        "launch-transcript",
+        "real-store-import",
+        "alpn-log",
+        "flaky-policy-test",
+        "key-mismatch",
+        "key-rotation",
+        "caps-gate",
+        "multi-phone",
+        "locked-report"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "S",
+        "M"
+      ],
+      "ref": "doyled-it/sotto#386",
+      "url": "https://github.com/doyled-it/sotto/issues/386"
+    },
+    {
+      "id": "apk-release",
+      "title": "Signed release APK in the release workflow",
+      "detail": "release.yml builds the phone APK and signs it with a new key the owner keeps on the sotto-release runner",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [
+        "gpu-ci-switch",
+        "diagnostics",
+        "fast-path-matcher",
+        "fast-path-record",
+        "fast-path-templates",
+        "voice-engine-owner",
+        "confirm-config-change",
+        "link-socket-close",
+        "fgs-budget",
+        "idempotent-turn",
+        "launch-transcript",
+        "real-store-import",
+        "alpn-log",
+        "flaky-policy-test",
+        "key-mismatch",
+        "key-rotation",
+        "caps-gate",
+        "multi-phone",
+        "locked-report"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M",
+        "U"
+      ]
+    },
+    {
+      "id": "first-release",
+      "title": "First public release",
+      "detail": "Signed, notarized .dmg and signed APK on GitHub Releases, appcast feed live, a stranger-proof quickstart; owner runs the clean-Mac install",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [
+        "orchestrator-bundle",
+        "first-run-model",
+        "ollama-attach",
+        "pairing-states",
+        "apk-release"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M",
+        "U"
+      ]
+    },
+    {
+      "id": "evidence-latency",
+      "title": "Cut the slowest phone-side turn stage",
+      "detail": "Chosen from a week of timing data, for example a shorter end-of-speech wait",
+      "epic": "evidence",
+      "status": "to_do",
+      "depends_on": [
+        "diagnostics"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ]
+    },
+    {
+      "id": "evidence-wake",
+      "title": "Fix wake-word misses the log shows",
+      "detail": "Retune the threshold or enrollment from near-miss data",
+      "epic": "evidence",
+      "status": "to_do",
+      "depends_on": [
+        "diagnostics"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "S",
+        "M"
+      ]
+    },
+    {
+      "id": "evidence-link",
+      "title": "Fix the link drops the log shows",
+      "detail": "Chosen from a week of link events",
+      "epic": "evidence",
+      "status": "to_do",
+      "depends_on": [
+        "diagnostics"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ]
+    }
+  ],
+  "timeline": [
+    {
+      "date": "Nov 25",
+      "title": "Program drafted",
+      "text": "Approach B agreed: reliability and security in parallel, install third, no large models. The design and this roadmap await the owner's approval.",
+      "author": "claude"
+    }
+  ]
+}
