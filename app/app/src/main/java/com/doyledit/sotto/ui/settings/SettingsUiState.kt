@@ -55,6 +55,7 @@ enum class DestructiveAction {
  *     confirming: The destructive action awaiting confirmation, or null.
  *     about: The installed build's identity.
  *     keyBackup: The store-key backup section: its passphrase prompt and last outcome.
+ *     keyMismatch: True when the Mac refused this phone's key as not matching its data.
  */
 data class SettingsUiState(
     val paired: Boolean = false,
@@ -69,6 +70,7 @@ data class SettingsUiState(
     val confirming: DestructiveAction? = null,
     val about: AboutInfo = AboutInfo(),
     val keyBackup: KeyBackupUiState = KeyBackupUiState(),
+    val keyMismatch: Boolean = false,
 ) {
     /** The offered text size the stored scale reads as, for the chips. */
     val textSize: TextSizeOption get() = preferences.textSize

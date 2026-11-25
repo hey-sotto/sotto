@@ -163,9 +163,8 @@ Voice, wake word, overlay and spoken confirmation: read
   `SottoNavHost` start destination. The step rides a `SavedStateHandle` so the two steps that leave
   the app survive process death.
 - **The store-key restore step sits before pairing on purpose.** Once paired, the deliverer hands a
-  locked Mac whatever key the phone holds (minting one if none), and the Mac cannot yet tell a wrong
-  key (#372), so a returning user who paired first would unlock their Mac with a key that opens
-  nothing.
+  locked Mac whatever key the phone holds (minting one if none), so a returning user who paired first
+  would mint a new key and the Mac would refuse it as a mismatch (recoverable by restoring).
 - Erase (`LocalDataEraser`) empties the live tool-policy and sync stores through their own APIs
   (deleting a DataStore file under a process singleton leaves every enabled tool callable), clears
   every file in `LocalDataEraser.PREFERENCE_FILES` (pinned by a test), deletes `voiceprint.enc` and
@@ -204,6 +203,14 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   (`TunnelingStoreUnlockClient`). It detects locked first because `/v1/unlock` bumps the sync epoch
   every call, and a mutex serializes callers so the on-connect trigger and a turn cannot double-bump.
   `UnlockingChatCompletionsClient` retries a turn that hit `orchestrator_locked`.
+- **Key mismatch.** `StoreUnlockClient.unlock` returns `UnlockResult` (`Unlocked`, `KeyMismatch`,
+  `Failed`). Only a `409` whose `error.code` is `key_mismatch` is a mismatch; any other 409 is a
+  plain failure. The deliverer then holds `keyMismatch` (in memory) and returns `Outcome.KeyMismatch`
+  without probing or sending until `redeliver()` (Settings Retry, or a restored key) clears it, so a
+  wrong key is not re-offered on every poll. `StoreKeyDelivery.forContext` is the one process-wide
+  deliverer, shared by the conversation and Settings. Unpair and erase call `forgetMismatch()`.
+  Settings' Store key section shows the recovery message with Restore and Retry. Onboarding does not
+  clear it (no Mac is paired there, so nothing can have refused the key).
 - **Build any new Keystore-backed blob on `AndroidKeystoreKek.provenWrapper`**, which always sets
   `setRandomizedEncryptionRequired(false)`. The default randomized-IV mode refuses the
   caller-supplied nonce `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw on
@@ -225,10 +232,10 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   abandoned passphrase is never offered for saving.
 - Both vaults share `writeAtomically`: seal first, then `fsync` the temp file before the rename. A
   power cut can otherwise leave a zero-length blob in place of the only copy of the key.
-- A restored key reaches a Mac only the next time it is locked (the deliverer never sends to an
-  unlocked Mac).
-- Open gaps: key rotation and mismatch recovery (the Mac cannot report a mismatch or re-encrypt), and
-  a recovery phrase instead of a file.
+- A restored key reaches a Mac only while it is locked (the deliverer never sends to an unlocked
+  Mac); Settings offers it right after a restore.
+- Open gaps: key rotation (#468) and a recovery phrase instead of a file. A turn that fails for a
+  held mismatch shows the ordinary locked error, not the Settings message.
 
 ## Keeping this file current
 

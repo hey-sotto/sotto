@@ -50,6 +50,10 @@ import kotlinx.coroutines.withContext
 // these only through the owning ViewModel's state and effects; this file owns only the two things
 // that need a live Android screen, the Storage Access Framework round trips and the dialog.
 
+/** What the Mac's `409 key_mismatch` means to the owner, and the one thing that fixes it. */
+internal const val KEY_MISMATCH_MESSAGE =
+    "This phone's key does not match your Mac's data. Restore your key from your backup."
+
 /** What the create-document dialog is told the backup is: opaque bytes, not a document. */
 private const val BACKUP_MIME = "application/octet-stream"
 
@@ -75,13 +79,29 @@ private val PASSPHRASE_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Pa
  * Arguments:
  *     state: The flow's state, as folded into the screen's UiState.
  *     onIntent: Sends a user action to the owning ViewModel.
+ *     keyMismatch: True when the Mac refused this phone's key as not matching its data.
+ *     onRetryKeyDelivery: Clears the mismatch and offers the key to the Mac again.
  */
 @Composable
 internal fun KeyBackupSection(
     state: KeyBackupUiState,
     onIntent: (KeyBackupIntent) -> Unit,
+    keyMismatch: Boolean = false,
+    onRetryKeyDelivery: () -> Unit = {},
 ) {
     SectionCard("Store key") {
+        if (keyMismatch) {
+            Text(
+                KEY_MISMATCH_MESSAGE,
+                modifier = Modifier.announces(KEY_MISMATCH_MESSAGE),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = { onIntent(KeyBackupIntent.StartRestore) }) { Text("Restore") }
+                OutlinedButton(onClick = onRetryKeyDelivery) { Text("Retry") }
+            }
+        }
         Text(
             "This phone holds the only lasting copy of the key that unlocks your Mac's encrypted " +
                 "store. Back it up so a reinstall or a new phone does not lock you out. The file " +
@@ -347,9 +367,9 @@ private fun noticeText(notice: KeyBackupNotice): String =
         KeyBackupNotice.SAVE_FAILED -> "The file could not be written, so nothing was backed up."
         KeyBackupNotice.UNREADABLE_FILE -> "That file could not be read."
         KeyBackupNotice.NO_FILE_PICKER -> "This phone has no file picker, so there is nowhere to save or open a backup."
-        // The phone only sends the key to a locked Mac (StoreKeyDeliverer), and the Mac does not
-        // yet notice a wrong key (#372). A Mac already unlocked under another key keeps it until
-        // it locks, so the notice has to say how to make the restore take effect.
+        // The phone only sends the key to a locked Mac (StoreKeyDeliverer). A Mac already
+        // unlocked under another key keeps it until it locks, so the notice has to say how to
+        // make the restore take effect.
         KeyBackupNotice.RESTORED ->
             "Restored. Your Mac picks up this key the next time it is locked and you use Sotto. " +
                 "If it is unlocked right now, choose Lock now in Sotto's menu bar on the Mac."

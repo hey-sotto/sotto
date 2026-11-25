@@ -4,6 +4,9 @@
 package com.doyledit.sotto.storekey
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -22,6 +25,12 @@ enum class Outcome {
 
     /** The Mac was locked but the delivery failed; a later attempt should retry. */
     Failed,
+
+    /**
+     * The Mac refused the key as not matching its data. No delivery is attempted again until
+     * [StoreKeyDeliverer.redeliver] clears the state, because the same key cannot succeed.
+     */
+    KeyMismatch,
 }
 
 /**
@@ -53,6 +62,12 @@ enum class Outcome {
  * deliver path, and the turn decorator awaits this inline, which would wedge a turn. On
  * timeout the store simply stays locked ([Outcome.NotLocked]).
  *
+ * A `409 key_mismatch` is held in [keyMismatch] and ends delivery: later calls return
+ * [Outcome.KeyMismatch] without probing or sending, so a wrong key is not re-offered on every
+ * readiness poll. [redeliver] (owner tapped Retry, or installed a different key) clears it and
+ * tries once more. The state is in memory only; a restart tries once, which is harmless since
+ * a 409 bumps no epoch.
+ *
  * Concurrent calls are serialized by a mutex, so the on-connect trigger and a turn's
  * decorator cannot both observe [Readiness.Locked] and each POST `/v1/unlock`, which would
  * bump the epoch twice. The second caller through the mutex re-probes and sees the Mac
@@ -69,10 +84,34 @@ class StoreKeyDeliverer(
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
 ) {
     private val mutex = Mutex()
+    private val _keyMismatch = MutableStateFlow(false)
 
-    suspend fun ensureUnlocked(): Outcome =
+    /** True after the Mac refused the key as a mismatch, until [redeliver] clears it. */
+    val keyMismatch: StateFlow<Boolean> = _keyMismatch.asStateFlow()
+
+    /**
+     * Forget a held key mismatch and deliver again. Called when the owner taps Retry or has
+     * installed a different key.
+     */
+    suspend fun redeliver(): Outcome = attempt(clearMismatch = true)
+
+    /**
+     * Drop a held key mismatch without delivering. For an unpair or erase: the next Mac, or a
+     * freshly minted key, has not been refused by anyone.
+     */
+    fun forgetMismatch() {
+        _keyMismatch.value = false
+    }
+
+    suspend fun ensureUnlocked(): Outcome = attempt(clearMismatch = false)
+
+    // The clear happens under the mutex so an in-flight delivery of the old key cannot flag a
+    // mismatch after the owner has already moved on to a new one.
+    private suspend fun attempt(clearMismatch: Boolean): Outcome =
         withTimeoutOrNull(timeoutMillis) {
             mutex.withLock {
+                if (clearMismatch) _keyMismatch.value = false
+                if (_keyMismatch.value) return@withLock Outcome.KeyMismatch
                 when (client.readiness()) {
                     Readiness.Ready -> Outcome.AlreadyUnlocked
                     Readiness.Unavailable -> Outcome.NotLocked
@@ -84,7 +123,14 @@ class StoreKeyDeliverer(
     private suspend fun deliver(): Outcome =
         runCatching {
             val keyB64 = Base64.getEncoder().encodeToString(vault.loadOrCreateStoreKey())
-            if (client.unlock(keyB64)) Outcome.Delivered else Outcome.Failed
+            when (client.unlock(keyB64)) {
+                UnlockResult.Unlocked -> Outcome.Delivered
+                UnlockResult.KeyMismatch -> {
+                    _keyMismatch.value = true
+                    Outcome.KeyMismatch
+                }
+                UnlockResult.Failed -> Outcome.Failed
+            }
         }
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(Outcome.Failed)

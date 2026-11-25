@@ -33,15 +33,21 @@ class StoreKeyDelivererTest {
 
     private class FakeUnlockClient(
         private val readiness: Readiness,
-        private val unlockOk: Boolean = true,
+        private val result: UnlockResult = UnlockResult.Unlocked,
     ) : StoreUnlockClient {
         var deliveredKey: String? = null
+        var probes = 0
+        var unlocks = 0
 
-        override suspend fun readiness() = readiness
+        override suspend fun readiness(): Readiness {
+            probes++
+            return readiness
+        }
 
-        override suspend fun unlock(keyB64: String): Boolean {
+        override suspend fun unlock(keyB64: String): UnlockResult {
+            unlocks++
             deliveredKey = keyB64
-            return unlockOk
+            return result
         }
     }
 
@@ -86,7 +92,7 @@ class StoreKeyDelivererTest {
     fun aFailedUnlockPostIsReportedFailed() =
         runBlocking {
             val outcome =
-                StoreKeyDeliverer(FakeVault(), FakeUnlockClient(Readiness.Locked, unlockOk = false)).ensureUnlocked()
+                StoreKeyDeliverer(FakeVault(), FakeUnlockClient(Readiness.Locked, UnlockResult.Failed)).ensureUnlocked()
 
             assertEquals(Outcome.Failed, outcome)
         }
@@ -110,7 +116,7 @@ class StoreKeyDelivererTest {
                         return Readiness.Locked
                     }
 
-                    override suspend fun unlock(keyB64: String) = true
+                    override suspend fun unlock(keyB64: String) = UnlockResult.Unlocked
                 }
             val outcome = StoreKeyDeliverer(FakeVault(), slow, timeoutMillis = 15_000).ensureUnlocked()
             assertEquals(Outcome.NotLocked, outcome)
@@ -126,10 +132,10 @@ class StoreKeyDelivererTest {
 
                     override suspend fun readiness() = if (unlocked) Readiness.Ready else Readiness.Locked
 
-                    override suspend fun unlock(keyB64: String): Boolean {
+                    override suspend fun unlock(keyB64: String): UnlockResult {
                         unlocks++
                         unlocked = true
-                        return true
+                        return UnlockResult.Unlocked
                     }
                 }
             val deliverer = StoreKeyDeliverer(FakeVault(), client)
@@ -139,5 +145,77 @@ class StoreKeyDelivererTest {
             assertEquals("the mutex serializes, so the epoch is bumped once, not twice", 1, client.unlocks)
             assertTrue("one caller delivered", outcomes.contains(Outcome.Delivered))
             assertTrue("the other saw it already unlocked", outcomes.contains(Outcome.AlreadyUnlocked))
+        }
+
+    @Test
+    fun aKeyMismatchIsReportedAndFlagged() =
+        runBlocking {
+            val deliverer = StoreKeyDeliverer(FakeVault(), FakeUnlockClient(Readiness.Locked, UnlockResult.KeyMismatch))
+
+            assertEquals(Outcome.KeyMismatch, deliverer.ensureUnlocked())
+            assertTrue(deliverer.keyMismatch.value)
+        }
+
+    @Test
+    fun aMismatchStopsRedeliveryOnLaterPolls() =
+        runBlocking {
+            val client = FakeUnlockClient(Readiness.Locked, UnlockResult.KeyMismatch)
+            val deliverer = StoreKeyDeliverer(FakeVault(), client)
+
+            deliverer.ensureUnlocked()
+            val later = List(3) { deliverer.ensureUnlocked() }
+
+            assertEquals(List(3) { Outcome.KeyMismatch }, later)
+            assertEquals("one probe and one POST, ever", 1, client.unlocks)
+            assertEquals(1, client.probes)
+        }
+
+    @Test
+    fun redeliverClearsTheFlagAndTriesExactlyOnceMore() =
+        runBlocking {
+            val client = FakeUnlockClient(Readiness.Locked, UnlockResult.KeyMismatch)
+            val deliverer = StoreKeyDeliverer(FakeVault(), client)
+            deliverer.ensureUnlocked()
+
+            val outcome = deliverer.redeliver()
+
+            assertEquals("the Mac still disagrees, so it flags again", Outcome.KeyMismatch, outcome)
+            assertEquals(2, client.unlocks)
+            deliverer.ensureUnlocked()
+            assertEquals("and stays quiet afterwards", 2, client.unlocks)
+        }
+
+    @Test
+    fun redeliverWithANewKeyUnlocksAndClearsTheFlag() =
+        runBlocking {
+            var result = UnlockResult.KeyMismatch
+            val client =
+                object : StoreUnlockClient {
+                    override suspend fun readiness() = Readiness.Locked
+
+                    override suspend fun unlock(keyB64: String) = result
+                }
+            val deliverer = StoreKeyDeliverer(FakeVault(), client)
+            deliverer.ensureUnlocked()
+            assertTrue(deliverer.keyMismatch.value)
+
+            result = UnlockResult.Unlocked
+            val outcome = deliverer.redeliver()
+
+            assertEquals(Outcome.Delivered, outcome)
+            assertEquals(false, deliverer.keyMismatch.value)
+        }
+
+    @Test
+    fun anOrdinaryFailureStillRetriesOnTheNextPoll() =
+        runBlocking {
+            val client = FakeUnlockClient(Readiness.Locked, UnlockResult.Failed)
+            val deliverer = StoreKeyDeliverer(FakeVault(), client)
+
+            assertEquals(Outcome.Failed, deliverer.ensureUnlocked())
+            assertEquals(Outcome.Failed, deliverer.ensureUnlocked())
+
+            assertEquals(2, client.unlocks)
+            assertEquals(false, deliverer.keyMismatch.value)
         }
 }

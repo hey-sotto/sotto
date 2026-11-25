@@ -9,9 +9,14 @@ import com.doyledit.sotto.settings.FakePreferenceBackend
 import com.doyledit.sotto.settings.LocalDataEraser
 import com.doyledit.sotto.settings.TextSizeOption
 import com.doyledit.sotto.settings.ThemeMode
+import com.doyledit.sotto.storekey.ExportResult
 import com.doyledit.sotto.storekey.IdentityKeyWrapper
-import com.doyledit.sotto.storekey.Pbkdf2GcmEnvelope
-import com.doyledit.sotto.storekey.VaultStoreKeyBackup
+import com.doyledit.sotto.storekey.Readiness
+import com.doyledit.sotto.storekey.RestoreResult
+import com.doyledit.sotto.storekey.StoreKeyBackup
+import com.doyledit.sotto.storekey.StoreKeyDeliverer
+import com.doyledit.sotto.storekey.StoreUnlockClient
+import com.doyledit.sotto.storekey.UnlockResult
 import com.doyledit.sotto.storekey.WrappedFileKeyVault
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoiceInputMode
@@ -69,12 +74,45 @@ class SettingsViewModelTest {
     private val revoked = mutableListOf<String>()
     private var paired = true
 
+    // What the Mac answers to a key delivery, switchable mid-test.
+    private var unlockResult = UnlockResult.KeyMismatch
+    private var unlocks = 0
+    private val unlockClient =
+        object : StoreUnlockClient {
+            override suspend fun readiness() = Readiness.Locked
+
+            override suspend fun unlock(keyB64: String): UnlockResult {
+                unlocks++
+                return unlockResult
+            }
+        }
+    private lateinit var storeVault: WrappedFileKeyVault
+
+    // The real backup derives on a non-test dispatcher, which virtual time cannot wait for.
+    private val backup =
+        object : StoreKeyBackup {
+            override suspend fun export(
+                passphrase: String,
+                confirmation: String,
+            ) = ExportResult.Ready("envelope")
+
+            override suspend fun restore(
+                envelope: String,
+                passphrase: String,
+            ) = RestoreResult.Restored
+        }
+    private lateinit var deliverer: StoreKeyDeliverer
+
     // The eraser runs for real over a temp files dir, and the peer is read back off the file it
     // deletes, so a test that asserts "no longer paired" is asserting the eraser actually ran.
     private fun viewModel(): SettingsViewModel {
         val filesDir = tmp.newFolder()
         val peerFile = File(filesDir, "mac-peer.json")
         if (paired) peerFile.writeText("""{"nodeId":"$nodeId","relayUrl":"https://mac-relay.example.org"}""")
+        // On the test dispatcher: a real IO thread under virtual time would let the deliverer's
+        // 15 s deadline fire while the file read is still running.
+        storeVault = WrappedFileKeyVault(File(filesDir, "store-key.enc"), IdentityKeyWrapper, ioDispatcher = dispatcher)
+        deliverer = StoreKeyDeliverer(storeVault, unlockClient)
         return SettingsViewModel(
             preferences = preferences,
             voice = voice,
@@ -88,13 +126,73 @@ class SettingsViewModelTest {
             about = AboutInfo(versionName = "0.9.1", versionCode = 12, packageName = "com.doyledit.sotto"),
             // The key-backup flow's rules have their own test; settings only folds its state in
             // and forwards its effects, so this is the vault-backed seam over a temp file.
-            storeKeyBackup =
-                VaultStoreKeyBackup(
-                    WrappedFileKeyVault(File(filesDir, "store-key.enc"), IdentityKeyWrapper),
-                    Pbkdf2GcmEnvelope(iterations = 1_000),
-                ),
+            storeKeyBackup = backup,
+            keyDelivery = deliverer,
         )
     }
+
+    @Test
+    fun aKeyMismatchReportedByTheDelivererShowsInTheSettingsState() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            assertFalse(subject.state.value.keyMismatch)
+
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+
+            assertTrue(subject.state.value.keyMismatch)
+        }
+
+    @Test
+    fun retryClearsTheMismatchAndRedeliversOnce() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            assertEquals(1, unlocks)
+
+            unlockResult = UnlockResult.Unlocked
+            subject.retryKeyDelivery()
+            advanceUntilIdle()
+
+            assertEquals(2, unlocks)
+            assertFalse(subject.state.value.keyMismatch)
+        }
+
+    @Test
+    fun unpairingForgetsAHeldMismatchSoTheNextMacIsOfferedTheKey() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            assertTrue(subject.state.value.keyMismatch)
+
+            subject.ask(DestructiveAction.UNPAIR)
+            subject.confirm()
+            advanceUntilIdle()
+
+            assertFalse(subject.state.value.keyMismatch)
+        }
+
+    @Test
+    fun aRestoredKeyClearsTheMismatchAndRedelivers() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            assertTrue(subject.state.value.keyMismatch)
+
+            unlockResult = UnlockResult.Unlocked
+            subject.onKeyBackup(KeyBackupIntent.StartRestore)
+            subject.onKeyBackup(KeyBackupIntent.FileChosen("envelope"))
+            subject.onKeyBackup(KeyBackupIntent.PassphraseChanged(PASSPHRASE))
+            subject.onKeyBackup(KeyBackupIntent.Submit)
+            advanceUntilIdle()
+
+            assertEquals(KeyBackupNotice.RESTORED, subject.state.value.keyBackup.notice)
+            assertFalse(subject.state.value.keyMismatch)
+            assertEquals("the restored key was offered to the Mac", 2, unlocks)
+        }
 
     @Test
     fun theKeyBackupPromptLandsInTheSettingsState() =
@@ -366,3 +464,5 @@ class SettingsViewModelTest {
             }
         }
 }
+
+private const val PASSPHRASE = "correct horse battery staple"

@@ -19,6 +19,8 @@ import com.doyledit.sotto.settings.ThemeMode
 import com.doyledit.sotto.settings.parseRelayOverride
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.storekey.StoreKeyBackup
+import com.doyledit.sotto.storekey.StoreKeyDeliverer
+import com.doyledit.sotto.storekey.StoreKeyDelivery
 import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.MacPeerStore
@@ -54,7 +56,10 @@ import java.io.File
  *     pairedPeer: Reads the paired Mac; re-read on every resume, since pairing happens elsewhere.
  *     about: The installed build's identity.
  *     storeKeyBackup: Seals and installs the store-encryption key for the key-backup section.
+ *     keyDelivery: The process-wide key deliverer; its key-mismatch state is shown in the
+ *         key-backup section, and a restored key or a Retry sends the key again through it.
  */
+@Suppress("LongParameterList", "TooManyFunctions") // seam-injection point; one intent per setting
 class SettingsViewModel(
     private val preferences: AppPreferencesStore,
     private val voice: VoicePreferencesStore,
@@ -62,13 +67,19 @@ class SettingsViewModel(
     private val pairedPeer: () -> MacPeer?,
     about: AboutInfo,
     storeKeyBackup: StoreKeyBackup,
+    private val keyDelivery: StoreKeyDeliverer,
 ) : ViewModel() {
     // The key-backup flow (issue #371). Its own state holder rather than more fields here: its
     // prompt, effects, and refusals have nothing to do with the rest of settings, and the split
     // keeps its rules testable on their own. Private, folded into [state] and [effects] below, so
     // the screen still reads one of each. Its work runs in [viewModelScope], so a passphrase
     // derivation survives a rotation mid-export.
-    private val keyBackup = KeyBackupController(storeKeyBackup, viewModelScope)
+    private val keyBackup =
+        KeyBackupController(storeKeyBackup, viewModelScope) {
+            // A different key is now installed. Offer it to the Mac at once (a no-op unless the
+            // Mac is locked) rather than waiting for the next connect.
+            viewModelScope.launch { keyDelivery.redeliver() }
+        }
 
     private val _state =
         MutableStateFlow(
@@ -101,6 +112,9 @@ class SettingsViewModel(
             keyBackup.state.collect { current -> _state.value = _state.value.copy(keyBackup = current) }
         }
         viewModelScope.launch {
+            keyDelivery.keyMismatch.collect { current -> _state.value = _state.value.copy(keyMismatch = current) }
+        }
+        viewModelScope.launch {
             keyBackup.effects.collect { effect -> _effects.send(SettingsEffect.KeyBackup(effect)) }
         }
     }
@@ -113,6 +127,11 @@ class SettingsViewModel(
      */
     fun onKeyBackup(intent: KeyBackupIntent) {
         keyBackup.handle(intent)
+    }
+
+    /** Clear a held key mismatch and offer the phone's key to the Mac once more. */
+    fun retryKeyDelivery() {
+        viewModelScope.launch { keyDelivery.redeliver() }
     }
 
     /** Re-read the paired Mac. Called on resume, since pairing happens on another screen. */
@@ -187,6 +206,8 @@ class SettingsViewModel(
                 DestructiveAction.UNPAIR -> eraser.unpair()
                 DestructiveAction.ERASE -> eraser.eraseEverything()
             }
+            // A new Mac, or a new key after an erase, has not refused anything yet.
+            keyDelivery.forgetMismatch()
             if (action == DestructiveAction.ERASE) {
                 // The preference stores are process singletons holding their values in memory;
                 // the files they read are now gone, so they have to be told before the state is
@@ -225,6 +246,7 @@ class SettingsViewModel(
                         // The same process-wide vault the deliverer reads, so a restored key is
                         // the one the next connect hands the Mac.
                         storeKeyBackup = VaultStoreKeyBackup(AndroidStoreKeyVault.forContext(app)),
+                        keyDelivery = StoreKeyDelivery.forContext(app),
                     )
                 }
             }
