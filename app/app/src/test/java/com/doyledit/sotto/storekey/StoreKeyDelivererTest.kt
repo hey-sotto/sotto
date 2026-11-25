@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.storekey
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -17,7 +18,7 @@ import java.util.Base64
 @OptIn(ExperimentalCoroutinesApi::class)
 class StoreKeyDelivererTest {
     private class FakeVault(
-        private val key: ByteArray = ByteArray(32) { 9 },
+        var key: ByteArray = ByteArray(32) { 9 },
         private val fail: Boolean = false,
     ) : KeyVault {
         var creations = 0
@@ -217,5 +218,105 @@ class StoreKeyDelivererTest {
 
             assertEquals(2, client.unlocks)
             assertEquals(false, deliverer.keyMismatch.value)
+        }
+
+    private fun mismatchingClient() = FakeUnlockClient(Readiness.Locked, UnlockResult.KeyMismatch)
+
+    @Test
+    fun aHoldDoesNotSurviveAReplacedMac() =
+        runBlocking {
+            var peer: String? = "mac-a"
+            val client = mismatchingClient()
+            val deliverer = StoreKeyDeliverer(FakeVault(), client, peerId = { peer })
+            deliverer.ensureUnlocked()
+            assertTrue(deliverer.keyMismatch.value)
+
+            peer = "mac-b"
+            deliverer.revalidate()
+
+            assertEquals("the hold was for mac-a, not mac-b", false, deliverer.keyMismatch.value)
+            deliverer.ensureUnlocked()
+            assertEquals("mac-b is offered the key", 2, client.unlocks)
+        }
+
+    @Test
+    fun aHoldDoesNotSurviveAChangedKey() =
+        runBlocking {
+            val vault = FakeVault()
+            val client = mismatchingClient()
+            val deliverer = StoreKeyDeliverer(vault, client, peerId = { "mac-a" })
+            deliverer.ensureUnlocked()
+
+            vault.key = ByteArray(32) { 7 }
+            val outcome = deliverer.ensureUnlocked()
+
+            assertEquals("the new key is offered, and the Mac refuses it too", Outcome.KeyMismatch, outcome)
+            assertEquals(2, client.unlocks)
+        }
+
+    @Test
+    fun aHoldForTheSamePeerAndKeyStillHolds() =
+        runBlocking {
+            val client = mismatchingClient()
+            val deliverer = StoreKeyDeliverer(FakeVault(), client, peerId = { "mac-a" })
+            deliverer.ensureUnlocked()
+            deliverer.revalidate()
+
+            assertTrue(deliverer.keyMismatch.value)
+            deliverer.ensureUnlocked()
+            assertEquals(1, client.unlocks)
+        }
+
+    @Test
+    fun aRefusalThatLandsAfterThePeerChangedIsNotHeld() =
+        runTest {
+            var peer: String? = "mac-a"
+            val release = CompletableDeferred<UnlockResult>()
+            val entered = CompletableDeferred<Unit>()
+            val client =
+                object : StoreUnlockClient {
+                    override suspend fun readiness() = Readiness.Locked
+
+                    override suspend fun unlock(keyB64: String): UnlockResult {
+                        entered.complete(Unit)
+                        return release.await()
+                    }
+                }
+            val deliverer = StoreKeyDeliverer(FakeVault(), client, peerId = { peer })
+
+            val inFlight = async { deliverer.ensureUnlocked() }
+            entered.await()
+            peer = null
+            deliverer.forgetMismatch()
+            release.complete(UnlockResult.KeyMismatch)
+            inFlight.await()
+
+            assertEquals("the 409 was for a Mac that is gone", false, deliverer.keyMismatch.value)
+        }
+
+    @Test
+    fun aRefusalThatLandsAfterTheKeyChangedIsNotHeld() =
+        runTest {
+            val vault = FakeVault()
+            val release = CompletableDeferred<UnlockResult>()
+            val entered = CompletableDeferred<Unit>()
+            val client =
+                object : StoreUnlockClient {
+                    override suspend fun readiness() = Readiness.Locked
+
+                    override suspend fun unlock(keyB64: String): UnlockResult {
+                        entered.complete(Unit)
+                        return release.await()
+                    }
+                }
+            val deliverer = StoreKeyDeliverer(vault, client, peerId = { "mac-a" })
+
+            val inFlight = async { deliverer.ensureUnlocked() }
+            entered.await()
+            vault.key = ByteArray(32) { 5 }
+            release.complete(UnlockResult.KeyMismatch)
+            inFlight.await()
+
+            assertEquals("the 409 was for the old key", false, deliverer.keyMismatch.value)
         }
 }

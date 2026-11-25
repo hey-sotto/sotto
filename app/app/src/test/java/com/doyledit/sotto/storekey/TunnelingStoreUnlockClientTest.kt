@@ -135,6 +135,25 @@ class TunnelingStoreUnlockClientTest {
         }
 
     @Test
+    fun unlockReportsFailedOnA409WithAnUnusableBody() =
+        runBlocking {
+            val bodies =
+                listOf("", "not json at all", "[]", """{"error":"key_mismatch"}""", """{"error":{"code":42}}""", "null")
+            for (body in bodies) {
+                val (c, _) = client(server(http("409 Conflict", body)))
+                assertEquals("body: $body", UnlockResult.Failed, c.unlock("QUJD"))
+            }
+        }
+
+    @Test
+    fun unlockReportsFailedWhenTheContentLengthIsNegative() =
+        runBlocking {
+            val raw = "HTTP/1.1 409 Conflict\r\nContent-Length: -5\r\nConnection: close\r\n\r\n$MISMATCH_BODY"
+            val (c, _) = client(server(raw))
+            assertEquals(UnlockResult.Failed, c.unlock("QUJD"))
+        }
+
+    @Test
     fun unlockReportsFailedOn400() =
         runBlocking {
             val (c, _) = client(server(http("400 Bad Request", """{"error":{"code":"invalid_key"}}""")))

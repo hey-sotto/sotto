@@ -10,7 +10,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.MessageDigest
 import java.util.Base64
+
+/** What the owner is told when the Mac refuses this phone's key, in Settings and on a chat turn. */
+const val KEY_MISMATCH_MESSAGE =
+    "This phone's key does not match your Mac's data. Restore your key from your backup."
 
 /** The result of one [StoreKeyDeliverer.ensureUnlocked] attempt. */
 enum class Outcome {
@@ -62,9 +67,10 @@ enum class Outcome {
  * deliver path, and the turn decorator awaits this inline, which would wedge a turn. On
  * timeout the store simply stays locked ([Outcome.NotLocked]).
  *
- * A `409 key_mismatch` is held in [keyMismatch] and ends delivery: later calls return
- * [Outcome.KeyMismatch] without probing or sending, so a wrong key is not re-offered on every
- * readiness poll. [redeliver] (owner tapped Retry, or installed a different key) clears it and
+ * A `409 key_mismatch` is held in [keyMismatch], for the Mac and key that were refused, and ends
+ * delivery: later calls return [Outcome.KeyMismatch] without probing or sending, so a wrong key is
+ * not re-offered on every readiness poll. A different Mac or key never inherits the hold.
+ * [redeliver] (owner tapped Retry, or installed a different key) clears it and
  * tries once more. The state is in memory only; a restart tries once, which is harmless since
  * a 409 bumps no epoch.
  *
@@ -77,16 +83,26 @@ enum class Outcome {
  *     vault: The durable holder of the 32-byte store key.
  *     client: Speaks readiness and unlock to the Mac over the transport.
  *     timeoutMillis: The deadline for the whole probe-and-deliver, defaulting to 15 s.
+ *     peerId: The paired Mac's node id, or null when unpaired; scopes a key-mismatch hold.
  */
 class StoreKeyDeliverer(
     private val vault: KeyVault,
     private val client: StoreUnlockClient,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
+    private val peerId: () -> String? = { null },
 ) {
     private val mutex = Mutex()
     private val _keyMismatch = MutableStateFlow(false)
 
-    /** True after the Mac refused the key as a mismatch, until [redeliver] clears it. */
+    // What the Mac refused: the Mac that was dialed and a digest of the key it was offered. The
+    // digest is the only trace of the key kept here, in memory, and is never logged.
+    private data class Hold(val peer: String?, val keyDigest: String) {
+        override fun toString(): String = "Hold(peer=$peer)"
+    }
+
+    private var hold: Hold? = null
+
+    /** True while a Mac's refusal of the current key stands, until a Retry or a change clears it. */
     val keyMismatch: StateFlow<Boolean> = _keyMismatch.asStateFlow()
 
     /**
@@ -100,7 +116,16 @@ class StoreKeyDeliverer(
      * freshly minted key, has not been refused by anyone.
      */
     fun forgetMismatch() {
+        hold = null
         _keyMismatch.value = false
+    }
+
+    /**
+     * Drop a held key mismatch that no longer applies, because the paired Mac or the phone's key
+     * is not the one that was refused (a re-pair, a restore, an install by another path).
+     */
+    suspend fun revalidate() {
+        mutex.withLock { dropStaleHold() }
     }
 
     suspend fun ensureUnlocked(): Outcome = attempt(clearMismatch = false)
@@ -110,8 +135,9 @@ class StoreKeyDeliverer(
     private suspend fun attempt(clearMismatch: Boolean): Outcome =
         withTimeoutOrNull(timeoutMillis) {
             mutex.withLock {
-                if (clearMismatch) _keyMismatch.value = false
-                if (_keyMismatch.value) return@withLock Outcome.KeyMismatch
+                if (clearMismatch) forgetMismatch()
+                dropStaleHold()
+                if (hold != null) return@withLock Outcome.KeyMismatch
                 when (client.readiness()) {
                     Readiness.Ready -> Outcome.AlreadyUnlocked
                     Readiness.Unavailable -> Outcome.NotLocked
@@ -120,20 +146,45 @@ class StoreKeyDeliverer(
             }
         } ?: Outcome.NotLocked
 
+    // A hold only stands for the Mac and key it was set for. Anything unreadable counts as
+    // changed: delivery then reports the vault fault itself.
+    private suspend fun dropStaleHold() {
+        val held = hold ?: return
+        if (identity()?.let { it == held } != true) forgetMismatch()
+    }
+
+    private suspend fun identity(): Hold? =
+        runCatching { Hold(peerId(), digest(vault.loadOrCreateStoreKey())) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+
+    private fun digest(key: ByteArray): String {
+        val hash = MessageDigest.getInstance("SHA-256").digest(key)
+        return Base64.getEncoder().encodeToString(hash)
+    }
+
     private suspend fun deliver(): Outcome =
         runCatching {
-            val keyB64 = Base64.getEncoder().encodeToString(vault.loadOrCreateStoreKey())
-            when (client.unlock(keyB64)) {
+            val key = vault.loadOrCreateStoreKey()
+            val offered = Hold(peerId(), digest(key))
+            when (client.unlock(Base64.getEncoder().encodeToString(key))) {
                 UnlockResult.Unlocked -> Outcome.Delivered
-                UnlockResult.KeyMismatch -> {
-                    _keyMismatch.value = true
-                    Outcome.KeyMismatch
-                }
+                UnlockResult.KeyMismatch -> holdIfCurrent(offered)
                 UnlockResult.Failed -> Outcome.Failed
             }
         }
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(Outcome.Failed)
+
+    // The answer can land long after the call started (the deadline is 15 s). Hold it only when
+    // the Mac and key it answered for are still the current ones; a re-pair, unpair, erase or
+    // install meanwhile makes it news about something that is gone.
+    private suspend fun holdIfCurrent(offered: Hold): Outcome {
+        if (identity() != offered) return Outcome.Failed
+        hold = offered
+        _keyMismatch.value = true
+        return Outcome.KeyMismatch
+    }
 
     private companion object {
         const val DEFAULT_TIMEOUT_MS = 15_000L

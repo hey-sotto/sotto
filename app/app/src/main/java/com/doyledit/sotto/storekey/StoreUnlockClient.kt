@@ -144,7 +144,7 @@ class TunnelingStoreUnlockClient(
         reader: BufferedReader,
         contentLength: Int?,
     ): String {
-        val limit = minOf(contentLength ?: MAX_BODY_CHARS, MAX_BODY_CHARS)
+        val limit = (contentLength ?: MAX_BODY_CHARS).coerceIn(0, MAX_BODY_CHARS)
         val buffer = CharArray(limit)
         var read = 0
         while (read < limit) {

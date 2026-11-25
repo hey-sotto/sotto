@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.storekey.ExportFailure
+import com.doyledit.sotto.storekey.KEY_MISMATCH_MESSAGE
 import com.doyledit.sotto.storekey.RestoreFailure
 import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 import com.doyledit.sotto.ui.a11y.announces
@@ -49,10 +50,6 @@ import kotlinx.coroutines.withContext
 // dialog that onboarding's restore step reuses. The controller owns every decision and reaches
 // these only through the owning ViewModel's state and effects; this file owns only the two things
 // that need a live Android screen, the Storage Access Framework round trips and the dialog.
-
-/** What the Mac's `409 key_mismatch` means to the owner, and the one thing that fixes it. */
-internal const val KEY_MISMATCH_MESSAGE =
-    "This phone's key does not match your Mac's data. Restore your key from your backup."
 
 /** What the create-document dialog is told the backup is: opaque bytes, not a document. */
 private const val BACKUP_MIME = "application/octet-stream"
@@ -80,6 +77,7 @@ private val PASSPHRASE_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Pa
  *     state: The flow's state, as folded into the screen's UiState.
  *     onIntent: Sends a user action to the owning ViewModel.
  *     keyMismatch: True when the Mac refused this phone's key as not matching its data.
+ *     keyRetry: How the last Retry went, or null before one.
  *     onRetryKeyDelivery: Clears the mismatch and offers the key to the Mac again.
  */
 @Composable
@@ -87,6 +85,7 @@ internal fun KeyBackupSection(
     state: KeyBackupUiState,
     onIntent: (KeyBackupIntent) -> Unit,
     keyMismatch: Boolean = false,
+    keyRetry: KeyRetryStatus? = null,
     onRetryKeyDelivery: () -> Unit = {},
 ) {
     SectionCard("Store key") {
@@ -97,10 +96,27 @@ internal fun KeyBackupSection(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { onIntent(KeyBackupIntent.StartRestore) }) { Text("Restore") }
-                OutlinedButton(onClick = onRetryKeyDelivery) { Text("Retry") }
+            // Restore is the "Restore key" button below, the one existing restore action.
+            OutlinedButton(onClick = onRetryKeyDelivery, enabled = keyRetry != KeyRetryStatus.SENDING) {
+                Text(if (keyRetry == KeyRetryStatus.SENDING) "Sending" else "Retry")
             }
+        }
+        keyRetry?.let { status ->
+            val text =
+                when (status) {
+                    KeyRetryStatus.SENDING -> "Sending the key to your Mac."
+                    KeyRetryStatus.UNLOCKED -> "Your Mac accepted the key."
+                    KeyRetryStatus.ALREADY_UNLOCKED -> "Your Mac is already unlocked."
+                    KeyRetryStatus.NOT_REACHABLE -> "Your Mac could not be reached, so nothing was checked."
+                    KeyRetryStatus.FAILED -> "The key could not be sent. Try again."
+                    KeyRetryStatus.STILL_MISMATCHED -> "Your Mac refused the key again."
+                }
+            Text(
+                text,
+                modifier = Modifier.announces(text),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Text(
             "This phone holds the only lasting copy of the key that unlocks your Mac's encrypted " +

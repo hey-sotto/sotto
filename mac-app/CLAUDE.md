@@ -187,8 +187,8 @@ native macOS runner (no Xcode on Linux).
   "Lock now", a locked banner with a re-unlock key field, and an indicator. The system-wide chord
   Control-Option-Command-L (Carbon `GlobalHotKey`, `PanicHotKey.swift`) locks even when Sotto is
   not frontmost. A `409 key_mismatch` from unlock is shown as "The key does not match this Mac's
-  data. Restore the key from the phone's backup." (`LockController.describe`). The Mac does not unmount volumes; an external script does that
-  after the lock.
+  data. Restore the key from the phone's backup." (`LockController.describe`). The Mac does not
+  unmount volumes; an external script does that after the lock.
 
 ## Accessibility
 

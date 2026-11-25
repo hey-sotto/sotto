@@ -18,6 +18,7 @@ import com.doyledit.sotto.settings.TextSizeOption
 import com.doyledit.sotto.settings.ThemeMode
 import com.doyledit.sotto.settings.parseRelayOverride
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.Outcome
 import com.doyledit.sotto.storekey.StoreKeyBackup
 import com.doyledit.sotto.storekey.StoreKeyDeliverer
 import com.doyledit.sotto.storekey.StoreKeyDelivery
@@ -81,6 +82,9 @@ class SettingsViewModel(
             viewModelScope.launch { keyDelivery.redeliver() }
         }
 
+    // The controller's state as it came, before a stale "Restored" is hidden (see below).
+    private var backupState = KeyBackupUiState()
+
     private val _state =
         MutableStateFlow(
             SettingsUiState(
@@ -109,10 +113,16 @@ class SettingsViewModel(
             voice.state.collect { current -> _state.value = _state.value.copy(voice = current) }
         }
         viewModelScope.launch {
-            keyBackup.state.collect { current -> _state.value = _state.value.copy(keyBackup = current) }
+            keyBackup.state.collect { current ->
+                backupState = current
+                reconcileKeyBackup()
+            }
         }
         viewModelScope.launch {
-            keyDelivery.keyMismatch.collect { current -> _state.value = _state.value.copy(keyMismatch = current) }
+            keyDelivery.keyMismatch.collect { current ->
+                _state.value = _state.value.copy(keyMismatch = current)
+                reconcileKeyBackup()
+            }
         }
         viewModelScope.launch {
             keyBackup.effects.collect { effect -> _effects.send(SettingsEffect.KeyBackup(effect)) }
@@ -129,14 +139,41 @@ class SettingsViewModel(
         keyBackup.handle(intent)
     }
 
-    /** Clear a held key mismatch and offer the phone's key to the Mac once more. */
-    fun retryKeyDelivery() {
-        viewModelScope.launch { keyDelivery.redeliver() }
+    // A restore that the Mac still refuses is not a success to report: "Restored" beside the
+    // mismatch message would tell the owner the problem is fixed.
+    private fun reconcileKeyBackup() {
+        val shown =
+            if (_state.value.keyMismatch && backupState.notice == KeyBackupNotice.RESTORED) {
+                backupState.copy(notice = null)
+            } else {
+                backupState
+            }
+        _state.value = _state.value.copy(keyBackup = shown)
     }
 
-    /** Re-read the paired Mac. Called on resume, since pairing happens on another screen. */
+    /** Clear a held key mismatch and offer the phone's key to the Mac once more. */
+    fun retryKeyDelivery() {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(keyRetry = KeyRetryStatus.SENDING)
+            val result =
+                when (keyDelivery.redeliver()) {
+                    Outcome.Delivered -> KeyRetryStatus.UNLOCKED
+                    Outcome.AlreadyUnlocked -> KeyRetryStatus.ALREADY_UNLOCKED
+                    Outcome.NotLocked -> KeyRetryStatus.NOT_REACHABLE
+                    Outcome.Failed -> KeyRetryStatus.FAILED
+                    Outcome.KeyMismatch -> KeyRetryStatus.STILL_MISMATCHED
+                }
+            _state.value = _state.value.copy(keyRetry = result)
+        }
+    }
+
+    /**
+     * Re-read the paired Mac. Called on resume, since pairing happens on another screen, which
+     * is also where a re-pair makes a held key mismatch (set for the old Mac) stale.
+     */
     fun refresh() {
         _state.value = _state.value.withPeer(pairedPeer())
+        viewModelScope.launch { keyDelivery.revalidate() }
     }
 
     /** Choose how dark the canvas is. */
@@ -208,6 +245,7 @@ class SettingsViewModel(
             }
             // A new Mac, or a new key after an erase, has not refused anything yet.
             keyDelivery.forgetMismatch()
+            _state.value = _state.value.copy(keyRetry = null)
             if (action == DestructiveAction.ERASE) {
                 // The preference stores are process singletons holding their values in memory;
                 // the files they read are now gone, so they have to be told before the state is

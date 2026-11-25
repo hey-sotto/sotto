@@ -205,12 +205,17 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   `UnlockingChatCompletionsClient` retries a turn that hit `orchestrator_locked`.
 - **Key mismatch.** `StoreUnlockClient.unlock` returns `UnlockResult` (`Unlocked`, `KeyMismatch`,
   `Failed`). Only a `409` whose `error.code` is `key_mismatch` is a mismatch; any other 409 is a
-  plain failure. The deliverer then holds `keyMismatch` (in memory) and returns `Outcome.KeyMismatch`
-  without probing or sending until `redeliver()` (Settings Retry, or a restored key) clears it, so a
-  wrong key is not re-offered on every poll. `StoreKeyDelivery.forContext` is the one process-wide
-  deliverer, shared by the conversation and Settings. Unpair and erase call `forgetMismatch()`.
-  Settings' Store key section shows the recovery message with Restore and Retry. Onboarding does not
-  clear it (no Mac is paired there, so nothing can have refused the key).
+  plain failure. The deliverer then holds the refusal for the Mac (node id) and key (SHA-256 digest,
+  in memory, never logged) that were refused: `ensureUnlocked` returns `Outcome.KeyMismatch` without
+  probing or sending, so a wrong key is not re-offered on every poll. A different Mac or key never
+  inherits the hold, and a 409 that lands after the Mac or key changed is not held.
+  `redeliver()` (Retry, restore), `forgetMismatch()` (unpair, erase) and `revalidate()` (Settings
+  resume, so a re-pair is noticed) clear it. `StoreKeyDelivery.forContext` is the one process-wide
+  deliverer, shared by the conversation and Settings.
+- `UnlockingChatCompletionsClient` fails a turn with `KEY_MISMATCH_MESSAGE` on `Outcome.KeyMismatch`
+  (keeping the locked code). Settings' Store key section shows the same message, a Retry with
+  visible status, and hides a "Restored" notice while the mismatch still stands. Onboarding's restore
+  does not clear the hold (nothing is paired there); the keyed hold covers any other install path.
 - **Build any new Keystore-backed blob on `AndroidKeystoreKek.provenWrapper`**, which always sets
   `setRandomizedEncryptionRequired(false)`. The default randomized-IV mode refuses the
   caller-supplied nonce `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw on
@@ -234,8 +239,7 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   power cut can otherwise leave a zero-length blob in place of the only copy of the key.
 - A restored key reaches a Mac only while it is locked (the deliverer never sends to an unlocked
   Mac); Settings offers it right after a restore.
-- Open gaps: key rotation (#468) and a recovery phrase instead of a file. A turn that fails for a
-  held mismatch shows the ordinary locked error, not the Settings message.
+- Open gaps: key rotation (#468) and a recovery phrase instead of a file.
 
 ## Keeping this file current
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 package com.doyledit.sotto.storekey
 
 import android.content.Context
@@ -24,6 +27,7 @@ object StoreKeyDelivery {
                             connector = LocalSocketConnector(SidecarHost.socketPath(app)),
                             macPeer = MacPeerStore.forContext(app)::load,
                         ),
+                    peerId = { MacPeerStore.forContext(app).load()?.nodeId },
                 ).also { instance = it }
             }
         }

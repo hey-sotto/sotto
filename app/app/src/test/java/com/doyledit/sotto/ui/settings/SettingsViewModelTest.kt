@@ -21,11 +21,13 @@ import com.doyledit.sotto.storekey.WrappedFileKeyVault
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -73,13 +75,19 @@ class SettingsViewModelTest {
     private val nodeId = "a".repeat(64)
     private val revoked = mutableListOf<String>()
     private var paired = true
+    private var pairedPeerId: String? = "mac-a"
 
     // What the Mac answers to a key delivery, switchable mid-test.
     private var unlockResult = UnlockResult.KeyMismatch
     private var unlocks = 0
+    private var readiness = Readiness.Locked
+    private var gate: CompletableDeferred<Unit>? = null
     private val unlockClient =
         object : StoreUnlockClient {
-            override suspend fun readiness() = Readiness.Locked
+            override suspend fun readiness(): Readiness {
+                gate?.await()
+                return readiness
+            }
 
             override suspend fun unlock(keyB64: String): UnlockResult {
                 unlocks++
@@ -112,7 +120,7 @@ class SettingsViewModelTest {
         // On the test dispatcher: a real IO thread under virtual time would let the deliverer's
         // 15 s deadline fire while the file read is still running.
         storeVault = WrappedFileKeyVault(File(filesDir, "store-key.enc"), IdentityKeyWrapper, ioDispatcher = dispatcher)
-        deliverer = StoreKeyDeliverer(storeVault, unlockClient)
+        deliverer = StoreKeyDeliverer(storeVault, unlockClient, peerId = { pairedPeerId })
         return SettingsViewModel(
             preferences = preferences,
             voice = voice,
@@ -172,6 +180,102 @@ class SettingsViewModelTest {
             advanceUntilIdle()
 
             assertFalse(subject.state.value.keyMismatch)
+        }
+
+    @Test
+    fun eraseEverythingForgetsAHeldMismatch() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            assertTrue(subject.state.value.keyMismatch)
+
+            subject.ask(DestructiveAction.ERASE)
+            subject.confirm()
+            advanceUntilIdle()
+
+            assertFalse(subject.state.value.keyMismatch)
+        }
+
+    @Test
+    fun rePairingToAnotherMacDropsTheHoldWhenSettingsResumes() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            assertTrue(subject.state.value.keyMismatch)
+
+            pairedPeerId = "mac-b"
+            subject.refresh()
+            advanceUntilIdle()
+
+            assertFalse(subject.state.value.keyMismatch)
+        }
+
+    @Test
+    fun retryShowsSendingThenTheResult() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            assertNull(subject.state.value.keyRetry)
+
+            unlockResult = UnlockResult.Unlocked
+            val open = CompletableDeferred<Unit>()
+            gate = open
+            subject.retryKeyDelivery()
+            runCurrent()
+            assertEquals(KeyRetryStatus.SENDING, subject.state.value.keyRetry)
+            open.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(KeyRetryStatus.UNLOCKED, subject.state.value.keyRetry)
+        }
+
+    @Test
+    fun retryAgainstAnUnreachableMacSaysSoRatherThanLookingFixed() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+
+            readiness = Readiness.Unavailable
+            subject.retryKeyDelivery()
+            advanceUntilIdle()
+
+            assertEquals(KeyRetryStatus.NOT_REACHABLE, subject.state.value.keyRetry)
+        }
+
+    @Test
+    fun retryThatTheMacRefusesAgainReportsTheMismatchStillStands() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+
+            subject.retryKeyDelivery()
+            advanceUntilIdle()
+
+            assertEquals(KeyRetryStatus.STILL_MISMATCHED, subject.state.value.keyRetry)
+            assertTrue(subject.state.value.keyMismatch)
+        }
+
+    @Test
+    fun aRestoredNoticeIsNotShownBesideAMismatchTheRestoreDidNotFix() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+
+            // The restored key is refused too (a different wrong key).
+            subject.onKeyBackup(KeyBackupIntent.StartRestore)
+            subject.onKeyBackup(KeyBackupIntent.FileChosen("envelope"))
+            subject.onKeyBackup(KeyBackupIntent.PassphraseChanged(PASSPHRASE))
+            subject.onKeyBackup(KeyBackupIntent.Submit)
+            advanceUntilIdle()
+
+            assertTrue(subject.state.value.keyMismatch)
+            assertNull(subject.state.value.keyBackup.notice)
         }
 
     @Test
