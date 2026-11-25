@@ -184,3 +184,28 @@ def test_encrypted_store_with_a_key_is_not_locked() -> None:
     crypto.unlock(crypto.generate_key())
 
     assert panic.is_locked() is False
+
+
+def test_boot_locked_unlock_stays_locked_if_epoch_bump_fails() -> None:
+    """A boot-locked unlock whose epoch bump fails stays locked and drops the key."""
+    crypto.configure(enabled=True)
+    panic.register_epoch_bumper(lambda: (_ for _ in ()).throw(RuntimeError("db locked")))
+
+    with pytest.raises(RuntimeError):
+        panic.unlock(crypto.generate_key())
+
+    assert panic.is_locked() is True
+    assert crypto.is_unlocked() is False
+
+
+def test_panic_unlock_with_key_stays_locked_if_epoch_bump_fails() -> None:
+    """A panic unlock that supplies a key and fails the epoch bump stays locked."""
+    crypto.configure(enabled=True)
+    crypto.unlock(crypto.generate_key())
+    panic.register_epoch_bumper(lambda: (_ for _ in ()).throw(RuntimeError("db locked")))
+    panic.lock()
+
+    with pytest.raises(RuntimeError):
+        panic.unlock(crypto.generate_key())
+
+    assert panic.is_locked() is True

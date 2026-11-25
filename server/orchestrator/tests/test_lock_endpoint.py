@@ -240,3 +240,26 @@ async def test_retention_sweep_stands_down_while_booted_locked(
         await task
 
     assert calls == []
+
+
+async def test_audit_sweep_stands_down_while_booted_locked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The audit sweeper never prunes while an encrypted store has no key."""
+    import asyncio
+    import contextlib
+
+    from orchestrator import main
+
+    class _Log:
+        def prune(self, cutoff: float) -> int:
+            raise AssertionError("the prune must not run while locked")
+
+    monkeypatch.setattr(main, "_audit_log", _Log())
+    crypto.configure(enabled=True)
+
+    task = asyncio.create_task(main._audit_sweep_loop(0.001, 60.0))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task

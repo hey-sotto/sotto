@@ -23,9 +23,10 @@ needs its own plumbing to, in one step and with no restart:
 This module owns two pieces of process-global state, mirroring
 :mod:`orchestrator.crypto`:
 
-- ``_locked``: whether the orchestrator is currently locked. Read on the request
-  path to fail turns closed while locked, independent of whether field-level
-  encryption is even on: a panic is a hard stop regardless of posture.
+- ``_locked``: the panic flag, set by :func:`lock` and cleared by :func:`unlock`. A
+  panic is a hard stop regardless of whether field-level encryption is on. The
+  request path does not read it directly: it reads :func:`is_locked`, which also
+  reports an encrypted store that holds no key (a boot without ``SOTTO_STORE_KEY``).
 - the registered ``_closers`` and ``_epoch_bumpers``: the store teardown and the
   sync-epoch regeneration :func:`lock` and :func:`unlock` run. ``main`` registers
   the process stores at import; a test registers doubles.
@@ -156,6 +157,7 @@ def unlock(key: bytes | None = None) -> None:
             failing to decrypt. The orchestrator stays locked in that case.
         ValueError: When ``key`` is supplied but is not exactly 32 bytes.
     """
+    was_locked = is_locked()
     if key is not None:
         crypto.unlock(key)
     if crypto.encryption_enabled() and not crypto.is_unlocked():
@@ -168,8 +170,15 @@ def unlock(key: bytes | None = None) -> None:
     # the epoch cannot be regenerated the orchestrator stays locked and the failure
     # surfaces, rather than resuming service against a store the phone will not
     # full-resync.
-    for bump in _epoch_bumpers:
-        bump()
+    try:
+        for bump in _epoch_bumpers:
+            bump()
+    except Exception:
+        # A boot-locked process has no panic flag, so the key this call just held is
+        # all that makes it unlocked: drop it again so the process stays locked.
+        if key is not None and was_locked:
+            crypto.lock()
+        raise
     global _locked
     _locked = False
 

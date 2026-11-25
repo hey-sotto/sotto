@@ -53,7 +53,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 
-from orchestrator import crypto, panic
+from orchestrator import panic
 from orchestrator.sidecar import SidecarAlpnMismatchError, SidecarClient, SidecarError
 from orchestrator.store import ChatStore
 from orchestrator.sync import ERROR, SYNC_ALPN, Change, SyncStreamLike
@@ -89,14 +89,13 @@ LOCKED_MESSAGE = "locked"
 def store_locked() -> bool:
     """Whether the canonical stores cannot be served right now.
 
-    True under a panic lock, and also when field encryption is on but the session
-    key has not been delivered yet: the panic flag is clear then, but every
-    encrypted read and write would fail.
+    One rule with the request path: a panic lock, or field encryption on with no
+    session key held yet (see :func:`orchestrator.panic.is_locked`).
 
     Returns:
         True while sync must not be served.
     """
-    return panic.is_locked() or (crypto.encryption_enabled() and not crypto.is_unlocked())
+    return panic.is_locked()
 
 
 class SyncAcceptor:
