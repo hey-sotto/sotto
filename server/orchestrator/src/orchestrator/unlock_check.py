@@ -20,8 +20,12 @@ answers through the app's normal error handlers.
 
 from __future__ import annotations
 
+import logging
+
 from orchestrator import crypto
 from orchestrator.store import ChatStore
+
+logger = logging.getLogger(__name__)
 
 
 class KeyMismatchError(Exception):
@@ -51,22 +55,43 @@ def _opens(key: bytes, envelope: str) -> bool:
 def prove_offered_key(store: ChatStore, key: bytes) -> None:
     """Prove ``key`` against the store, adopting a canary on first use.
 
+    With a well-formed canary the key must open it. With none, or a damaged one (not a
+    well-formed envelope, so no key could ever open it), the key is proven against the
+    store's real sealed values: it is accepted when ANY sample opens (GCM makes one open
+    a full proof, and a store that lived through a key change holds rows under both) and
+    refused only when samples exist and none opens. A store with no sealed value at all
+    adopts. A damaged canary is replaced once the key is proven.
+
     Arguments:
         store: The chat store holding the canary row and the sealed columns.
         key: The offered 32-byte session key (length already validated).
 
     Raises:
-        KeyMismatchError: When the key does not open the canary or a sealed row.
+        KeyMismatchError: When the key does not open the canary or any sealed value.
     """
     canary = store.read_canary()
-    if canary is not None:
+    damaged = canary is not None and not crypto.is_well_formed_envelope(canary)
+    if canary is not None and not damaged:
         if not _opens(key, canary):
             raise KeyMismatchError("the offered key does not match this store's data")
         return
-    sample = store.sealed_sample()
-    if sample is not None and not _opens(key, sample):
-        raise KeyMismatchError("the offered key does not match this store's data")
+    samples = store.sealed_samples()
+    if samples:
+        opened = sum(1 for sample in samples if _opens(key, sample))
+        if opened == 0:
+            raise KeyMismatchError("the offered key does not match this store's data")
+        if opened < len(samples):
+            logger.warning(
+                "unlock: %d of %d sampled sealed values did not open under the offered key; "
+                "the store holds data sealed under another key",
+                len(samples) - opened,
+                len(samples),
+            )
     envelope = crypto.encrypt_with_key(key, crypto.CANARY_PLAINTEXT)
+    if damaged:
+        logger.warning("unlock: replacing a damaged store canary after proving the offered key")
+        store.replace_canary(envelope)
+        return
     if store.write_canary(envelope):
         return
     # Another unlock wrote a canary after the read above. Hold this key to it.

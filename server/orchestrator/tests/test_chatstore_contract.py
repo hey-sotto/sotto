@@ -2637,8 +2637,8 @@ def test_canary_is_stored_plain_so_it_reads_while_locked(factory: _Factory) -> N
         crypto.reset_for_test()
 
 
-def test_sealed_sample_is_none_without_sealed_rows(store: ChatStore) -> None:
+def test_sealed_samples_is_empty_without_sealed_rows(store: ChatStore) -> None:
     """No sealed value exists when encryption never ran."""
     chat = store.create_chat(title="plain")
     store.append_message(chat.id, Message(role="user", content="hello"))
-    assert store.sealed_sample() is None
+    assert store.sealed_samples() == []

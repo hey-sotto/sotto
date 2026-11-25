@@ -47,6 +47,7 @@ ENVELOPE_PREFIX = "sotto:enc:v1:"
 # AES-256 key length and GCM nonce length, in bytes.
 _KEY_LEN = 32
 _NONCE_LEN = 12
+_TAG_LEN = 16
 
 # Environment names for the local bring-up path. The canonical key source is the
 # phone over the transport; these exist so a developer can run the encrypted store
@@ -251,6 +252,28 @@ def is_envelope(value: str) -> bool:
         True when the value carries the envelope marker (so it must be decrypted).
     """
     return value.startswith(ENVELOPE_PREFIX)
+
+
+def is_well_formed_envelope(value: str) -> bool:
+    """Return whether a string is a structurally valid envelope (case-sensitive prefix).
+
+    Checks the marker, strict base64, and at least a nonce plus a GCM tag of bytes. It
+    says nothing about the key: a stray plaintext that merely starts with the marker
+    fails here, so it is never taken as evidence about a key (issue #372).
+
+    Arguments:
+        value: A stored string.
+
+    Returns:
+        True when the value could be an envelope this module produced.
+    """
+    if not value.startswith(ENVELOPE_PREFIX):
+        return False
+    try:
+        blob = base64.b64decode(value[len(ENVELOPE_PREFIX) :], validate=True)
+    except ValueError:
+        return False
+    return len(blob) >= _NONCE_LEN + _TAG_LEN
 
 
 def decrypt(token: str) -> str:

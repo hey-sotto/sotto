@@ -13,13 +13,17 @@ under ``tmp_path``.
 from __future__ import annotations
 
 import base64
+import time
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
 
-from orchestrator import crypto, main, panic
+from orchestrator import crypto, main, panic, unlock_check
+from orchestrator import sql_store as sql_store_module
+from orchestrator.models import PermissionGrant
 from orchestrator.sql_store import SqlChatStore, build_store
 from orchestrator.store import Message
 
@@ -252,17 +256,168 @@ def test_no_route_exposes_the_canary() -> None:
     assert not [p for p in paths if "canary" in p]
 
 
-def test_sealed_sample_returns_an_envelope_that_only_the_sealing_key_opens(
-    sql_store: SqlChatStore,
-) -> None:
+def test_sealed_samples_open_only_under_the_sealing_key(sql_store: SqlChatStore) -> None:
     _seal_a_message(sql_store, KEY_A)
 
-    sample = sql_store.sealed_sample()
+    samples = sql_store.sealed_samples()
 
-    assert sample is not None
-    assert crypto.decrypt_with_key(KEY_A, sample)
-    with pytest.raises(crypto.DecryptError):
-        crypto.decrypt_with_key(KEY_B, sample)
+    assert samples
+    for sample in samples:
+        assert crypto.decrypt_with_key(KEY_A, sample)
+        with pytest.raises(crypto.DecryptError):
+            crypto.decrypt_with_key(KEY_B, sample)
+
+
+# --- The adopt-path proof reads every sealed column, newest first (review F1 to F4) -----
+
+
+def _seal_chat(store: SqlChatStore, key: bytes, title: str = "t") -> None:
+    """Add a chat and a message sealed under ``key``, then drop the key."""
+    time.sleep(0.01)  # created_at orders the samples, so keep rows apart
+    crypto.configure(enabled=True)
+    crypto.unlock(key)
+    chat = store.create_chat(title=title)
+    store.append_message(chat.id, Message(role="user", content="body " + title))
+    crypto.reset_for_test()
+
+
+def _seal_grant(store: SqlChatStore, key: bytes) -> None:
+    """Add an audit-side permission grant (an EncryptedJSON column) sealed under ``key``."""
+    crypto.configure(enabled=True)
+    crypto.unlock(key)
+    with store._session_factory() as session:
+        session.add(
+            PermissionGrant(
+                id=str(uuid.uuid4()), peer_id=None, granted=["a"], shizuku=False, created_at=1.0
+            )
+        )
+        session.commit()
+    crypto.reset_for_test()
+
+
+def _prove(store: SqlChatStore, key: bytes) -> None:
+    crypto.configure(enabled=True)
+    unlock_check.prove_offered_key(store, key)
+
+
+def test_a_newer_key_adopts_a_store_with_older_rows_under_another_key(
+    sql_store: SqlChatStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    _seal_chat(sql_store, KEY_A, "old")
+    _seal_chat(sql_store, KEY_B, "new")
+
+    with caplog.at_level("WARNING"):
+        _prove(sql_store, KEY_B)
+
+    envelope = sql_store.read_canary()
+    assert envelope is not None
+    assert crypto.decrypt_with_key(KEY_B, envelope) == crypto.CANARY_PLAINTEXT
+    assert "did not open" in caplog.text
+    assert "body" not in caplog.text
+
+
+def test_a_store_sealed_only_under_one_key_refuses_another(sql_store: SqlChatStore) -> None:
+    _seal_chat(sql_store, KEY_A)
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        _prove(sql_store, KEY_B)
+    assert sql_store.read_canary() is None
+
+
+def test_a_store_with_only_audit_side_sealed_rows_refuses_a_wrong_key(
+    sql_store: SqlChatStore,
+) -> None:
+    _seal_grant(sql_store, KEY_A)
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        _prove(sql_store, KEY_B)
+    assert sql_store.read_canary() is None
+    _prove(sql_store, KEY_A)
+    assert sql_store.read_canary() is not None
+
+
+def test_a_stray_uppercase_envelope_lookalike_is_never_evidence(
+    sql_store: SqlChatStore,
+) -> None:
+    chat = sql_store.create_chat(title="plain")
+    sql_store.append_message(chat.id, Message(role="user", content="SOTTO:ENC:V1:hello"))
+    sql_store.append_message(chat.id, Message(role="user", content="sotto:enc:v1:hello"))
+    assert sql_store.sealed_samples() == []
+
+    _prove(sql_store, KEY_A)
+
+    assert sql_store.read_canary() is not None
+
+
+def test_a_stray_row_beside_a_real_one_does_not_refuse_the_right_key(
+    sql_store: SqlChatStore,
+) -> None:
+    chat = sql_store.create_chat(title="plain")
+    sql_store.append_message(chat.id, Message(role="user", content="sotto:enc:v1:hello"))
+    _seal_chat(sql_store, KEY_A)
+
+    _prove(sql_store, KEY_A)
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        unlock_check.prove_offered_key(sql_store, KEY_B)
+
+
+def test_an_empty_store_adopts(sql_store: SqlChatStore) -> None:
+    _prove(sql_store, KEY_A)
+    assert sql_store.read_canary() is not None
+
+
+def test_a_damaged_canary_falls_back_to_the_sealed_row_proof(sql_store: SqlChatStore) -> None:
+    _seal_chat(sql_store, KEY_A)
+    sql_store.write_canary("not an envelope")
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        _prove(sql_store, KEY_B)
+    assert sql_store.read_canary() == "not an envelope"
+
+    _prove(sql_store, KEY_A)
+
+    repaired = sql_store.read_canary()
+    assert repaired is not None
+    assert crypto.decrypt_with_key(KEY_A, repaired) == crypto.CANARY_PLAINTEXT
+
+
+def test_a_well_formed_canary_that_does_not_open_is_still_a_mismatch(
+    sql_store: SqlChatStore,
+) -> None:
+    sql_store.write_canary(crypto.encrypt_with_key(KEY_A, crypto.CANARY_PLAINTEXT))
+    with pytest.raises(unlock_check.KeyMismatchError):
+        _prove(sql_store, KEY_B)
+
+
+def test_every_sealed_column_is_probed() -> None:
+    """A new EncryptedText or EncryptedJSON column must reach the unlock proof."""
+    from sqlalchemy.orm import class_mapper
+
+    from orchestrator import models
+    from orchestrator.encrypted_types import EncryptedJSON, EncryptedText
+
+    declared = {
+        f"{mapper.local_table.name}.{column.name}"
+        for mapper in models.Base.registry.mappers
+        for column in class_mapper(mapper.class_).local_table.columns
+        if isinstance(column.type, EncryptedText | EncryptedJSON)
+    }
+    probed = {f"{c.table.name}.{c.name}" for c in sql_store_module.sealed_columns()}
+
+    assert probed == declared
+    # Pinned so adding a sealed column forces a look at this list (and its row ordering).
+    assert probed == {
+        "projects.instructions",
+        "chats.title",
+        "chats.notes_block",
+        "project_notes.content",
+        "messages.content",
+        "tool_invocations.arguments",
+        "memory.content",
+        "sync_records.fields",
+        "permission_grants.granted",
+    }
 
 
 def test_decrypt_with_key_does_not_hold_the_key() -> None:

@@ -1200,16 +1200,20 @@ class ChatStore(ABC):
         """
 
     @abstractmethod
-    def sealed_sample(self) -> str | None:
-        """Return one stored sealed value, raw, without decrypting it.
+    def sealed_samples(self) -> list[str]:
+        """Return real sealed values from every sealed column, raw and undecrypted.
 
-        Used to prove an offered key on a store that predates the canary. Reads the
-        column text directly, so it works while locked and a wrong key cannot error
-        inside the column type.
+        Used to prove an offered key on a store that has no canary (issue #372). A few
+        of the newest values per sealed column (a bounded number), across every column
+        typed ``EncryptedText`` or ``EncryptedJSON``, so a store holding only audit or
+        grant rows still has evidence. Only well-formed ``sotto:enc:v1:`` envelopes are
+        returned (case-sensitive prefix, valid base64, at least nonce plus tag), so a
+        stray plaintext row is never evidence. Reads the stored text directly, so it
+        works while locked and a wrong key cannot error inside a column type.
 
         Returns:
-            One ``sotto:enc:v1:`` envelope from a sealed text column, or None when
-            the store holds no sealed value (including every in-memory store).
+            The envelopes, newest first within each column; empty when the store holds
+            no sealed value (including every in-memory store).
         """
 
 
@@ -2150,9 +2154,9 @@ class InMemoryChatStore(ChatStore):
         with self._lock:
             self._canary = envelope
 
-    def sealed_sample(self) -> str | None:
-        """Hold nothing sealed: this backend keeps plaintext. See ChatStore.sealed_sample."""
-        return None
+    def sealed_samples(self) -> list[str]:
+        """Hold nothing sealed: this backend keeps plaintext. See ChatStore.sealed_samples."""
+        return []
 
 
 def _chat_copy(chat: Chat) -> Chat:
