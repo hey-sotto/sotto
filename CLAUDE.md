@@ -161,9 +161,11 @@ On `main`, the required checks are the `ci.yml` **`CI gate`** job and **`CLAUDE.
 updated`**. `CI gate` is an aggregate: it depends on every component gate (the
 always-run Python gate plus the path-filtered Rust, Android, Swift, relay, integration,
 and docs gates) and passes only if each one succeeded or was skipped as not applicable.
-`ci-gpu.yml` is a supplementary hardware signal on the mini. It sets no `SOTTO_MODEL`
-on purpose (a fixed tag left a second model resident beside the served one); do not put
-one back.
+`ci-gpu.yml` is a supplementary hardware signal on the mini. It runs on a pull request
+only when the repository variable `GPU_CI_ENABLED` is `true` (a manual dispatch always
+runs it), because it loads the served model on the owner's working machine. It sets no
+`SOTTO_MODEL` on purpose (a fixed tag left a second model resident beside the served
+one); do not put one back.
 
 ## Conventions
 

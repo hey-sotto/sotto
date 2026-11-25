@@ -22,6 +22,11 @@ permissions:
 jobs:
   orchestrator-gpu:
     name: Orchestrator GPU (self-hosted Mac)
+    # The runner is the owner's working Mac mini, and this job loads the served
+    # model into memory. A pull request runs it only when the repository variable
+    # GPU_CI_ENABLED is 'true' (Settings > Secrets and variables > Actions >
+    # Variables); a manual dispatch always runs it (#463).
+    if: github.event_name == 'workflow_dispatch' || vars.GPU_CI_ENABLED == 'true'
     runs-on: [self-hosted, macOS, ARM64, gpu]
     defaults:
       run:
