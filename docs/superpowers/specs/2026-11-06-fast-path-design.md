@@ -1,6 +1,6 @@
 # Fast path for simple voice requests
 
-Date: 2026-11-06. Status: draft for owner review.
+Date: 2026-11-06. Status: approved by the owner on 2026-11-25.
 
 ## Why
 

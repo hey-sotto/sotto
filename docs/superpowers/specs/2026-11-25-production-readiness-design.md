@@ -1,6 +1,6 @@
 # Production readiness without big models
 
-Date: 2026-11-25. Status: draft for owner review.
+Date: 2026-11-25. Status: approved by the owner on 2026-11-25.
 
 ## Why
 
