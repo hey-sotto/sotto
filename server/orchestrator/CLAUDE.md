@@ -120,10 +120,19 @@ word. Rules (agent-loop.md 7.1, 7.3):
   scope opened in the handler has exited by the time the body streams. The phone's spoken
   confirmation answers only a `turn_id` it sent, so breaking this silently sends voice
   confirmations to the card.
-- The compose-time caps gate (`granted_capabilities` / `resolve_exposure`) has no live caller: exposure
-  is policy-only and the dispatch-time backstop refuses a reported-ungranted call, using the targeted
-  peer's caps. `granted_capabilities(None)` means the only attached phone (none granted with zero or
-  several attached).
+- **Caps gate** (tools.md 2.1, 4.3). `apply_turn_tools(..., caps_lookup=)` (main passes
+  `main._caps_report`, over `SidecarControlChannel.caps_report(peer_id)`) reads the turn's phone
+  report once at turn start. With a report, a policy-enabled phone tool whose capability is not
+  granted moves to the catalog tier and into `TurnContext.permission_needed`, which the prompt
+  renders as "(permission needed; ...)". **With no report for that peer, exposure stays policy-only**
+  and the dispatch-time backstop in `invoke` refuses an ungranted call. Dispatch off changes
+  nothing. A mid-turn report does not change the running turn. `GET /v1/tools/policy/effective`
+  stays policy-only. `caps_report(None)` means the only attached phone (None with zero or several).
+  `granted_capabilities` returns empty sets for "no report" and is not used by the gate.
+- **Trap: the tool block is part of the prompt.** The anchor and warm jobs call `apply_turn_tools`
+  with no peer, so they use the sole attached phone's report (none or several attached: policy-only)
+  and match a real turn from that phone. A grant change alters the tool block once (one cold
+  prompt). `tests/test_caps_gate.py` compares the two renderings; the live cache check is manual.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
   log is built at all. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII, an
   announced state (startup log, `GET /v1/audit/status`). The trail is append-only: export and clear

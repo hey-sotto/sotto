@@ -413,7 +413,12 @@ class PromptAssembler:
                 else "(disabled; tell the user to enable it in the Sotto app)"
             )
             for tool in sorted(ctx.disabled_tools, key=lambda t: t.name):
-                lines.append(f"- {tool.name}: {tool.description} {hint}")
+                tool_hint = (
+                    "(permission needed; ask the user to grant it on the phone)"
+                    if tool.name in ctx.permission_needed
+                    else hint
+                )
+                lines.append(f"- {tool.name}: {tool.description} {tool_hint}")
             sections.append("\n".join(lines))
 
         if ctx.project_instructions:

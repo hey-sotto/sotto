@@ -198,6 +198,14 @@ A tool that is policy-enabled but whose OS permission the phone has not granted
 is **not** callable. It appears in tier two instead, so the model can tell the
 user to finish granting it.
 
+The Mac applies `capability_available` once, when the turn starts, from the cached
+`caps.report` of the phone that drove the turn (its verified peer id; a turn with
+no peer id uses the only attached phone, and with none or several attached it
+applies no capability gate). A phone that has sent no report yet is not gated:
+exposure is policy-only until its first report, and the dispatch-time check
+(Appendix B) refuses an ungranted call. A report that arrives mid-turn does not
+change the running turn. `GET /v1/tools/policy/effective` stays policy-only.
+
 ### 2.2 Tier two: disabled tools as visible-only catalog
 
 Every tool that is not callable is injected into the system prompt as a
@@ -672,8 +680,13 @@ control stream:
 `granted` is the list of `capability` keys the phone currently holds at the OS
 level. `shizuku` indicates whether the Shizuku bridge is authorized (gates all
 Shizuku-backed tools). The Mac caches this per peer and recomputes the two-tier
-split on the next turn. A tool that is policy-enabled but not in `granted`
-falls to tier two with the `(permission needed)` annotation.
+split on the next turn. Once a peer has reported, a tool that is policy-enabled
+but not in `granted` falls to tier two with the `(permission needed)` annotation.
+A peer that has not reported yet is treated as unknown, not as holding nothing:
+its tools stay callable and the dispatch-time check is the backstop (the caps
+race). The prompt's tool block changes whenever a report changes a grant, which
+costs one cold prompt; the prompt-cache anchor and warm jobs use the sole attached
+phone's report so they match a real turn from that phone.
 
 One reported key backs no tool of its own: `contacts` (`android.permission.READ_CONTACTS`).
 It is requested together with `send_sms` and `place_call` and tells the Mac that a contact

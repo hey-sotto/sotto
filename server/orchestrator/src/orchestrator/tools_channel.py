@@ -57,11 +57,10 @@ route binds it from the ``X-Sotto-Turn-Id`` header (api.md section 7.7), which t
 phone sends on a voice turn so it can match a confirmation request to the turn it
 spoke; with no header each invocation gets a fresh id.
 
-A few public seams here are working and covered by tests but have no production
-caller yet: :meth:`SidecarControlChannel.granted_capabilities` is staged for the
-compose-time capability gate (``resolve_exposure`` / ``ToolExposure`` in
-:mod:`orchestrator.tools`), and :meth:`SidecarControlChannel.cancel_turn` is staged
-for the voice barge-in path. Their per-symbol docstrings note the intended consumer.
+Two public seams are working and covered by tests but have no production caller:
+:meth:`SidecarControlChannel.granted_capabilities` (the compose-time gate reads
+:meth:`SidecarControlChannel.caps_report` instead) and
+:meth:`SidecarControlChannel.cancel_turn`, which is staged for the voice barge-in path.
 """
 
 from __future__ import annotations
@@ -319,10 +318,8 @@ class SidecarControlChannel:
         treated as holding no client capabilities, never as all-granted (the caps
         race, tools.md section 4.3).
 
-        This is the dispatch-side accessor the compose-time capability gate
-        (``resolve_exposure`` / ``ToolExposure`` in :mod:`orchestrator.tools`) will
-        read once per-turn tool exposure is resolved from the phone's ``caps.report``;
-        it has no live caller yet and today is exercised only by tests.
+        The compose-time gate uses :meth:`caps_report` instead, which can tell "no
+        report" from "reported nothing".
 
         Arguments:
             peer_node_id: The peer to look up, or None for the only attached phone.
@@ -338,6 +335,29 @@ class SidecarControlChannel:
         caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
         if caps is None:
             return set(), False
+        return set(caps.granted), caps.shizuku
+
+    def caps_report(self, peer_node_id: str | None = None) -> tuple[set[str], bool] | None:
+        """Return a peer's cached ``caps.report``, or None when it has sent none.
+
+        The compose-time capability gate reads this (tools.md 2.1, 4.3). Unlike
+        :meth:`granted_capabilities`, it tells "no report yet" (None, the gate stays
+        out of the way and the dispatch-time backstop covers the call) from "reported
+        nothing granted" (empty set, every phone tool needs a permission).
+
+        Arguments:
+            peer_node_id: The peer to look up, or None for the only attached phone.
+                With none or several attached, None names no phone and has no report.
+
+        Returns:
+            The granted capability keys and the Shizuku flag, or None when no report
+            exists for that peer.
+        """
+        if peer_node_id is None:
+            peer_node_id = self._only_peer()
+        caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
+        if caps is None:
+            return None
         return set(caps.granted), caps.shizuku
 
     async def invoke(
@@ -396,8 +416,8 @@ class SidecarControlChannel:
         # grant is missing and deliberately does not refuse here: the phone is
         # authoritative and rejects an ungranted call itself, so the Mac lets the
         # call round-trip rather than falsely refusing it. This is the dispatch-time
-        # backstop, distinct from the compose-time gate (granted_capabilities), which
-        # conservatively treats an unreported peer as holding nothing.
+        # backstop, and the compose-time gate (caps_report) likewise leaves an
+        # unreported peer's tools exposed.
         if caps is not None and not capability_available(
             spec.name, granted=set(caps.granted), shizuku=caps.shizuku
         ):

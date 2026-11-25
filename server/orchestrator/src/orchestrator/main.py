@@ -434,6 +434,7 @@ def warm_context(project: Project, chat_id: str | None) -> TurnContext:
         peer_id=None,
         web_search_configured=load_tools_config().searxng_url is not None,
         dispatch_enabled=_tool_dispatcher is not None,
+        caps_lookup=_caps_report,
     )
     ctx.project_notes = session_notes_block(project.id, chat_id, record=False)
     return ctx
@@ -1357,6 +1358,19 @@ def _control_channel() -> SidecarControlChannel | None:
     """
     channel = getattr(_tool_dispatcher, "channel", None)
     return channel if isinstance(channel, SidecarControlChannel) else None
+
+
+def _caps_report(peer_id: str | None) -> tuple[set[str], bool] | None:
+    """Read a peer's cached ``caps.report`` for the turn's tool gate, or None.
+
+    Arguments:
+        peer_id: The turn's verified peer, or None for the only attached phone.
+
+    Returns:
+        The phone's ``(granted, shizuku)``, or None with no channel or no report.
+    """
+    channel = _control_channel()
+    return channel.caps_report(peer_id) if channel is not None else None
 
 
 def _build_tool_dispatcher(audit: AuditLog | None = None) -> SidecarToolDispatcher | None:
@@ -2822,6 +2836,7 @@ async def _run_routed_turn(
         peer_id=peer_id,
         web_search_configured=load_tools_config().searxng_url is not None,
         dispatch_enabled=_tool_dispatcher is not None,
+        caps_lookup=_caps_report,
     )
     # Read before the user message is recorded below, which moves the chat's last
     # activity to now and would hide the gap that ends a notes session.
