@@ -21,15 +21,16 @@ class SottoApplication : Application() {
         super.onCreate()
         SidecarHost.start(this)
         Alerts.install(this)
-        registerActivityLifecycleCallbacks(FlushDiagnosticsOnStop(this))
+        registerActivityLifecycleCallbacks(FlushDiagnosticsOnStop())
     }
 
     // Writes the diagnostics log's batched events when the app leaves the screen, so a short
-    // session is not lost to a process kill. A no-op when nothing is pending.
-    private class FlushDiagnosticsOnStop(
-        private val app: Application,
-    ) : ActivityLifecycleCallbacks {
-        override fun onActivityStopped(activity: Activity) = ProcessDiagnosticsLog.get(app).flushAsync()
+    // session is not lost to a process kill. Never builds the log (that would read a preference file on the
+    // main thread): if nothing built it yet, nothing is pending.
+    private class FlushDiagnosticsOnStop : ActivityLifecycleCallbacks {
+        override fun onActivityStopped(activity: Activity) {
+            ProcessDiagnosticsLog.peek()?.flushAsync()
+        }
 
         override fun onActivityCreated(
             activity: Activity,

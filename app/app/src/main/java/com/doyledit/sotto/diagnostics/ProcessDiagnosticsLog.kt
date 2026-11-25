@@ -15,6 +15,9 @@ internal object ProcessDiagnosticsLog {
     @Volatile
     private var instance: FileDiagnosticsLog? = null
 
+    /** The log if something already built it, else null. Never builds it, so it is safe on the main thread. */
+    fun peek(): FileDiagnosticsLog? = instance
+
     fun get(context: Context): FileDiagnosticsLog {
         val app = context.applicationContext
         return instance ?: synchronized(this) {

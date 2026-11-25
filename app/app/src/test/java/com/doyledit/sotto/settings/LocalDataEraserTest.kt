@@ -210,6 +210,8 @@ class LocalDataEraserTest {
             )
             log.flush()
             assertTrue(exists(FileDiagnosticsLog.FILE_NAME))
+            log.setEnabled(false)
+            val leftover = File(filesDir, "diagnostics-77.tmp").apply { writeText("{}") }
 
             LocalDataEraser(
                 filesDir = filesDir,
@@ -218,7 +220,9 @@ class LocalDataEraserTest {
             ).eraseEverything()
 
             assertFalse(exists(FileDiagnosticsLog.FILE_NAME))
+            assertFalse("a crashed rewrite's temp copy must not survive an erase", leftover.exists())
             assertTrue(log.snapshot().isEmpty())
+            assertTrue("erase returns logging to its default, on", log.enabled.value)
             assertEquals(1, prefs.clears)
         }
 

@@ -256,4 +256,85 @@ class FileDiagnosticsLogTest {
             assertTrue(lines[1].contains("kind=VOICE_MATCH_REJECTED"))
             assertTrue(lines[2].contains("firstByteToFirstAudio=400"))
         }
+
+    @Test
+    fun sweepsALeftoverTempFileOnLoad() =
+        runTest {
+            val temp = File(tmp.root, "diagnostics-123.tmp").apply { writeText("{}") }
+
+            log().snapshot()
+
+            assertFalse(temp.exists())
+        }
+
+    @Test
+    fun sweepsALeftoverTempFileOnClear() =
+        runTest {
+            val subject = log()
+            subject.snapshot()
+            val temp = File(tmp.root, "diagnostics-456.tmp").apply { writeText("{}") }
+
+            subject.clear()
+
+            assertFalse(temp.exists())
+        }
+
+    @Test
+    fun expiredEventsLeaveTheDiskWhenOnlySnapshotNoticedThem() =
+        runTest {
+            var now = 0L
+            val subject = log(clock = { now })
+            subject.record(link(at = 0L))
+            subject.flush()
+            now = 8 * day
+
+            subject.snapshot()
+            subject.flush()
+
+            assertTrue(file().readLines().isEmpty())
+        }
+
+    @Test
+    fun expiredEventsLeaveTheDiskWhenOnlyFlushNoticedThem() =
+        runTest {
+            var now = 0L
+            val subject = log(clock = { now })
+            subject.record(link(at = 0L))
+            subject.flush()
+            now = 8 * day
+
+            subject.flush()
+
+            assertTrue(file().readLines().isEmpty())
+        }
+
+    @Test
+    fun aBackwardClockJumpDoesNotKeepAnExpiredEventBehindANewerOne() =
+        runTest {
+            var now = 20 * day
+            val subject = log(clock = { now })
+            subject.snapshot() // let the loader finish, so the records below are not re-sorted by it
+            subject.record(link(at = now))
+            now = 10 * day
+            subject.record(link(at = now))
+            now = 19 * day
+
+            assertEquals(listOf(20 * day), subject.snapshot().map { it.atMillis })
+        }
+
+    @Test
+    fun aFailedRewriteIsRetriedOnTheNextFlush() =
+        runTest {
+            // A directory in the file's place makes the atomic rename fail.
+            File(file(), "block").apply { parentFile?.mkdirs() }.writeText("x")
+            val subject = log(maxEvents = 2)
+            repeat(4) { subject.record(link(at = it.toLong())) }
+            subject.flush()
+            file().deleteRecursively()
+
+            subject.flush()
+
+            assertEquals(2, file().readLines().size)
+            assertEquals(listOf(2L, 3L), log(maxEvents = 2).snapshot().map { it.atMillis })
+        }
 }

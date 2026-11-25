@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.diagnostics
 
+import com.doyledit.sotto.storekey.sweepTempFiles
 import com.doyledit.sotto.storekey.writeAtomically
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -44,6 +45,11 @@ internal object DiagnosticsFileIo {
         all: List<DiagnosticsEvent>,
     ) {
         writeAtomically(file, TEMP_PREFIX, lines(all).toByteArray())
+    }
+
+    /** Delete the staged copies a crash mid-[rewrite] leaves beside [file], each a full copy of the log. */
+    fun sweepLeftovers(file: File) {
+        file.parentFile?.let { sweepTempFiles(it, TEMP_PREFIX) }
     }
 
     private fun lines(events: List<DiagnosticsEvent>): String =

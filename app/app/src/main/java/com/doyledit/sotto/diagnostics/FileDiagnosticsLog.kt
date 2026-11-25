@@ -88,7 +88,7 @@ class FileDiagnosticsLog(
     override suspend fun snapshot(): List<DiagnosticsEvent> {
         loader.join()
         return synchronized(state) {
-            pruneLocked()
+            if (pruneLocked()) rewriteNeeded = true
             memory.toList()
         }
     }
@@ -104,6 +104,7 @@ class FileDiagnosticsLog(
                 rewriteNeeded = false
             }
             file.delete()
+            DiagnosticsFileIo.sweepLeftovers(file)
         }
     }
 
@@ -116,10 +117,10 @@ class FileDiagnosticsLog(
             val all: List<DiagnosticsEvent>
             synchronized(state) {
                 timer = null
-                pruneLocked()
+                val pruned = pruneLocked()
                 batch = pending.toList()
                 pending.clear()
-                rewrite = rewriteNeeded
+                rewrite = rewriteNeeded || pruned
                 rewriteNeeded = false
                 all = if (rewrite) memory.toList() else emptyList()
             }
@@ -128,6 +129,10 @@ class FileDiagnosticsLog(
                     rewrite -> DiagnosticsFileIo.rewrite(file, all)
                     batch.isNotEmpty() -> DiagnosticsFileIo.append(file, batch)
                 }
+            }.onFailure {
+                // Memory still holds everything, so the next flush's rewrite repairs a failed
+                // rewrite and a lost append alike.
+                synchronized(state) { rewriteNeeded = true }
             }
         }
     }
@@ -143,6 +148,8 @@ class FileDiagnosticsLog(
     }
 
     private suspend fun load() {
+        // Safe: every write joins the loader first, so none has started under the temp prefix.
+        DiagnosticsFileIo.sweepLeftovers(file)
         val fromFile = runCatching { DiagnosticsFileIo.read(file) }.getOrDefault(emptyList())
         fileLock.withLock {
             synchronized(state) {
@@ -159,8 +166,9 @@ class FileDiagnosticsLog(
     private fun pruneLocked(): Boolean {
         var dropped = false
         val cutoff = clock() - maxAgeMillis
-        while (memory.isNotEmpty() && memory.first().atMillis < cutoff) {
-            memory.removeFirst()
+        // Not just the head: a clock set backwards can record an old event behind a newer one.
+        if (memory.any { it.atMillis < cutoff }) {
+            memory.removeAll { it.atMillis < cutoff }
             dropped = true
         }
         while (memory.size > maxEvents) {
