@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from types import TracebackType
@@ -51,6 +52,10 @@ from orchestrator.sidecar.models import (
 Opener = Callable[[], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]
 
 _CLIENT_NAME = "orchestrator"
+_logger = logging.getLogger(__name__)
+
+CTRL_ALPN = "sotto/ctrl/1"
+"""The tool-control plane, which ``control.attach`` serves by default."""
 _CLIENT_VERSION = "0.1.0"
 _MAX_LINE = 1 << 20  # 1 MiB control frame ceiling (transport spec section 10).
 
@@ -111,6 +116,9 @@ class SidecarClient:
         self._request_timeout = request_timeout
         self._reconnect = reconnect
         self._opener = opener or self._default_opener
+        # Set after the one error log for a tool-control attach that echoed the
+        # wrong ALPN, so a reconnect loop does not repeat it.
+        self._ctrl_alpn_logged = False
 
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -493,9 +501,10 @@ class SidecarClient:
         ``control.attach``; a dialer rejects it with ``unknown_method``. The
         sidecar answers only once a phone has opened a stream, so the control
         channel's attach loop passes no ``timeout`` and keeps the call pending.
-        It sends no ``alpn`` param, which every sidecar reads as tool control, so
-        it checks no echoed ALPN either: a sidecar that predates the sync ALPN
-        still serves it.
+        It sends ``alpn: sotto/ctrl/1`` and checks the echo, but only to log: a
+        sidecar that predates the echo (or hands over another plane) still gets
+        its stream served, and one error log per client names the cause and the
+        fix. Nothing is refused, unlike :meth:`attach_stream`.
 
         Arguments:
             timeout: Seconds to wait for the sidecar's answer, or None to wait for
@@ -512,7 +521,18 @@ class SidecarClient:
                 ``unknown_method`` on a dialer).
             SidecarProtocolError: The ``control.attach`` result was malformed.
         """
-        reader, writer, info = await self._attach(None, timeout)
+        reader, writer, info = await self._attach(CTRL_ALPN, timeout, enforce=False)
+        if info.alpn != CTRL_ALPN and not self._ctrl_alpn_logged:
+            self._ctrl_alpn_logged = True
+            shown = "no alpn" if info.alpn is None else repr(info.alpn)
+            _logger.error(
+                "tool control: asked the sidecar for alpn %r on control.attach, "
+                "it answered with %s. The sidecar is out of date: rebuild and restart the "
+                "sidecar before the orchestrator. Tool control keeps serving the stream "
+                "it was handed.",
+                CTRL_ALPN,
+                shown,
+            )
         return ControlStream(reader, writer, info)
 
     async def attach_stream(self, alpn: str, *, timeout: float | None = None) -> SyncStream:
@@ -558,20 +578,22 @@ class SidecarClient:
         return hello.node_id
 
     async def _attach(
-        self, alpn: str | None, timeout: float | None
+        self, alpn: str, timeout: float | None, *, enforce: bool = True
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, ControlAttachInfo]:
         """Open a fresh connection, issue ``control.attach``, and return it upgraded.
 
         Arguments:
-            alpn: The plane to attach, or None to omit the param (tool control).
+            alpn: The plane to attach.
             timeout: Seconds to wait for the answer, or None to wait without bound.
+            enforce: Refuse a stream whose echoed ALPN differs. The tool-control
+                attach passes False and only logs the difference.
 
         Returns:
             The upgraded reader and writer plus the attach result.
 
         Raises:
-            SidecarAlpnMismatchError: ``alpn`` was given and the sidecar echoed a
-                different one, or none. The stream it handed over is closed.
+            SidecarAlpnMismatchError: ``enforce`` is set and the sidecar echoed a
+                different ALPN, or none. The stream it handed over is closed.
         """
         try:
             reader, writer = await self._opener()
@@ -582,7 +604,7 @@ class SidecarClient:
         # The writer is now open. Any non-success exit closes it, so a cancellation
         # or a malformed result cannot leak the socket or a half-open stream.
         try:
-            params = {} if alpn is None else {"alpn": alpn}
+            params = {"alpn": alpn}
             frame = json.dumps({"id": "0", "method": "control.attach", "params": params})
             try:
                 writer.write((frame + "\n").encode())
@@ -603,7 +625,7 @@ class SidecarClient:
                     message=str(error.get("message", "")),
                 )
             info = ControlAttachInfo.model_validate(message.get("result") or {})
-            if alpn is not None and info.alpn != alpn:
+            if enforce and info.alpn != alpn:
                 # A sidecar that predates the sync ALPN ignores the request and
                 # hands over the next tool-control stream; closing it here (below)
                 # keeps it from being served as the wrong plane.

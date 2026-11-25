@@ -706,10 +706,10 @@ async def test_attach_stream_sends_alpn_and_binds_peer(socket_path: Path) -> Non
                 assert stream.peer_device_id == _PEER
             finally:
                 await stream.aclose()
-            # The tool-control attach is unchanged: no alpn param at all.
+            # The tool-control attach names its own plane too.
             control = await client.attach_control()
             await control.aclose()
-            assert fake.attach_params[1] == {}
+            assert fake.attach_params[1] == {"alpn": "sotto/ctrl/1"}
     finally:
         await fake.stop()
 
@@ -756,17 +756,66 @@ async def test_attach_stream_refuses_a_reply_with_no_alpn(socket_path: Path) -> 
         await fake.stop()
 
 
-async def test_attach_control_accepts_a_sidecar_that_echoes_no_alpn(socket_path: Path) -> None:
-    # The tool-control attach requests no ALPN, so it checks none: a sidecar that
-    # predates the echo still serves it.
-    fake = FakeSidecar(role="listen")
-    fake.attach_legacy = True
-    await _serve(fake, socket_path)
+def _alpn_errors(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "ERROR" and "alpn" in r.getMessage()
+    ]
+
+
+async def test_attach_control_with_an_echoed_alpn_logs_nothing(
+    socket_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake = await _serve(FakeSidecar(role="listen"), socket_path)
     try:
         async with SidecarClient(socket_path) as client:
             stream = await client.attach_control()
             assert stream.peer_node_id == _PEER
             await stream.aclose()
+        assert _alpn_errors(caplog) == []
+    finally:
+        await fake.stop()
+
+
+async def test_attach_control_logs_once_for_a_sidecar_that_echoes_no_alpn(
+    socket_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An old sidecar still serves the tool channel, so the attach succeeds; the
+    # log is the only signal, and it fires once per client, not per reconnect.
+    fake = FakeSidecar(role="listen")
+    fake.attach_legacy = True
+    await _serve(fake, socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            for _ in range(2):
+                stream = await client.attach_control()
+                assert stream.peer_node_id == _PEER
+                await stream.aclose()
+        errors = _alpn_errors(caplog)
+        assert len(errors) == 1
+        assert "rebuild and restart the sidecar before the orchestrator" in errors[0]
+        assert "sotto/ctrl/1" in errors[0]
+    finally:
+        await fake.stop()
+
+
+async def test_attach_control_logs_once_and_serves_a_stream_on_another_alpn(
+    socket_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Log only, like the no-echo case: the tool channel keeps serving what it gets.
+    fake = FakeSidecar(role="listen")
+    fake.attach_alpn_override = "sotto/sync/1"
+    await _serve(fake, socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            for _ in range(2):
+                stream = await client.attach_control()
+                assert stream.peer_node_id == _PEER
+                await stream.aclose()
+        errors = _alpn_errors(caplog)
+        assert len(errors) == 1
+        assert "sotto/sync/1" in errors[0]
     finally:
         await fake.stop()
 
