@@ -21,22 +21,30 @@
     {
       "id": "reliability",
       "name": "Daily reliability",
-      "note": "Diagnostics first, then the fast path and the voice, connection and plumbing bugs."
+      "note": "Diagnostics first, then the fast path and the voice, connection and plumbing bugs.",
+      "ref": "doyled-it/sotto#459",
+      "url": "https://github.com/doyled-it/sotto/issues/459"
     },
     {
       "id": "security",
       "name": "Security hardening",
-      "note": "Key mismatch and rotation, caps-gated tools, per-phone routing, honest lock state. Runs alongside reliability."
+      "note": "Key mismatch and rotation, caps-gated tools, per-phone routing, honest lock state. Runs alongside reliability.",
+      "ref": "doyled-it/sotto#460",
+      "url": "https://github.com/doyled-it/sotto/issues/460"
     },
     {
       "id": "install",
       "name": "Installable by others",
-      "note": "Starts when reliability and security are done. Ends with the first public release."
+      "note": "Starts when reliability and security are done. Ends with the first public release.",
+      "ref": "doyled-it/sotto#461",
+      "url": "https://github.com/doyled-it/sotto/issues/461"
     },
     {
       "id": "evidence",
       "name": "Evidence-driven fixes",
-      "note": "Opens after a week of diagnostics data. Does not block install."
+      "note": "Opens after a week of diagnostics data. Does not block install.",
+      "ref": "doyled-it/sotto#462",
+      "url": "https://github.com/doyled-it/sotto/issues/462"
     }
   ],
   "issues": [
@@ -50,7 +58,9 @@
       "gates": [
         "R",
         "M"
-      ]
+      ],
+      "ref": "doyled-it/sotto#463",
+      "url": "https://github.com/doyled-it/sotto/issues/463"
     },
     {
       "id": "diagnostics",
@@ -66,7 +76,9 @@
         "R",
         "S",
         "M"
-      ]
+      ],
+      "ref": "doyled-it/sotto#464",
+      "url": "https://github.com/doyled-it/sotto/issues/464"
     },
     {
       "id": "fast-path-matcher",
@@ -88,7 +100,9 @@
         "R",
         "S",
         "M"
-      ]
+      ],
+      "ref": "doyled-it/sotto#465",
+      "url": "https://github.com/doyled-it/sotto/issues/465"
     },
     {
       "id": "fast-path-record",
@@ -109,7 +123,9 @@
         },
         "R",
         "M"
-      ]
+      ],
+      "ref": "doyled-it/sotto#466",
+      "url": "https://github.com/doyled-it/sotto/issues/466"
     },
     {
       "id": "fast-path-templates",
@@ -130,7 +146,9 @@
         },
         "R",
         "M"
-      ]
+      ],
+      "ref": "doyled-it/sotto#467",
+      "url": "https://github.com/doyled-it/sotto/issues/467"
     },
     {
       "id": "voice-engine-owner",
@@ -311,7 +329,9 @@
         "R",
         "M",
         "U"
-      ]
+      ],
+      "ref": "doyled-it/sotto#468",
+      "url": "https://github.com/doyled-it/sotto/issues/468"
     },
     {
       "id": "caps-gate",
@@ -394,7 +414,9 @@
         "D",
         "R",
         "M"
-      ]
+      ],
+      "ref": "doyled-it/sotto#469",
+      "url": "https://github.com/doyled-it/sotto/issues/469"
     },
     {
       "id": "first-run-model",
@@ -536,7 +558,9 @@
         "R",
         "M",
         "U"
-      ]
+      ],
+      "ref": "doyled-it/sotto#470",
+      "url": "https://github.com/doyled-it/sotto/issues/470"
     },
     {
       "id": "first-release",
@@ -556,7 +580,9 @@
         "R",
         "M",
         "U"
-      ]
+      ],
+      "ref": "doyled-it/sotto#471",
+      "url": "https://github.com/doyled-it/sotto/issues/471"
     },
     {
       "id": "evidence-latency",
@@ -571,7 +597,9 @@
         "D",
         "R",
         "M"
-      ]
+      ],
+      "ref": "doyled-it/sotto#472",
+      "url": "https://github.com/doyled-it/sotto/issues/472"
     },
     {
       "id": "evidence-wake",
@@ -587,7 +615,9 @@
         "R",
         "S",
         "M"
-      ]
+      ],
+      "ref": "doyled-it/sotto#473",
+      "url": "https://github.com/doyled-it/sotto/issues/473"
     },
     {
       "id": "evidence-link",
@@ -602,7 +632,9 @@
         "D",
         "R",
         "M"
-      ]
+      ],
+      "ref": "doyled-it/sotto#474",
+      "url": "https://github.com/doyled-it/sotto/issues/474"
     }
   ],
   "timeline": [
@@ -616,6 +648,12 @@
       "date": "Nov 25",
       "title": "Roadmap agreed",
       "text": "The owner approved the program design, this roadmap (Version 1), the fast-path design, and the default levels. Work starts with the GPU CI switch; forge publication is not yet authorized.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "Roadmap published",
+      "text": "Epics #459 to #462 and issues #463 to #474 created on GitHub, existing issues linked. #370 closed as delivered by #373. Standing authority: push and PR per issue, merge when CI and tests pass and the PR passes code review.",
       "author": "claude"
     }
   ],
