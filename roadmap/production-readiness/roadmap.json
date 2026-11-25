@@ -62,7 +62,14 @@
       "ref": "doyled-it/sotto#463",
       "url": "https://github.com/doyled-it/sotto/issues/463",
       "merge_requests": [
-        "https://github.com/doyled-it/sotto/pull/475"
+        {
+          "ref": "doyled-it/sotto#475",
+          "url": "https://github.com/doyled-it/sotto/pull/475",
+          "state": "open",
+          "draft": false,
+          "pipeline": "pending",
+          "pipeline_url": "https://github.com/doyled-it/sotto/pull/475/checks"
+        }
       ]
     },
     {
@@ -201,7 +208,17 @@
         "M"
       ],
       "ref": "doyled-it/sotto#448",
-      "url": "https://github.com/doyled-it/sotto/issues/448"
+      "url": "https://github.com/doyled-it/sotto/issues/448",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/sotto#449",
+          "url": "https://github.com/doyled-it/sotto/pull/449",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "fgs-budget",
@@ -235,7 +252,17 @@
         "M"
       ],
       "ref": "doyled-it/sotto#445",
-      "url": "https://github.com/doyled-it/sotto/issues/445"
+      "url": "https://github.com/doyled-it/sotto/issues/445",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/sotto#449",
+          "url": "https://github.com/doyled-it/sotto/pull/449",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "launch-transcript",
@@ -251,7 +278,17 @@
         "M"
       ],
       "ref": "doyled-it/sotto#446",
-      "url": "https://github.com/doyled-it/sotto/issues/446"
+      "url": "https://github.com/doyled-it/sotto/issues/446",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/sotto#449",
+          "url": "https://github.com/doyled-it/sotto/pull/449",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "real-store-import",
@@ -299,7 +336,17 @@
         "M"
       ],
       "ref": "doyled-it/sotto#447",
-      "url": "https://github.com/doyled-it/sotto/issues/447"
+      "url": "https://github.com/doyled-it/sotto/issues/447",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/sotto#449",
+          "url": "https://github.com/doyled-it/sotto/pull/449",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "key-mismatch",
@@ -316,7 +363,17 @@
         "M"
       ],
       "ref": "doyled-it/sotto#372",
-      "url": "https://github.com/doyled-it/sotto/issues/372"
+      "url": "https://github.com/doyled-it/sotto/issues/372",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/sotto#417",
+          "url": "https://github.com/doyled-it/sotto/pull/417",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "key-rotation",
@@ -491,7 +548,41 @@
         "M"
       ],
       "ref": "doyled-it/sotto#380",
-      "url": "https://github.com/doyled-it/sotto/issues/380"
+      "url": "https://github.com/doyled-it/sotto/issues/380",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/sotto#384",
+          "url": "https://github.com/doyled-it/sotto/pull/384",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "doyled-it/sotto#387",
+          "url": "https://github.com/doyled-it/sotto/pull/387",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "doyled-it/sotto#395",
+          "url": "https://github.com/doyled-it/sotto/pull/395",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "doyled-it/sotto#398",
+          "url": "https://github.com/doyled-it/sotto/pull/398",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "pairing-states",
