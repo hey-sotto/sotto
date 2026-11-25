@@ -399,9 +399,9 @@ wire is the same for both (this frame, then `tool.confirm_decision`):
   another surface's turn, a finished turn, a backgrounded app, a muted mic, or a locked phone gets
   the card and its tray alert instead, and acting on that alert
   needs an unlock, so a spoken yes can never approve an action from a locked phone.
-  **The turn id.** Every spoken send mints a fresh id (a lowercase hyphenated UUID) and sends it
+  **The turn id.** Every send mints a fresh id (a lowercase hyphenated UUID) and sends it
   as the `X-Sotto-Turn-Id` header on `POST /v1/chat/completions` (format `^[0-9A-Za-z-]{8,64}$`,
-  anything else a `400 invalid_turn_id`); a typed send carries none. The surface records the id
+  anything else a `400 invalid_turn_id`); a typed send carries one too, and a Retry resends the id its turn used (`api.md` 7.7). The surface records the id
   before the request goes out and drops it when the turn ends (its reply completes or fails, a
   barge-in, a mode switch, or the surface going away). A Mac that honors the header stamps
   exactly that id as the `turn_id` of every `tool.invoke` (and any `turn.cancel`) of the turn,
@@ -1048,6 +1048,7 @@ of the persistence layer:
 | `status` | text | The terminal `tool.result` status (section 3.6): `ok`, `denied`, `error`, `unavailable`, or `timeout`. |
 | `error_code` | text or null | The `error.code` on a non-ok status. |
 | `peer_id` | text or null | The verified iroh peer NodeId that drove the turn. |
+| `reused` | bool | True when a retried turn reused this call's result from an earlier run (`api.md` 7.7) and the tool was not dispatched again. The row records that the model made the call, not a second execution: count executions with `reused` false. Default false. |
 | `created_at` | real | Unix seconds, assigned on record. |
 
 ### 7.2 Permission-grant records

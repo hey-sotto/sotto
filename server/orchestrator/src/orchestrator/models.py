@@ -187,11 +187,35 @@ class Message(Base):
     # are the primary sensitive payload. Plaintext ``TEXT`` otherwise.
     content: Mapped[str] = mapped_column(EncryptedText, nullable=False)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    # The client's id for the turn a user message started (X-Sotto-Turn-Id), the
+    # retry key of api.md 7.7. Null for every other message. Never exposed.
+    turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         # Chronological message list query (spec section 4.7).
         Index(None, "chat_id", "created_at", "id"),
+        # One message per (chat, turn id). A plain unique index is enough: SQLite
+        # and Postgres both treat NULLs as distinct, so unkeyed messages never clash.
+        Index("ix_messages_chat_id_turn_id", "chat_id", "turn_id", unique=True),
     )
+
+
+class TurnToolCall(Base):
+    """One tool call a keyed turn ran, kept so a retry reuses its result (#445).
+
+    Keyed by ``(chat_id, turn_id, call_index)``. ``outcome`` seals the tool name,
+    arguments, status and result like message text, since arguments and output can
+    hold message bodies and numbers. The chat link is a Python-driven cascade, like
+    messages.
+    """
+
+    __tablename__ = "turn_tool_calls"
+
+    chat_id: Mapped[str] = mapped_column(String(36), ForeignKey("chats.id"), primary_key=True)
+    turn_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    call_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    outcome: Mapped[dict[str, object]] = mapped_column(EncryptedJSON, nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 
 class ToolPolicy(Base):
@@ -255,6 +279,11 @@ class ToolInvocation(Base):
     status: Mapped[str] = mapped_column(Text, nullable=False)
     error_code: Mapped[str | None] = mapped_column(Text, nullable=True)
     peer_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # True when the result was reused from an earlier run of the same turn and the
+    # tool was not dispatched again (#445), so counting executions skips the row.
+    reused: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
 
     __table_args__ = (

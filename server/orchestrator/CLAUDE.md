@@ -115,6 +115,20 @@ word. Rules (agent-loop.md 7.1, 7.3):
   scope opened in the handler has exited by the time the body streams. The phone's spoken
   confirmation answers only a `turn_id` it sent, so breaking this silently sends voice
   confirmations to the card.
+- **A keyed turn is idempotent** (api.md 7.7, `main._run_routed_turn`). `messages.turn_id` is
+  unique per chat (never in message JSON); `store.append_turn_message` stores the user message once
+  and `_persist_user_message` skips `record_user_turn` on a repeat. A stored assistant reply right
+  after the keyed message is replayed (`_replay_turn`, same SSE shapes) before any tool, memory or
+  model work. `store: false` and no-header turns are never keyed. Requests with one `(chat, turn
+  id)` queue on `turn_gate.TurnGate` (in-process, 30 s, then `503 busy_retry`); the gate is released
+  by the response's close hook, so a new exit path from the turn must still release it.
+- **Tool ledger.** `agent.run_agent_turn(ledger=)` numbers every emitted call across steps and, via
+  `main._StoreToolLedger`, records `ok` and `denied` outcomes in `turn_tool_calls` (sealed `outcome`
+  JSON). A rerun reuses a result only when the stored name and arguments equal the new call's;
+  anything else (no row, `error`, `timeout`, `unavailable`, different call) is dispatched again, and
+  a high-risk call asks for confirmation again, because the Mac cannot know the effect. A reused
+  call writes its audit row with `reused=True` (status kept, not an execution: count `reused` false).
+  Rows go with `delete_chat` and `delete_project` (Python-driven).
 - The compose-time caps gate (`granted_capabilities` / `resolve_exposure`) has no live caller: exposure
   is policy-only and the dispatch-time backstop refuses a reported-ungranted call.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the

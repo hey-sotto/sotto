@@ -633,6 +633,18 @@ class ChatStore(ABC):
     # Assigns id and created_at if not set, persists, returns the stored Message.
     # Raises KeyError if the chat does not exist.
 
+    def append_turn_message(self, chat_id: ChatId, message: Message) -> tuple[Message, bool]: ...
+    # `message.turn_id` is required. Stores the message unless the chat already holds one
+    # with that turn id; returns (stored or earlier message, created). Racing callers
+    # create exactly one row. Raises KeyError if the chat does not exist.
+
+    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> str | None: ...
+    # The text of the assistant message directly after the keyed user message, or None.
+
+    def get_turn_tool_call(self, chat_id: ChatId, turn_id: str, index: int) -> TurnToolCall | None: ...
+    def put_turn_tool_call(self, chat_id: ChatId, turn_id: str, index: int, record: TurnToolCall) -> None: ...
+    # The tool calls a keyed turn ran (api.md 7.7). put replaces; KeyError for an unknown chat.
+
     def list_messages(
         self, chat_id: ChatId, limit: int = 50, cursor: str | None = None, *,
         after: float | None = None,
@@ -765,6 +777,7 @@ The completions endpoint is the only writer of messages in this revision. The st
   4. and may append `role="tool"` messages for tool calls and results.
 - When no `chat_id` is present, the turn is **still recorded**: the orchestrator creates a chat via `create_chat(project_id)` and writes the same two messages into it, then echoes the new id so the client can adopt it. This is `api.md` section 7.3 rule 3, and it is what makes "start talking, keep the conversation" work without the client having to create a chat first. An earlier revision of this section claimed the no-`chat_id` case was stateless; that was wrong and contradicted `api.md`.
 - The one truly stateless path is the explicit `store: false` opt-out (`api.md` section 7.5): no chat is created and no message is written, not even against a supplied `chat_id`. It exists so a one-shot caller (a probe, a script, a stock OpenAI SDK client) does not leave a chat behind on every call.
+- A turn that carries `X-Sotto-Turn-Id` is idempotent (`api.md` 7.7): its user message goes through `append_turn_message`, so a retry stores it once and counts one user turn; a stored reply is replayed with no model call; a tool call already recorded under the turn is not dispatched again. A `store: false` turn is never keyed.
 - The user message is persisted before generation so that an interrupted turn (barge-in) still records what the user said. The assistant message is persisted once, with final content, when generation finishes.
 - Storing the user message also records the turn (`record_turn`): it counts toward `user_turns`, moves `last_activity_at` to now, and may promote a hidden wake chat into the chat list (`api.md` section 7.8). A turn sent with `X-Sotto-Origin: wake` creates its chat hidden. The fused voice turn records its turn as an app turn when it stores a non-empty transcript.
 - The turn that stores a chat's first message titles it (`api.md` section 7.6), whether it created the chat or named an existing untitled, empty one: the chat gets a stand-in title before the reply, and the model's short title replaces it after the reply, before the stream's `[DONE]` (or before the non-streamed response returns), unless the chat was renamed meanwhile.
@@ -807,7 +820,7 @@ The schema uses only SQLAlchemy types that map cleanly onto both SQLite and Post
 | `created_at` | `Float` (or `Numeric`) | `REAL` | `DOUBLE PRECISION` |
 | `memory_overrides` (and the legacy, unread `tool_overrides`) | `JSON` | `TEXT` (JSON1) | `JSONB` is allowed; portable default is `JSON` |
 
-Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed), `project_notes` (`project_id` foreign key to `projects.id`, `chat_id` nullable foreign key to `chats.id`, `content` sealed under store encryption, `created_at`, `updated_at`, `owner_edited`, `deleted`, indexed on `(project_id, created_at)` and on `chat_id`). Besides its id, project, title, and `created_at`, a chat row carries `origin` (`Text`, default `app`), `hidden`, `pinned`, and `shared` (`Boolean`, default false), `last_activity_at` (`Float`, not null, backfilled from the chat's newest message, or `created_at` for a chat with none), `user_turns` (`Integer`, default 0, backfilled with the count of the chat's `user` messages), `notes_block` (sealed text, nullable), and `notes_session_at` and `notes_watermark` (`Float`, nullable). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, last_activity_at, id)` and `chats(hidden, last_activity_at, id)` for the filtered chat lists.
+Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed), `project_notes` (`project_id` foreign key to `projects.id`, `chat_id` nullable foreign key to `chats.id`, `content` sealed under store encryption, `created_at`, `updated_at`, `owner_edited`, `deleted`, indexed on `(project_id, created_at)` and on `chat_id`). Besides its id, project, title, and `created_at`, a chat row carries `origin` (`Text`, default `app`), `hidden`, `pinned`, and `shared` (`Boolean`, default false), `last_activity_at` (`Float`, not null, backfilled from the chat's newest message, or `created_at` for a chat with none), `user_turns` (`Integer`, default 0, backfilled with the count of the chat's `user` messages), `notes_block` (sealed text, nullable), and `notes_session_at` and `notes_watermark` (`Float`, nullable). A message also carries a nullable `turn_id` (`String(64)`, the client's `X-Sotto-Turn-Id` on a user message, `api.md` 7.7), with a unique index on `messages(chat_id, turn_id)` (NULLs are distinct on both dialects, so unkeyed messages never clash). It is never part of the message JSON. `turn_tool_calls` (`chat_id` foreign key, `turn_id`, `call_index`, primary key on all three) holds the tool calls a keyed turn ran: `outcome` (`JSON`, sealed under store encryption) carries the tool name, arguments, status, output, error and decision, and `created_at` the record time. Deleting a chat or project deletes its rows, Python-driven like messages. Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, last_activity_at, id)` and `chats(hidden, last_activity_at, id)` for the filtered chat lists.
 
 A SQLAlchemy `MetaData(naming_convention=...)` is set on the declarative `Base` so that primary keys, foreign keys, unique constraints, and indexes get **identical, deterministic names on both dialects**. This keeps Alembic autogenerate from producing spurious diffs across backends. Use the standard convention from the Alembic docs:
 

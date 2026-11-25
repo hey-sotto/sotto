@@ -91,6 +91,7 @@ def audit_export() -> AuditExportOut:
                 status=r.status,
                 error_code=r.error_code,
                 peer_id=r.peer_id,
+                reused=r.reused,
                 created_at=r.created_at,
             )
             for r in dump.invocations
