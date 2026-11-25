@@ -122,7 +122,8 @@ word. Rules (agent-loop.md 7.1, 7.3):
   text streamed, exactly one call to `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight` or
   `media_control`, the spec is `low` and `requires_confirmation` resolved false, the result is `ok`
   after `_enforce_consent`, and the latest raw user message passes `screen_request` (normalize, one
-  polite prefix and suffix, at most 14 words, veto list). Anything else is the normal path, which is
+  polite prefix and suffix, at most 14 words, veto list), and the turn has no project instructions
+  (a template would bypass them). Anything else is the normal path, which is
   always safe; a missed template costs a model call, a wrong one is a lie. The text is one
   `AssistantTextDelta` then `TurnCompleted("stop")`, so SSE, storage, titling, capture and the audit
   row (written in `_dispatch_call` before the decision) are identical to a model reply.
@@ -134,6 +135,11 @@ word. Rules (agent-loop.md 7.1, 7.3):
   - The vocabulary and the veto list live only in `fast_replies.py` and must match the phone's
     (design section 4; the shared data file and vector file belong to the phone side, #466). The veto
     list must share no word with the replies (a test checks it, `and` excepted).
+  - Screen rulings beyond the design, which the phone matcher (#465) must copy: sentence punctuation
+    (`. , ; : ! ?`) anywhere but the last character declines (a `.` or `:` between two digits is not
+    punctuation); `and a half` passes only after an hour or minute unit, or after a count that a unit
+    follows; the apostrophe look-alikes U+2018, U+02BC, U+00B4 and the backtick read as `'`; `cannot`
+    is vetoed. All of these only decline more.
   - The screen reads `ctx.history`, which is raw: the turn note is added to a copy in the assembler.
     Never feed it the noted copy, or "Reply will be spoken" and the clock words would veto everything.
   - The system message and earlier user messages are untouched (prompt cache layout above); the

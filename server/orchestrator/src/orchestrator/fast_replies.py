@@ -54,7 +54,7 @@ POLITE_SUFFIXES: Final[tuple[tuple[str, ...], ...]] = (
 
 _NEGATIONS: Final = (
     "not no never nothing none nobody neither nor without cancel undo delete remove disable "
-    "dont cant wont didnt doesnt isnt shouldnt couldnt wouldnt havent hasnt hadnt wasnt "
+    "cannot dont cant wont didnt doesnt isnt shouldnt couldnt wouldnt havent hasnt hadnt wasnt "
     "werent arent aint"
 )
 _HEDGES: Final = (
@@ -109,7 +109,16 @@ _TENS: Final = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eight
 _NUMBER_WORDS: Final[frozenset[str]] = frozenset(_ONES[1:] + _TENS)
 _DURATION_UNITS: Final = frozenset({"hour", "hours", "minute", "minutes"})
 
-_CURLY_APOSTROPHE: Final = chr(0x2019)
+# Other characters a keyboard or recognizer produces for an apostrophe. Each is read as one,
+# so a word with an acute accent in place of the apostrophe still reads as "don't" and is
+# vetoed, rather than splitting into the harmless words "don" and "t".
+_APOSTROPHE_LOOKALIKES: Final = {
+    ord(char): "'" for char in (chr(0x2019), chr(0x2018), chr(0x02BC), chr(0x00B4), "`")
+}
+# Review ruling (E1): sentence punctuation anywhere but the end of the message declines.
+# A "." between two digits (2.5) and a ":" between two digits (7:30) are not breaks. The
+# phone matcher (#465) must apply the same rule.
+_SENTENCE_PUNCTUATION: Final = ".,;:!?"
 _LETTER = re.compile(r"[^\W\d_]")
 
 
@@ -125,7 +134,7 @@ def normalize(text: str) -> list[str]:
     Returns:
         The words, possibly none.
     """
-    lowered = text.lower().replace(_CURLY_APOSTROPHE, "'")
+    lowered = text.lower().translate(_APOSTROPHE_LOOKALIKES)
     chars: list[str] = []
     for index, char in enumerate(lowered):
         if char == "'":
@@ -158,19 +167,49 @@ def _starts_a_count(word: str) -> bool:
 
 
 def _and_is_a_duration_join(words: list[str], index: int) -> bool:
-    """Whether the ``and`` at ``index`` joins one of the two duration forms."""
-    if words[index + 1 : index + 3] == ["a", "half"]:
-        return True
+    """Whether the ``and`` at ``index`` joins one of the two duration forms.
+
+    ``and a half`` passes only directly after an hour or minute unit ("an hour and a
+    half") or after a count that a unit follows ("two and a half minutes"). Review
+    ruling (E1): "flashlight and a half hour timer" must decline.
+    """
     before = words[index - 1] if index > 0 else ""
     after = words[index + 1] if index + 1 < len(words) else ""
+    if words[index + 1 : index + 3] == ["a", "half"]:
+        unit_after = words[index + 3 : index + 4]
+        return before in _DURATION_UNITS or (
+            _starts_a_count(before) and bool(unit_after) and unit_after[0] in _DURATION_UNITS
+        )
     return before in _DURATION_UNITS and _starts_a_count(after)
+
+
+def _has_inner_punctuation(text: str) -> bool:
+    """Whether sentence punctuation appears anywhere but the message's last character."""
+    body = text.strip()
+    if body and body[-1] in _SENTENCE_PUNCTUATION:
+        body = body[:-1]
+    for index, char in enumerate(body):
+        if char not in _SENTENCE_PUNCTUATION:
+            continue
+        between_digits = (
+            char in ".:"
+            and 0 < index < len(body) - 1
+            and body[index - 1].isdigit()
+            and body[index + 1].isdigit()
+        )
+        if not between_digits:
+            return True
+    return False
 
 
 def screen_request(text: str) -> bool:
     """Decide whether a user message is plain enough for a template reply.
 
     Runs the four steps of design section 4 (normalize, strip one polite prefix and
-    suffix, cap the length, veto list) and stops there; the phone goes on to a
+    suffix, cap the length, veto list) plus the lead's review rulings: sentence
+    punctuation before the last character declines, so "set a timer, turn on the
+    flashlight" is not read as one request; and ``and a half`` passes only after a unit
+    or a counted unit. It stops there; the phone goes on to a
     grammar and the Mac does not. It guards against "set a timer for ten minutes and
     then tell me what to cook", where the model calls the tool first and means to keep
     going.
@@ -181,6 +220,8 @@ def screen_request(text: str) -> bool:
     Returns:
         True when the message passes every step.
     """
+    if _has_inner_punctuation(text):
+        return False
     words = _strip_polite(normalize(text))
     if not words or len(words) > MAX_WORDS:
         return False
@@ -215,7 +256,12 @@ def render_duration(seconds: int) -> str:
 
     Returns:
         The words, for example ``one hour and thirty minutes``.
+
+    Raises:
+        ValueError: When ``seconds`` is outside 1 to 86,400.
     """
+    if not 1 <= seconds <= 86_400:
+        raise ValueError(f"a timer length is 1 to 86400 seconds, got {seconds}")
     hours, rest = divmod(seconds, 3600)
     minutes, secs = divmod(rest, 60)
     parts = [

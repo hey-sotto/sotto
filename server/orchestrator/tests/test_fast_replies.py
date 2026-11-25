@@ -32,6 +32,7 @@ from orchestrator.model.types import (
     ToolSpec,
     TurnCompleted,
     TurnContext,
+    Usage,
 )
 from orchestrator.store import InMemoryChatStore
 
@@ -42,7 +43,8 @@ _MODEL = "tag-x"
     ("text", "passes"),
     [
         ("Set a timer for five minutes.", True),
-        ("Please set a timer for ten minutes, thank you", True),
+        ("Please set a timer for ten minutes thank you", True),
+        ("Please set a timer for ten minutes, thank you", False),
         ("Can you please pause", True),
         ("could you pause the music for me", True),
         ("Set a timer for one hour and thirty minutes", True),
@@ -57,6 +59,28 @@ _MODEL = "tag-x"
         ("set a timer for five minutes or ten", False),
         ("text mom that I'm on my way", False),
         ("set an alarm for tomorrow at seven", False),
+        # Review round 1, E1: a second sentence or clause hides in punctuation.
+        ("set a timer for five minutes, turn on the flashlight", False),
+        ("Set a 5 minute timer. Pause the music.", False),
+        ("turn on the flashlight and a half hour timer", False),
+        ("set a timer for five minutes; pause", False),
+        ("pause! play", False),
+        ("is it paused? pause", False),
+        # Final punctuation, a decimal point and a clock colon are not sentence breaks.
+        ("Pause.", True),
+        ("Set a timer for five minutes!", True),
+        ("set a timer for 2.5 minutes", True),
+        ("wake me up at 7:30", True),
+        ("set a timer for two and a half minutes", True),
+        ("set a timer for an hour and a half", True),
+        ("set a timer for one hour and a half", True),
+        ("set a timer for ten and a half", False),
+        # Review round 1, N1: other apostrophes and "cannot".
+        ("don\u00b4t turn on the flashlight", False),
+        ("don\u2018t pause", False),
+        ("don`t pause", False),
+        ("don\u02bct pause", False),
+        ("cannot pause", False),
         ("pause it", True),  # the Mac stops at the screen; "it" is not vetoed
         ("pause because it is loud", False),
         # Length: more than 14 words left declines.
@@ -99,6 +123,12 @@ def test_veto_list_shares_no_word_with_the_replies() -> None:
     }
     shared = (reply_words & fast_replies.VETO_WORDS) - {"and"}
     assert shared == set()
+
+
+@pytest.mark.parametrize("seconds", [0, -5, 86_401])
+def test_render_duration_rejects_out_of_range_input(seconds: int) -> None:
+    with pytest.raises(ValueError):
+        render_duration(seconds)
 
 
 @pytest.mark.parametrize(
@@ -303,8 +333,9 @@ async def test_plain_timer_request_replies_from_the_template_in_one_model_pass()
 
 
 async def test_template_turn_reports_the_first_steps_usage() -> None:
+    usage = Usage(prompt_tokens=11, completion_tokens=3, total_tokens=14)
     client = ScriptedModelClient(
-        [ScriptedStep(tool_calls=[_TIMER_CALL], finish_reason="tool_calls")]
+        [ScriptedStep(tool_calls=[_TIMER_CALL], finish_reason="tool_calls", usage=usage)]
     )
     reply = await run_agent_turn_buffered(
         _ctx("set a timer for five minutes", [_spec("set_timer")]),
@@ -314,6 +345,7 @@ async def test_template_turn_reports_the_first_steps_usage() -> None:
     )
     assert reply.text == "Timer set for five minutes."
     assert reply.finish_reason == "stop"
+    assert reply.usage == usage
 
 
 @pytest.mark.parametrize(
@@ -538,27 +570,51 @@ async def test_the_screen_reads_the_latest_user_message_without_the_turn_note() 
     assert len(client.calls) == 1
 
 
-async def test_the_system_message_and_earlier_messages_are_unchanged() -> None:
-    plain = ScriptedModelClient(
+async def test_the_template_turn_adds_only_the_call_and_its_result_to_the_model_input() -> None:
+    client = ScriptedModelClient(
         [ScriptedStep(tool_calls=[_TIMER_CALL], finish_reason="tool_calls")]
-    )
-    ctx = _ctx("set a timer for five minutes", [_spec("set_timer")])
-    await run_agent_turn_buffered(
-        ctx, client=plain, model=_MODEL, dispatcher=_Dispatcher(_TIMER_OK)
-    )
-    other = ScriptedModelClient(
-        [ScriptedStep(tool_calls=[_TIMER_CALL], finish_reason="tool_calls"), ScriptedStep(text="x")]
     )
     await run_agent_turn_buffered(
         _ctx("set a timer for five minutes", [_spec("set_timer")]),
-        client=other,
+        client=client,
         model=_MODEL,
-        dispatcher=_Dispatcher(_ok({"timer_set": True, "duration_seconds": 1})),
+        dispatcher=_Dispatcher(_TIMER_OK),
     )
-    # The request carries the same system message and user message either way (the
-    # fake records its live message list, so only the first two entries are stable).
-    assert plain.calls[0].messages[:2] == other.calls[0].messages[:2]
-    assert plain.calls[0].messages[0].role == "system"
+    # The fake records its live message list, so it shows what the loop ended with:
+    # one system message, the unchanged user message, the call and its result. The
+    # template text is never appended to the model input.
+    messages = client.calls[0].messages
+    assert [m.role for m in messages] == ["system", "user", "assistant", "tool"]
+    assert (messages[1].content or "").startswith("set a timer for five minutes")
+    assert all("Timer set for" not in (m.content or "") for m in messages)
+
+
+async def test_project_instructions_take_the_second_model_pass() -> None:
+    text = await _second_pass(
+        _timer_script(),
+        _ctx(
+            "set a timer for five minutes",
+            [_spec("set_timer")],
+            project_instructions="Always answer in Spanish.",
+        ),
+        _TIMER_OK,
+    )
+    assert text == "Done, five minutes."
+
+
+async def test_a_medium_risk_tool_never_takes_the_template_path() -> None:
+    # `confirm: never` on a medium tool resolves requires_confirmation to false, so
+    # only the risk check keeps it off the template path.
+    text = await _second_pass(
+        _timer_script(),
+        _ctx(
+            "set a timer for five minutes",
+            [_spec("set_timer", risk="med")],
+            confirm_overrides_global={"set_timer": "never"},
+        ),
+        _TIMER_OK,
+    )
+    assert text == "Done, five minutes."
 
 
 # ---------------------------------------------------------------------------

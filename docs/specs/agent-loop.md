@@ -565,6 +565,8 @@ class ToolDispatcher(Protocol):
 
 Client tools are not executed by the orchestrator at all; they are surfaced to the app and the turn ends with `finish_reason == "tool_calls"`.
 
+One more exit: after the first step's call is dispatched, a plain success of a few low-risk phone tools (`set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight`, `media_control`) for a plain request ends the turn from a template, with no second model pass and `finish_reason == "stop"`. The conditions and the reply vocabulary are fast-path design section 3 and `fast_replies.py`.
+
 ### 8.1 Algorithm
 
 ```

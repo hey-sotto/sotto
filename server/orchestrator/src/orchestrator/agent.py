@@ -609,7 +609,9 @@ def _template_turn_reply(
     Returns:
         The reply sentence, or None.
     """
-    if len(calls) != 1:
+    if len(calls) != 1 or ctx.project_instructions:
+        # Project instructions can shape every reply (a language, a tone), and a
+        # template would bypass them, so such a project always gets the model.
         return None
     (outcome,) = dispatched
     if outcome.spec is None or outcome.spec.risk != "low" or outcome.requires_confirmation:
