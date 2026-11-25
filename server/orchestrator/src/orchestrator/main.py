@@ -374,20 +374,61 @@ _anchor_after_unlock: tuple[object, str] | None = None
 _store_locked = store_locked
 
 
-def _reanchor_for_caps() -> None:
-    """Anchor the prompt cache again after the sole phone's gated tools changed.
+# Seconds the sole phone's gated tool set must stay unchanged before the anchor runs
+# again, so a phone on a flapping link costs one anchor per settled state, not two
+# model requests per cycle.
+_CAPS_SETTLE_S = 5.0
 
-    The tool block is part of the prompt, so a report that gates or ungates a tool
-    leaves the last anchor on a block no real turn renders. This schedules a fresh
-    anchor on the model in use, the way a switch does; it awaits nothing, so the
-    control channel's report path stays fast. It does nothing before the first
-    anchor (that one reads the current reports), after a model switch away from the
-    anchored tag, or while the store is locked (the unlock anchors).
+
+def _call_later(delay: float, callback: Callable[[], None]) -> asyncio.TimerHandle:
+    """Run ``callback`` on the event loop after ``delay`` seconds (a test swaps this)."""
+    return asyncio.get_running_loop().call_later(delay, callback)
+
+
+# The pending settle timer of :func:`_reanchor_for_caps`, or None.
+_caps_reanchor_timer: asyncio.TimerHandle | None = None
+
+
+def _reanchor_for_caps() -> None:
+    """Note that the sole phone's gated tools changed; anchor again once that settles.
+
+    The control channel calls this from its report path, so it awaits nothing: it
+    only (re)starts a :data:`_CAPS_SETTLE_S` timer, and each newer change cancels the
+    one before it. :func:`_run_caps_reanchor` does the work when the timer fires.
     """
-    if _last_anchor is None or _store_locked():
+    global _caps_reanchor_timer
+    if _caps_reanchor_timer is not None:
+        _caps_reanchor_timer.cancel()
+    _caps_reanchor_timer = _call_later(_CAPS_SETTLE_S, _run_caps_reanchor)
+
+
+def cancel_caps_reanchor() -> None:
+    """Drop a pending settled re-anchor (shutdown)."""
+    global _caps_reanchor_timer
+    if _caps_reanchor_timer is not None:
+        _caps_reanchor_timer.cancel()
+        _caps_reanchor_timer = None
+
+
+def _run_caps_reanchor() -> None:
+    """Anchor the prompt cache again, now that the sole phone's gated tools settled.
+
+    The tool block is part of the prompt, so a change in what the sole phone gates
+    leaves the last anchor on a block no real turn renders. This schedules a fresh
+    anchor on the model in use, the way a switch does. It does nothing before the
+    first anchor (that one reads the current reports) or after a model switch away
+    from the anchored tag. While the store is locked it owes the anchor to the next
+    unlock (:func:`_anchor_once_unlocked`) instead of dropping it.
+    """
+    global _caps_reanchor_timer, _anchor_after_unlock
+    _caps_reanchor_timer = None
+    if _last_anchor is None:
         return
     client, tag = _last_anchor
     if selected_model() != tag:
+        return
+    if _store_locked():
+        _anchor_after_unlock = (client, tag)
         return
     models_rest.schedule_anchor(tag, client, anchor_prompt_cache)  # type: ignore[arg-type]
 
@@ -1087,6 +1128,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         for task in background:
             await _shutdown_step(f"the background task {task.get_name()}", _reap(task))
+        cancel_caps_reanchor()
         await _shutdown_step("the pending prompt anchors", cancel_pending_anchors())
         await _shutdown_step("the pending model releases", cancel_pending_releases())
 

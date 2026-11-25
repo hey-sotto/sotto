@@ -131,16 +131,21 @@ word. Rules (agent-loop.md 7.1, 7.3):
   only attached phone (None with zero or several). `granted_capabilities` is not used by the gate.
 - **A report lasts one connection.** `_on_stream_lost` drops the peer's report only when that stream
   is still the peer's current one; a reconnect that replaces the stream keeps the old report until
-  the new stream reports (accepted: it is the same phone a moment ago). A phone that dropped is
-  policy-only until it reports again, so a stale revoke cannot hide a tool it now allows.
+  the new stream reports (accepted: it is the same phone a moment ago). A `caps.report` arriving on a
+  stream that is no longer current is ignored. A phone that dropped is policy-only until it reports
+  again, so a stale revoke cannot hide a tool it now allows.
 - **Trap: the tool block is part of the prompt.** The anchor and warm jobs call `apply_turn_tools`
   with no peer, so they use the sole attached phone's report (none or several attached: policy-only)
   and match a real turn from that phone. A grant change alters the tool block once (one cold prompt).
-  The channel's `on_gated_change` hook (set of tools `tools.gated_tools` says the report gates, sole
-  phone only, including its disconnect) calls `main._reanchor_for_caps`, which schedules an anchor
-  through `models_rest.schedule_anchor` on the last anchored client and tag. `tests/test_caps_gate.py`
-  drives the real text and voice routes and compares them to the anchored block; the live cache
-  check is manual.
+  The channel's `on_gated_change` hook fires when `tools.gated_tools(caps_report(None))` changes: a
+  report, or any attach or drop that changes which phone is the sole one (1 to 2, 2 to 1, 1 to 0);
+  never while closing. It calls `main._reanchor_for_caps`, which only (re)starts a 5 s settle timer
+  (`_CAPS_SETTLE_S`, newer change cancels the older), so a flapping link costs one anchor. The timer
+  runs `_run_caps_reanchor`: `models_rest.schedule_anchor` on the last anchored client and tag, or,
+  with the store locked, the anchor is owed to `_anchor_once_unlocked`. Module state (`_last_anchor`,
+  `_caps_reanchor_timer`, `_anchor_after_unlock`) is reset per test by `fresh_anchor_state`.
+  `tests/test_caps_gate.py` drives the real text and voice routes and compares them to the anchored
+  block; the live cache check is manual.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
   log is built at all. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII, an
   announced state (startup log, `GET /v1/audit/status`). The trail is append-only: export and clear

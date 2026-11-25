@@ -471,7 +471,7 @@ def test_reanchor_for_caps_schedules_the_anchor_on_the_model_in_use(
     monkeypatch.setattr(main, "_last_anchor", (client, "tag"))
     monkeypatch.setattr(main, "selected_model", lambda: "tag")
     monkeypatch.setattr(main, "_store_locked", lambda: False)
-    main._reanchor_for_caps()
+    main._run_caps_reanchor()
     assert scheduler.calls == [("tag", client, main.anchor_prompt_cache)]
 
 
@@ -488,7 +488,7 @@ def test_reanchor_for_caps_stays_quiet_when_no_anchor_applies(
         main, "selected_model", lambda: "other" if state == "model_switched" else "t"
     )
     monkeypatch.setattr(main, "_store_locked", lambda: state == "locked")
-    main._reanchor_for_caps()
+    main._run_caps_reanchor()
     assert scheduler.calls == []
 
 
@@ -601,3 +601,124 @@ async def test_a_voice_turn_is_gated_and_matches_the_anchored_block(
         app.dependency_overrides.pop(get_tts_client, None)
         app.dependency_overrides.pop(voice.get_model_client, None)
         await channel.aclose()
+
+
+# --- Round 2 ---
+
+
+class _Timer:
+    def __init__(self, delay: float, callback: Callable[[], None]) -> None:
+        self.delay = delay
+        self.callback = callback
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class _Timers:
+    """A fake clock: ``main._call_later`` records timers and a test fires them."""
+
+    def __init__(self) -> None:
+        self.timers: list[_Timer] = []
+
+    def __call__(self, delay: float, callback: Callable[[], None]) -> _Timer:
+        timer = _Timer(delay, callback)
+        self.timers.append(timer)
+        return timer
+
+    def live(self) -> list[_Timer]:
+        return [t for t in self.timers if not t.cancelled]
+
+
+def test_flapping_reports_debounce_to_one_settled_reanchor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timers, scheduler = _Timers(), _Scheduler()
+    client = object()
+    monkeypatch.setattr(main, "_call_later", timers)
+    monkeypatch.setattr(models_rest, "schedule_anchor", scheduler)
+    monkeypatch.setattr(main, "_last_anchor", (client, "tag"))
+    monkeypatch.setattr(main, "selected_model", lambda: "tag")
+    monkeypatch.setattr(main, "_store_locked", lambda: False)
+    for _ in range(3):
+        main._reanchor_for_caps()
+    assert scheduler.calls == []
+    (pending,) = timers.live()
+    assert pending.delay == main._CAPS_SETTLE_S
+    pending.callback()
+    assert scheduler.calls == [("tag", client, main.anchor_prompt_cache)]
+
+
+def test_a_reanchor_owed_while_locked_runs_after_unlock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = _Scheduler()
+    client = object()
+    locked = {"on": True}
+    monkeypatch.setattr(models_rest, "schedule_anchor", scheduler)
+    monkeypatch.setattr(main, "_last_anchor", (client, "tag"))
+    monkeypatch.setattr(main, "_anchor_after_unlock", None)
+    monkeypatch.setattr(main, "selected_model", lambda: "tag")
+    monkeypatch.setattr(main, "_store_locked", lambda: locked["on"])
+    main._run_caps_reanchor()
+    assert scheduler.calls == []
+    locked["on"] = False
+    main._anchor_once_unlocked()
+    assert scheduler.calls == [("tag", client, main.anchor_prompt_cache)]
+
+
+async def test_a_report_on_a_replaced_stream_is_ignored() -> None:
+    a = _Stream(_PEER_A)
+    channel = await _channel(a)
+    try:
+        stale = _Stream(_PEER_A)
+        channel._handle_message(
+            {"type": "caps.report", "granted": ["sms"], "shizuku": False}, stale
+        )  # type: ignore[arg-type]
+        assert channel.caps_report(_PEER_A) is None
+        channel._handle_message({"type": "caps.report", "granted": ["sms"], "shizuku": False}, a)  # type: ignore[arg-type]
+        assert channel.caps_report(_PEER_A) == ({"sms"}, False)
+    finally:
+        await channel.aclose()
+
+
+async def test_closing_the_channel_does_not_fire_the_hook() -> None:
+    fired: list[int] = []
+    a = _Stream(_PEER_A)
+    channel = await _channel(a, on_gated_change=lambda: fired.append(1))
+    a.report(["alarms"])
+    await _until(lambda: len(fired) == 1, "gating report")
+    await channel.aclose()
+    assert fired == [1]
+
+
+async def test_a_second_phone_attaching_fires_the_hook_for_the_lost_sole_phone() -> None:
+    fired: list[int] = []
+    a, b = _Stream(_PEER_A), _Stream(_PEER_B)
+    attacher = _Attacher(a)
+    channel = SidecarControlChannel(attacher, on_gated_change=lambda: fired.append(1))  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _until(lambda: channel.peers == (_PEER_A,), "first phone")
+        a.report(["alarms"])
+        await _until(lambda: len(fired) == 1, "gating report")
+        attacher.items.put_nowait(b)
+        await _until(lambda: len(channel.peers) == 2, "second phone")
+        assert len(fired) == 2
+        await b.aclose()
+        await _until(lambda: channel.peers == (_PEER_A,), "second phone gone")
+        assert len(fired) == 3
+    finally:
+        await channel.aclose()
+
+
+def test_isolation_a_leaves_the_anchor_state_set() -> None:
+    main._last_anchor = (object(), "leaked")
+    main._anchor_after_unlock = (object(), "leaked")
+
+
+def test_isolation_b_starts_with_none() -> None:
+    assert main._last_anchor is None
+    assert main._anchor_after_unlock is None
+    assert main._caps_reanchor_timer is None
