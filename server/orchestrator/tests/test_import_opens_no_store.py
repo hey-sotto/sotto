@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _PROBE = """
 import sys
 import orchestrator.main
@@ -32,12 +34,25 @@ def _scrubbed_env(home: Path) -> dict[str, str]:
     return env
 
 
-def test_import_main_creates_no_database_file(tmp_path: Path) -> None:
+def _mini_env(home: Path) -> dict[str, str]:
+    """Env the mini runs with: tools, a sidecar socket, audit retention and recall on."""
+    env = _scrubbed_env(home)
+    env.update(
+        SOTTO_TOOLS_ENABLED="1",
+        SOTTO_SIDECAR_SOCKET=str(home / "sidecar.sock"),
+        SOTTO_AUDIT_RETENTION="indefinite",
+        SOTTO_MEMORY_ENABLED="1",
+    )
+    return env
+
+
+@pytest.mark.parametrize("env_for", [_scrubbed_env, _mini_env], ids=["default", "mini"])
+def test_import_main_creates_no_database_file(tmp_path: Path, env_for) -> None:
     home = tmp_path / "home"
     home.mkdir()
     result = subprocess.run(
         [sys.executable, "-c", _PROBE],
-        env=_scrubbed_env(home),
+        env=env_for(home),
         capture_output=True,
         text=True,
         check=False,
@@ -73,3 +88,38 @@ def test_lazy_builds_once_on_first_use_and_close_before_build_opens_nothing() ->
     assert calls == [1]
     lazy.close()
     assert lazy.get().closed
+
+
+def test_panic_closes_a_built_memory_engine_without_the_derived_holder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With recall on, the memory engine is built through the shared stack.
+
+    ``memory_store`` is a second holder over that stack, and nothing at startup reads
+    through it, so its own ``close`` would skip a live engine. The panic closer must
+    go through the stack.
+    """
+    from orchestrator import main, panic
+    from orchestrator.lazy import Lazy
+    from orchestrator.sql_memory import SqlMemoryStore, build_memory_store
+
+    url = f"sqlite+pysqlite:///{tmp_path / 'mem.db'}"
+    stack: Lazy[tuple[object, None]] = Lazy(lambda: (build_memory_store(url), None))
+    monkeypatch.setattr(main, "_memory_stack", stack)
+    monkeypatch.setattr(main, "memory_store", Lazy(lambda: stack.get()[0]))
+
+    closers: list[object] = []
+    monkeypatch.setattr(panic, "register_closer", closers.append)
+    monkeypatch.setattr(panic, "register_epoch_bumper", lambda _bump: None)
+    main._register_panic_teardown()
+
+    real = stack.get()[0]
+    assert isinstance(real, SqlMemoryStore)
+    real.list_memories()  # checks a connection into the pool
+    assert real._engine.pool.checkedin() == 1
+    assert main.memory_store.built is False
+
+    for close in closers:
+        if getattr(close, "__name__", "") == "_close_memory_stack":
+            close()
+    assert real._engine.pool.checkedin() == 0

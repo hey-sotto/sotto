@@ -1525,16 +1525,28 @@ def _resume_sync_acceptor() -> None:
         acceptor.resume()
 
 
+def _close_memory_stack() -> None:
+    """Close the process memory store through the shared stack (a panic closer).
+
+    ``memory_store`` is a holder over ``_memory_stack`` and nothing at startup reads
+    through it, so closing the holder would skip an engine the retriever opened.
+    Close the stack's store instead; a stack never built closes nothing.
+    """
+    if _memory_stack.built:
+        _memory_stack.get()[0].close()
+
+
 def _register_panic_teardown() -> None:
     """Register the store teardown and sync-epoch bump the panic lock runs (issue #312).
 
     A panic (:func:`orchestrator.panic.lock`) drops the in-RAM key, regenerates the
     sync epoch, and closes every durable engine so the encrypted volume can be
     unmounted. This wires the four process stores (chat, memory, audit, sync) and
-    the sync epoch into that controller once at import (without opening any), after pausing the sync
-    acceptor so no phone session keeps using a store that is closing, and after
-    stopping the background model job that is running, for the same reason. The audit log
-    is optional (off by default), so its closer is registered only when it exists.
+    the sync epoch into that controller once at import (without opening any), after
+    pausing the sync acceptor so no phone session keeps using a store that is closing,
+    and after stopping the background model job that is running, for the same reason.
+    The audit log is optional (off by default), so its closer is registered only when
+    it exists.
     """
     # The stores are lazy holders: ``close`` on a holder that was never built closes
     # nothing and builds nothing, but ``bump_epoch`` is looked up through it, so wrap it.
@@ -1545,7 +1557,7 @@ def _register_panic_teardown() -> None:
     # Then the background model work, so a running job stops before its stores close.
     panic.register_closer(_pause_background_work)
     panic.register_closer(store.close)
-    panic.register_closer(memory_store.close)
+    panic.register_closer(_close_memory_stack)
     panic.register_closer(sync_store.close)
     if _audit_log is not None:
         panic.register_closer(_audit_log.close)
