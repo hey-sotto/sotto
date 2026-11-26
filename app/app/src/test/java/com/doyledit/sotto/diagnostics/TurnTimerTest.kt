@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.diagnostics
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TurnTimerTest {
+    private var now = 1_000L
+    private val log = RecordingDiagnosticsLog()
+    private val timer = TurnTimer(log) { now }
+
+    private fun at(
+        millis: Long,
+        block: () -> Unit,
+    ) {
+        now = millis
+        block()
+    }
+
+    private val turns get() = log.events.filterIsInstance<TurnEvent>()
+
+    @Test
+    fun `a full voice turn yields the four durations`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_OVERLAY) }
+        at(1_300) { timer.mark(TurnStage.MIC_OPEN) }
+        at(3_000) { timer.mark(TurnStage.SPEECH_END) }
+        at(3_400) { timer.mark(TurnStage.FINAL_TRANSCRIPT) }
+        at(4_000) { timer.mark(TurnStage.FIRST_BYTE) }
+        at(4_250) { timer.mark(TurnStage.FIRST_AUDIO) }
+        at(6_000) { timer.finish(ServedBy.MAC, ok = true, failure = null) }
+
+        val event = turns.single()
+        assertEquals(TurnMode.VOICE_OVERLAY, event.mode)
+        assertEquals(ServedBy.MAC, event.servedBy)
+        assertTrue(event.ok)
+        assertEquals(300L, event.wakeToMicOpenMillis)
+        assertEquals(400L, event.speechEndToTranscriptMillis)
+        assertEquals(600L, event.transcriptToFirstByteMillis)
+        assertEquals(250L, event.firstByteToFirstAudioMillis)
+        assertEquals(6_000L, event.atMillis)
+    }
+
+    @Test
+    fun `a typed turn has no mic stages`() {
+        at(1_000) { timer.begin(TurnMode.TYPED) }
+        at(1_500) { timer.mark(TurnStage.FIRST_BYTE) }
+        at(2_000) { timer.finish(ServedBy.MAC, ok = true, failure = null) }
+
+        val event = turns.single()
+        assertEquals(TurnMode.TYPED, event.mode)
+        assertNull(event.wakeToMicOpenMillis)
+        assertNull(event.speechEndToTranscriptMillis)
+        assertNull(event.transcriptToFirstByteMillis)
+        assertNull(event.firstByteToFirstAudioMillis)
+    }
+
+    @Test
+    fun `a failed turn that never reached audio is recorded with the stages it reached`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(1_200) { timer.mark(TurnStage.MIC_OPEN) }
+        at(2_000) { timer.mark(TurnStage.SPEECH_END) }
+        at(2_100) { timer.mark(TurnStage.FINAL_TRANSCRIPT) }
+        at(2_600) { timer.finish(ServedBy.MAC, ok = false, failure = LinkFailure.TIMEOUT) }
+
+        val event = turns.single()
+        assertFalse(event.ok)
+        assertEquals(LinkFailure.TIMEOUT, event.failure)
+        assertEquals(200L, event.wakeToMicOpenMillis)
+        assertEquals(100L, event.speechEndToTranscriptMillis)
+        assertNull(event.transcriptToFirstByteMillis)
+        assertNull(event.firstByteToFirstAudioMillis)
+    }
+
+    @Test
+    fun `a successful voice turn waits for first audio before it is recorded`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(2_000) { timer.mark(TurnStage.FINAL_TRANSCRIPT) }
+        at(2_500) { timer.mark(TurnStage.FIRST_BYTE) }
+        at(2_600) { timer.finish(ServedBy.MAC, ok = true, failure = null) }
+        assertTrue(turns.isEmpty())
+
+        at(2_900) { timer.mark(TurnStage.FIRST_AUDIO) }
+
+        val event = turns.single()
+        assertEquals(400L, event.firstByteToFirstAudioMillis)
+        assertTrue(event.ok)
+    }
+
+    @Test
+    fun `settle records a finished voice turn that never spoke`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(2_000) { timer.mark(TurnStage.FINAL_TRANSCRIPT) }
+        at(2_600) { timer.finish(ServedBy.ON_DEVICE, ok = true, failure = null) }
+
+        at(3_000) { timer.settle() }
+
+        val event = turns.single()
+        assertEquals(ServedBy.ON_DEVICE, event.servedBy)
+        assertNull(event.firstByteToFirstAudioMillis)
+    }
+
+    @Test
+    fun `a second begin closes the first turn as not ok`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(2_000) { timer.mark(TurnStage.FINAL_TRANSCRIPT) }
+        at(3_000) { timer.begin(TurnMode.TYPED) }
+
+        val event = turns.single()
+        assertEquals(TurnMode.VOICE_APP, event.mode)
+        assertFalse(event.ok)
+        assertTrue(timer.isOpen)
+    }
+
+    @Test
+    fun `finish with no begin records nothing`() {
+        timer.finish(ServedBy.MAC, ok = true, failure = null)
+        timer.mark(TurnStage.FIRST_AUDIO)
+        assertTrue(turns.isEmpty())
+    }
+
+    @Test
+    fun `a repeated mark keeps the first`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(1_100) { timer.mark(TurnStage.MIC_OPEN) }
+        at(1_900) { timer.mark(TurnStage.MIC_OPEN) }
+        at(2_000) { timer.finish(ServedBy.MAC, ok = false, failure = null) }
+
+        assertEquals(100L, turns.single().wakeToMicOpenMillis)
+    }
+
+    @Test
+    fun `discardUnsent drops a turn that never reached a transcript`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(1_100) { timer.mark(TurnStage.MIC_OPEN) }
+
+        timer.discardUnsent()
+
+        assertFalse(timer.isOpen)
+        assertTrue(turns.isEmpty())
+    }
+
+    @Test
+    fun `discardUnsent keeps a turn that was sent`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(1_100) { timer.mark(TurnStage.FINAL_TRANSCRIPT) }
+
+        timer.discardUnsent()
+
+        assertTrue(timer.isOpen)
+    }
+
+    @Test
+    fun `a finished turn held for audio is no longer running`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(2_000) { timer.mark(TurnStage.FINAL_TRANSCRIPT) }
+        at(2_600) { timer.finish(ServedBy.MAC, ok = true, failure = null) }
+
+        assertFalse(timer.isOpen)
+
+        at(3_000) { timer.begin(TurnMode.VOICE_APP) }
+
+        assertTrue(turns.single().ok)
+        assertTrue(timer.isOpen)
+    }
+}

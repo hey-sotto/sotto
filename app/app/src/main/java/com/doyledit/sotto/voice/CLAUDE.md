@@ -29,6 +29,14 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
 - `VoiceEarcon` (a soft Hann-windowed two-note "bloop") plays when the mic is actually capturing
   (`DictationState.capturing`), only on the wake overlay (`chimeOnListen`). In-app voice mode was
   opened by a tap, so a chime every hands-free turn would be noise.
+- **Turn timing marks live in `rememberVoiceLoop` and change no loop behavior** (diagnostics log,
+  `app/CLAUDE.md`). `begin` when the loop opens the mic for a turn or a hold starts; `MIC_OPEN` on
+  `DictationState.capturing`; `SPEECH_END` from `OnDeviceDictation.onSpeechEnd` (hands-free endpoint
+  or hold release, before the final text); `FINAL_TRANSCRIPT` just before the send; `FIRST_AUDIO` when
+  `tts.isSpeaking` turns on for the reply. A confirmation question owns the mic and TTS while it runs,
+  so every mark is skipped while `confirming`, and a question never ends or restarts the turn. A turn
+  that never produced a transcript (silence, mute, a refused utterance, leaving) is dropped with
+  `discardUnsent`, not logged as a failure.
 - The voice loop is hosted by `rememberVoiceLoop` (shared by `VoiceModeScreen` and `VoiceOverlay`).
 
 ## Spoken tool confirmation

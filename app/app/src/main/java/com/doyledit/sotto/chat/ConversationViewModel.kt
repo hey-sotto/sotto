@@ -12,6 +12,12 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doyledit.sotto.diagnostics.AndroidDeviceContextSource
 import com.doyledit.sotto.diagnostics.DiagnosticsLog
 import com.doyledit.sotto.diagnostics.LinkEventCollapser
+import com.doyledit.sotto.diagnostics.LinkFailure
+import com.doyledit.sotto.diagnostics.LinkFailureMapper
+import com.doyledit.sotto.diagnostics.ServedBy
+import com.doyledit.sotto.diagnostics.TurnMode
+import com.doyledit.sotto.diagnostics.TurnStage
+import com.doyledit.sotto.diagnostics.TurnTimer
 import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
 import com.doyledit.sotto.models.ServedModelSink
 import com.doyledit.sotto.models.ServedModels
@@ -108,6 +114,8 @@ class ConversationViewModel(
     private val onLinkOnline: suspend () -> Unit = {},
     private val servedModels: ServedModelSink = ServedModels,
     private val projectsRestClient: ProjectsRestClient = StubProjectsRestClient,
+    /** Times each turn for the diagnostics log; the voice loop marks its own stages on it. */
+    val turnTimer: TurnTimer = TurnTimer(DiagnosticsLog.None, System::currentTimeMillis),
 ) : ViewModel() {
     /**
      * Convenience constructor for callers that do not persist the session: it wires the
@@ -231,6 +239,9 @@ class ConversationViewModel(
         turnId: String? = null,
     ) {
         retryHistory = null
+        // A voice turn was begun by the voice loop when the owner invoked it; typed sends and
+        // retries begin here.
+        if (!voice) turnTimer.begin(TurnMode.TYPED)
         _state.update {
             it.copy(
                 messages = history + ChatMessage(Role.Assistant, "", isStreaming = true),
@@ -253,6 +264,7 @@ class ConversationViewModel(
         binding: ChatBinding?,
     ) {
         val progress = TurnProgress(startedBound = binding?.chatId != null)
+        var servedBy = ServedBy.MAC
         client
             .stream(history, voice, turnId, binding)
             .catch { failTurn(history) }
@@ -268,11 +280,17 @@ class ConversationViewModel(
                         if (event.code == TunnelingChatCompletionsClient.MAC_UNREACHABLE) {
                             linkStatusSource.recheck()
                         }
+                        turnTimer.finish(servedBy, ok = false, failure = LinkFailureMapper.fromTurnFailure(event.code))
                     }
                     // The phone only answers a turn the Mac produced nothing for, so this
                     // is itself evidence the link moved since the last check.
-                    StreamEvent.ServedLocally -> linkStatusSource.recheck()
+                    StreamEvent.ServedLocally -> {
+                        servedBy = ServedBy.ON_DEVICE
+                        linkStatusSource.recheck()
+                    }
                     is StreamEvent.ServedBy -> servedModels.report(event.model)
+                    is StreamEvent.Delta -> if (event.content.isNotEmpty()) turnTimer.mark(TurnStage.FIRST_BYTE)
+                    StreamEvent.Done -> turnTimer.finish(servedBy, ok = true, failure = null)
                     else -> Unit
                 }
                 _state.update { reduceStreamEvent(it, event) }
@@ -285,6 +303,7 @@ class ConversationViewModel(
 
     private fun failTurn(history: List<ChatMessage>) {
         retryHistory = history
+        turnTimer.finish(ServedBy.MAC, ok = false, failure = LinkFailure.DROPPED)
         // A turn that died on the transport is exactly when the link may have moved (the
         // Mac slept, the network changed), so ask the source to re-check now instead of
         // leaving a bare error over a link the UI still claims is online.
@@ -397,6 +416,7 @@ class ConversationViewModel(
                                 diagnostics = DiagnosticsLog.get(context),
                                 deviceContext = AndroidDeviceContextSource(context),
                             ),
+                        turnTimer = TurnTimer(DiagnosticsLog.get(context), System::currentTimeMillis),
                         sessionStore = InMemorySessionStateRepository(),
                         chatsClient = PairingAwareChatsClient(socketPath, store::load, dataLinkEvents),
                         // A phone that has never paired has no Mac to fall back from; it is

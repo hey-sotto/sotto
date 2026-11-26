@@ -4,6 +4,8 @@
 package com.doyledit.sotto.diagnostics
 
 import com.doyledit.sotto.chat.RestHttpException
+import com.doyledit.sotto.chat.TunnelingChatCompletionsClient
+import com.doyledit.sotto.chat.UnpairedChatCompletionsClient
 import com.doyledit.sotto.projects.MacNotPairedException
 import com.doyledit.sotto.sync.SyncStreamException
 import com.doyledit.sotto.tools.control.ControlStreamException
@@ -94,5 +96,19 @@ class LinkFailureMapperTest {
         collapser.flush()
         assertFalse(log.events.single().toString().contains("weird_code"))
         assertFalse(log.events.single().toString().contains("Alice"))
+    }
+
+    @Test
+    fun aTurnFailureCodeMapsToAFixedClass() {
+        val unreachable = TunnelingChatCompletionsClient.MAC_UNREACHABLE
+        val macError = TunnelingChatCompletionsClient.MAC_HTTP_ERROR
+        val locked = TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED
+        assertEquals(LinkFailure.DROPPED, LinkFailureMapper.fromTurnFailure(unreachable))
+        assertEquals(LinkFailure.DROPPED, LinkFailureMapper.fromTurnFailure(null))
+        val unpaired = UnpairedChatCompletionsClient.NOT_PAIRED
+        assertEquals(LinkFailure.NOT_PAIRED, LinkFailureMapper.fromTurnFailure(unpaired))
+        assertEquals(LinkFailure.HTTP_STATUS, LinkFailureMapper.fromTurnFailure(macError))
+        assertEquals(LinkFailure.HTTP_STATUS, LinkFailureMapper.fromTurnFailure(locked))
+        assertEquals(LinkFailure.OTHER, LinkFailureMapper.fromTurnFailure("some_unknown_code 10.0.0.5"))
     }
 }

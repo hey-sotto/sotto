@@ -4,6 +4,8 @@
 package com.doyledit.sotto.diagnostics
 
 import com.doyledit.sotto.chat.RestHttpException
+import com.doyledit.sotto.chat.TunnelingChatCompletionsClient
+import com.doyledit.sotto.chat.UnpairedChatCompletionsClient
 import com.doyledit.sotto.projects.MacNotPairedException
 import com.doyledit.sotto.sync.SyncStreamException
 import com.doyledit.sotto.tools.control.ControlStreamException
@@ -43,6 +45,29 @@ object LinkFailureMapper {
             is SyncStreamException -> fromSidecarCode(error.code) to null
             is IOException -> LinkFailure.DROPPED to null
             else -> LinkFailure.OTHER to null
+        }
+
+    /**
+     * Classify a failed chat turn from the fixed code on its `StreamEvent.Failed`. The code is
+     * looked up and never copied, and the message is never read, so a hostile or odd value cannot
+     * reach the log. The link event for the same failure carries the precise cause; this is the
+     * turn's own coarse class.
+     *
+     * Arguments:
+     *     code: The failure's code, or null when the turn died with none.
+     *
+     * Returns:
+     *     The failure class; [LinkFailure.OTHER] for a code this build does not know.
+     */
+    fun fromTurnFailure(code: String?): LinkFailure =
+        when (code) {
+            null, TunnelingChatCompletionsClient.MAC_UNREACHABLE -> LinkFailure.DROPPED
+            UnpairedChatCompletionsClient.NOT_PAIRED -> LinkFailure.NOT_PAIRED
+            TunnelingChatCompletionsClient.MAC_HTTP_ERROR,
+            TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED,
+            TunnelingChatCompletionsClient.CHAT_GONE,
+            -> LinkFailure.HTTP_STATUS
+            else -> LinkFailure.OTHER
         }
 
     /**

@@ -205,6 +205,14 @@ Voice, wake word, overlay and spoken confirmation: read
   and SSE clients are built per call, so they share `LinkEventCollapser.dataPlane(context)`.
 - PROBE failures are `TIMEOUT` or `OTHER` only: `SidecarHealthProbe` folds every error into `false`,
   so `OTHER` there means "not reachable", not an unknown fault. CONTROL and SYNC carry the types.
+- Turn timing: one `TurnTimer` per `ConversationViewModel` (`viewModel.turnTimer`), one `TurnEvent` per
+  turn. `begin` is the owner's invocation (a typed send or retry in the ViewModel; the voice loop at
+  mic start or hold), `finish` is the reply end or failure (ViewModel: `Done`, `Failed`, a dead
+  stream). A successful voice turn is held after `finish` until first audio or `settle()`, because a
+  short reply can finish streaming before it is spoken. `ON_DEVICE` only when `ServedLocally`
+  arrived; failures come from `LinkFailureMapper.fromTurnFailure` (a fixed code lookup, never the
+  message). The timer holds stamps and a mode only: never pass text, ids or names into it. `mark` and
+  `finish` are non-suspending and cheap, so the audio callback may call them.
 - Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws;
   call it freely from the audio and dial paths. `clear` and the
   flush share one mutex, so a scheduled flush cannot re-create an erased file.

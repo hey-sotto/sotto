@@ -105,6 +105,14 @@ class OnDeviceDictation(
 
     @Volatile private var captureJob: Job? = null
 
+    /**
+     * Called once when a capture ends because the speaker stopped (a hands-free pause, or the
+     * hold released), before the final transcript lands. The turn timer's speech-end stamp
+     * (issue #464). It carries nothing, runs on the capture thread and must be cheap; a throw is
+     * swallowed so timing can never break dictation.
+     */
+    @Volatile var onSpeechEnd: (() -> Unit)? = null
+
     private var startRequested = false
 
     init {
@@ -155,6 +163,7 @@ class OnDeviceDictation(
     /** Stop capturing; the recognizer is drained and emits its final result. */
     fun stop() {
         startRequested = false
+        if (capturing) speechEnded()
         capturing = false
     }
 
@@ -194,6 +203,10 @@ class OnDeviceDictation(
             caser = null
         }
         scope.cancel()
+    }
+
+    private fun speechEnded() {
+        runCatching { onSpeechEnd?.invoke() }
     }
 
     private fun beginCapture() {
@@ -295,7 +308,10 @@ class OnDeviceDictation(
                 val partial = if (endpoint) committed else join(committed, text)
                 // Hands-free: a pause after real speech ends the utterance, so stop
                 // capturing and let the drain below emit the final text.
-                if (endpoint && autoEndpoint && committed.isNotBlank()) capturing = false
+                if (endpoint && autoEndpoint && committed.isNotBlank()) {
+                    speechEnded()
+                    capturing = false
+                }
                 rawPartials.trySend(partial)
             }
             // Drain whatever is buffered so the last words are not lost. Stop the punctuation
