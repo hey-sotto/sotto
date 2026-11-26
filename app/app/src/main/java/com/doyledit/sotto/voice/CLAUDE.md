@@ -30,6 +30,23 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   (`DictationState.capturing`), only on the wake overlay (`chimeOnListen`). In-app voice mode was
   opened by a tap, so a chime every hands-free turn would be noise.
 - The voice loop is hosted by `rememberVoiceLoop` (shared by `VoiceModeScreen` and `VoiceOverlay`).
+- **One voice surface owns the dictation engine at a time.** In-app voice mode and the wake overlay can
+  both be composed over the one `VoiceEngines.dictation`. `DictationOwnership` (`VoiceEngines.ownership`)
+  is a stack: a surface is shown while its lifecycle is at least STARTED (`rememberOwnedDictation`),
+  the most recently shown surface owns, and hiding the owner returns ownership to the one shown before
+  it. Each loop drives the engine only through its `OwnedDictation`: while it does not own the engine
+  its `state` is blank (it never sees a final), `start`/`stop`/`cancel` do nothing (it never opens its
+  mic or cancels the owner's capture), its final consumer also checks `dictation.owns` live, its listen
+  effect is keyed on `owns` (regaining ownership reopens the mic), and it is not registered as the
+  confirmation voice. Every change of owner cancels the engine first, so a capture or an unconsumed
+  final never crosses to the next owner. A new voice surface must wrap the engine this way, never
+  read `VoiceEngines.dictation` directly. The composer is not a stack member (it stands down while
+  voice mode or the overlay is up).
+- **`OnDeviceDictation` never adopts a cancelled capture.** `CaptureLedger` marks a capture
+  discarded per capture. A `start` while a live capture runs adopts it (a hot hands-free mic); a
+  `start` while a cancelled one is still unwinding is deferred and begins a fresh capture once the
+  recorder is released. A shared discard flag let that start clear the discard, so a question's
+  final landed as the loop's next utterance.
 
 ## Spoken tool confirmation
 
@@ -49,7 +66,10 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   (only `^[0-9A-Za-z-]{8,64}$`). Typed sends carry none. The id is dropped when the turn ends or the
   surface goes away. A Mac that ignores the header stamps ids that never match, so those go to the
   card. Each request is offered to every registered surface, so in-app voice and the overlay each
-  speak only their own turn's request.
+  speak only their own turn's request. Registration is a stack (most recent
+  first; a request goes to the first confirmer whose gate accepts it), not a single slot. Only the
+  surface that owns the dictation engine registers, and its gate reads visible only while it owns,
+  so a covered surface never asks and its turn's request goes to the card.
 - The gate is re-checked on arrival (`VoiceConfirmer.canAsk`, default false so a surface that
   forgets to override it gets the card), before each question (read-back and re-ask), after it plays,
   and once the answer is in. A lock during the listen turns a yes into the card; a no stands (denying

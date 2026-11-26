@@ -94,7 +94,7 @@ class OnDeviceDictation(
 
     @Volatile private var capturing = false
 
-    @Volatile private var discard = false
+    private val ledger = CaptureLedger()
 
     /** Hands-free mode: finalize automatically when the speaker pauses (an endpoint), so
      * voice mode can segment utterances without a manual confirm. */
@@ -130,7 +130,7 @@ class OnDeviceDictation(
                     .onFailure { Log.w(TAG, "caser load failed", it) }
                     .getOrNull()
             Log.i(TAG, "engines ready stt=${recognizer != null} punct=${punctuation != null} case=${caser != null}")
-            if (recognizer != null && startRequested) beginCapture()
+            if (recognizer != null && startRequested) startCapture()
         }
     }
 
@@ -144,16 +144,15 @@ class OnDeviceDictation(
         contactBias: Boolean,
     ) {
         startRequested = true
-        discard = false
         autoEndpoint = handsFree
         this.contactBias = contactBias
         _state.value = DictationState(isListening = true)
         Log.i(TAG, "start(handsFree=$handsFree) recognizerReady=${recognizer != null}")
-        if (recognizer != null) beginCapture()
+        if (recognizer != null) startCapture()
     }
 
     /** Stop capturing; the recognizer is drained and emits its final result. */
-    fun stop() {
+    override fun stop() {
         startRequested = false
         capturing = false
     }
@@ -163,7 +162,7 @@ class OnDeviceDictation(
      * shared engine; the capture loop's discard path also settles on a clean state. */
     override fun cancel() {
         startRequested = false
-        discard = true
+        ledger.cancel()
         capturing = false
         _state.value = DictationState()
     }
@@ -196,14 +195,23 @@ class OnDeviceDictation(
         scope.cancel()
     }
 
+    /**
+     * Begin a capture unless one is live (adopted: its final is this start's) or a cancelled one is
+     * still unwinding (deferred: a fresh capture begins when it releases the recorder, so its
+     * transcript can never land as this start's).
+     */
+    private fun startCapture() {
+        if (ledger.request() == CaptureStart.BEGIN) beginCapture()
+    }
+
     private fun beginCapture() {
-        if (captureJob?.isActive == true) return
+        val capture = ledger.begin()
         capturing = true
-        captureJob = scope.launch { captureLoop() }
+        captureJob = scope.launch { captureLoop(capture) }
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun captureLoop() {
+    private suspend fun captureLoop(capture: CaptureLedger.Capture) {
         val recognizer = recognizer ?: return
         var audioRecord: AudioRecord? = null
         var echoCanceler: AcousticEchoCanceler? = null
@@ -217,13 +225,13 @@ class OnDeviceDictation(
             // The microphone is hot now (the model was ready and recording has begun), which is
             // the moment the UI can tell the user "you can talk", distinct from the logical
             // isListening set at start() before the model finished loading.
-            _state.update { it.copy(capturing = true) }
+            if (ledger.mayPublish(capture)) _state.update { it.copy(capturing = true) }
             // Read + level metering runs here; the heavy ASR decode runs on its own
             // coroutine fed by this channel, so slow inference never stutters the mic
             // capture or the waveform. A short pause on stop lets the decoder drain.
             val frames = Channel<FloatArray>(Channel.UNLIMITED)
-            val decoder = scope.launch { decodeLoop(recognizer, frames) }
-            produceFrames(audioRecord, frames)
+            val decoder = scope.launch { decodeLoop(recognizer, frames, capture) }
+            produceFrames(audioRecord, frames, capture)
             decoder.join()
         } catch (error: CancellationException) {
             throw error
@@ -234,13 +242,16 @@ class OnDeviceDictation(
             Log.e(TAG, "capture failed", error)
             _state.update { it.copy(isListening = false, error = error.message ?: "Dictation error") }
         } finally {
-            _state.update { it.copy(capturing = false) }
+            // A discarded capture's state was cleared by cancel, and a fresh capture may own it now.
+            if (ledger.mayPublish(capture)) _state.update { it.copy(capturing = false) }
             echoCanceler?.runCatching { release() }
             audioRecord?.runCatching {
                 stop()
                 release()
             }
             captureJob = null
+            // A start made while this capture was unwinding begins now that the recorder is free.
+            if (ledger.end(capture)) beginCapture()
         }
     }
 
@@ -248,6 +259,7 @@ class OnDeviceDictation(
     private fun produceFrames(
         audioRecord: AudioRecord,
         frames: SendChannel<FloatArray>,
+        capture: CaptureLedger.Capture,
     ) {
         val buffer = ShortArray(READ_CHUNK)
         while (capturing) {
@@ -256,7 +268,7 @@ class OnDeviceDictation(
             val samples = FloatArray(read) { buffer[it] / PCM16_FULL_SCALE }
             // Update the level straight off the read so the waveform stays smooth
             // regardless of how long decode takes.
-            _state.update { it.copy(level = levelOf(samples)) }
+            if (ledger.mayPublish(capture)) _state.update { it.copy(level = levelOf(samples)) }
             frames.trySend(samples)
         }
         frames.close()
@@ -266,6 +278,7 @@ class OnDeviceDictation(
     private suspend fun decodeLoop(
         recognizer: OnlineRecognizer,
         frames: ReceiveChannel<FloatArray>,
+        capture: CaptureLedger.Capture,
     ) {
         val punct = punctuation
         val case = caser
@@ -273,7 +286,7 @@ class OnDeviceDictation(
         // works on the newest transcript (dropping stale intermediates) and never adds
         // latency to the decode path.
         val rawPartials = Channel<String>(Channel.CONFLATED)
-        val punctJob = scope.launch { punctuateLoop(punct, case, rawPartials) }
+        val punctJob = scope.launch { punctuateLoop(punct, case, rawPartials, capture) }
         // Built per capture, before any audio is decoded (frames queue in the channel meanwhile),
         // so the stream's hotwords follow the contact book as it is now.
         val bias = currentBias()
@@ -312,9 +325,8 @@ class OnDeviceDictation(
             rawPartials.close()
             punctJob.join()
             val full = punctuate(punct, case, rawFull).trim()
-            if (discard) {
-                _state.value = DictationState()
-            } else {
+            // A discarded capture publishes nothing, however a later start has reset the state.
+            if (ledger.mayPublish(capture)) {
                 _state.update {
                     it.copy(
                         isListening = false,
@@ -340,9 +352,11 @@ class OnDeviceDictation(
         punct: OfflinePunctuation?,
         case: OnlinePunctuation?,
         rawPartials: ReceiveChannel<String>,
+        capture: CaptureLedger.Capture,
     ) {
         for (raw in rawPartials) {
-            _state.update { it.copy(partialText = punctuate(punct, case, raw)) }
+            val text = punctuate(punct, case, raw)
+            if (ledger.mayPublish(capture)) _state.update { it.copy(partialText = text) }
         }
     }
 
