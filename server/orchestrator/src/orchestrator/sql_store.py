@@ -37,15 +37,18 @@ takes the database's write lock before anything is read.
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from collections.abc import Iterable, Sequence
 
 from sqlalchemy import (
+    Column,
     Float,
     Select,
     Text,
     case,
+    cast,
     delete,
     false,
     func,
@@ -60,12 +63,17 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker, undefer
 
+from orchestrator import crypto
+from orchestrator.crypto import ENVELOPE_PREFIX
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
+from orchestrator.encrypted_types import EncryptedJSON, EncryptedText
 from orchestrator.memory_policy import MemoryOverrides
+from orchestrator.models import Base
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import Message as MessageRow
 from orchestrator.models import Project as ProjectRow
 from orchestrator.models import ProjectNote as ProjectNoteRow
+from orchestrator.models import StoreCanary as StoreCanaryRow
 from orchestrator.models import ToolPolicy as ToolPolicyRow
 from orchestrator.project_notes import render_notes_block
 from orchestrator.store import (
@@ -111,6 +119,61 @@ from orchestrator.store import (
 # selects the native store, ``postgresql`` the container store, and anything else
 # is a startup error rather than a late connection failure.
 _SUPPORTED_SCHEMES = frozenset({"sqlite", "postgresql"})
+
+# The canary table's single row id.
+_CANARY_ID = 1
+
+# How many of the newest sealed values to read from each sealed column.
+_SAMPLES_PER_COLUMN = 8
+# Candidate order for "newest": the first of these a sealed table has.
+_RECENCY_COLUMNS = ("created_at", "seq", "updated_at")
+
+
+def sealed_columns() -> list[Column]:
+    """Return every column typed ``EncryptedText`` or ``EncryptedJSON``.
+
+    Derived from the model metadata, so a sealed column added later is probed by the
+    unlock proof without anyone remembering to list it (issue #372).
+
+    Returns:
+        The sealed columns, ordered by table then column.
+    """
+    return [
+        column
+        for table in Base.metadata.sorted_tables
+        for column in table.columns
+        if isinstance(column.type, EncryptedText | EncryptedJSON)
+    ]
+
+
+def _recency(column: Column) -> Column:
+    """Return the column that orders a sealed column's table newest first."""
+    table = column.table
+    for name in _RECENCY_COLUMNS:
+        if name in table.columns:
+            return table.columns[name]
+    return next(iter(table.primary_key.columns))
+
+
+def _envelope_of(raw: str, *, is_json: bool) -> str | None:
+    """Unwrap a raw stored value to a well-formed envelope, or None.
+
+    Arguments:
+        raw: The stored text (a JSON column holds the envelope as a quoted string).
+        is_json: Whether the column is an ``EncryptedJSON`` one.
+
+    Returns:
+        The envelope when the value is one, else None.
+    """
+    value: object = raw
+    if is_json:
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return None
+    if isinstance(value, str) and crypto.is_well_formed_envelope(value):
+        return value
+    return None
 
 
 class SqlChatStore(ChatStore):
@@ -933,6 +996,82 @@ class SqlChatStore(ChatStore):
             stmt = select(ToolPolicyRow).where(or_(*clauses))
             rows = session.execute(stmt).scalars().all()
         return project_id, [_to_tool_policy(r) for r in rows]
+
+    # --- Store key canary (issue #372) -------------------------------------
+
+    def read_canary(self) -> str | None:
+        """Read the canary envelope. See ChatStore.read_canary."""
+        with self._session_factory() as session:
+            return session.execute(
+                select(StoreCanaryRow.envelope).where(StoreCanaryRow.id == _CANARY_ID)
+            ).scalar_one_or_none()
+
+    def write_canary(self, envelope: str) -> bool:
+        """Insert the canary if absent. See ChatStore.write_canary."""
+        with self._session_factory() as session:
+            try:
+                session.add(
+                    StoreCanaryRow(id=_CANARY_ID, envelope=envelope, created_at=time.time())
+                )
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                return False
+            return True
+
+    def replace_canary(self, envelope: str) -> None:
+        """Overwrite the canary. See ChatStore.replace_canary."""
+        with self._session_factory() as session, session.begin():
+            row = session.get(StoreCanaryRow, _CANARY_ID)
+            if row is None:
+                session.add(
+                    StoreCanaryRow(id=_CANARY_ID, envelope=envelope, created_at=time.time())
+                )
+            else:
+                row.envelope = envelope
+                row.created_at = time.time()
+
+    def replace_canary_if(self, expected: str, envelope: str) -> bool:
+        """Swap the canary if it still matches. See ChatStore.replace_canary_if.
+
+        One ``UPDATE ... WHERE id = 1 AND envelope = :expected``, so the database
+        decides the race on both dialects; the rowcount says whether this call won.
+        """
+        with self._session_factory() as session, session.begin():
+            result = session.execute(
+                update(StoreCanaryRow)
+                .where(StoreCanaryRow.id == _CANARY_ID, StoreCanaryRow.envelope == expected)
+                .values(envelope=envelope, created_at=time.time())
+            )
+            return result.rowcount == 1
+
+    def sealed_samples(self) -> list[str]:
+        """Return raw sealed values from every sealed column. See ChatStore.sealed_samples.
+
+        The column is cast to ``Text`` so nothing is decrypted (or fails) on the way. The
+        prefix filter is a ``substr`` compare, which is case-sensitive on SQLite and
+        Postgres (``LIKE`` is not on SQLite); a JSON column stores the envelope as a
+        quoted string, so its prefix starts with a double quote. The candidates are then
+        checked in Python, so a lookalike row is dropped.
+        """
+        samples: list[str] = []
+        with self._session_factory() as session:
+            for column in sealed_columns():
+                is_json = isinstance(column.type, EncryptedJSON)
+                prefix = ('"' if is_json else "") + ENVELOPE_PREFIX
+                raw = cast(column, Text)
+                recency = _recency(column)
+                rows = session.execute(
+                    select(raw)
+                    .where(func.substr(raw, 1, len(prefix)) == prefix)
+                    .order_by(recency.desc())
+                    .limit(_SAMPLES_PER_COLUMN)
+                ).scalars()
+                for value in rows:
+                    envelope = _envelope_of(value, is_json=is_json)
+                    if envelope is not None:
+                        samples.append(envelope)
+        return samples
 
 
 def _replace_project_overrides(

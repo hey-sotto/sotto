@@ -56,7 +56,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
-from orchestrator import crypto, models_rest, panic
+from orchestrator import crypto, models_rest, panic, unlock_check
 from orchestrator.__about__ import __version__
 from orchestrator.agent import (
     _DEFAULT_ASSEMBLER,
@@ -2095,7 +2095,9 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
 
     Raises:
         APIError: 400 ``key_required`` when encryption is on but no key is held and
-            none was supplied, or ``invalid_key`` when the supplied key is malformed.
+            none was supplied, or ``invalid_key`` when the supplied key is malformed;
+            409 ``key_mismatch`` when encryption is on and the key does not open the
+            store's canary or sealed data (nothing is held, the lock stays).
     """
     raw_key: bytes | None = None
     if request.key is not None:
@@ -2108,6 +2110,17 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
                 type_="invalid_request_error",
                 param="key",
                 code="invalid_key",
+            ) from exc
+    if raw_key is not None and crypto.encryption_enabled():
+        try:
+            await run_in_threadpool(unlock_check.prove_offered_key, store, raw_key)
+        except unlock_check.KeyMismatchError as exc:
+            raise APIError(
+                status_code=409,
+                message=str(exc),
+                type_="invalid_request_error",
+                param="key",
+                code="key_mismatch",
             ) from exc
     try:
         await run_in_threadpool(functools.partial(panic.unlock, raw_key))

@@ -47,12 +47,17 @@ ENVELOPE_PREFIX = "sotto:enc:v1:"
 # AES-256 key length and GCM nonce length, in bytes.
 _KEY_LEN = 32
 _NONCE_LEN = 12
+_TAG_LEN = 16
 
 # Environment names for the local bring-up path. The canonical key source is the
 # phone over the transport; these exist so a developer can run the encrypted store
 # without the phone in the loop. ``SOTTO_STORE_KEY`` is base64 of 32 raw bytes.
 ENCRYPTION_ENABLED_ENV = "SOTTO_STORE_ENCRYPTION"
 STORE_KEY_ENV = "SOTTO_STORE_KEY"
+
+# The fixed plaintext sealed into the store canary (issue #372). It is not a secret: the
+# canary proves a key, it does not hide anything.
+CANARY_PLAINTEXT = "sotto-store-canary-v1"
 
 _TRUE_FLAGS = frozenset({"1", "true", "yes", "on"})
 
@@ -219,7 +224,19 @@ def encrypt(plaintext: str) -> str:
     Raises:
         SessionKeyUnavailableError: When encryption is enabled but locked.
     """
-    key = _require_key()
+    return encrypt_with_key(_require_key(), plaintext)
+
+
+def encrypt_with_key(key: bytes, plaintext: str) -> str:
+    """Encrypt a UTF-8 string under an explicit key, without holding it.
+
+    Arguments:
+        key: The 32-byte AES-256 key to seal with.
+        plaintext: The value to protect.
+
+    Returns:
+        ``sotto:enc:v1:`` + base64(nonce || ciphertext || tag).
+    """
     nonce = secrets.token_bytes(_NONCE_LEN)
     sealed = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), None)
     return ENVELOPE_PREFIX + base64.b64encode(nonce + sealed).decode("ascii")
@@ -237,6 +254,28 @@ def is_envelope(value: str) -> bool:
     return value.startswith(ENVELOPE_PREFIX)
 
 
+def is_well_formed_envelope(value: str) -> bool:
+    """Return whether a string is a structurally valid envelope (case-sensitive prefix).
+
+    Checks the marker, strict base64, and at least a nonce plus a GCM tag of bytes. It
+    says nothing about the key: a stray plaintext that merely starts with the marker
+    fails here, so it is never taken as evidence about a key (issue #372).
+
+    Arguments:
+        value: A stored string.
+
+    Returns:
+        True when the value could be an envelope this module produced.
+    """
+    if not value.startswith(ENVELOPE_PREFIX):
+        return False
+    try:
+        blob = base64.b64decode(value[len(ENVELOPE_PREFIX) :], validate=True)
+    except ValueError:
+        return False
+    return len(blob) >= _NONCE_LEN + _TAG_LEN
+
+
 def decrypt(token: str) -> str:
     """Decrypt a versioned envelope produced by :func:`encrypt`.
 
@@ -250,7 +289,24 @@ def decrypt(token: str) -> str:
         SessionKeyUnavailableError: When encryption is enabled but locked.
         DecryptError: When the key is wrong or the envelope is tampered or malformed.
     """
-    key = _require_key()
+    return decrypt_with_key(_require_key(), token)
+
+
+def decrypt_with_key(key: bytes, token: str) -> str:
+    """Decrypt an envelope under an explicit key, without holding it.
+
+    Lets unlock prove an offered key before the process-global key is set (issue #372).
+
+    Arguments:
+        key: The 32-byte AES-256 key to try.
+        token: The ``sotto:enc:v1:`` envelope string.
+
+    Returns:
+        The original UTF-8 plaintext.
+
+    Raises:
+        DecryptError: When the key is wrong or the envelope is tampered or malformed.
+    """
     body = token[len(ENVELOPE_PREFIX) :]
     try:
         blob = base64.b64decode(body, validate=True)

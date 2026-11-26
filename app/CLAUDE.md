@@ -163,9 +163,8 @@ Voice, wake word, overlay and spoken confirmation: read
   `SottoNavHost` start destination. The step rides a `SavedStateHandle` so the two steps that leave
   the app survive process death.
 - **The store-key restore step sits before pairing on purpose.** Once paired, the deliverer hands a
-  locked Mac whatever key the phone holds (minting one if none), and the Mac cannot yet tell a wrong
-  key (#372), so a returning user who paired first would unlock their Mac with a key that opens
-  nothing.
+  locked Mac whatever key the phone holds (minting one if none), so a returning user who paired first
+  would mint a new key and the Mac would refuse it as a mismatch (recoverable by restoring).
 - Erase (`LocalDataEraser`) empties the live tool-policy and sync stores through their own APIs
   (deleting a DataStore file under a process singleton leaves every enabled tool callable), clears
   every file in `LocalDataEraser.PREFERENCE_FILES` (pinned by a test), deletes `voiceprint.enc` and
@@ -204,6 +203,23 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   (`TunnelingStoreUnlockClient`). It detects locked first because `/v1/unlock` bumps the sync epoch
   every call, and a mutex serializes callers so the on-connect trigger and a turn cannot double-bump.
   `UnlockingChatCompletionsClient` retries a turn that hit `orchestrator_locked`.
+- **Key mismatch.** `StoreUnlockClient.unlock` returns `UnlockResult` (`Unlocked`, `KeyMismatch`,
+  `Failed`). Only a `409` whose `error.code` is `key_mismatch` is a mismatch; any other 409 is a
+  plain failure. The deliverer then holds the refusal for the Mac (node id) and key (SHA-256 digest,
+  in memory, never logged) that were refused: `ensureUnlocked` returns `Outcome.KeyMismatch` without
+  probing or sending, so a wrong key is not re-offered on every poll. A different Mac or key never
+  inherits the hold, and a 409 that lands after the Mac or key changed, or after any clear (a
+  generation check under one lock), is not held. The hold check reads with `KeyVault.peekStoreKey`,
+  which never creates a key, so the mismatch path cannot write to an erased vault.
+  `redeliver()` (Retry, restore), `forgetMismatch()` (unpair, erase) and `revalidate()` (Settings
+  resume, so a re-pair is noticed) clear it. `StoreKeyDelivery.forContext` is the one process-wide
+  deliverer, shared by the conversation and Settings.
+- `UnlockingChatCompletionsClient` fails a turn with `KEY_MISMATCH_MESSAGE` on `Outcome.KeyMismatch`
+  (keeping the locked code). Settings' Store key section shows the same message, a Retry with
+  visible status (message kept up while sending; a result is dropped when a restore, re-pair, erase or
+  another delivery changes the state, and a Retry still running then does not write its result back),
+  and hides a "Restored" notice while the mismatch still stands. Onboarding's restore
+  does not clear the hold (nothing is paired there); the keyed hold covers any other install path.
 - **Build any new Keystore-backed blob on `AndroidKeystoreKek.provenWrapper`**, which always sets
   `setRandomizedEncryptionRequired(false)`. The default randomized-IV mode refuses the
   caller-supplied nonce `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw on
@@ -225,10 +241,9 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   abandoned passphrase is never offered for saving.
 - Both vaults share `writeAtomically`: seal first, then `fsync` the temp file before the rename. A
   power cut can otherwise leave a zero-length blob in place of the only copy of the key.
-- A restored key reaches a Mac only the next time it is locked (the deliverer never sends to an
-  unlocked Mac).
-- Open gaps: key rotation and mismatch recovery (the Mac cannot report a mismatch or re-encrypt), and
-  a recovery phrase instead of a file.
+- A restored key reaches a Mac only while it is locked (the deliverer never sends to an unlocked
+  Mac); Settings offers it right after a restore.
+- Open gaps: key rotation (#468) and a recovery phrase instead of a file.
 
 ## Keeping this file current
 

@@ -22,6 +22,20 @@ from orchestrator import crypto, panic
 from orchestrator.main import app
 
 
+@pytest.fixture(autouse=True)
+def _fresh_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every test its own in-memory store.
+
+    Each test unlocks with its own random key, and an encrypted unlock writes or checks
+    the store canary, so a store shared across tests would answer 409 key_mismatch to
+    the second key.
+    """
+    from orchestrator.sql_store import build_store
+
+    monkeypatch.setattr("orchestrator.main.store", build_store("memory"))
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+
+
 @pytest.fixture
 async def client() -> AsyncIterator[httpx.AsyncClient]:
     """Yield an ASGI-backed HTTP client bound to the app."""

@@ -20,9 +20,7 @@ import com.doyledit.sotto.projects.StubProjectsRestClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.session.SessionState
 import com.doyledit.sotto.session.SessionStateRepository
-import com.doyledit.sotto.storekey.AndroidStoreKeyVault
-import com.doyledit.sotto.storekey.StoreKeyDeliverer
-import com.doyledit.sotto.storekey.TunnelingStoreUnlockClient
+import com.doyledit.sotto.storekey.StoreKeyDelivery
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.LinkStatusSource
@@ -358,15 +356,7 @@ class ConversationViewModel(
                     val store = MacPeerStore.forContext(context)
                     val socketPath = SidecarHost.socketPath(context)
                     val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
-                    val deliverer =
-                        StoreKeyDeliverer(
-                            vault = AndroidStoreKeyVault.forContext(context),
-                            client =
-                                TunnelingStoreUnlockClient(
-                                    connector = LocalSocketConnector(socketPath),
-                                    macPeer = store::load,
-                                ),
-                        )
+                    val deliverer = StoreKeyDelivery.forContext(context)
                     ConversationViewModel(
                         // Wrapped so a turn that failed, or a reply that landed while the app
                         // was away, reaches the user as a notification (issue #301). Inside that,

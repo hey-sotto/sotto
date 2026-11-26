@@ -325,8 +325,36 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   volume cannot make a fresh empty store on the boot disk. It checks the file, not the parent dir
   (an unmounted Linux mount point is a persistent empty directory). Run once with the flag off, then
   arm it (config-and-secrets.md 8.1).
-- Open: key rotation and mismatch recovery (no unlock-time mismatch report, no re-encrypt path),
-  the `SOTTO_STORE_KEY` local/dev path (#311, #314, #372).
+- **Unlock proves the key (`unlock_check.prove_offered_key`, called from `POST /v1/unlock` before
+  `panic.unlock`, only when encryption is on and a key is offered).** The canary is one row in
+  `store_canary` (id 1, plain `Text`, made with `crypto.encrypt_with_key`, so it reads while locked;
+  no REST route, never in the sync log). The offered key is tried with `crypto.decrypt_with_key`, so
+  the process key is never set until proven. A miss is `409 key_mismatch` (`invalid_request_error`,
+  `param` `key`, no key or ciphertext in the message): still locked, no key held, no epoch bump, the
+  acceptor not resumed. Store API: `read_canary`, `write_canary` (insert-if-absent, returns whether
+  it wrote), `replace_canary` (for rotation, #468, no caller yet), `sealed_sample`.
+- **Adopt on first unlock.** With no canary the key must first open real sealed data.
+  `sealed_samples` reads the newest 8 well-formed envelopes from EVERY sealed column (derived from
+  the model metadata: every `EncryptedText` / `EncryptedJSON` column, so a new one is probed
+  automatically; a test pins the list). The key is accepted when ANY sample opens and refused with
+  `key_mismatch` only when samples exist and none opens, so a store that lived through a phone key
+  change (old rows under K1, newer under K2) adopts the current key; the count that did not open is
+  logged (no content). Only then is the canary written, so a wrong key can never write one. A store
+  with no sealed value adopts. A racing writer is re-read and the loser held to the winner's canary.
+  The canary is written before `panic.unlock`, and a write failure leaves the process locked (fail
+  closed, `500`).
+- Sample filtering traps: the prefix test is a `substr` compare (SQLite `LIKE` is case-insensitive)
+  and a candidate must also be base64 with at least nonce plus tag bytes, so plaintext that merely
+  starts with `sotto:enc:v1:` is never evidence. `EncryptedJSON` columns hold the envelope as a
+  quoted JSON string, matched through `cast(col, Text)` and `json.loads`. The in-memory store holds
+  nothing sealed.
+- **A damaged canary** (not a well-formed envelope) is not a mismatch: the proof falls back to the
+  sealed samples and, once the key is proven, replaces it. A well-formed canary that does not open
+  is `409`. Manual recovery for a canary that wrongly refuses the right key: delete the
+  `store_canary` row; the next unlock re-proves against sealed data and writes a new one.
+- A `SOTTO_STORE_KEY` held at startup (`crypto.configure_from_env`) is never checked against the
+  canary.
+- Open: key rotation and re-encrypt (#468), the `SOTTO_STORE_KEY` local/dev path (#311, #314).
 
 ## Keeping this file current
 

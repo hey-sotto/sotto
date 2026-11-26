@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.storekey.ExportFailure
+import com.doyledit.sotto.storekey.KEY_MISMATCH_MESSAGE
 import com.doyledit.sotto.storekey.RestoreFailure
 import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 import com.doyledit.sotto.ui.a11y.announces
@@ -75,13 +76,49 @@ private val PASSPHRASE_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Pa
  * Arguments:
  *     state: The flow's state, as folded into the screen's UiState.
  *     onIntent: Sends a user action to the owning ViewModel.
+ *     keyMismatch: True when the Mac refused this phone's key as not matching its data.
+ *     keyRetry: How the last Retry went, or null before one.
+ *     onRetryKeyDelivery: Clears the mismatch and offers the key to the Mac again.
  */
 @Composable
 internal fun KeyBackupSection(
     state: KeyBackupUiState,
     onIntent: (KeyBackupIntent) -> Unit,
+    keyMismatch: Boolean = false,
+    keyRetry: KeyRetryStatus? = null,
+    onRetryKeyDelivery: () -> Unit = {},
 ) {
     SectionCard("Store key") {
+        // Kept up while a Retry runs, so the message does not blink out and back.
+        if (keyMismatch || keyRetry == KeyRetryStatus.SENDING) {
+            Text(
+                KEY_MISMATCH_MESSAGE,
+                modifier = Modifier.announces(KEY_MISMATCH_MESSAGE),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            // Restore is the "Restore key" button below, the one existing restore action.
+            OutlinedButton(onClick = onRetryKeyDelivery, enabled = keyRetry != KeyRetryStatus.SENDING) {
+                Text(if (keyRetry == KeyRetryStatus.SENDING) "Sending" else "Retry")
+            }
+        }
+        keyRetry?.let { status ->
+            val text =
+                when (status) {
+                    KeyRetryStatus.SENDING -> "Sending the key to your Mac."
+                    KeyRetryStatus.UNLOCKED -> "Your Mac accepted the key."
+                    KeyRetryStatus.ALREADY_UNLOCKED -> "Your Mac is already unlocked."
+                    KeyRetryStatus.NOT_REACHABLE -> "Your Mac could not be reached, so nothing was checked."
+                    KeyRetryStatus.FAILED -> "The key could not be sent. Try again."
+                    KeyRetryStatus.STILL_MISMATCHED -> "Your Mac refused the key again."
+                }
+            Text(
+                text,
+                modifier = Modifier.announces(text),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(
             "This phone holds the only lasting copy of the key that unlocks your Mac's encrypted " +
                 "store. Back it up so a reinstall or a new phone does not lock you out. The file " +
@@ -347,9 +384,9 @@ private fun noticeText(notice: KeyBackupNotice): String =
         KeyBackupNotice.SAVE_FAILED -> "The file could not be written, so nothing was backed up."
         KeyBackupNotice.UNREADABLE_FILE -> "That file could not be read."
         KeyBackupNotice.NO_FILE_PICKER -> "This phone has no file picker, so there is nowhere to save or open a backup."
-        // The phone only sends the key to a locked Mac (StoreKeyDeliverer), and the Mac does not
-        // yet notice a wrong key (#372). A Mac already unlocked under another key keeps it until
-        // it locks, so the notice has to say how to make the restore take effect.
+        // The phone only sends the key to a locked Mac (StoreKeyDeliverer). A Mac already
+        // unlocked under another key keeps it until it locks, so the notice has to say how to
+        // make the restore take effect.
         KeyBackupNotice.RESTORED ->
             "Restored. Your Mac picks up this key the next time it is locked and you use Sotto. " +
                 "If it is unlocked right now, choose Lock now in Sotto's menu bar on the Mac."
