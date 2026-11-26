@@ -275,12 +275,17 @@ restarting, or not answering) is retried with a capped backoff (0.5 s doubling t
 per peer: a stream from a peer that already has one replaces it, and the older
 stream is closed, failing any invocation still waiting on it as `unavailable`, so
 a dead stream left queued by an earlier connection never shadows a live one. A
-`tool.invoke` goes to the peer whose stream attached most recently, waiting up to
-5 s for one when none is attached before it resolves `unavailable`
-(`phone_unreachable`). The wait is skipped, and a waiting call ends at once, when
-the attach loop's latest attempt could not reach the sidecar at all (the
-connection was refused or the socket file is missing): no phone can attach then,
-so the call resolves `unavailable` (`phone_unreachable`) immediately. Such a call
+`tool.invoke` goes to the phone that drove the turn (the turn's verified peer id,
+`X-Sotto-Peer`): only that peer's stream, waiting up to 5 s for it before it
+resolves `unavailable` (`phone_unreachable`). It never falls back to another
+phone. A turn with no peer id (a Mac-originated chat) uses the stream only when
+exactly one phone is attached; with several attached it resolves `unavailable`
+(`phone_unreachable`), since nothing says which phone should act. The dispatch-time
+capability backstop reads the targeted peer's `caps.report`. The wait is skipped,
+and a waiting call ends at once, when the attach loop's latest attempt could not
+reach the sidecar at all (the connection was refused or the socket file is
+missing): no phone can attach then, so the call resolves `unavailable`
+(`phone_unreachable`) immediately. Such a call
 also wakes the attach loop to retry at once instead of sleeping out the rest of
 its backoff, so a sidecar that has come back is noticed by the next call rather
 than up to 30 s later. A sidecar that is up with no phone attached yet still gets

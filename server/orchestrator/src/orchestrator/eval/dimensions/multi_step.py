@@ -65,7 +65,12 @@ class ScriptedDispatcher:
         self.recorded: list[dict[str, Any]] = []
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Record the call and return the next canned result for its tool."""
         self.recorded.append({"name": call.name, "arguments": dict(call.arguments)})

@@ -65,12 +65,19 @@ class RecordingDispatcher:
         """
         self._result_for = result_for
         self.seen: list[tuple[ToolCall, bool]] = []
+        self.peers: list[str | None] = []
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Record the call and return the canned result for its name."""
         self.seen.append((call, requires_confirmation))
+        self.peers.append(peer_id)
         return self._result_for[call.name]
 
 
@@ -349,3 +356,23 @@ async def test_chatless_turn_audits_a_null_chat_id() -> None:
     assert len(records) == 1
     assert records[0].chat_id is None
     assert audit.list_invocations(chat_id=None).items == records
+
+
+async def test_turn_peer_id_reaches_the_dispatcher() -> None:
+    """The agent loop passes the turn's verified peer id to ``dispatch``."""
+    battery = _spec("get_battery", executor="client", risk="low")
+    for peer in ("phone-a", None):
+        client = ScriptedModelClient(
+            [
+                ScriptedStep(
+                    tool_calls=[ToolCall("call_1", "get_battery", {})],
+                    finish_reason="tool_calls",
+                ),
+                ScriptedStep(text="Done.", finish_reason="stop"),
+            ]
+        )
+        dispatcher = RecordingDispatcher({"get_battery": ToolResult(status="ok", output={})})
+        ctx = _ctx([ModelMessage(role="user", content="battery?")], [battery])
+        ctx.peer_id = peer
+        await run_agent_turn_buffered(ctx, client=client, model=_MODEL, dispatcher=dispatcher)
+        assert dispatcher.peers == [peer]

@@ -720,7 +720,10 @@ async def _dispatch_call(
             )
         else:
             result = await dispatcher.dispatch(
-                call, spec, requires_confirmation=requires_confirmation
+                call,
+                spec,
+                requires_confirmation=requires_confirmation,
+                peer_id=ctx.peer_id,
             )
             result = _enforce_consent(result, requires_confirmation)
 

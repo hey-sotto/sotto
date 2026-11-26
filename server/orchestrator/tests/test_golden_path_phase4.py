@@ -60,7 +60,12 @@ class FakePhoneDispatcher:
         self.seen: list[tuple[str, bool]] = []
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Return the canned result for the tool, gating client tools on consent."""
         self.seen.append((call.name, requires_confirmation))
