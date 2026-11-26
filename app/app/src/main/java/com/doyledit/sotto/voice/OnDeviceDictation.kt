@@ -155,7 +155,9 @@ class OnDeviceDictation(
     override fun stop() {
         startRequested = false
         // A start deferred behind a cancelled capture must not open a mic nobody will close.
-        ledger.dropPending()
+        // Nothing will ever finish the "listening" that start published, so settle it here: no
+        // phantom listening UI, and the wake listener is no longer held off by it.
+        if (ledger.dropPending()) _state.update { it.copy(isListening = false, capturing = false) }
         capturing = false
     }
 

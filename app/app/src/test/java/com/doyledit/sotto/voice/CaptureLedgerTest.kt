@@ -70,8 +70,15 @@ class CaptureLedgerTest {
         ledger.cancel()
         assertEquals(CaptureStart.DEFER, ledger.request())
         // Push-to-talk released before the old capture finished unwinding.
-        ledger.dropPending()
+        assertTrue("the caller must settle the state the dropped start published", ledger.dropPending())
         assertFalse("no hot mic may begin after the stop", ledger.end(dying))
+    }
+
+    @Test
+    fun aStopWithNoDeferredStartDropsNothing() {
+        val ledger = CaptureLedger()
+        ledger.begin()
+        assertFalse(ledger.dropPending())
     }
 
     @Test

@@ -5,14 +5,14 @@ package com.doyledit.sotto.ui.conversation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.doyledit.sotto.voice.DictationEngine
+import com.doyledit.sotto.voice.DictationOwnership
 import com.doyledit.sotto.voice.OwnedDictation
 import com.doyledit.sotto.voice.VoiceEngines
 
@@ -38,11 +38,44 @@ internal fun rememberOwnedDictation(
     val surface = remember { Any() }
     val scope = rememberCoroutineScope()
     val owned = remember(engine, ownership, surface, scope) { OwnedDictation(engine, ownership, surface, scope) }
-    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val shown = enabled && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
-    DisposableEffect(ownership, surface, shown) {
-        if (shown) ownership.show(surface)
-        onDispose { ownership.hide(surface) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(ownership, surface, lifecycle, enabled) {
+        val unbind = lifecycle.bindDictationOwnership(ownership, surface, enabled)
+        onDispose(unbind)
     }
     return owned
+}
+
+/**
+ * Make [surface] a member of [ownership]'s stack while [lifecycle] is at least STARTED (and
+ * [enabled]), following the lifecycle events themselves rather than a recomposition. The overlay's
+ * window recomposer pauses at ON_STOP, so a recomposition-driven release never ran while the
+ * session was hidden but kept warm.
+ *
+ * Arguments:
+ *     ownership: The engine's arbiter.
+ *     surface: The surface's identity token.
+ *     enabled: Whether the surface is in use at all; a disabled one is never shown.
+ *
+ * Returns:
+ *     A function that stops following the lifecycle and removes the surface from the stack.
+ */
+internal fun Lifecycle.bindDictationOwnership(
+    ownership: DictationOwnership,
+    surface: Any,
+    enabled: Boolean,
+): () -> Unit {
+    val observer =
+        LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> if (enabled) ownership.show(surface)
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> ownership.hide(surface)
+                else -> Unit
+            }
+        }
+    addObserver(observer)
+    return {
+        removeObserver(observer)
+        ownership.hide(surface)
+    }
 }

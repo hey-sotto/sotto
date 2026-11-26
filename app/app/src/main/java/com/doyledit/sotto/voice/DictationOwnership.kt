@@ -79,8 +79,10 @@ class DictationOwnership(
  * engine; otherwise its [state] is blank and [start], [stop] and [cancel] do nothing, so a hidden
  * or covered surface never consumes a final, opens a mic, or cancels the owner's capture.
  *
- * [state] is mirrored on [scope], so it can trail the engine by a dispatch; a consumer that acts on
- * a final should also check [owns].
+ * [state] follows the engine inline (an unconfined collector, republished after every [start],
+ * [stop] and [cancel]), so a reader that starts a capture and waits on [state] never sees the state
+ * from before the start. A consumer that acts on a final should still check [owns], since
+ * ownership can change between the final and the read.
  *
  * Arguments:
  *     engine: The shared engine.

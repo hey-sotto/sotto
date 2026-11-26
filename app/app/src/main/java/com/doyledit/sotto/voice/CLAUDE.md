@@ -43,8 +43,11 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   read `VoiceEngines.dictation` directly. The composer is a member too, shown only while voice mode
   is not up (`rememberOwnedDictation(enabled = !voiceMode)`), so the overlay or voice mode covers it
   and it never drafts their finals or cancels their capture. `WakeWordHandoff` alone watches the
-  raw engine, since it needs the real mic state. The overlay leaves the stack at `onHide`
-  (`VoiceOverlaySessionHost.toHidden`), not only at `onDestroy`.
+  raw engine, since it needs the real mic state. A surface joins the stack on its
+  lifecycle's ON_START and leaves on ON_STOP or ON_DESTROY (`bindDictationOwnership`, a lifecycle
+  observer, never a recomposition: the overlay window's recomposer pauses at ON_STOP). The overlay
+  host drops to CREATED in `onHide` (`toHidden`), so ownership returns even if the session is kept
+  warm.
 - **`OwnedDictation.state` follows the engine inline** (an `Unconfined` collector, plus a republish
   after each `start`/`stop`/`cancel`). A mirror that trails by a dispatch made a confirmation's
   `listenOnce` read the pre-start state and settle as silence, denying every spoken confirmation.
@@ -54,7 +57,8 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   discarded per capture, and a discarded capture publishes nothing (partials, final or error). A
   `start` while a live capture runs adopts it (a hot hands-free mic); a `start` while a cancelled
   one is still unwinding is deferred and begins a fresh capture once the recorder is released. A
-  `stop` or `cancel` drops a deferred start, so push-to-talk released early leaves no hot mic.
+  `stop` or `cancel` drops a deferred start, so push-to-talk released early leaves no hot mic;
+  `stop` also clears the `isListening` that start published, since no capture will.
 
 ## Spoken tool confirmation
 
