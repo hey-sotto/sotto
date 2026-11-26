@@ -255,8 +255,10 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **Rebuild and restart the sidecar before the orchestrator.** The acceptor checks the `alpn` the
   sidecar echoes on `control.attach`; an old sidecar ignores it and hands over the phone's next ctrl
   stream. On a mismatch (`SidecarAlpnMismatchError`) the acceptor logs one error and stops attaching
-  for the process, so it never steals the tool channel's streams. Tool-control attach sends no
-  `alpn`.
+  for the process, so it never steals the tool channel's streams. Tool-control attach
+  (`attach_control`) sends `alpn: sotto/ctrl/1` and checks the echo for logging only: a missing or
+  different echo logs one error per `SidecarClient` ("rebuild and restart the sidecar before the
+  orchestrator") and the stream is still served.
 - The acceptor runs whenever `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`.
   It keeps one `control.attach` pending (0.5 s to 30 s backoff), runs the tool-policy backfill then
   reconcile under the hub's ordering lock (a stream arriving first waits), and hands each stream a
