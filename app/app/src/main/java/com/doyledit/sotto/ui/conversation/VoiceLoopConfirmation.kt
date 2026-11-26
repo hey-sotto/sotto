@@ -3,7 +3,10 @@
 
 package com.doyledit.sotto.ui.conversation
 
+import android.app.Activity
 import android.app.KeyguardManager
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -55,6 +58,26 @@ internal class SpokenConfirmationSurface(
     val session: VoiceConfirmationSession,
     val turns: VoiceTurnTracker,
 )
+
+/**
+ * End [this] session as its surface goes away. A configuration change recreates the activity, so
+ * the question in flight is withdrawn to the confirmation card, where Approve or Deny resolves the
+ * still-pending request once; a spoken answer in the teardown can no longer approve it. Any other
+ * exit (back, leaving voice mode, the process ending) closes the session, which denies it.
+ *
+ * Arguments:
+ *     changingConfigurations: Whether the surface is going away only to be rebuilt.
+ */
+internal fun VoiceConfirmationSession.endSurface(changingConfigurations: Boolean) {
+    if (changingConfigurations) withdraw() else close()
+}
+
+private tailrec fun Context.findActivity(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
 
 /**
  * The spoken-confirmation session for this voice surface, registered with the tool loop's
@@ -114,10 +137,13 @@ internal fun rememberSpokenConfirmation(
     // Declared first so it is disposed last: the session is unregistered before it is closed, so
     // no request can reach a closed session and be denied for it in between. The surface going
     // away also ends its spoken turn.
+    val activity = remember(context) { context.findActivity() }
     DisposableEffect(session) {
         onDispose {
             turns.end()
-            session.close()
+            // A rotation, dark mode, font scale or locale change recreates the activity: the
+            // question goes to the card rather than being denied. Any other exit denies.
+            session.endSurface(changingConfigurations = activity?.isChangingConfigurations == true)
         }
     }
     DisposableEffect(controller, session, muted, visible, owns) {

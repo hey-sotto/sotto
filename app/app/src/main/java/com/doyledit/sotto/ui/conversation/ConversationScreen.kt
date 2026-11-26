@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -204,8 +205,11 @@ private fun rememberVoiceSession(): VoiceSession {
     // and pre-warmed by the hotword service, so entering voice or dictation does not reload the
     // STT model. It is not closed here (it outlives any one screen); leaving just cancels capture.
     val dictation = remember { VoiceEngines.dictation(context) }
-    var tts by remember { mutableStateOf<OnDeviceTts?>(null) }
-    var voiceMode by remember { mutableStateOf(false) }
+    // Saveable: a configuration change reopens voice mode (issue #441); its question is on the card.
+    var voiceMode by rememberSaveable { mutableStateOf(false) }
+    // A restored voice mode needs its voice at once, since the voice screen (and the card it draws)
+    // waits for one.
+    var tts by remember { mutableStateOf(if (voiceMode) OnDeviceTts(context.applicationContext) else null) }
     // The composer reaches the shared engine as an owned view like every voice surface (issue
     // #440): shown only while voice mode is not up, so the overlay or voice mode covers it and it
     // then neither consumes their finals nor cancels their capture.

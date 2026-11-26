@@ -70,6 +70,24 @@ class VoiceLoopOwnershipTest {
     }
 
     @Test
+    fun aRecreatedSurfaceStartsBelowAShownOverlay() {
+        val ownership = DictationOwnership(engine)
+        val overlay = Any()
+        val recreated = Any()
+        val overlayHost = VoiceOverlaySessionHost()
+        overlayHost.lifecycle.bindDictationOwnership(ownership, overlay, enabled = true)
+        overlayHost.toResumed()
+        val activity = VoiceOverlaySessionHost()
+
+        activity.lifecycle.bindDictationOwnership(ownership, recreated, enabled = true, recreated = true)
+        activity.toResumed()
+
+        assertSame("the overlay still owns", overlay, ownership.owner.value)
+        overlayHost.toHidden()
+        assertSame("the recreated surface takes over when it goes", recreated, ownership.owner.value)
+    }
+
+    @Test
     fun aDestroyedOverlayLeavesTheStack() {
         val ownership = DictationOwnership(engine)
         val overlay = Any()
