@@ -298,6 +298,15 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 
 ## Data at rest
 
+- **Importing `orchestrator.main` opens nothing.** `store`, `memory_store`, `sync_store` and the
+  audit log are `lazy.Lazy` holders (built by their `build_*` factory on first attribute access, once,
+  under a lock), and the lifespan builds them at startup (`main._open_stores`) so a bad store config
+  or a `SOTTO_STORE_REQUIRE_EXISTING` refusal still fails startup. A holder's `close` does nothing if
+  it was never built. The memory closer goes through the shared `_memory_stack`
+  (`main._close_memory_stack`), not the `memory_store` holder, which nothing at startup builds.
+  Never read an attribute of a store at module level in `main.py` (that builds it); register a
+  lambda instead. A test may assign a ready object over any of these names.
+  `tests/test_import_opens_no_store.py` imports the app in a subprocess against an empty `HOME`.
 - `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (dropped on `lock()`) and seals
   values into a versioned `sotto:enc:v1:` envelope. `encrypted_types.py` adds `EncryptedText` /
   `EncryptedJSON` on the sensitive columns. Off by default (`SOTTO_STORE_ENCRYPTION`), backward

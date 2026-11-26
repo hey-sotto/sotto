@@ -3,8 +3,8 @@
 
 """Shared pytest configuration for the orchestrator test suite.
 
-Importing ``orchestrator.main`` builds the process-wide store from
-``DATABASE_URL`` and applies migrations. To keep the suite hermetic, point that
+The process-wide stores are built from ``DATABASE_URL`` on first use (never at
+import) and apply migrations. To keep the suite hermetic, point that
 default at a throwaway SQLite file in a temp directory unless the environment
 already selects a backend (for example a CI Postgres URL). Tests that need their
 own database still override ``DATABASE_URL`` per-test via ``monkeypatch``.
