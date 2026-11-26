@@ -236,8 +236,8 @@ async def test_skips_while_the_store_key_is_missing(
 ) -> None:
     """With store encryption on and no key delivered yet, nothing runs either."""
     unlocked = False
-    monkeypatch.setattr(background_work_module.crypto, "encryption_enabled", lambda: True)
-    monkeypatch.setattr(background_work_module.crypto, "is_unlocked", lambda: unlocked)
+    monkeypatch.setattr("orchestrator.crypto.encryption_enabled", lambda: True)
+    monkeypatch.setattr("orchestrator.crypto.is_unlocked", lambda: unlocked)
     ran = asyncio.Event()
 
     async def job() -> None:
