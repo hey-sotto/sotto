@@ -467,6 +467,30 @@ class WakeWordListenerTest {
         }
 
     @Test
+    fun `a refused near miss is kept and the largest of the window is recorded later`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val log = RecordingDiagnosticsLog()
+            val spotter = ScoringSpotter()
+            val listener = scoringListener(fixture, spotter, log)
+            val run = launch { listener.run() }
+
+            fixture.now = 10_000
+            spotter.nearMiss = 0.11f
+            fixture.microphone.capture(quiet)
+            fixture.now = 11_500
+            spotter.nearMiss = 0.25f
+            fixture.microphone.capture(quiet)
+            fixture.now = 12_000
+            fixture.microphone.capture(quiet)
+
+            val events = log.events.wakes()
+            assertEquals(listOf(10_000L, 12_000L), events.map { it.atMillis })
+            assertEquals(listOf(0.11f, 0.25f), events.map { it.peakScore })
+            run.cancelAndJoin()
+        }
+
+    @Test
     fun `a spotter that does not score records nothing`() =
         runTest(UnconfinedTestDispatcher()) {
             val fixture = Fixture()

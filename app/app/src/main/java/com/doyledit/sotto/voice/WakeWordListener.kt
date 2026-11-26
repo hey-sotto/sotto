@@ -141,6 +141,7 @@ class WakeWordListener(
     private var lastDetectionAt: Long? = null
     private var framesSeen = false
     private var lastNearMissAt: Long? = null
+    private var pendingNearMiss: Float? = null
 
     /** Stop capturing and release the microphone for another part of the app. */
     fun pause() {
@@ -210,6 +211,7 @@ class WakeWordListener(
     /** Hold the model loaded (re-entry is instant) but let go of the microphone. */
     private fun standBy(engine: WakeWordEngine) {
         engine.reset()
+        pendingNearMiss = null
         _state.update { it.copy(listening = false, paused = true) }
     }
 
@@ -283,14 +285,19 @@ class WakeWordListener(
         diagnostics.record(WakeEvent(now, kind, peak, threshold, gate.lastScore))
     }
 
-    // A long utterance is one near miss per window, not one per hop.
+    // A long utterance is one near miss per window, not one per hop. A miss refused by the window
+    // is held, and the largest held peak is recorded once the window has passed, so the log keeps
+    // the miss the owner needs to read, not just the first.
     private fun recordNearMiss(engine: WakeWordEngine) {
-        val peak = engine.takeNearMissPeak()
-        val threshold = engine.threshold
-        if (peak == null || threshold == null) return
+        val taken = engine.takeNearMissPeak()
+        if (taken != null) pendingNearMiss = maxOf(pendingNearMiss ?: taken, taken)
+        val peak = pendingNearMiss ?: return
         val now = clock()
         val last = lastNearMissAt
-        if (last == null || now - last !in 0 until NEAR_MISS_MIN_INTERVAL_MILLIS) {
+        val windowOpen = last == null || now - last !in 0 until NEAR_MISS_MIN_INTERVAL_MILLIS
+        val threshold = if (windowOpen) engine.threshold else null
+        if (threshold != null) {
+            pendingNearMiss = null
             lastNearMissAt = now
             diagnostics.record(WakeEvent(now, WakeKind.NEAR_MISS, peak, threshold, matchScore = null))
         }
