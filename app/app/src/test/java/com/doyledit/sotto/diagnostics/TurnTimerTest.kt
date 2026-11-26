@@ -256,4 +256,17 @@ class TurnTimerTest {
         assertTrue(timer.isOpen)
         assertEquals(1, turns.size)
     }
+
+    @Test
+    fun `a turn open when the log is cleared is never written after it`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(1_300) { timer.mark(TurnStage.MIC_OPEN) }
+        kotlinx.coroutines.runBlocking { log.clear() }
+        at(2_000) { timer.finish(ServedBy.MAC, ok = true, failure = null) }
+        assertTrue(turns.isEmpty())
+
+        at(3_000) { timer.begin(TurnMode.TYPED) }
+        at(3_500) { timer.finish(ServedBy.MAC, ok = true, failure = null) }
+        assertEquals(1, turns.size)
+    }
 }

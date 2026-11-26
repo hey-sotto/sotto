@@ -513,6 +513,29 @@ class WakeWordListenerTest {
         }
 
     @Test
+    fun `a near miss held when the log is cleared is not recorded afterwards`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val log = RecordingDiagnosticsLog()
+            val spotter = ScoringSpotter()
+            val listener = scoringListener(fixture, spotter, log)
+            val run = launch { listener.run() }
+
+            fixture.now = 10_000
+            spotter.nearMiss = 0.11f
+            fixture.microphone.capture(quiet)
+            fixture.now = 10_500
+            spotter.nearMiss = 0.25f
+            fixture.microphone.capture(quiet)
+            log.clear()
+            fixture.now = 10_900
+            listener.pause()
+
+            assertTrue(log.events.wakes().isEmpty())
+            run.cancelAndJoin()
+        }
+
+    @Test
     fun `a spotter that does not score records nothing`() =
         runTest(UnconfinedTestDispatcher()) {
             val fixture = Fixture()

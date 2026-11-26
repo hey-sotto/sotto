@@ -143,6 +143,9 @@ class WakeWordListener(
     private var lastNearMissAt: Long? = null
     private var pendingNearMiss: Float? = null
 
+    // The log's clear count when the held miss began, so a miss held across an erase is dropped.
+    private var pendingClears = 0L
+
     /** Stop capturing and release the microphone for another part of the app. */
     fun pause() {
         paused.value = true
@@ -290,7 +293,8 @@ class WakeWordListener(
     private fun flushPendingNearMiss(engine: WakeWordEngine) {
         val peak = pendingNearMiss ?: return
         pendingNearMiss = null
-        val threshold = engine.threshold ?: return
+        // A miss held across an erase describes activity the owner erased.
+        val threshold = engine.threshold?.takeIf { diagnostics.clears == pendingClears } ?: return
         val now = clock()
         lastNearMissAt = now
         diagnostics.record(WakeEvent(now, WakeKind.NEAR_MISS, peak, threshold, matchScore = null))
@@ -301,7 +305,11 @@ class WakeWordListener(
     // the miss the owner needs to read, not just the first.
     private fun recordNearMiss(engine: WakeWordEngine) {
         val taken = engine.takeNearMissPeak()
-        if (taken != null) pendingNearMiss = maxOf(pendingNearMiss ?: taken, taken)
+        if (pendingNearMiss != null && diagnostics.clears != pendingClears) pendingNearMiss = null
+        if (taken != null) {
+            if (pendingNearMiss == null) pendingClears = diagnostics.clears
+            pendingNearMiss = maxOf(pendingNearMiss ?: taken, taken)
+        }
         val peak = pendingNearMiss ?: return
         val now = clock()
         val last = lastNearMissAt

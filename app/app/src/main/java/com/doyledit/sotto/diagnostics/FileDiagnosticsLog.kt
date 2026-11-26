@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * A [DiagnosticsLog] over a JSON-lines file plus an in-memory list.
@@ -63,6 +64,12 @@ class FileDiagnosticsLog(
     private var rewriteNeeded = false
     private var timer: Job? = null
 
+    // Events stamped at or before the last clear are dropped: a producer that held one across the
+    // clear (a failure streak keeps its start time) must not bring it back into the emptied log.
+    private var clearedAtMillis = Long.MIN_VALUE
+    private val clearCount = AtomicLong(0)
+    override val clears: Long get() = clearCount.get()
+
     private val enabledFlow = MutableStateFlow(prefs.boolean(KEY_ENABLED, true))
     override val enabled: StateFlow<Boolean> = enabledFlow
 
@@ -75,6 +82,7 @@ class FileDiagnosticsLog(
         runCatching {
             val flushNow: Boolean
             synchronized(state) {
+                if (event.atMillis <= clearedAtMillis) return
                 memory.addLast(event)
                 pending.add(event)
                 if (pruneLocked()) rewriteNeeded = true
@@ -104,10 +112,14 @@ class FileDiagnosticsLog(
         loader.join()
         fileLock.withLock {
             synchronized(state) {
+                clearedAtMillis = clock()
+                clearCount.incrementAndGet()
                 memory.clear()
                 pending.clear()
                 rewriteNeeded = false
             }
+            // Streaks still pending in the producers would otherwise be written into the emptied log.
+            LinkEventCollapser.discardFor(this)
             // Disk work: the screen calls this from the main thread, so it hops off it here.
             withContext(ioDispatcher) {
                 file.delete()

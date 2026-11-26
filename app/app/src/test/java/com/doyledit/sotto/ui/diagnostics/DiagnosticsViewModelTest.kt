@@ -38,7 +38,7 @@ class DiagnosticsViewModelTest {
     private class FakeLog(initial: List<DiagnosticsEvent> = emptyList()) : DiagnosticsLog {
         val events = initial.toMutableList()
         override val enabled = MutableStateFlow(true) as StateFlow<Boolean>
-        var clears = 0
+        var clearCalls = 0
         var lastEnabled: Boolean? = null
 
         override fun record(event: DiagnosticsEvent) {
@@ -53,7 +53,7 @@ class DiagnosticsViewModelTest {
         override suspend fun snapshot() = events.toList()
 
         override suspend fun clear() {
-            clears++
+            clearCalls++
             events.clear()
         }
 
@@ -100,7 +100,7 @@ class DiagnosticsViewModelTest {
             assertEquals(false, log.lastEnabled)
             assertFalse(model.state.value.enabled)
             // Pausing keeps what is already logged.
-            assertEquals(0, log.clears)
+            assertEquals(0, log.clearCalls)
             assertEquals(1, model.state.value.rows.size)
         }
 
@@ -112,13 +112,13 @@ class DiagnosticsViewModelTest {
             advanceUntilIdle()
             model.askClear()
             assertTrue(model.state.value.confirmingClear)
-            assertEquals(0, log.clears)
+            assertEquals(0, log.clearCalls)
             model.dismissClear()
             assertFalse(model.state.value.confirmingClear)
             model.askClear()
             model.confirmClear()
             advanceUntilIdle()
-            assertEquals(1, log.clears)
+            assertEquals(1, log.clearCalls)
             assertFalse(model.state.value.confirmingClear)
             assertTrue(model.state.value.rows.isEmpty())
         }

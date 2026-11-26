@@ -223,11 +223,12 @@ Voice, wake word, overlay and spoken confirmation: read
   call it freely from the audio and dial paths. `clear` and the flush share one mutex, so a
   scheduled flush cannot re-create an erased file. `clear` does its file work on `ioDispatcher`
   (default `Dispatchers.IO`) because the screen and the eraser call it from the main thread; a test
-  pins the hop.
+  pins the hop. A clear also drops pending producer state: a watermark rejects events stamped at or
+  before it, it discards its collapsers' streaks, and `clears` lets `TurnTimer` and the wake listener
+  drop a turn or held near miss that began before it. A new producer that holds state must do the same.
 - Screen (`ui/diagnostics/`, Settings -> Diagnostics, `Route.Diagnostics`): one `LazyColumn`, so a
-  200 percent font scale never clips or scrolls sideways. Buttons are full width and stacked, rows
-  have no line cap and wrap. It draws the newest 200 rows (`MAX_ROWS`) and says how many more exist;
-  Export always carries everything. The log has no change feed, so the screen re-reads on resume.
+  200 percent font scale never clips. Buttons are full width and stacked, rows have no line cap. It
+  draws the newest 200 rows (`MAX_ROWS`) and says how many more exist; Export carries everything. The log has no change feed, so the screen re-reads on resume.
   Row keys are `atMillis` plus a counter for equal timestamps. The first turn stage is "Mic open
   delay" (the overlay stamps WAKE after the mic is up), never "wake to mic". The privacy line says
   what is not stored (audio, words, contact names, phone numbers), never "no numbers": events hold
@@ -237,8 +238,7 @@ Voice, wake word, overlay and spoken confirmation: read
   would overrun the saved-state limit) and rebuilds it if the process was recreated. A backed-out
   picker reports nothing. `exporting` ignores a second tap until the picker answers. The write runs
   on `Dispatchers.IO`.
-- Words: `DiagnosticsWords` feeds both the visible rows and `SpokenText.Diagnostics`, so the screen
-  and TalkBack cannot drift. Each row and the summary are one `readsAs` node; clear is confirmed.
+- Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`, so screen and TalkBack agree.
 - Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in `PREFERENCE_FILES`,
   and the process log is in the eraser's live stores (pinned by a test). A new file joins them.
 

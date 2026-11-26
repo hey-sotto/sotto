@@ -95,6 +95,47 @@ class FileDiagnosticsLogTest {
         }
 
     @Test
+    fun anEventStampedAtOrBeforeTheClearIsDroppedAfterIt() =
+        runTest {
+            val subject = log(clock = { 100L })
+            subject.clear()
+
+            subject.record(link(at = 99))
+            subject.record(link(at = 100))
+            subject.record(link(at = 101))
+
+            assertEquals(listOf(101L), subject.snapshot().map { it.atMillis })
+        }
+
+    @Test
+    fun clearCountGoesUpWithEveryClear() =
+        runTest {
+            val subject = log()
+            assertEquals(0L, subject.clears)
+            subject.clear()
+            subject.clear()
+            assertEquals(2L, subject.clears)
+        }
+
+    @Test
+    fun aFailureStreakInProgressNeverComesBackAfterAClear() =
+        runTest {
+            val subject = log()
+            val collapser = LinkEventCollapser(subject, LinkPlane.CONTROL, clock = { currentTime })
+            collapser.failure(LinkFailure.TIMEOUT)
+            advanceTimeBy(1_000)
+            collapser.failure(LinkFailure.TIMEOUT)
+
+            subject.clear()
+            advanceTimeBy(1_000)
+            collapser.failure(LinkFailure.NOT_PAIRED)
+            LinkEventCollapser.flushAll()
+
+            val failures = subject.snapshot().filterIsInstance<LinkEvent>().map { it.failure }
+            assertEquals(listOf(LinkFailure.NOT_PAIRED), failures)
+        }
+
+    @Test
     fun retainsAtMost5000Events() =
         runTest {
             val subject = log()

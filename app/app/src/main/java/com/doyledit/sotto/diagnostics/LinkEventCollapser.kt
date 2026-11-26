@@ -109,6 +109,15 @@ class LinkEventCollapser(
         }
     }
 
+    /** Drop the pending streak and the success rate limit's memory without writing anything. */
+    internal fun discard() =
+        synchronized(lock) {
+            streak = null
+            lastOkAt = null
+        }
+
+    internal fun writesTo(other: DiagnosticsLog): Boolean = log === other
+
     /** Write any pending streak now (an app stop, or the end of a loop). */
     fun flush() = synchronized(lock) { writeStreak() }
 
@@ -137,6 +146,11 @@ class LinkEventCollapser(
         fun flushAll() {
             registry.removeAll { it.get() == null }
             registry.forEach { it.get()?.flush() }
+        }
+
+        /** Drop the pending streaks of every collapser that writes to [log]; called when it is cleared. */
+        fun discardFor(log: DiagnosticsLog) {
+            registry.forEach { ref -> ref.get()?.takeIf { it.writesTo(log) }?.discard() }
         }
 
         /** A continuing failure streak is written at least this often: 5 minutes. */

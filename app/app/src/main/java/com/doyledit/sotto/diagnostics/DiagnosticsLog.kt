@@ -32,6 +32,13 @@ interface DiagnosticsLog {
      */
     fun setEnabled(on: Boolean)
 
+    /**
+     * How many times the log has been cleared. A producer that holds a half-built event across a
+     * clear (a turn, a near miss) compares this before writing it, so nothing from before an erase
+     * lands in the emptied log.
+     */
+    val clears: Long get() = 0L
+
     /** The retained events, oldest first. */
     suspend fun snapshot(): List<DiagnosticsEvent>
 

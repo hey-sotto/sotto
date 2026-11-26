@@ -21,7 +21,13 @@ class RecordingDiagnosticsLog : DiagnosticsLog {
 
     override suspend fun snapshot(): List<DiagnosticsEvent> = events.toList()
 
-    override suspend fun clear() = events.clear()
+    override var clears: Long = 0L
+        private set
+
+    override suspend fun clear() {
+        clears++
+        events.clear()
+    }
 
     override suspend fun exportText(): String = ""
 }

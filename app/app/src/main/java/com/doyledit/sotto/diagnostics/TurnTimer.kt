@@ -28,7 +28,10 @@ class TurnTimer(
     private val wallClock: () -> Long,
     private val monotonicClock: () -> Long,
 ) {
-    private class Turn(val mode: TurnMode) {
+    private class Turn(
+        val mode: TurnMode,
+        val clearsAtBegin: Long,
+    ) {
         val stamps = LongArray(TurnStage.entries.size) { UNSET }
         var servedBy = ServedBy.MAC
         var ok = true
@@ -70,7 +73,7 @@ class TurnTimer(
     @Synchronized
     fun begin(mode: TurnMode) {
         turn?.let { emit(it, forceFailed = !it.finished) }
-        val next = Turn(mode)
+        val next = Turn(mode, log.clears)
         serial++
         next.stamps[TurnStage.WAKE.ordinal] = monotonicClock()
         turn = next
@@ -204,6 +207,9 @@ class TurnTimer(
         current: Turn,
         forceFailed: Boolean,
     ) {
+        // The log was cleared (Erase everything or Clear log) while this turn ran: it describes
+        // activity the owner erased, so it is not written.
+        if (log.clears != current.clearsAtBegin) return
         val ok = current.ok && !forceFailed
         log.record(
             TurnEvent(

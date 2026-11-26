@@ -26,6 +26,18 @@ fun interface DeviceContextSource {
     }
 }
 
+/** Run a system read, answering [default] when it throws, so recording never changes link behavior. */
+@Suppress("TooGenericExceptionCaught")
+internal inline fun <T> readOrDefault(
+    default: T,
+    read: () -> T,
+): T =
+    try {
+        read()
+    } catch (_: RuntimeException) {
+        default
+    }
+
 /**
  * The real [DeviceContextSource] over `ConnectivityManager` and `PowerManager`. A service that
  * is missing or a read that throws degrades to the [DeviceContextSource.Unknown] answer for that
@@ -43,9 +55,10 @@ class AndroidDeviceContextSource(
         val power = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         return DeviceContext(
             network = network(),
-            screenOn = power?.isInteractive ?: false,
-            dozing = power?.isDeviceIdleMode ?: false,
-            batterySaver = power?.isPowerSaveMode ?: false,
+            // Binder reads: a misbehaving system server must not turn into a failed dial.
+            screenOn = readOrDefault(false) { power?.isInteractive ?: false },
+            dozing = readOrDefault(false) { power?.isDeviceIdleMode ?: false },
+            batterySaver = readOrDefault(false) { power?.isPowerSaveMode ?: false },
         )
     }
 
