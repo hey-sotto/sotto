@@ -117,7 +117,7 @@ fun SettingsScreen(
             }
             AssistantRoleCard(modifier = Modifier.fillMaxWidth())
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
-            KeyBackupSection(state.keyBackup, viewModel::onKeyBackup)
+            StoreKeySection(state, viewModel)
             AboutSection(state)
             DataSection(viewModel::ask)
         }
@@ -230,4 +230,18 @@ private fun DataSection(onAsk: (DestructiveAction) -> Unit) {
             OutlinedButton(onClick = { onAsk(DestructiveAction.ERASE) }) { Text("Erase local data") }
         }
     }
+}
+
+@Composable
+private fun StoreKeySection(
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+) {
+    KeyBackupSection(
+        state = state.keyBackup,
+        onIntent = viewModel::onKeyBackup,
+        keyMismatch = state.keyMismatch,
+        keyRetry = state.keyRetry,
+        onRetryKeyDelivery = viewModel::retryKeyDelivery,
+    )
 }

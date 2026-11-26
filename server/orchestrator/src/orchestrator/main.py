@@ -56,7 +56,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
-from orchestrator import crypto, models_rest, panic
+from orchestrator import crypto, models_rest, panic, unlock_check
 from orchestrator.__about__ import __version__
 from orchestrator.agent import (
     _DEFAULT_ASSEMBLER,
@@ -1242,8 +1242,12 @@ async def refuse_when_locked(request: Request, call_next):  # type: ignore[no-un
     500, this fails closed at the edge with the OpenAI error envelope (api.md section
     9, ``service_unavailable`` / ``orchestrator_locked``).
 
+    The gate reads :func:`orchestrator.panic.is_locked`, not the panic flag alone: an
+    encrypted store that booted with no session key is locked too, until the phone
+    delivers the key.
+
     The health probes stay reachable so readiness can report the locked state, and
-    the lock control plane stays reachable so the panic can be lifted; every other
+    the lock control plane stays reachable so the lock can be lifted; every other
     path is refused (issue #312).
 
     Arguments:
@@ -2172,7 +2176,9 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
 
     Raises:
         APIError: 400 ``key_required`` when encryption is on but no key is held and
-            none was supplied, or ``invalid_key`` when the supplied key is malformed.
+            none was supplied, or ``invalid_key`` when the supplied key is malformed;
+            409 ``key_mismatch`` when encryption is on and the key does not open the
+            store's canary or sealed data (nothing is held, the lock stays).
     """
     raw_key: bytes | None = None
     if request.key is not None:
@@ -2185,6 +2191,17 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
                 type_="invalid_request_error",
                 param="key",
                 code="invalid_key",
+            ) from exc
+    if raw_key is not None and crypto.encryption_enabled():
+        try:
+            await run_in_threadpool(unlock_check.prove_offered_key, store, raw_key)
+        except unlock_check.KeyMismatchError as exc:
+            raise APIError(
+                status_code=409,
+                message=str(exc),
+                type_="invalid_request_error",
+                param="key",
+                code="key_mismatch",
             ) from exc
     try:
         await run_in_threadpool(functools.partial(panic.unlock, raw_key))

@@ -94,7 +94,9 @@ public final class LockController: ObservableObject {
         case LockControlError.transport:
             "The orchestrator is not reachable."
         case let LockControlError.http(status, code):
-            if let code {
+            if code == "key_mismatch" {
+                "The key does not match this Mac's data. Restore the key from the phone's backup."
+            } else if let code {
                 "The orchestrator refused the request (\(code))."
             } else {
                 "The orchestrator refused the request (HTTP \(status))."

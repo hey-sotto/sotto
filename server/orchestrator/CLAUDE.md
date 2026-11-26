@@ -277,8 +277,10 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **Rebuild and restart the sidecar before the orchestrator.** The acceptor checks the `alpn` the
   sidecar echoes on `control.attach`; an old sidecar ignores it and hands over the phone's next ctrl
   stream. On a mismatch (`SidecarAlpnMismatchError`) the acceptor logs one error and stops attaching
-  for the process, so it never steals the tool channel's streams. Tool-control attach sends no
-  `alpn`.
+  for the process, so it never steals the tool channel's streams. Tool-control attach
+  (`attach_control`) sends `alpn: sotto/ctrl/1` and checks the echo for logging only: a missing or
+  different echo logs one error per `SidecarClient` ("rebuild and restart the sidecar before the
+  orchestrator") and the stream is still served.
 - The acceptor runs whenever `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`.
   It keeps one `control.attach` pending (0.5 s to 30 s backoff), runs the tool-policy backfill then
   reconcile under the hub's ordering lock (a stream arriving first waits), and hands each stream a
@@ -334,13 +336,47 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   (`orchestrator_locked`), and sweepers skip while locked so a vanished store file never triggers a
   crash or fresh-empty-DB recreate. No `diskutil`: an external script unmounts. `/v1/unlock` bumps
   the epoch each call, so the phone delivers the key only to a Mac that reports locked.
+- **`panic.is_locked()` is derived:** the panic flag, or encryption on with no key held. A process
+  that boots encrypted without `SOTTO_STORE_KEY` is therefore locked from its first request
+  (middleware 503, `/health/ready` 503, sync `hello` answered `locked`, sweepers and background
+  work stand down), so the phone's `StoreKeyDeliverer` sees `orchestrator_locked` and sends the
+  key. `POST /v1/unlock` with a key clears it like a panic. Tests that set `crypto.configure(
+  enabled=True)` without a key are locked; call `crypto.reset_for_test()` after.
 - **The store can fail closed.** `SOTTO_STORE_REQUIRE_EXISTING` (off by default) arms
   `db.preflight_store`, which aborts when the SQLite store file is absent, so an unmounted relocated
   volume cannot make a fresh empty store on the boot disk. It checks the file, not the parent dir
   (an unmounted Linux mount point is a persistent empty directory). Run once with the flag off, then
   arm it (config-and-secrets.md 8.1).
-- Open: key rotation and mismatch recovery (no unlock-time mismatch report, no re-encrypt path),
-  the `SOTTO_STORE_KEY` local/dev path (#311, #314, #372).
+- **Unlock proves the key (`unlock_check.prove_offered_key`, called from `POST /v1/unlock` before
+  `panic.unlock`, only when encryption is on and a key is offered).** The canary is one row in
+  `store_canary` (id 1, plain `Text`, made with `crypto.encrypt_with_key`, so it reads while locked;
+  no REST route, never in the sync log). The offered key is tried with `crypto.decrypt_with_key`, so
+  the process key is never set until proven. A miss is `409 key_mismatch` (`invalid_request_error`,
+  `param` `key`, no key or ciphertext in the message): still locked, no key held, no epoch bump, the
+  acceptor not resumed. Store API: `read_canary`, `write_canary` (insert-if-absent, returns whether
+  it wrote), `replace_canary` (for rotation, #468, no caller yet), `sealed_sample`.
+- **Adopt on first unlock.** With no canary the key must first open real sealed data.
+  `sealed_samples` reads the newest 8 well-formed envelopes from EVERY sealed column (derived from
+  the model metadata: every `EncryptedText` / `EncryptedJSON` column, so a new one is probed
+  automatically; a test pins the list). The key is accepted when ANY sample opens and refused with
+  `key_mismatch` only when samples exist and none opens, so a store that lived through a phone key
+  change (old rows under K1, newer under K2) adopts the current key; the count that did not open is
+  logged (no content). Only then is the canary written, so a wrong key can never write one. A store
+  with no sealed value adopts. A racing writer is re-read and the loser held to the winner's canary.
+  The canary is written before `panic.unlock`, and a write failure leaves the process locked (fail
+  closed, `500`).
+- Sample filtering traps: the prefix test is a `substr` compare (SQLite `LIKE` is case-insensitive)
+  and a candidate must also be base64 with at least nonce plus tag bytes, so plaintext that merely
+  starts with `sotto:enc:v1:` is never evidence. `EncryptedJSON` columns hold the envelope as a
+  quoted JSON string, matched through `cast(col, Text)` and `json.loads`. The in-memory store holds
+  nothing sealed.
+- **A damaged canary** (not a well-formed envelope) is not a mismatch: the proof falls back to the
+  sealed samples and, once the key is proven, replaces it. A well-formed canary that does not open
+  is `409`. Manual recovery for a canary that wrongly refuses the right key: delete the
+  `store_canary` row; the next unlock re-proves against sealed data and writes a new one.
+- A `SOTTO_STORE_KEY` held at startup (`crypto.configure_from_env`) is never checked against the
+  canary.
+- Open: key rotation and re-encrypt (#468), the `SOTTO_STORE_KEY` local/dev path (#311, #314).
 
 ## Keeping this file current
 

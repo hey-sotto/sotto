@@ -412,3 +412,21 @@ class PermissionGrant(Base):
         # Newest-first grant-snapshot list query.
         Index(None, "created_at", "id"),
     )
+
+
+class StoreCanary(Base):
+    """The store key canary: one sealed known value that proves the session key (#372).
+
+    Exactly one row (``id`` 1). ``envelope`` is a ``sotto:enc:v1:`` envelope made
+    explicitly with :func:`orchestrator.crypto.encrypt_with_key`, so it is plain
+    ``Text`` here (no sealed column type): unlock must read it before any key is held.
+    It is not exposed through REST and never enters the sync log.
+    """
+
+    __tablename__ = "store_canary"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    envelope: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+    __table_args__ = (CheckConstraint("id = 1", name="single_row"),)

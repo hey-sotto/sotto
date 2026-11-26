@@ -139,6 +139,14 @@ interface KeyVault {
     suspend fun loadOrCreateStoreKey(): ByteArray
 
     /**
+     * Return the stored key, or null when none exists yet. Unlike [loadOrCreateStoreKey] this
+     * never generates or writes anything, so a comparison (is the key still the one the Mac
+     * refused?) cannot mint a key into a vault the owner just erased. An implementation that
+     * cannot read without creating keeps the default, which reports no key.
+     */
+    suspend fun peekStoreKey(): ByteArray? = null
+
+    /**
      * Replace the stored key with [key], the restore half of the backup path (issue #371).
      *
      * This is the one sanctioned way the key changes, and it is destructive: whatever the Mac
@@ -173,6 +181,11 @@ class WrappedFileKeyVault(
             mutex.withLock {
                 readExisting() ?: generateAndPersist()
             }
+        }
+
+    override suspend fun peekStoreKey(): ByteArray? =
+        withContext(ioDispatcher) {
+            mutex.withLock { readExisting() }
         }
 
     private fun readExisting(): ByteArray? {
@@ -323,6 +336,8 @@ internal class DeferredKeyVault(
         }
 
     override suspend fun loadOrCreateStoreKey(): ByteArray = vault().loadOrCreateStoreKey()
+
+    override suspend fun peekStoreKey(): ByteArray? = vault().peekStoreKey()
 
     override suspend fun install(key: ByteArray) = vault().install(key)
 }

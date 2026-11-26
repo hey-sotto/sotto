@@ -409,6 +409,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 404 | `not_found` | `chat_not_found` | Unknown `chat_id` under the project. |
 | 409 | `invalid_request_error` | `chat_not_in_project` | `PATCH /v1/chats/{id}` asked to share a chat that is not in a project other than the default one (`data-and-rest.md` 4.8). |
 | 409 | `invalid_request_error` | `notes_write_refused` | A project-notes write lost to the owner making the chat private or moving it meanwhile; nothing was written. |
+| 409 | `invalid_request_error` | `key_mismatch` | `POST /v1/unlock` offered a key that does not open the store's sealed canary (or, on a store with no canary yet, a sealed row). The orchestrator stays locked, holds no key, and bumps no epoch. `param` is `key`; the message carries no key or ciphertext material. Do not retry the same key (`config-and-secrets.md` 8.2). |
 | 409 | `invalid_request_error` | `stale_tool_policy` | A stamped `PUT /v1/tools/policy` lost to a newer delete of that toggle, so there is no row to return (tools.md 4.4). |
 | 422 | `invalid_request_error` | `schema_validation` | Body fails schema validation. |
 | 429 | `rate_limit_error` | `backend_busy` | Backend at capacity. |
