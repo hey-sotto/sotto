@@ -111,7 +111,7 @@ Voice, wake word, overlay and spoken confirmation: read
 - DataStore must stay at 1.3.0 or newer. In 1.1.x and 1.2.x a `data` collector could stay on a stale
   value for good when an edit landed during its first read, which froze `ToolPolicyStore.toggles` and
   the synchronous `isEnabled` veto. `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot`
-  pins it (red in 20 of 20 runs on 1.1.1), so a version revert fails the gate.
+  pins it (reliably red on 1.1.1), so a version revert fails the gate.
 - Erase records an explicit off for every stored toggle and cached catalog tool and keeps them until
   they sync to the next paired Mac (it unpairs first), so that Mac's older "on" rows cannot re-enable
   wiped tools.

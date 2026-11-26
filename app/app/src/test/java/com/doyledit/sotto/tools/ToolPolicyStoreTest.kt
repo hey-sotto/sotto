@@ -319,14 +319,16 @@ class ToolPolicyStoreTest {
      * DataStore before 1.3.0 could leave `data` collectors on a stale value for good when an
      * edit landed while the first read was still in flight, which froze [ToolPolicyStore.toggles]
      * and the synchronous veto. This fires many first-moment edits at once so the interleaving
-     * shows up reliably (red in 20 of 20 runs on DataStore 1.1.1). A store counts as stuck only
-     * when the file already holds the last edit and the snapshot is still stale after two
-     * waits, so a merely slow host cannot fail it.
+     * shows up reliably (red on DataStore 1.1.1). A store counts as stuck only when the file
+     * holds the last edit and the snapshot is still stale after two waits, so a merely slow
+     * host cannot fail it. A file that does not hold the last edit is a different bug (a lost
+     * write) and fails separately.
      */
     @Test
     fun editsDuringStartupAlwaysReachTheSnapshot() =
         runBlocking {
             val stuck = AtomicInteger()
+            val lostWrite = AtomicInteger()
             coroutineScope {
                 repeat(STRESS_WORKERS) {
                     launch(Dispatchers.Default) {
@@ -343,12 +345,17 @@ class ToolPolicyStoreTest {
                                     } != null
                                 }
                             val fileHoldsLastEdit = store.current()["send_sms"]?.enabled == false
-                            if (!caughtUp() && !caughtUp() && fileHoldsLastEdit) stuck.incrementAndGet()
+                            if (!fileHoldsLastEdit) {
+                                lostWrite.incrementAndGet()
+                            } else if (!caughtUp() && !caughtUp()) {
+                                stuck.incrementAndGet()
+                            }
                             job.cancelAndJoin()
                         }
                     }
                 }
             }
+            assertEquals("stores whose file lost the last edit (a write bug)", 0, lostWrite.get())
             assertEquals("stores whose snapshot never caught up with the last edit", 0, stuck.get())
         }
 
