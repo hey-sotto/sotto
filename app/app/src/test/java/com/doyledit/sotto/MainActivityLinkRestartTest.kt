@@ -17,10 +17,28 @@ class MainActivityLinkRestartTest {
     @Test
     fun onStartRestartsTheToolLink() {
         val source = File("src/main/java/com/doyledit/sotto/MainActivity.kt").readText()
-        val body = source.substringAfter("override fun onStart()").substringBefore("\n    }\n")
+        val signature = "override fun onStart()"
+        val at = source.indexOf(signature)
+        assertTrue("MainActivity must override onStart", at >= 0)
+        val body = bodyAfter(source, source.indexOf('{', at))
         assertTrue(
             "MainActivity.onStart must call ToolLoopService.start(this)",
             body.contains("ToolLoopService.start(this)"),
         )
+    }
+
+    /** The text between the brace at [open] and its matching close brace. */
+    private fun bodyAfter(
+        source: String,
+        open: Int,
+    ): String {
+        var depth = 0
+        for (i in open until source.length) {
+            when (source[i]) {
+                '{' -> depth++
+                '}' -> if (--depth == 0) return source.substring(open + 1, i)
+            }
+        }
+        error("unbalanced braces after onStart")
     }
 }
