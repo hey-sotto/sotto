@@ -3,6 +3,10 @@
 
 package com.doyledit.sotto.ui.a11y
 
+import com.doyledit.sotto.diagnostics.DiagnosticsEvent
+import com.doyledit.sotto.diagnostics.DiagnosticsWords
+import com.doyledit.sotto.diagnostics.StageMillis
+import com.doyledit.sotto.diagnostics.Summary
 import com.doyledit.sotto.projects.normalizedNote
 import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.transport.LinkStatus
@@ -130,6 +134,84 @@ object SpokenText {
             1 -> "1 chat"
             else -> "$count chats"
         }
+
+    /** The diagnostics screen (issue #464). The wording is shared with the visible text. */
+    object Diagnostics {
+        /**
+         * Reads the last-24-hours summary as sentences, in place of its card.
+         *
+         * Arguments:
+         *     summary: The summary to read.
+         */
+        fun summary(summary: Summary): String {
+            val drops =
+                when (summary.linkDrops24h) {
+                    0 -> "no link drops"
+                    1 -> "1 link drop"
+                    else -> "${summary.linkDrops24h} link drops"
+                } + (summary.commonestFailure?.let { ", most often ${DiagnosticsWords.failure(it)}" } ?: "")
+            val misses =
+                when (summary.nearMisses24h) {
+                    0 -> "No wake near misses"
+                    1 -> "1 wake near miss"
+                    else -> "${summary.nearMisses24h} wake near misses"
+                }
+            val turns =
+                when (summary.turns24h) {
+                    0 -> "No turns"
+                    1 -> "1 turn"
+                    else -> "${summary.turns24h} turns"
+                }
+            val stages =
+                stageLines(summary.medianMillis, summary.slowestMillis).map { (label, median, slowest) ->
+                    "Median ${label.lowercase()} ${DiagnosticsWords.spokenDuration(median)}, " +
+                        "slowest ${DiagnosticsWords.spokenDuration(slowest)}."
+                }
+            return (listOf("Last 24 hours: $drops.", "$misses.", "$turns.") + stages).joinToString(" ")
+        }
+
+        /**
+         * Reads one log row: its time, then what happened.
+         *
+         * Arguments:
+         *     event: The event.
+         *     whenText: The event's time, already formatted for the user's locale.
+         */
+        fun event(
+            event: DiagnosticsEvent,
+            whenText: String,
+        ): String = "$whenText. ${DiagnosticsWords.describe(event, spoken = true)}"
+
+        /** One summary stage that has both a median and a slowest value: label, median, slowest. */
+        fun stageLines(
+            median: StageMillis,
+            slowest: StageMillis,
+        ): List<Triple<String, Long, Long>> =
+            listOfNotNull(
+                stage(DiagnosticsWords.MIC_OPEN_DELAY, median.micOpenDelay, slowest.micOpenDelay),
+                stage(
+                    DiagnosticsWords.SPEECH_END_TO_TRANSCRIPT,
+                    median.speechEndToTranscript,
+                    slowest.speechEndToTranscript,
+                ),
+                stage(
+                    DiagnosticsWords.TRANSCRIPT_TO_FIRST_REPLY,
+                    median.transcriptToFirstByte,
+                    slowest.transcriptToFirstByte,
+                ),
+                stage(
+                    DiagnosticsWords.FIRST_REPLY_TO_FIRST_AUDIO,
+                    median.firstByteToFirstAudio,
+                    slowest.firstByteToFirstAudio,
+                ),
+            )
+
+        private fun stage(
+            label: String,
+            median: Long?,
+            slowest: Long?,
+        ): Triple<String, Long, Long>? = if (median != null && slowest != null) Triple(label, median, slowest) else null
+    }
 
     /** The words of a project screen: its notes, their groups and actions, its chats, its meter. */
     object Project {

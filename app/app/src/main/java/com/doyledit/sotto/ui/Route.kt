@@ -16,6 +16,7 @@ enum class Route(val path: String) {
     WakeWord("wakeword"),
     Enrollment("enrollment"),
     VoiceCommands("voice-commands"),
+    Diagnostics("diagnostics"),
     Project("project/{${ProjectViewModel.PROJECT_ID_ARG}}"),
     ;
 

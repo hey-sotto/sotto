@@ -219,8 +219,21 @@ Voice, wake word, overlay and spoken confirmation: read
   message). The timer holds stamps and a mode only: never pass text, ids or names into it. `mark` and
   `finish` are non-suspending and cheap, so the audio callback may call them.
 - Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws;
-  call it freely from the audio and dial paths. `clear` and the
-  flush share one mutex, so a scheduled flush cannot re-create an erased file.
+  call it freely from the audio and dial paths. `clear` and the flush share one mutex, so a
+  scheduled flush cannot re-create an erased file.
+- Screen (`ui/diagnostics/`, Settings -> Diagnostics, `Route.Diagnostics`): one `LazyColumn`, so a
+  200 percent font scale never clips or scrolls sideways. Buttons are full width and stacked, rows
+  have no line cap and wrap. It draws the newest 200 rows (`MAX_ROWS`) and says how many more exist;
+  Export always carries everything. The log has no change feed, so the screen re-reads on resume.
+  Row keys are `atMillis` plus a counter for equal timestamps. The first turn stage is called "Mic open
+  delay" (the overlay stamps WAKE after the mic is up), never "wake to mic".
+- Export: `CreateDocument("text/plain")`, `sotto-diagnostics.txt`, no permission. The ViewModel holds
+  the text between the effect and the picker's result (never `rememberSaveable`: up to 5,000 lines
+  would overrun the saved-state limit) and rebuilds it if the process was recreated. A backed-out
+  picker reports nothing. The write runs on `Dispatchers.IO`.
+- Words: `DiagnosticsWords` (fixed enums to plain words, `describe` for one event) feeds both the
+  visible rows and `SpokenText.Diagnostics`, so the screen and TalkBack cannot drift. Each row and the
+  summary are one `readsAs` node; clear is confirmed; the switch pauses and never clears.
 - Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in
   `PREFERENCE_FILES`, and the process log is in the eraser's live stores (a pinned test). A new
   diagnostics file or preference must join those lists.
