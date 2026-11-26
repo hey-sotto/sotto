@@ -65,6 +65,7 @@ import com.doyledit.sotto.voice.StreamingSpeechSegmenter
 import com.doyledit.sotto.voice.VoiceEarcon
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import com.doyledit.sotto.voice.swapHook
 import kotlinx.coroutines.delay
 
 /** The stages of a voice turn. Idle is the resting state in push-to-talk (awaiting a hold). */
@@ -172,8 +173,13 @@ internal fun rememberVoiceLoop(
     // reads this through a holder rather than a stale capture.
     val confirmingNow by rememberUpdatedState(confirming)
     DisposableEffect(dictation) {
-        dictation.onSpeechEnd = { if (!confirmingNow) timer.mark(TurnStage.SPEECH_END) }
-        onDispose { dictation.onSpeechEnd = null }
+        val restore =
+            swapHook(
+                get = { dictation.onSpeechEnd },
+                set = { dictation.onSpeechEnd = it },
+                hook = { if (!confirmingNow) timer.mark(TurnStage.SPEECH_END) },
+            )
+        onDispose(restore)
     }
     // A chat opened from the drawer is still loading: the conversation cannot take a turn yet,
     // so the mic stays closed until it can (issue #444).
@@ -217,7 +223,7 @@ internal fun rememberVoiceLoop(
         if (!handsFree) return@LaunchedEffect
         if (mayListen(muted, showSettings, phase, chatLoading)) {
             if (!dictationState.isListening) {
-                if (!timer.isOpen) timer.begin(turnMode)
+                if (!timer.isAwaitingSpeech) timer.begin(turnMode)
                 dictation.start(handsFree = true)
             }
         } else if (dictationState.isListening) {
@@ -378,7 +384,7 @@ internal fun rememberVoiceLoop(
                 )
             ) {
                 followUp = true
-                if (!timer.isOpen) timer.begin(turnMode)
+                if (!timer.isAwaitingSpeech) timer.begin(turnMode)
                 dictation.start(handsFree = true)
                 phase = VoicePhase.Listening
             } else {
@@ -432,7 +438,7 @@ internal fun rememberVoiceLoop(
                         ttsTurnActive = false
                     }
                     phase = VoicePhase.Listening
-                    if (!timer.isOpen) timer.begin(turnMode)
+                    if (!timer.isAwaitingSpeech) timer.begin(turnMode)
                     dictation.start(handsFree = false)
                 }
             },

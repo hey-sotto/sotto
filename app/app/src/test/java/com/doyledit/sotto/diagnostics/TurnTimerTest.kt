@@ -12,13 +12,15 @@ import org.junit.Test
 class TurnTimerTest {
     private var now = 1_000L
     private val log = RecordingDiagnosticsLog()
-    private val timer = TurnTimer(log) { now }
+    private var mono = 1_000L
+    private val timer = TurnTimer(log, wallClock = { now }, monotonicClock = { mono })
 
     private fun at(
         millis: Long,
         block: () -> Unit,
     ) {
         now = millis
+        mono = millis
         block()
     }
 
@@ -166,5 +168,55 @@ class TurnTimerTest {
 
         assertTrue(turns.single().ok)
         assertTrue(timer.isOpen)
+    }
+
+    @Test
+    fun `durations use the monotonic clock when the wall clock steps back`() {
+        now = 1_000_000
+        mono = 5_000
+        timer.begin(TurnMode.VOICE_APP)
+        mono = 5_100
+        now = 1_000_100
+        timer.mark(TurnStage.FINAL_TRANSCRIPT)
+        // The wall clock is corrected back 3 s while the turn runs.
+        now = 997_700
+        mono = 5_700
+        timer.mark(TurnStage.FIRST_BYTE)
+        mono = 5_900
+        timer.mark(TurnStage.FIRST_AUDIO)
+        timer.finish(ServedBy.MAC, ok = true, failure = null)
+
+        val event = turns.single()
+        assertEquals(600L, event.transcriptToFirstByteMillis)
+        assertEquals(200L, event.firstByteToFirstAudioMillis)
+        assertEquals(997_700L, event.atMillis)
+    }
+
+    @Test
+    fun `a sent turn is not awaiting speech but an unsent voice turn is`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        assertTrue(timer.isAwaitingSpeech)
+
+        at(2_000) { timer.mark(TurnStage.FINAL_TRANSCRIPT) }
+        assertFalse(timer.isAwaitingSpeech)
+    }
+
+    @Test
+    fun `a typed turn is never awaiting speech`() {
+        at(1_000) { timer.begin(TurnMode.TYPED) }
+        assertFalse(timer.isAwaitingSpeech)
+    }
+
+    @Test
+    fun `discardUnsent records a turn whose mic never opened as a failed turn`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_OVERLAY) }
+
+        at(1_500) { timer.discardUnsent() }
+
+        val event = turns.single()
+        assertFalse(event.ok)
+        assertEquals(LinkFailure.OTHER, event.failure)
+        assertNull(event.wakeToMicOpenMillis)
+        assertFalse(timer.isOpen)
     }
 }

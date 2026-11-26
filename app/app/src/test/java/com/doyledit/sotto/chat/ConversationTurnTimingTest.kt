@@ -3,6 +3,10 @@
 
 package com.doyledit.sotto.chat
 
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doyledit.sotto.diagnostics.LinkFailure
 import com.doyledit.sotto.diagnostics.RecordingDiagnosticsLog
 import com.doyledit.sotto.diagnostics.ServedBy
@@ -38,7 +42,7 @@ class ConversationTurnTimingTest {
     private val dispatcher = StandardTestDispatcher()
     private val log = RecordingDiagnosticsLog()
     private var now = 1_000L
-    private val timer = TurnTimer(log) { now }
+    private val timer = TurnTimer(log, wallClock = { now }, monotonicClock = { now })
     private val events = Channel<StreamEvent>(Channel.UNLIMITED)
     private val client =
         object : ChatCompletionsClient {
@@ -163,5 +167,88 @@ class ConversationTurnTimingTest {
             val event = turns.single()
             assertFalse(event.ok)
             assertEquals(LinkFailure.DROPPED, event.failure)
+        }
+
+    @Test
+    fun `selecting another project mid-stream records the turn as not ok and the next starts clean`() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            vm.say("first")
+            runCurrent()
+            now = 1_200
+            events.trySend(StreamEvent.Delta("Hi"))
+            runCurrent()
+            now = 1_500
+            vm.onIntent(ConversationIntent.SelectProject("planning"))
+            runCurrent()
+
+            val first = turns.single()
+            assertFalse(first.ok)
+            assertNull(first.failure)
+
+            now = 5_000
+            vm.say("second")
+            runCurrent()
+            now = 5_300
+            events.trySend(StreamEvent.Delta("Yo"))
+            events.trySend(StreamEvent.Done)
+            runCurrent()
+
+            val second = turns.last()
+            assertEquals(2, turns.size)
+            assertTrue(second.ok)
+            assertEquals(TurnMode.TYPED, second.mode)
+        }
+
+    @Test
+    fun `a voice turn cancelled by the next send closes as not ok before the next begins`() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            timer.begin(TurnMode.VOICE_APP)
+            timer.mark(TurnStage.FINAL_TRANSCRIPT)
+            vm.say("one", voice = true)
+            runCurrent()
+            events.trySend(StreamEvent.Delta("Hi"))
+            runCurrent()
+            timer.mark(TurnStage.FIRST_AUDIO)
+            // Barge-in: the voice loop begins the next turn, then sends.
+            timer.begin(TurnMode.VOICE_APP)
+            timer.mark(TurnStage.FINAL_TRANSCRIPT)
+            vm.say("two", voice = true)
+            runCurrent()
+
+            val first = turns.single()
+            assertFalse(first.ok)
+        }
+
+    @Test
+    fun `clearing the view model records a turn still in flight as not ok`() =
+        runTest(dispatcher) {
+            val store = ViewModelStore()
+            val factory = viewModelFactory { initializer { viewModel() } }
+            val vm = ViewModelProvider(store, factory)[ConversationViewModel::class.java]
+            vm.say("hello")
+            runCurrent()
+
+            store.clear()
+
+            val event = turns.single()
+            assertFalse(event.ok)
+        }
+
+    @Test
+    fun `an on-device failure is not reported as served by the mac`() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            vm.say("hello")
+            runCurrent()
+            events.trySend(StreamEvent.ServedLocally)
+            runCurrent()
+            events.close()
+            runCurrent()
+
+            val event = turns.single()
+            assertFalse(event.ok)
+            assertEquals(ServedBy.ON_DEVICE, event.servedBy)
         }
 }

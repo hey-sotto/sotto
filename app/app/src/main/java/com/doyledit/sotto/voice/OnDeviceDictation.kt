@@ -108,8 +108,8 @@ class OnDeviceDictation(
     /**
      * Called once when a capture ends because the speaker stopped (a hands-free pause, or the
      * hold released), before the final transcript lands. The turn timer's speech-end stamp
-     * (issue #464). It carries nothing, runs on the capture thread and must be cheap; a throw is
-     * swallowed so timing can never break dictation.
+     * (issue #464). It carries nothing, runs on the capture thread (or on the caller of [stop])
+     * and must be cheap; a throw is swallowed so timing can never break dictation.
      */
     @Volatile var onSpeechEnd: (() -> Unit)? = null
 

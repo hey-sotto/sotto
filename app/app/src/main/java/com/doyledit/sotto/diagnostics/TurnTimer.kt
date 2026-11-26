@@ -19,11 +19,14 @@ enum class TurnStage { WAKE, MIC_OPEN, SPEECH_END, FINAL_TRANSCRIPT, FIRST_BYTE,
  *
  * Arguments:
  *     log: Where the finished [TurnEvent] goes.
- *     clock: Milliseconds, for stamps and the event time.
+ *     wallClock: Epoch milliseconds, for the event's time only.
+ *     monotonicClock: Milliseconds that never step (`SystemClock.elapsedRealtime`), for every stage
+ *         stamp, so a network or manual time correction mid-turn cannot corrupt a duration.
  */
 class TurnTimer(
     private val log: DiagnosticsLog,
-    private val clock: () -> Long,
+    private val wallClock: () -> Long,
+    private val monotonicClock: () -> Long,
 ) {
     private class Turn(val mode: TurnMode) {
         val stamps = LongArray(TurnStage.entries.size) { UNSET }
@@ -47,6 +50,14 @@ class TurnTimer(
     val isOpen: Boolean get() = turn?.finished == false
 
     /**
+     * Whether a voice turn is running that has not yet produced a transcript. The voice loop
+     * reuses such a turn when the mic restarts, but starts a new one once an utterance was sent.
+     */
+    @get:Synchronized
+    val isAwaitingSpeech: Boolean
+        get() = turn?.let { !it.finished && it.mode != TurnMode.TYPED && !it.has(TurnStage.FINAL_TRANSCRIPT) } == true
+
+    /**
      * Start a turn. A turn still open is closed as not ok first.
      *
      * Arguments:
@@ -56,7 +67,7 @@ class TurnTimer(
     fun begin(mode: TurnMode) {
         turn?.let { emit(it, forceFailed = !it.finished) }
         val next = Turn(mode)
-        next.stamps[TurnStage.WAKE.ordinal] = clock()
+        next.stamps[TurnStage.WAKE.ordinal] = monotonicClock()
         turn = next
     }
 
@@ -70,7 +81,7 @@ class TurnTimer(
     @Synchronized
     fun mark(stage: TurnStage) {
         val current = turn ?: return
-        if (!current.has(stage)) current.stamps[stage.ordinal] = clock()
+        if (!current.has(stage)) current.stamps[stage.ordinal] = monotonicClock()
         if (stage == TurnStage.FIRST_AUDIO && current.finished) emitAndClear(current)
     }
 
@@ -107,13 +118,24 @@ class TurnTimer(
     }
 
     /**
-     * Drop the open turn when it never produced a transcript (the mic closed on silence, the owner
-     * left). A turn that was sent is kept.
+     * End a voice turn that never produced a transcript (the mic closed, the owner left). A turn
+     * whose mic opened was silence, so it is dropped. A turn whose mic never opened is a
+     * reliability failure (the hand-off failed, the recognizer never started), so it is recorded
+     * as not ok with [LinkFailure.OTHER]. A turn that was sent is kept.
      */
     @Synchronized
     fun discardUnsent() {
         val current = turn ?: return
-        if (!current.has(TurnStage.FINAL_TRANSCRIPT) && current.mode != TurnMode.TYPED) turn = null
+        val unsent = !current.finished && !current.has(TurnStage.FINAL_TRANSCRIPT) && current.mode != TurnMode.TYPED
+        if (!unsent) return
+        if (current.has(TurnStage.MIC_OPEN)) {
+            turn = null
+        } else {
+            current.ok = false
+            current.failure = LinkFailure.OTHER
+            current.finished = true
+            emitAndClear(current)
+        }
     }
 
     private fun emitAndClear(current: Turn) {
@@ -128,7 +150,7 @@ class TurnTimer(
         val ok = current.ok && !forceFailed
         log.record(
             TurnEvent(
-                atMillis = clock(),
+                atMillis = wallClock(),
                 mode = current.mode,
                 servedBy = current.servedBy,
                 ok = ok,

@@ -112,7 +112,7 @@ interface WakeWordEngine {
  *     diagnostics: Where wake scores and near misses go (issue #464). [DiagnosticsLog.record] never
  *         blocks, so the audio loop does not wait on it.
  */
-@Suppress("LongParameterList") // seams for tests; every one but the first two is defaulted
+@Suppress("LongParameterList", "TooManyFunctions") // seams for tests; one cohesive loop
 class WakeWordListener(
     private val source: AudioFrameSource,
     private val engineFactory: () -> WakeWordEngine,
@@ -211,7 +211,7 @@ class WakeWordListener(
     /** Hold the model loaded (re-entry is instant) but let go of the microphone. */
     private fun standBy(engine: WakeWordEngine) {
         engine.reset()
-        pendingNearMiss = null
+        flushPendingNearMiss(engine)
         _state.update { it.copy(listening = false, paused = true) }
     }
 
@@ -283,6 +283,17 @@ class WakeWordListener(
         val peak = engine.lastDetectionPeak ?: return
         val threshold = engine.threshold ?: return
         diagnostics.record(WakeEvent(now, kind, peak, threshold, gate.lastScore))
+    }
+
+    // A near miss held by the window is recorded now rather than lost when the loop pauses (the
+    // owner's next try may have fired the wake, and the earlier misses are what they need to read).
+    private fun flushPendingNearMiss(engine: WakeWordEngine) {
+        val peak = pendingNearMiss ?: return
+        pendingNearMiss = null
+        val threshold = engine.threshold ?: return
+        val now = clock()
+        lastNearMissAt = now
+        diagnostics.record(WakeEvent(now, WakeKind.NEAR_MISS, peak, threshold, matchScore = null))
     }
 
     // A long utterance is one near miss per window, not one per hop. A miss refused by the window
