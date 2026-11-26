@@ -195,16 +195,15 @@ Voice, wake word, overlay and spoken confirmation: read
   `TunnelingChatCompletionsClient`) folds identical consecutive failures into one event with
   `repeats`, written when the streak ends, every 5 minutes of a continuing one, and on activity stop
   (`LinkEventCollapser.flushAll`). `LinkFailureMapper` reads the exception type, HTTP status and the
-  sidecar's fixed `error.code` (`SidecarErrorCode`, carried by `ControlStreamException` and
-  `SyncStreamException`), never a message. Unpaired dials are `NOT_PAIRED`; `SIDECAR_DOWN` means the
-  sidecar reported an internal fault or no code; a refused tunnel maps from its code (`dial_timeout`
-  is `TIMEOUT`, `dial_failed` is `REFUSED`). A stream that opened then ended is `DROPPED` with its
-  lifetime, except an erase pause or a cancel. A rate-limited ok (CONTROL and SYNC 30 s, DATA 1 min)
-  leaves a failure streak running, so an open-then-drop loop is one line. A 5xx is a failure, any
-  other answer is ok. Durations never go negative and a backward clock jump counts as elapsed. REST
-  and SSE clients are built per call, so they share `LinkEventCollapser.dataPlane(context)`.
-- PROBE failures are `TIMEOUT` or `OTHER` only: `SidecarHealthProbe` folds every error into `false`,
-  so `OTHER` there means "not reachable", not an unknown fault. CONTROL and SYNC carry the types.
+  sidecar's fixed `error.code` (`SidecarErrorCode`), never a message. Unpaired dials are `NOT_PAIRED`;
+  `SIDECAR_DOWN` means an internal fault or no code; a refused tunnel maps from its code
+  (`dial_timeout` is `TIMEOUT`, `dial_failed` is `REFUSED`). A stream that opened then ended is
+  `DROPPED` with its lifetime, except an erase pause or a cancel. A rate-limited ok (CONTROL and SYNC
+  30 s, DATA 1 min) leaves a failure streak running, so an open-then-drop loop is one line. A 5xx is
+  a failure, any other answer is ok. REST and SSE clients are built per call, so they share
+  `LinkEventCollapser.dataPlane(context)`.
+- PROBE failures are `TIMEOUT` or `OTHER` only (`SidecarHealthProbe` folds every error into `false`),
+  so `OTHER` there means "not reachable". CONTROL and SYNC carry the types.
 - Turn timing: one `TurnTimer` per `ConversationViewModel` (`viewModel.turnTimer`), one `TurnEvent` per
   turn. `begin` is the owner's invocation (a typed send or retry in the ViewModel; the voice loop at
   mic start or hold), `finish` is the reply end or failure (ViewModel: `Done`, `Failed`, a dead
@@ -213,33 +212,35 @@ Voice, wake word, overlay and spoken confirmation: read
   unwinds after the next `begin`), so stamps never leak into the next turn and a dismissed overlay
   still logs its turn (an unsent voice turn is left to `discardUnsent`, never logged as a failure). A
   stream's marks and finish carry the turn `serial` it started under (`markFor`, `finishFor`), so a
-  reply still streaming at a push-to-talk barge-in cannot write to the next turn. An owner
-  interruption therefore reads as not ok with no failure class. Stage
-  stamps use the monotonic clock (`SystemClock.elapsedRealtime`), the wall clock only stamps
-  `atMillis`. A successful voice turn is held after `finish` until first audio or `settle()`, because a
-  short reply can finish streaming before it is spoken. `ON_DEVICE` only when `ServedLocally`
-  arrived; failures come from `LinkFailureMapper.fromTurnFailure` (a fixed code lookup, never the
-  message). The timer holds stamps and a mode only: never pass text, ids or names into it. `mark` and
-  `finish` are non-suspending and cheap, so the audio callback may call them.
+  reply streaming at a push-to-talk barge-in cannot write to the next turn. Stage stamps use the monotonic clock
+  (`SystemClock.elapsedRealtime`), the wall clock only stamps `atMillis`. A successful voice turn is
+  held after `finish` until first audio or `settle()`, because a short reply can finish streaming
+  before it is spoken. `ON_DEVICE` only when `ServedLocally` arrived; failures come from
+  `LinkFailureMapper.fromTurnFailure` (a fixed code lookup, never the message). The timer holds stamps
+  and a mode only: never pass text, ids or names into it. `mark` and `finish` are cheap and
+  non-suspending, so the audio callback may call them.
 - Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws;
   call it freely from the audio and dial paths. `clear` and the flush share one mutex, so a
-  scheduled flush cannot re-create an erased file.
+  scheduled flush cannot re-create an erased file. `clear` does its file work on `ioDispatcher`
+  (default `Dispatchers.IO`) because the screen and the eraser call it from the main thread; a test
+  pins the hop.
 - Screen (`ui/diagnostics/`, Settings -> Diagnostics, `Route.Diagnostics`): one `LazyColumn`, so a
   200 percent font scale never clips or scrolls sideways. Buttons are full width and stacked, rows
   have no line cap and wrap. It draws the newest 200 rows (`MAX_ROWS`) and says how many more exist;
   Export always carries everything. The log has no change feed, so the screen re-reads on resume.
-  Row keys are `atMillis` plus a counter for equal timestamps. The first turn stage is called "Mic open
-  delay" (the overlay stamps WAKE after the mic is up), never "wake to mic".
+  Row keys are `atMillis` plus a counter for equal timestamps. The first turn stage is "Mic open
+  delay" (the overlay stamps WAKE after the mic is up), never "wake to mic". The privacy line says
+  what is not stored (audio, words, contact names, phone numbers), never "no numbers": events hold
+  durations and scores.
 - Export: `CreateDocument("text/plain")`, `sotto-diagnostics.txt`, no permission. The ViewModel holds
   the text between the effect and the picker's result (never `rememberSaveable`: up to 5,000 lines
   would overrun the saved-state limit) and rebuilds it if the process was recreated. A backed-out
-  picker reports nothing. The write runs on `Dispatchers.IO`.
-- Words: `DiagnosticsWords` (fixed enums to plain words, `describe` for one event) feeds both the
-  visible rows and `SpokenText.Diagnostics`, so the screen and TalkBack cannot drift. Each row and the
-  summary are one `readsAs` node; clear is confirmed; the switch pauses and never clears.
-- Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in
-  `PREFERENCE_FILES`, and the process log is in the eraser's live stores (a pinned test). A new
-  diagnostics file or preference must join those lists.
+  picker reports nothing. `exporting` ignores a second tap until the picker answers. The write runs
+  on `Dispatchers.IO`.
+- Words: `DiagnosticsWords` feeds both the visible rows and `SpokenText.Diagnostics`, so the screen
+  and TalkBack cannot drift. Each row and the summary are one `readsAs` node; clear is confirmed.
+- Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in `PREFERENCE_FILES`,
+  and the process log is in the eraser's live stores (pinned by a test). A new file joins them.
 
 ## Accessibility
 

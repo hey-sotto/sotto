@@ -5,7 +5,9 @@ package com.doyledit.sotto.diagnostics
 
 import com.doyledit.sotto.settings.ClearableStore
 import com.doyledit.sotto.settings.PreferenceBackend
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -38,6 +41,7 @@ import java.io.File
  *     flushEveryEvents: How many unwritten events trigger an immediate flush.
  *     maxEvents: The most events kept.
  *     maxAgeMillis: The oldest an event may be before it is dropped.
+ *     ioDispatcher: Runs [clear]'s file work, so a caller on the main thread is safe.
  */
 @Suppress("LongParameterList") // The signature is fixed by the plan; tests tune every limit.
 class FileDiagnosticsLog(
@@ -49,6 +53,7 @@ class FileDiagnosticsLog(
     private val flushEveryEvents: Int = 50,
     private val maxEvents: Int = 5_000,
     private val maxAgeMillis: Long = 7 * 24 * 3_600_000L,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : DiagnosticsLog,
     ClearableStore {
     private val state = Any()
@@ -103,8 +108,11 @@ class FileDiagnosticsLog(
                 pending.clear()
                 rewriteNeeded = false
             }
-            file.delete()
-            DiagnosticsFileIo.sweepLeftovers(file)
+            // Disk work: the screen calls this from the main thread, so it hops off it here.
+            withContext(ioDispatcher) {
+                file.delete()
+                DiagnosticsFileIo.sweepLeftovers(file)
+            }
         }
     }
 

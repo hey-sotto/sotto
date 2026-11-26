@@ -4,6 +4,8 @@
 package com.doyledit.sotto.diagnostics
 
 import com.doyledit.sotto.settings.FakePreferenceBackend
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -18,6 +20,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 /** The bounded, append-only, content-free phone log (issue #464, Task 1). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -57,6 +61,38 @@ class FileDiagnosticsLogTest {
         clock = clock,
         maxEvents = maxEvents,
     )
+
+    @Test
+    fun clearDoesItsFileWorkOnTheIoDispatcherNotTheCallersThread() =
+        runTest {
+            val dispatched = AtomicInteger()
+            val counting =
+                object : CoroutineDispatcher() {
+                    override fun dispatch(
+                        context: CoroutineContext,
+                        block: Runnable,
+                    ) {
+                        dispatched.incrementAndGet()
+                        Dispatchers.IO.dispatch(context, block)
+                    }
+                }
+            val subject =
+                FileDiagnosticsLog(
+                    file = file(),
+                    prefs = FakePreferenceBackend(),
+                    scope = this,
+                    clock = { currentTime },
+                    ioDispatcher = counting,
+                )
+            subject.record(link(at = 1))
+            subject.flush()
+            val before = dispatched.get()
+
+            subject.clear()
+
+            assertTrue("clear must hop to the IO dispatcher", dispatched.get() > before)
+            assertFalse(file().exists())
+        }
 
     @Test
     fun retainsAtMost5000Events() =

@@ -18,7 +18,7 @@ object DiagnosticsWords {
     const val FIRST_REPLY_TO_FIRST_AUDIO = "First reply to first audio"
 
     /** The statement under the on/off switch. */
-    const val STAYS_ON_PHONE = "Stays on this phone. No audio, text, names or numbers."
+    const val STAYS_ON_PHONE = "Stays on this phone. No audio, no words you said, no contact names or phone numbers."
 
     /** A failure class in words a person can act on. */
     fun failure(failure: LinkFailure): String =
@@ -165,6 +165,11 @@ object DiagnosticsWords {
         spoken: Boolean,
     ): String = if (spoken) spokenDuration(millis) else duration(millis)
 
+    /** The footer under a capped list: how many events are kept but not drawn. */
+    fun olderNotShown(count: Int): String =
+        (if (count == 1) "1 older event is not shown." else "$count older events are not shown.") +
+            " Export as text includes everything."
+
     /** A score from 0 to 1 as a whole percent. */
     fun percent(score: Float): Int = Math.round(score * PERCENT)
 
@@ -175,8 +180,7 @@ object DiagnosticsWords {
     fun spokenDuration(millis: Long): String =
         when {
             millis < MILLIS_PER_SECOND -> "$millis milliseconds"
-            millis == MILLIS_PER_SECOND -> "1 second"
-            else -> "${seconds(millis)} seconds"
+            else -> seconds(millis).let { if (it == "1") "1 second" else "$it seconds" }
         }
 
     private fun seconds(millis: Long): String {

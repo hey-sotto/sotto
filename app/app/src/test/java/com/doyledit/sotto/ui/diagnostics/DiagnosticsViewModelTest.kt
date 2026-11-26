@@ -57,7 +57,9 @@ class DiagnosticsViewModelTest {
             events.clear()
         }
 
-        override suspend fun exportText() = "exported"
+        var export = "exported"
+
+        override suspend fun exportText() = export
     }
 
     private fun wake(at: Long) = WakeEvent(at, WakeKind.NEAR_MISS, 0.2f, 0.3f, null)
@@ -89,13 +91,17 @@ class DiagnosticsViewModelTest {
     @Test
     fun theSwitchCallsSetEnabledAndFollowsTheLog() =
         runTest(dispatcher) {
-            val log = FakeLog()
+            val log = FakeLog(listOf(wake(1)))
             val model = vm(log)
             advanceUntilIdle()
             model.setEnabled(false)
+            model.refresh()
             advanceUntilIdle()
             assertEquals(false, log.lastEnabled)
             assertFalse(model.state.value.enabled)
+            // Pausing keeps what is already logged.
+            assertEquals(0, log.clears)
+            assertEquals(1, model.state.value.rows.size)
         }
 
     @Test
@@ -144,8 +150,59 @@ class DiagnosticsViewModelTest {
             model.writeExport { false }
             advanceUntilIdle()
             assertEquals(ExportNotice.SAVE_FAILED, model.state.value.notice)
-            model.dismissNotice()
+            model.export()
+            advanceUntilIdle()
+            assertEquals(null, model.state.value.notice)
             model.exportCancelled()
             assertEquals(null, model.state.value.notice)
+            assertFalse(model.state.value.exporting)
+        }
+
+    @Test
+    fun aSecondTapOnExportWhileOneIsWaitingOpensNoSecondPicker() =
+        runTest(dispatcher) {
+            val model = vm(FakeLog())
+            advanceUntilIdle()
+            model.effects.test {
+                model.export()
+                model.export()
+                advanceUntilIdle()
+                assertEquals(DiagnosticsEffect.ChooseExportFile(DiagnosticsViewModel.EXPORT_FILE_NAME), awaitItem())
+                expectNoEvents()
+            }
+            assertTrue(model.state.value.exporting)
+            model.exportCancelled()
+            assertFalse(model.state.value.exporting)
+        }
+
+    @Test
+    fun noFilePickerIsReportedAndFreesTheButton() =
+        runTest(dispatcher) {
+            val model = vm(FakeLog())
+            advanceUntilIdle()
+            model.export()
+            advanceUntilIdle()
+            model.noFilePicker()
+            assertEquals(ExportNotice.NO_FILE_PICKER, model.state.value.notice)
+            assertFalse(model.state.value.exporting)
+        }
+
+    @Test
+    fun theWrittenTextIsTheLogsOwnExportText() =
+        runTest(dispatcher) {
+            val log = FakeLog()
+            val model = vm(log)
+            advanceUntilIdle()
+            model.export()
+            advanceUntilIdle()
+            log.export = "changed after export asked"
+            var written: String? = null
+            model.writeExport {
+                written = it
+                true
+            }
+            advanceUntilIdle()
+            // The text held at Export time is what is written, not a later rebuild.
+            assertEquals("exported", written)
         }
 }

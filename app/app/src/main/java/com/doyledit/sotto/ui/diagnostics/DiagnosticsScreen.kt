@@ -195,7 +195,11 @@ private fun Actions(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Full width and stacked: side by side they would clip at the largest font scale.
-        OutlinedButton(onClick = viewModel::export, enabled = state.loaded, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = viewModel::export,
+            enabled = state.loaded && !state.exporting,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.decorative())
             Text("  Export as text")
         }
@@ -301,7 +305,7 @@ private fun DiagnosticsList(
             if (state.hiddenCount > 0) {
                 item(key = "more") {
                     Text(
-                        "${state.hiddenCount} older events are not shown. Export as text includes everything.",
+                        DiagnosticsWords.olderNotShown(state.hiddenCount),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

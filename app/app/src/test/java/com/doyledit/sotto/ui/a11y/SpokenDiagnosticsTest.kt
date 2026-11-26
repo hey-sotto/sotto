@@ -4,6 +4,7 @@
 package com.doyledit.sotto.ui.a11y
 
 import com.doyledit.sotto.diagnostics.DeviceContext
+import com.doyledit.sotto.diagnostics.DiagnosticsWords
 import com.doyledit.sotto.diagnostics.LinkEvent
 import com.doyledit.sotto.diagnostics.LinkFailure
 import com.doyledit.sotto.diagnostics.LinkPlane
@@ -76,6 +77,35 @@ class SpokenDiagnosticsTest {
             "10:42. Voice turn from the overlay, answered by your Mac. Mic open delay 250 milliseconds. " +
                 "Transcript to first reply 900 milliseconds.",
             SpokenText.Diagnostics.event(e, "10:42"),
+        )
+    }
+
+    @Test
+    fun durationsThatRoundToOneSecondAreSingular() {
+        assertEquals("1 second", DiagnosticsWords.spokenDuration(1_000))
+        assertEquals("1 second", DiagnosticsWords.spokenDuration(1_040))
+        assertEquals("1.1 seconds", DiagnosticsWords.spokenDuration(1_100))
+        assertEquals("2 seconds", DiagnosticsWords.spokenDuration(2_000))
+        assertEquals("999 milliseconds", DiagnosticsWords.spokenDuration(999))
+    }
+
+    @Test
+    fun theStatementSaysWhatIsNotStoredWithoutDenyingNumbersInGeneral() {
+        assertEquals(
+            "Stays on this phone. No audio, no words you said, no contact names or phone numbers.",
+            DiagnosticsWords.STAYS_ON_PHONE,
+        )
+    }
+
+    @Test
+    fun theFooterIsSingularForOneHiddenEvent() {
+        assertEquals(
+            "1 older event is not shown. Export as text includes everything.",
+            DiagnosticsWords.olderNotShown(1),
+        )
+        assertEquals(
+            "51 older events are not shown. Export as text includes everything.",
+            DiagnosticsWords.olderNotShown(51),
         )
     }
 }

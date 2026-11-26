@@ -28,6 +28,8 @@ data class DiagnosticsUiState(
     val hiddenCount: Int = 0,
     val confirmingClear: Boolean = false,
     val notice: ExportNotice? = null,
+    /** An export is waiting for the picker, so a second tap must not open another. */
+    val exporting: Boolean = false,
 ) {
     /** True once loaded with nothing to show. */
     val isEmpty: Boolean get() = loaded && rows.isEmpty()

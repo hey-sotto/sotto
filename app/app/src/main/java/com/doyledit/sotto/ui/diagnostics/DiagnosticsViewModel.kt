@@ -100,9 +100,11 @@ class DiagnosticsViewModel(
 
     /** Export as text: ask the screen for a file, holding the text until a place is chosen. */
     fun export() {
+        // Set before the launch, so a second tap in the same frame is already refused.
+        if (_state.value.exporting) return
+        _state.update { it.copy(exporting = true, notice = null) }
         viewModelScope.launch {
             pendingExport = log.exportText()
-            _state.update { it.copy(notice = null) }
             _effects.send(DiagnosticsEffect.ChooseExportFile(EXPORT_FILE_NAME))
         }
     }
@@ -120,23 +122,23 @@ class DiagnosticsViewModel(
             val text = pendingExport ?: log.exportText()
             pendingExport = null
             val saved = writer(text)
-            _state.update { it.copy(notice = if (saved) ExportNotice.SAVED else ExportNotice.SAVE_FAILED) }
+            _state.update {
+                it.copy(exporting = false, notice = if (saved) ExportNotice.SAVED else ExportNotice.SAVE_FAILED)
+            }
         }
     }
 
     /** The picker was backed out of: nothing was written, so nothing is reported. */
     fun exportCancelled() {
         pendingExport = null
+        _state.update { it.copy(exporting = false) }
     }
 
     /** No file picker could take the request. */
     fun noFilePicker() {
         pendingExport = null
-        _state.update { it.copy(notice = ExportNotice.NO_FILE_PICKER) }
+        _state.update { it.copy(exporting = false, notice = ExportNotice.NO_FILE_PICKER) }
     }
-
-    /** Clear the export notice. */
-    fun dismissNotice() = _state.update { it.copy(notice = null) }
 
     companion object {
         /** The file name offered to the system picker. */
