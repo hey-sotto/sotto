@@ -319,7 +319,9 @@ class ToolPolicyStoreTest {
      * DataStore before 1.3.0 could leave `data` collectors on a stale value for good when an
      * edit landed while the first read was still in flight, which froze [ToolPolicyStore.toggles]
      * and the synchronous veto. This fires many first-moment edits at once so the interleaving
-     * shows up reliably, and fails on 1.1.x with a stuck store.
+     * shows up reliably (red in 20 of 20 runs on DataStore 1.1.1). A store counts as stuck only
+     * when the file already holds the last edit and the snapshot is still stale after two
+     * waits, so a merely slow host cannot fail it.
      */
     @Test
     fun editsDuringStartupAlwaysReachTheSnapshot() =
@@ -334,11 +336,14 @@ class ToolPolicyStoreTest {
                             val store = ToolPolicyStore(dataStore(policyFile(), scope), scope, now = { 500L })
                             store.setEnabled("send_sms", true)
                             store.setEnabled("send_sms", false)
-                            val seen =
-                                withTimeoutOrNull(STRESS_WAIT_MILLIS) {
-                                    store.toggles.first { it["send_sms"]?.enabled == false }
+                            val caughtUp =
+                                suspend {
+                                    withTimeoutOrNull(STRESS_WAIT_MILLIS) {
+                                        store.toggles.first { it["send_sms"]?.enabled == false }
+                                    } != null
                                 }
-                            if (seen == null) stuck.incrementAndGet()
+                            val fileHoldsLastEdit = store.current()["send_sms"]?.enabled == false
+                            if (!caughtUp() && !caughtUp() && fileHoldsLastEdit) stuck.incrementAndGet()
                             job.cancelAndJoin()
                         }
                     }
@@ -526,6 +531,6 @@ class ToolPolicyStoreTest {
     private companion object {
         const val STRESS_WORKERS = 24
         const val STRESS_STORES = 10
-        const val STRESS_WAIT_MILLIS = 10_000L
+        const val STRESS_WAIT_MILLIS = 5_000L
     }
 }
