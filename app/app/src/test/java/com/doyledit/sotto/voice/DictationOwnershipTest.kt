@@ -11,6 +11,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -235,6 +237,72 @@ class DictationOwnershipTest {
             delay(ANSWER_DELAY_MS + 1)
 
             assertEquals("what time is it", s.overlayView.state.value.finalText)
+        }
+
+    /** A session over one surface's view, as the app builds it. */
+    private fun sessionOver(dictation: DictationEngine) =
+        VoiceConfirmationSession.onDevice(
+            tts = SpeechEngine { _, _, _ -> },
+            dictation = dictation,
+            speakerId = { 0 },
+            speed = { 1f },
+            earcon = ConfirmationEarcon { },
+            engineContext = EmptyCoroutineContext,
+            micGuard = { },
+        )
+
+    /**
+     * The app mirrors a surface's state on the composition's dispatching scope, not an unconfined
+     * one. A mirror that trails the engine by a dispatch let `listenOnce` read the pre-start state
+     * (not listening) right after `start`, and settle as silence: every spoken confirmation denied.
+     */
+    private fun TestScope.dispatchingScope() = CoroutineScope(StandardTestDispatcher(testScheduler))
+
+    @Test
+    fun aLoneOverlaysSpokenYesIsHeardOnADispatchingScope() =
+        runTest {
+            val engine = SharedEngine(backgroundScope, answer = "Yes.")
+            val ownership = DictationOwnership(engine)
+            val overlay = Any()
+            val view = OwnedDictation(engine, ownership, overlay, dispatchingScope())
+            ownership.show(overlay)
+
+            assertEquals(Decision.APPROVED, sessionOver(view).ask(request))
+        }
+
+    @Test
+    fun aLoneInAppSurfacesSpokenYesIsHeardOnADispatchingScope() =
+        runTest {
+            val engine = SharedEngine(backgroundScope, answer = "Yes.")
+            val ownership = DictationOwnership(engine)
+            val inApp = Any()
+            val view = OwnedDictation(engine, ownership, inApp, dispatchingScope())
+            ownership.show(inApp)
+
+            assertEquals(Decision.APPROVED, sessionOver(view).ask(request))
+        }
+
+    @Test
+    fun aCoveredComposerNeitherHearsNorCancelsTheOverlay() =
+        runTest {
+            val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val engine = SharedEngine(scope, answer = "open the pod bay doors")
+            val ownership = DictationOwnership(engine)
+            val composer = Any()
+            val overlay = Any()
+            val composerView = OwnedDictation(engine, ownership, composer, scope)
+            val overlayView = OwnedDictation(engine, ownership, overlay, scope)
+            ownership.show(composer)
+            ownership.show(overlay)
+            val drafted = mutableListOf<String>()
+            scope.launch { composerView.state.collect { it.finalText?.let(drafted::add) } }
+
+            overlayView.start(handsFree = true)
+            composerView.cancel()
+            delay(ANSWER_DELAY_MS + 1)
+
+            assertEquals(emptyList<String>(), drafted)
+            assertEquals("open the pod bay doors", overlayView.state.value.finalText)
         }
 
     private companion object {

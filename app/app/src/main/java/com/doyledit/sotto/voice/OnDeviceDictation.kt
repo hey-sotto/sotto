@@ -154,6 +154,8 @@ class OnDeviceDictation(
     /** Stop capturing; the recognizer is drained and emits its final result. */
     override fun stop() {
         startRequested = false
+        // A start deferred behind a cancelled capture must not open a mic nobody will close.
+        ledger.dropPending()
         capturing = false
     }
 
@@ -237,10 +239,14 @@ class OnDeviceDictation(
             throw error
         } catch (error: SecurityException) {
             Log.e(TAG, "microphone denied", error)
-            _state.update { it.copy(isListening = false, error = "Microphone permission needed") }
+            ledger.publishIfLive(capture) {
+                _state.update { it.copy(isListening = false, error = "Microphone permission needed") }
+            }
         } catch (error: Exception) {
             Log.e(TAG, "capture failed", error)
-            _state.update { it.copy(isListening = false, error = error.message ?: "Dictation error") }
+            ledger.publishIfLive(capture) {
+                _state.update { it.copy(isListening = false, error = error.message ?: "Dictation error") }
+            }
         } finally {
             // A discarded capture's state was cleared by cancel, and a fresh capture may own it now.
             if (ledger.mayPublish(capture)) _state.update { it.copy(capturing = false) }

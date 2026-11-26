@@ -62,4 +62,26 @@ class CaptureLedgerTest {
         assertFalse(ledger.end(capture))
         assertEquals(CaptureStart.BEGIN, ledger.request())
     }
+
+    @Test
+    fun aStopAfterADeferredStartDropsIt() {
+        val ledger = CaptureLedger()
+        val dying = ledger.begin()
+        ledger.cancel()
+        assertEquals(CaptureStart.DEFER, ledger.request())
+        // Push-to-talk released before the old capture finished unwinding.
+        ledger.dropPending()
+        assertFalse("no hot mic may begin after the stop", ledger.end(dying))
+    }
+
+    @Test
+    fun aDiscardedCapturePublishesNothingNotEvenAnError() {
+        val ledger = CaptureLedger()
+        val capture = ledger.begin()
+        var published = 0
+        ledger.publishIfLive(capture) { published++ }
+        ledger.cancel()
+        ledger.publishIfLive(capture) { published++ }
+        assertEquals(1, published)
+    }
 }

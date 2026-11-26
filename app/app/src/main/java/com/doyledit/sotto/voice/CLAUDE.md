@@ -40,13 +40,21 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   effect is keyed on `owns` (regaining ownership reopens the mic), and it is not registered as the
   confirmation voice. Every change of owner cancels the engine first, so a capture or an unconsumed
   final never crosses to the next owner. A new voice surface must wrap the engine this way, never
-  read `VoiceEngines.dictation` directly. The composer is not a stack member (it stands down while
-  voice mode or the overlay is up).
+  read `VoiceEngines.dictation` directly. The composer is a member too, shown only while voice mode
+  is not up (`rememberOwnedDictation(enabled = !voiceMode)`), so the overlay or voice mode covers it
+  and it never drafts their finals or cancels their capture. `WakeWordHandoff` alone watches the
+  raw engine, since it needs the real mic state. The overlay leaves the stack at `onHide`
+  (`VoiceOverlaySessionHost.toHidden`), not only at `onDestroy`.
+- **`OwnedDictation.state` follows the engine inline** (an `Unconfined` collector, plus a republish
+  after each `start`/`stop`/`cancel`). A mirror that trails by a dispatch made a confirmation's
+  `listenOnce` read the pre-start state and settle as silence, denying every spoken confirmation.
+  Tests of anything built over it need a dispatching `StandardTestDispatcher` scope, not an
+  unconfined one.
 - **`OnDeviceDictation` never adopts a cancelled capture.** `CaptureLedger` marks a capture
-  discarded per capture. A `start` while a live capture runs adopts it (a hot hands-free mic); a
-  `start` while a cancelled one is still unwinding is deferred and begins a fresh capture once the
-  recorder is released. A shared discard flag let that start clear the discard, so a question's
-  final landed as the loop's next utterance.
+  discarded per capture, and a discarded capture publishes nothing (partials, final or error). A
+  `start` while a live capture runs adopts it (a hot hands-free mic); a `start` while a cancelled
+  one is still unwinding is deferred and begins a fresh capture once the recorder is released. A
+  `stop` or `cancel` drops a deferred start, so push-to-talk released early leaves no hot mic.
 
 ## Spoken tool confirmation
 
@@ -67,7 +75,7 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   surface goes away. A Mac that ignores the header stamps ids that never match, so those go to the
   card. Each request is offered to every registered surface, so in-app voice and the overlay each
   speak only their own turn's request. Registration is a stack (most recent
-  first; a request goes to the first confirmer whose gate accepts it), not a single slot. Only the
+  first; a request goes to the first confirmer whose gate accepts it). Only the
   surface that owns the dictation engine registers, and its gate reads visible only while it owns,
   so a covered surface never asks and its turn's request goes to the card.
 - The gate is re-checked on arrival (`VoiceConfirmer.canAsk`, default false so a surface that

@@ -78,4 +78,17 @@ internal class CaptureLedger {
             if (running === capture) running = null
             pending.also { pending = false }
         }
+
+    /** Drop a start waiting on a cancelled capture (a stop that followed it). */
+    fun dropPending() {
+        synchronized(lock) { pending = false }
+    }
+
+    /** Run [publish] only while [capture] may still publish. */
+    inline fun publishIfLive(
+        capture: Capture,
+        publish: () -> Unit,
+    ) {
+        if (mayPublish(capture)) publish()
+    }
 }

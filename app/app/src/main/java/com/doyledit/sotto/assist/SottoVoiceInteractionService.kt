@@ -169,6 +169,9 @@ class SottoVoiceInteractionSession(
         // (the wake word dead) after the first use. Release it here, then finish() so the ~330 MB
         // engines are freed in onDestroy instead of lingering behind a hidden window.
         releaseMic()
+        // Stop being a shown surface now, so the dictation engine's ownership returns to whatever
+        // was under the overlay even if the platform keeps this session warm without destroying it.
+        host.toHidden()
         dismiss()
     }
 

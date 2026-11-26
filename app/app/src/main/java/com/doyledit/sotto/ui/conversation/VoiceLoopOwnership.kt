@@ -25,16 +25,21 @@ import com.doyledit.sotto.voice.VoiceEngines
  *
  * Arguments:
  *     engine: The shared recognizer, which must be [VoiceEngines.dictation].
+ *     enabled: Whether the surface is in use at all. The composer is shown only while voice mode is
+ *         not up, so it never competes with the loop that covers it.
  */
 @Composable
-internal fun rememberOwnedDictation(engine: DictationEngine): OwnedDictation {
+internal fun rememberOwnedDictation(
+    engine: DictationEngine,
+    enabled: Boolean = true,
+): OwnedDictation {
     val context = LocalContext.current
     val ownership = remember(context) { VoiceEngines.ownership(context) }
     val surface = remember { Any() }
     val scope = rememberCoroutineScope()
     val owned = remember(engine, ownership, surface, scope) { OwnedDictation(engine, ownership, surface, scope) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val shown = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    val shown = enabled && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     DisposableEffect(ownership, surface, shown) {
         if (shown) ownership.show(surface)
         onDispose { ownership.hide(surface) }

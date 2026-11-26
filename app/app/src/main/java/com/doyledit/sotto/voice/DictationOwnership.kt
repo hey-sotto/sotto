@@ -4,6 +4,7 @@
 package com.doyledit.sotto.voice
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,7 +103,10 @@ class OwnedDictation(
     val owning: StateFlow<Boolean> = _owning.asStateFlow()
 
     init {
-        scope.launch {
+        // Unconfined, so the mirror follows the engine inline instead of a dispatch later: a reader
+        // that starts a capture and then waits on [state] (a spoken confirmation) must not see the
+        // state from before the start.
+        scope.launch(Dispatchers.Unconfined) {
             combine(engine.state, ownership.owner) { dictation, owner -> dictation to (owner === surface) }
                 .collect { (dictation, owns) ->
                     _state.value = view(dictation, owns)
@@ -119,14 +123,22 @@ class OwnedDictation(
         contactBias: Boolean,
     ) {
         if (owns) engine.start(handsFree, contactBias)
+        republish()
     }
 
     override fun stop() {
         if (owns) engine.stop()
+        republish()
     }
 
     override fun cancel() {
         if (owns) engine.cancel()
+        republish()
+    }
+
+    /** Bring the mirrored state level with the engine right now, whatever the collector has seen. */
+    private fun republish() {
+        _state.value = view(engine.state.value, owns)
     }
 
     override suspend fun awaitReleased() {
