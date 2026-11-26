@@ -389,4 +389,28 @@ class ToolLoopControllerTest {
 
             assertTrue(log.links.all { (it.durationMillis ?: 0L) >= 0L })
         }
+
+    @Test
+    fun anOpenThenDropLoopFoldsIntoFewLinesBecauseTheOkRateLimitIsWired() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val controller =
+                ToolLoopController(
+                    ControlStreamOpener { FakeControlStream().also { it.endInbound() } },
+                    handlerFactory(okExecutor),
+                    100,
+                    10_000,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            val job = launch { controller.run() }
+            advanceTimeBy(1_500)
+            runCurrent()
+            job.cancelAndJoin()
+            LinkEventCollapser.flushAll()
+
+            assertTrue("lines: ${log.links.size}", log.links.size <= 4)
+            assertTrue(log.links.sumOf { it.repeats } >= 10)
+        }
 }

@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.Serializable
@@ -69,6 +70,32 @@ class TunnelingChatCompletionsClient(
         binding: ChatBinding?,
     ): Flow<StreamEvent> =
         flow {
+            // Set once the response starts, so a reset mid-stream can still log its lifetime.
+            val started = LongArray(1) { NOT_STARTED }
+            emitAll(
+                exchange(messages, voice, turnId, binding, started)
+                    .catch { cause ->
+                        // Logging skips a cancellation; the failure event is emitted exactly as before.
+                        if (cause !is CancellationException) {
+                            val lifetime =
+                                started[0].takeIf { it != NOT_STARTED }?.let { (clock() - it).coerceAtLeast(0) }
+                            linkEvents.failure(cause, durationMillis = lifetime)
+                        }
+                        emit(StreamEvent.Failed(cause.message ?: "transport error", MAC_UNREACHABLE))
+                    },
+            )
+        }
+            .flowOn(ioDispatcher)
+
+    /** The dial, handshake, request and response, as a flow that may throw; [stream] catches it. */
+    private fun exchange(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
+        binding: ChatBinding?,
+        started: LongArray,
+    ): Flow<StreamEvent> =
+        flow {
             connector.open().use { connection ->
                 val reader = connection.input.bufferedReader()
                 val output = connection.output
@@ -86,16 +113,10 @@ class TunnelingChatCompletionsClient(
 
                 output.write(completionRequest(json, model, messages, voice, turnId, binding, origin).toByteArray())
                 output.flush()
-                streamHttpResponse(reader, clock())
+                started[0] = clock()
+                streamHttpResponse(reader, started[0])
             }
         }
-            .catch { cause ->
-                // Only the exception type is logged; the message goes to the failure event as before.
-                if (cause is CancellationException) throw cause
-                linkEvents.failure(cause)
-                emit(StreamEvent.Failed(cause.message ?: "transport error", MAC_UNREACHABLE))
-            }
-            .flowOn(ioDispatcher)
 
     private suspend fun FlowCollector<StreamEvent>.streamHttpResponse(
         reader: BufferedReader,
@@ -207,6 +228,8 @@ class TunnelingChatCompletionsClient(
         )
 
     companion object {
+        private const val NOT_STARTED = -1L
+
         /** The `X-Sotto-Turn-Id` format the Mac accepts (api.md); anything else is not sent. */
         val TURN_ID_FORMAT: Regex = Regex("^[0-9A-Za-z-]{8,64}$")
 

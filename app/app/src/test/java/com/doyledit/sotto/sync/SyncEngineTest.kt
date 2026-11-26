@@ -4,10 +4,12 @@
 package com.doyledit.sotto.sync
 
 import com.doyledit.sotto.diagnostics.FakeDeviceContext
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.diagnostics.LinkFailure
 import com.doyledit.sotto.diagnostics.LinkPlane
 import com.doyledit.sotto.diagnostics.RecordingDiagnosticsLog
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -244,6 +246,29 @@ class SyncEngineTest {
 
             val dropped = log.links.first { it.failure == LinkFailure.DROPPED }
             assertEquals(3_000L, dropped.durationMillis)
+        }
+
+    @Test
+    fun `an open then drop loop folds into few lines because the ok rate limit is wired`() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val engine =
+                SyncEngine(
+                    opener = { FakeSyncStream().also { it.endOfStream() } },
+                    sessionFactory = { s -> session(s) },
+                    baseReconnectDelayMillis = 100,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            val job = launch { engine.run() }
+            advanceTimeBy(1_500)
+            runCurrent()
+            job.cancelAndJoin()
+            LinkEventCollapser.flushAll()
+
+            assertTrue("lines: ${log.links.size}", log.links.size <= 4)
+            assertTrue(log.links.sumOf { it.repeats } >= 10)
         }
 
     private fun staleAck(id: String): JsonObject {
