@@ -263,10 +263,10 @@ class TurnTimerTest {
         at(1_300) { timer.mark(TurnStage.MIC_OPEN) }
         kotlinx.coroutines.runBlocking { log.clear() }
         at(2_000) { timer.finish(ServedBy.MAC, ok = true, failure = null) }
-        assertTrue(turns.isEmpty())
 
+        // The next begin settles the held turn: only the new one is written.
         at(3_000) { timer.begin(TurnMode.TYPED) }
         at(3_500) { timer.finish(ServedBy.MAC, ok = true, failure = null) }
-        assertEquals(1, turns.size)
+        assertEquals(listOf(TurnMode.TYPED), turns.map { it.mode })
     }
 }

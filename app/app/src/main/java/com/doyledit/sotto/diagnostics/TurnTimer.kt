@@ -207,11 +207,10 @@ class TurnTimer(
         current: Turn,
         forceFailed: Boolean,
     ) {
-        // The log was cleared (Erase everything or Clear log) while this turn ran: it describes
-        // activity the owner erased, so it is not written.
-        if (log.clears != current.clearsAtBegin) return
         val ok = current.ok && !forceFailed
-        log.record(
+        // Refused when the log was cleared (Erase everything or Clear log) while this turn ran: it
+        // describes activity the owner erased. The check and the write are one step in the log.
+        log.recordUnlessCleared(
             TurnEvent(
                 atMillis = wallClock(),
                 mode = current.mode,
@@ -223,6 +222,7 @@ class TurnTimer(
                 transcriptToFirstByteMillis = current.gap(TurnStage.FINAL_TRANSCRIPT, TurnStage.FIRST_BYTE),
                 firstByteToFirstAudioMillis = current.gap(TurnStage.FIRST_BYTE, TurnStage.FIRST_AUDIO),
             ),
+            current.clearsAtBegin,
         )
     }
 

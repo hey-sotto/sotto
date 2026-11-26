@@ -293,11 +293,14 @@ class WakeWordListener(
     private fun flushPendingNearMiss(engine: WakeWordEngine) {
         val peak = pendingNearMiss ?: return
         pendingNearMiss = null
-        // A miss held across an erase describes activity the owner erased.
-        val threshold = engine.threshold?.takeIf { diagnostics.clears == pendingClears } ?: return
+        val threshold = engine.threshold ?: return
         val now = clock()
         lastNearMissAt = now
-        diagnostics.record(WakeEvent(now, WakeKind.NEAR_MISS, peak, threshold, matchScore = null))
+        // Refused by the log when a clear came between the miss and now.
+        diagnostics.recordUnlessCleared(
+            WakeEvent(now, WakeKind.NEAR_MISS, peak, threshold, matchScore = null),
+            pendingClears,
+        )
     }
 
     // A long utterance is one near miss per window, not one per hop. A miss refused by the window
@@ -318,7 +321,10 @@ class WakeWordListener(
         if (threshold != null) {
             pendingNearMiss = null
             lastNearMissAt = now
-            diagnostics.record(WakeEvent(now, WakeKind.NEAR_MISS, peak, threshold, matchScore = null))
+            diagnostics.recordUnlessCleared(
+                WakeEvent(now, WakeKind.NEAR_MISS, peak, threshold, matchScore = null),
+                pendingClears,
+            )
         }
     }
 }

@@ -202,8 +202,7 @@ Voice, wake word, overlay and spoken confirmation: read
   30 s, DATA 1 min) leaves a failure streak running, so an open-then-drop loop is one line. A 5xx is
   a failure, any other answer is ok. REST and SSE clients are built per call, so they share
   `LinkEventCollapser.dataPlane(context)`.
-- PROBE failures are `TIMEOUT` or `OTHER` only (`SidecarHealthProbe` folds every error into `false`),
-  so `OTHER` there means "not reachable". CONTROL and SYNC carry the types.
+- PROBE failures are `TIMEOUT` or `OTHER` only (`SidecarHealthProbe` folds errors into `false`).
 - Turn timing: one `TurnTimer` per `ConversationViewModel` (`viewModel.turnTimer`), one `TurnEvent` per
   turn. `begin` is the owner's invocation (a typed send or retry in the ViewModel; the voice loop at
   mic start or hold), `finish` is the reply end or failure (ViewModel: `Done`, `Failed`, a dead
@@ -223,22 +222,23 @@ Voice, wake word, overlay and spoken confirmation: read
   call it freely from the audio and dial paths. `clear` and the flush share one mutex, so a
   scheduled flush cannot re-create an erased file. `clear` does its file work on `ioDispatcher`
   (default `Dispatchers.IO`) because the screen and the eraser call it from the main thread; a test
-  pins the hop. A clear also drops pending producer state: a watermark rejects events stamped at or
-  before it, it discards its collapsers' streaks, and `clears` lets `TurnTimer` and the wake listener
-  drop a turn or held near miss that began before it. A new producer that holds state must do the same.
+  pins the hop. A clear also drops pending producer state, by generation, never by timestamp (a
+  clock step must not black out recording): it discards its collapsers' streaks, and a producer that
+  holds an event across a clear (`TurnTimer`, the wake listener's held miss) reads `clears` when it
+  starts and writes with `recordUnlessCleared`. A new producer that holds state must do the same.
 - Screen (`ui/diagnostics/`, Settings -> Diagnostics, `Route.Diagnostics`): one `LazyColumn`, so a
   200 percent font scale never clips. Buttons are full width and stacked, rows have no line cap. It
-  draws the newest 200 rows (`MAX_ROWS`) and says how many more exist; Export carries everything. The log has no change feed, so the screen re-reads on resume.
-  Row keys are `atMillis` plus a counter for equal timestamps. The first turn stage is "Mic open
-  delay" (the overlay stamps WAKE after the mic is up), never "wake to mic". The privacy line says
-  what is not stored (audio, words, contact names, phone numbers), never "no numbers": events hold
-  durations and scores.
+  draws the newest 200 rows (`MAX_ROWS`) and says how many more exist; Export carries everything.
+  The log has no change feed, so the screen re-reads on resume.
+  Row keys are `atMillis` plus a counter. The first turn stage is "Mic open delay" (the overlay
+  stamps WAKE after the mic is up), never "wake to mic". The privacy line says what is not stored
+  (audio, words, contact names, phone numbers), never "no numbers": events hold durations and scores.
 - Export: `CreateDocument("text/plain")`, `sotto-diagnostics.txt`, no permission. The ViewModel holds
-  the text between the effect and the picker's result (never `rememberSaveable`: up to 5,000 lines
-  would overrun the saved-state limit) and rebuilds it if the process was recreated. A backed-out
-  picker reports nothing. `exporting` ignores a second tap until the picker answers. The write runs
-  on `Dispatchers.IO`.
+  the text between the effect and the picker's result (never `rememberSaveable`: 5,000 lines would
+  overrun the saved-state limit) and rebuilds it after process death. A backed-out picker reports
+  nothing; `exporting` ignores a second tap. The write runs on `Dispatchers.IO`.
 - Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`, so screen and TalkBack agree.
+  Each row and the summary are one `readsAs` node; clear is confirmed.
 - Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in `PREFERENCE_FILES`,
   and the process log is in the eraser's live stores (pinned by a test). A new file joins them.
 

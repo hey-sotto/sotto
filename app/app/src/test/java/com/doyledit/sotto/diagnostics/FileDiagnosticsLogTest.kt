@@ -95,16 +95,29 @@ class FileDiagnosticsLogTest {
         }
 
     @Test
-    fun anEventStampedAtOrBeforeTheClearIsDroppedAfterIt() =
+    fun anEventHeldFromBeforeAClearIsRefusedByItsGeneration() =
         runTest {
-            val subject = log(clock = { 100L })
+            val subject = log()
+            val held = subject.clears
             subject.clear()
 
-            subject.record(link(at = 99))
-            subject.record(link(at = 100))
-            subject.record(link(at = 101))
+            subject.recordUnlessCleared(link(at = 1), held)
+            subject.recordUnlessCleared(link(at = 2), subject.clears)
 
-            assertEquals(listOf(101L), subject.snapshot().map { it.atMillis })
+            assertEquals(listOf(2L), subject.snapshot().map { it.atMillis })
+        }
+
+    @Test
+    fun recordingSurvivesTheClockSteppingBackAfterAClear() =
+        runTest {
+            var now = 1_000L
+            val subject = log(clock = { now })
+            subject.clear()
+            now = 500L
+
+            subject.record(link(at = now))
+
+            assertEquals(listOf(500L), subject.snapshot().map { it.atMillis })
         }
 
     @Test
@@ -118,21 +131,35 @@ class FileDiagnosticsLogTest {
         }
 
     @Test
-    fun aFailureStreakInProgressNeverComesBackAfterAClear() =
+    fun aFailureStreakInProgressNeverComesBackAfterAClearEvenIfTheClockStepsBack() =
         runTest {
-            val subject = log()
-            val collapser = LinkEventCollapser(subject, LinkPlane.CONTROL, clock = { currentTime })
+            // The collapser's clock reads later than the log's: the wall clock stepped back, so no
+            // timestamp comparison could tell the old streak from a new one. Only discarding it can.
+            val subject = log(clock = { 1_000L })
+            val collapser = LinkEventCollapser(subject, LinkPlane.CONTROL, clock = { 5_000L })
             collapser.failure(LinkFailure.TIMEOUT)
-            advanceTimeBy(1_000)
             collapser.failure(LinkFailure.TIMEOUT)
 
             subject.clear()
-            advanceTimeBy(1_000)
             collapser.failure(LinkFailure.NOT_PAIRED)
             LinkEventCollapser.flushAll()
 
             val failures = subject.snapshot().filterIsInstance<LinkEvent>().map { it.failure }
             assertEquals(listOf(LinkFailure.NOT_PAIRED), failures)
+        }
+
+    @Test
+    fun aSuccessAfterAClearIsNotRateLimitedByOneBeforeIt() =
+        runTest {
+            val subject = log(clock = { 1_000L })
+            val collapser =
+                LinkEventCollapser(subject, LinkPlane.DATA, clock = { 5_000L }, okMinIntervalMillis = 60_000L)
+            collapser.ok()
+
+            subject.clear()
+            collapser.ok()
+
+            assertEquals(1, subject.snapshot().filterIsInstance<LinkEvent>().size)
         }
 
     @Test

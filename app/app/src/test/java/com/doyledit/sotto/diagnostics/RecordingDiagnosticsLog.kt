@@ -17,6 +17,13 @@ class RecordingDiagnosticsLog : DiagnosticsLog {
         events += event
     }
 
+    override fun recordUnlessCleared(
+        event: DiagnosticsEvent,
+        clears: Long,
+    ) {
+        if (clears == this.clears) record(event)
+    }
+
     override fun setEnabled(on: Boolean) = Unit
 
     override suspend fun snapshot(): List<DiagnosticsEvent> = events.toList()

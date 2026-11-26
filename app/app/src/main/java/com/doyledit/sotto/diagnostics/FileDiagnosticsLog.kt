@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicLong
  *     maxAgeMillis: The oldest an event may be before it is dropped.
  *     ioDispatcher: Runs [clear]'s file work, so a caller on the main thread is safe.
  */
-@Suppress("LongParameterList") // The signature is fixed by the plan; tests tune every limit.
+@Suppress("LongParameterList", "TooManyFunctions") // Signature fixed by the plan; the log API plus its file steps.
 class FileDiagnosticsLog(
     private val file: File,
     private val prefs: PreferenceBackend,
@@ -64,9 +64,8 @@ class FileDiagnosticsLog(
     private var rewriteNeeded = false
     private var timer: Job? = null
 
-    // Events stamped at or before the last clear are dropped: a producer that held one across the
-    // clear (a failure streak keeps its start time) must not bring it back into the emptied log.
-    private var clearedAtMillis = Long.MIN_VALUE
+    // Bumped by every clear, under [state]. A producer holding an event across a clear presents the
+    // value it read, so a pre-clear event is refused whatever the wall clock says.
     private val clearCount = AtomicLong(0)
     override val clears: Long get() = clearCount.get()
 
@@ -77,12 +76,22 @@ class FileDiagnosticsLog(
     // memory ahead of the file's events, and are merged in time order when it lands.
     private val loader: Job = scope.launch { load() }
 
-    override fun record(event: DiagnosticsEvent) {
+    override fun record(event: DiagnosticsEvent) = add(event, clearsAtStart = null)
+
+    override fun recordUnlessCleared(
+        event: DiagnosticsEvent,
+        clears: Long,
+    ) = add(event, clearsAtStart = clears)
+
+    private fun add(
+        event: DiagnosticsEvent,
+        clearsAtStart: Long?,
+    ) {
         if (!enabledFlow.value) return
         runCatching {
             val flushNow: Boolean
             synchronized(state) {
-                if (event.atMillis <= clearedAtMillis) return
+                if (clearsAtStart != null && clearsAtStart != clearCount.get()) return
                 memory.addLast(event)
                 pending.add(event)
                 if (pruneLocked()) rewriteNeeded = true
@@ -111,19 +120,21 @@ class FileDiagnosticsLog(
     override suspend fun clear() {
         loader.join()
         fileLock.withLock {
-            synchronized(state) {
-                clearedAtMillis = clock()
-                clearCount.incrementAndGet()
-                memory.clear()
-                pending.clear()
-                rewriteNeeded = false
-            }
-            // Streaks still pending in the producers would otherwise be written into the emptied log.
+            // Streaks still pending in the producers would otherwise be written into the emptied
+            // log. Discarded first, so a flush racing the wipe below is wiped with the rest.
             LinkEventCollapser.discardFor(this)
+            // The file goes before memory: nothing can flush while this holds the lock, so a death
+            // between the two cannot bring the old file back on the next launch.
             // Disk work: the screen calls this from the main thread, so it hops off it here.
             withContext(ioDispatcher) {
                 file.delete()
                 DiagnosticsFileIo.sweepLeftovers(file)
+            }
+            synchronized(state) {
+                clearCount.incrementAndGet()
+                memory.clear()
+                pending.clear()
+                rewriteNeeded = false
             }
         }
     }

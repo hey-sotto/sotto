@@ -25,6 +25,20 @@ interface DiagnosticsLog {
     fun record(event: DiagnosticsEvent)
 
     /**
+     * Add [event] only if the log has not been cleared since [clears] was read. A producer that
+     * holds a half-built event across a clear (a turn, a near miss) reads [clears] when it starts
+     * holding it and writes it with this, so the check and the write are one step.
+     *
+     * Arguments:
+     *     event: The event to keep.
+     *     clears: The value of [clears] when the producer began building the event.
+     */
+    fun recordUnlessCleared(
+        event: DiagnosticsEvent,
+        clears: Long,
+    ) = record(event)
+
+    /**
      * Pause or resume recording. Pausing does not clear the log.
      *
      * Arguments:
