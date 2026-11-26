@@ -314,6 +314,12 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   (`orchestrator_locked`), and sweepers skip while locked so a vanished store file never triggers a
   crash or fresh-empty-DB recreate. No `diskutil`: an external script unmounts. `/v1/unlock` bumps
   the epoch each call, so the phone delivers the key only to a Mac that reports locked.
+- **`panic.is_locked()` is derived:** the panic flag, or encryption on with no key held. A process
+  that boots encrypted without `SOTTO_STORE_KEY` is therefore locked from its first request
+  (middleware 503, `/health/ready` 503, sync `hello` answered `locked`, sweepers and background
+  work stand down), so the phone's `StoreKeyDeliverer` sees `orchestrator_locked` and sends the
+  key. `POST /v1/unlock` with a key clears it like a panic. Tests that set `crypto.configure(
+  enabled=True)` without a key are locked; call `crypto.reset_for_test()` after.
 - **The store can fail closed.** `SOTTO_STORE_REQUIRE_EXISTING` (off by default) arms
   `db.preflight_store`, which aborts when the SQLite store file is absent, so an unmounted relocated
   volume cannot make a fresh empty store on the boot disk. It checks the file, not the parent dir
