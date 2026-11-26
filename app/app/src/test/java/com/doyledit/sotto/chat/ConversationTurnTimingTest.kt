@@ -240,11 +240,17 @@ class ConversationTurnTimingTest {
 
             assertFalse(turns.single().ok)
             assertTrue(timer.isOpen)
+            // B is finished through the view model, so its served-by is the view model's own: A's
+            // stale ServedLocally must not leak into it.
             now = 3_000
             timer.mark(TurnStage.FINAL_TRANSCRIPT)
-            timer.finish(ServedBy.MAC, ok = true, failure = null)
+            vm.say("two", voice = true)
+            runCurrent()
+            events.trySend(StreamEvent.Done)
+            runCurrent()
             timer.settle()
             val second = turns.last()
+            assertEquals(2, turns.size)
             assertNull(second.transcriptToFirstByteMillis)
             assertEquals(ServedBy.MAC, second.servedBy)
         }

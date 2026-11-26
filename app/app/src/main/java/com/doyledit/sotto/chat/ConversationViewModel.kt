@@ -293,7 +293,7 @@ class ConversationViewModel(
                     // The phone only answers a turn the Mac produced nothing for, so this
                     // is itself evidence the link moved since the last check.
                     StreamEvent.ServedLocally -> {
-                        if (turnTimer.serial == serial) turnServedBy = ServedBy.ON_DEVICE
+                        turnServedBy = ServedBy.ON_DEVICE
                         linkStatusSource.recheck()
                     }
                     is StreamEvent.ServedBy -> servedModels.report(event.model)
