@@ -9,7 +9,13 @@ import com.doyledit.sotto.notify.AlertSlot
 import com.doyledit.sotto.notify.RecordingNotifier
 import com.doyledit.sotto.notify.SottoAlert
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -70,12 +76,46 @@ class ToolLinkTimeoutTest {
     }
 
     @Test
-    fun cancelledLoopsAreReallyStopped() =
+    fun runningCoroutineLoopsAreActuallyCancelled() =
         runBlocking {
-            val finished = CompletableDeferred<Unit>()
-            val job = Job().also { it.invokeOnCompletion { finished.complete(Unit) } }
-            ToolLinkTimeout(listOf(job), AlertSink.None) {}.onTimeout()
-            finished.await()
-            assertTrue(job.isCancelled)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val started = CompletableDeferred<Unit>()
+            val loop =
+                scope.launch {
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+            started.await()
+            assertTrue(loop.isActive)
+
+            ToolLinkTimeout(listOf(loop), AlertSink.None) {}.onTimeout()
+            loop.join()
+
+            assertTrue(loop.isCancelled)
+            scope.cancel()
         }
+
+    @Test
+    fun aRestartedServiceCanPostAgainAfterARealSecondTimeout() {
+        val notifier = RecordingNotifier()
+        val center = AlertCenter(notifier)
+
+        ToolLinkTimeout(emptyList(), center) {}.onTimeout()
+        // The service restarts: it clears the notice, then a new instance times out again.
+        resolveLinkPaused(center)
+        ToolLinkTimeout(emptyList(), center) {}.onTimeout()
+
+        assertEquals(2, notifier.posted.size)
+    }
+
+    @Test
+    fun startingTheServiceResolvesThePausedNotice() {
+        val notifier = RecordingNotifier()
+        val center = AlertCenter(notifier)
+        ToolLinkTimeout(emptyList(), center) {}.onTimeout()
+
+        resolveLinkPaused(center)
+
+        assertTrue(AlertSlot.LINK_PAUSED in notifier.cleared)
+    }
 }

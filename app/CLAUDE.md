@@ -102,7 +102,7 @@ Voice, wake word, overlay and spoken confirmation: read
   Android 15 caps `dataSync` at about 6 hours per 24. If the platform still calls `onTimeout` (both
   signatures), `ToolLinkTimeout` cancels both loops, raises the standing `SottoAlert.LinkPaused`
   (`AlertSlot.LINK_PAUSED`) once, and stops the service; `LinkLossWatcher` resolves it when the control
-  stream next opens. Nothing restarts the service but `MainActivity` and pairing. Do not move it back
+  stream next opens. The only restart points are `MainActivity.onStart` (every visible start, not just a cold create) and pairing; the service also clears the notice on create. Do not move it back
   to `dataSync`; `ToolLoopManifestTest` pins the types (`WakeWordService` stays `microphone`).
 - The Tools screen renders the Mac's `GET /v1/tools` catalog (`ToolCatalogClient`,
   `ToolsListViewModel`) grouped by risk, cached in a DataStore (`ToolCatalogSource`) so it renders
@@ -184,7 +184,7 @@ Voice, wake word, overlay and spoken confirmation: read
   per `AlertSlot`, so a reconnect ladder cannot buzz the phone; a source resolves its own alert when
   it stops being true. A finished reply notifies nothing, do not add it back.
 - Sources are decorators over existing seams: `AlertingChatCompletionsClient`, `AlertingToolExecutor`,
-  `ToolConfirmationController`, and `LinkLossWatcher` (five consecutive failed dials).
+  `ToolConfirmationController`, and `LinkLossWatcher` (five consecutive failed dials; an open dial also resolves `LINK_PAUSED`).
   `AlertCenter` holds its lock across the `Notifier` call on purpose: posting outside it let a resolve
   overtake the post it should follow and cancel a live alert.
 

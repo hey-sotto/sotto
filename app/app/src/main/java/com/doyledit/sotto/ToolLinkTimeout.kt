@@ -4,6 +4,7 @@
 package com.doyledit.sotto
 
 import com.doyledit.sotto.notify.AlertSink
+import com.doyledit.sotto.notify.AlertSlot
 import com.doyledit.sotto.notify.SottoAlert
 import kotlinx.coroutines.Job
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,7 +28,11 @@ class ToolLinkTimeout(
 ) {
     private val handled = AtomicBoolean(false)
 
-    /** Handle a timeout. A second call for the same service instance does nothing. */
+    /**
+     * Handle a timeout. The service holds one instance, so the platform delivering both
+     * `onTimeout` signatures for one timeout posts once; a restarted service builds a new
+     * instance and can post again after a real second timeout.
+     */
     fun onTimeout() {
         if (!handled.compareAndSet(false, true)) return
         loops.forEach { it.cancel() }
@@ -35,3 +40,13 @@ class ToolLinkTimeout(
         stopService()
     }
 }
+
+/**
+ * Clear the "link paused" notice because the service is running again: "paused" is no longer
+ * true, so the owner who just reopened Sotto must not see it next to a retrying link. The
+ * control stream opening ([com.doyledit.sotto.notify.LinkLossWatcher]) is the backstop.
+ *
+ * Arguments:
+ *     alerts: Where the notice was raised.
+ */
+fun resolveLinkPaused(alerts: AlertSink) = alerts.resolve(AlertSlot.LINK_PAUSED)

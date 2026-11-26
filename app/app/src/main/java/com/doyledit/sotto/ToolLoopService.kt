@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 class ToolLoopService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val loops = mutableListOf<Job>()
+    private lateinit var timeout: ToolLinkTimeout
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,6 +60,10 @@ class ToolLoopService : Service() {
         // standing connections to the Mac, and both must die with the service (sync.md 10).
         val sync = SyncGraph.getInstance(this).engine
         loops += scope.launch { sync.run() }
+        val alerts = Alerts.getInstance(this)
+        timeout = ToolLinkTimeout(loops, alerts, ::stopSelf)
+        // The service is running again, so a "link paused" notice from the last timeout is stale.
+        resolveLinkPaused(alerts)
     }
 
     override fun onStartCommand(
@@ -84,7 +89,7 @@ class ToolLoopService : Service() {
 
     private fun stopOnTimeout() {
         Log.i(TAG, "foreground-service timeout reached; stopping the tool link")
-        ToolLinkTimeout(loops.toList(), Alerts.getInstance(this), ::stopSelf).onTimeout()
+        timeout.onTimeout()
     }
 
     private fun startForegroundNotified() {
