@@ -111,4 +111,22 @@ class OpenWakeWordEngineTest {
         engine.accept(FloatArray(hop))
         assertTrue(runtime.classifyCalls > before)
     }
+
+    @Test
+    fun reportsThePeakOfTheRunBehindADetection() {
+        val runtime = FakeOwwRuntime(scoreFor = { index -> listOf(6 to 0.5f, 7 to 0.8f).toMap()[index] ?: 0f })
+        val engine = OpenWakeWordEngine(runtime)
+        assertEquals(OpenWakeWordEngine.DEFAULT_PHRASE, engine.accept(FloatArray(40 * hop)))
+        assertEquals(0.8f, engine.lastDetectionPeak!!, 0f)
+        assertEquals(OwwDetector.DEFAULT_THRESHOLD, engine.threshold!!, 0f)
+    }
+
+    @Test
+    fun reportsANearMissOnceAndThenNothing() {
+        val runtime = FakeOwwRuntime(scoreFor = { if (it in 6..8) 0.2f else 0f })
+        val engine = OpenWakeWordEngine(runtime)
+        assertNull(engine.accept(FloatArray(40 * hop)))
+        assertEquals(0.2f, engine.takeNearMissPeak()!!, 0f)
+        assertNull(engine.takeNearMissPeak())
+    }
 }

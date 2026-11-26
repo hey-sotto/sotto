@@ -3,6 +3,10 @@
 
 package com.doyledit.sotto.voice
 
+import com.doyledit.sotto.diagnostics.DiagnosticsEvent
+import com.doyledit.sotto.diagnostics.RecordingDiagnosticsLog
+import com.doyledit.sotto.diagnostics.WakeEvent
+import com.doyledit.sotto.diagnostics.WakeKind
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -354,6 +358,126 @@ class WakeWordListenerTest {
             assertEquals(listOf(1_001L), fixture.detections.map { it.atMillis })
             run.cancelAndJoin()
             collector.cancelAndJoin()
+        }
+
+    /** A spotter that scores: it names the peak behind a detection and any near miss since the last take. */
+    private class ScoringSpotter(
+        private val peak: Float = 0.6f,
+        override val threshold: Float? = 0.3f,
+    ) : WakeWordEngine {
+        var nearMiss: Float? = null
+        override val lastDetectionPeak: Float? get() = peak
+
+        override fun accept(samples: FloatArray): String? = if (samples.firstOrNull() == 1f) KEYWORD else null
+
+        override fun takeNearMissPeak(): Float? = nearMiss.also { nearMiss = null }
+
+        override fun reset() = Unit
+
+        override fun close() = Unit
+    }
+
+    private class ScoringGate(private val allowed: Boolean, override val lastScore: Float?) : WakeGate {
+        override fun allow(window: FloatArray): Boolean = allowed
+    }
+
+    private fun scoringListener(
+        fixture: Fixture,
+        spotter: WakeWordEngine,
+        log: RecordingDiagnosticsLog,
+        gate: WakeGate = WakeGate.ALLOW_ALL,
+    ) = WakeWordListener(
+        source = fixture.microphone,
+        engineFactory = { spotter },
+        gateFactory = { gate },
+        refractoryMillis = REFRACTORY_MILLIS,
+        clock = { fixture.now },
+        diagnostics = log,
+    )
+
+    private fun List<DiagnosticsEvent>.wakes() = filterIsInstance<WakeEvent>()
+
+    @Test
+    fun `an accepted wake records the peak and the threshold and still emits the detection`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val log = RecordingDiagnosticsLog()
+            val listener = scoringListener(fixture, ScoringSpotter(), log, ScoringGate(true, 0.8f))
+            val collector = launch { listener.detections.toList(fixture.detections) }
+            val run = launch { listener.run() }
+
+            fixture.now = 1_000
+            fixture.microphone.capture(wake)
+
+            val event = log.events.wakes().single()
+            assertEquals(WakeKind.ACCEPTED, event.kind)
+            assertEquals(1_000L, event.atMillis)
+            assertEquals(0.6f, event.peakScore, 0f)
+            assertEquals(0.3f, event.threshold, 0f)
+            assertEquals(0.8f, event.matchScore!!, 0f)
+            assertEquals(1, fixture.detections.size)
+            run.cancelAndJoin()
+            collector.cancelAndJoin()
+        }
+
+    @Test
+    fun `a gate rejection records the match score and emits no detection`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val log = RecordingDiagnosticsLog()
+            val listener = scoringListener(fixture, ScoringSpotter(), log, ScoringGate(false, 0.2f))
+            val collector = launch { listener.detections.toList(fixture.detections) }
+            val run = launch { listener.run() }
+
+            fixture.microphone.capture(wake)
+
+            val event = log.events.wakes().single()
+            assertEquals(WakeKind.VOICE_MATCH_REJECTED, event.kind)
+            assertEquals(0.2f, event.matchScore!!, 0f)
+            assertTrue(fixture.detections.isEmpty())
+            run.cancelAndJoin()
+            collector.cancelAndJoin()
+        }
+
+    @Test
+    fun `a near miss is recorded and at most one per two seconds`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val log = RecordingDiagnosticsLog()
+            val spotter = ScoringSpotter()
+            val listener = scoringListener(fixture, spotter, log)
+            val run = launch { listener.run() }
+
+            fixture.now = 10_000
+            spotter.nearMiss = 0.2f
+            fixture.microphone.capture(quiet)
+            fixture.now = 11_000
+            spotter.nearMiss = 0.15f
+            fixture.microphone.capture(quiet)
+            fixture.now = 12_000
+            spotter.nearMiss = 0.12f
+            fixture.microphone.capture(quiet)
+
+            val events = log.events.wakes()
+            assertEquals(listOf(10_000L, 12_000L), events.map { it.atMillis })
+            assertTrue(events.all { it.kind == WakeKind.NEAR_MISS })
+            assertEquals(0.2f, events[0].peakScore, 0f)
+            assertNull(events[0].matchScore)
+            run.cancelAndJoin()
+        }
+
+    @Test
+    fun `a spotter that does not score records nothing`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val log = RecordingDiagnosticsLog()
+            val listener = scoringListener(fixture, FakeSpotter(), log)
+            val run = launch { listener.run() }
+
+            fixture.microphone.capture(wake)
+
+            assertTrue(log.events.isEmpty())
+            run.cancelAndJoin()
         }
 
     private companion object {

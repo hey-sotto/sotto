@@ -37,6 +37,14 @@ class OpenWakeWordEngine(
     private val phrase: String = DEFAULT_PHRASE,
     private val onScore: (Float) -> Unit = {},
 ) : WakeWordEngine {
+    private var detectionPeak: Float? = null
+
+    override val lastDetectionPeak: Float? get() = detectionPeak
+
+    override val threshold: Float get() = detector.threshold
+
+    override fun takeNearMissPeak(): Float? = detector.takeNearMissPeak()
+
     /** Samples not yet consumed into a whole 1280-sample hop (always fewer than [HOP]). */
     private var remainder = FloatArray(0)
 
@@ -87,7 +95,9 @@ class OpenWakeWordEngine(
         if (featureBuffer.size < CLASSIFIER_WINDOW) return false
         val score = runtime.classify(featureBuffer.toTypedArray())
         onScore(score)
-        return detector.onScore(score)
+        val fired = detector.onScore(score)
+        if (fired) detectionPeak = detector.lastRunPeak
+        return fired
     }
 
     /** Drop the partial state so a phrase is reported once, and the next capture warms up clean. */

@@ -4,6 +4,9 @@
 package com.doyledit.sotto.voice
 
 import android.util.Log
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
+import com.doyledit.sotto.diagnostics.WakeEvent
+import com.doyledit.sotto.diagnostics.WakeKind
 import com.doyledit.sotto.voice.enroll.RawAudioRing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -54,6 +57,21 @@ interface WakeWordEngine {
 
     /** Release the native model. */
     fun close()
+
+    /**
+     * The peak score of the run behind the last detection, for the diagnostics log (issue #464).
+     * Null for an engine that does not score.
+     */
+    val lastDetectionPeak: Float? get() = null
+
+    /** The score a hop must reach to count as hot, or null for an engine that does not score. */
+    val threshold: Float? get() = null
+
+    /**
+     * The peak of a run that came close and did not fire, seen since the last call; reading clears
+     * it. Null when there is none, and always null for an engine that does not score.
+     */
+    fun takeNearMissPeak(): Float? = null
 }
 
 /**
@@ -91,7 +109,10 @@ interface WakeWordEngine {
  *     refractoryMillis: How long after a detection further ones are suppressed.
  *     windowSamples: How much trailing audio to keep for the gate (24 000 is 1.5 s at 16 kHz).
  *     clock: Wall-clock milliseconds, injected so tests need no virtual time.
+ *     diagnostics: Where wake scores and near misses go (issue #464). [DiagnosticsLog.record] never
+ *         blocks, so the audio loop does not wait on it.
  */
+@Suppress("LongParameterList") // seams for tests; every one but the first two is defaulted
 class WakeWordListener(
     private val source: AudioFrameSource,
     private val engineFactory: () -> WakeWordEngine,
@@ -99,6 +120,7 @@ class WakeWordListener(
     private val refractoryMillis: Long = DEFAULT_REFRACTORY_MILLIS,
     private val windowSamples: Int = DEFAULT_WINDOW_SAMPLES,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val diagnostics: DiagnosticsLog = DiagnosticsLog.None,
 ) {
     private val audioRing = RawAudioRing(windowSamples)
     private var gate: WakeGate = WakeGate.ALLOW_ALL
@@ -118,6 +140,7 @@ class WakeWordListener(
     private val runMutex = Mutex()
     private var lastDetectionAt: Long? = null
     private var framesSeen = false
+    private var lastNearMissAt: Long? = null
 
     /** Stop capturing and release the microphone for another part of the app. */
     fun pause() {
@@ -223,10 +246,12 @@ class WakeWordListener(
             Log.i(TAG, "wake word capturing audio")
         }
         audioRing.append(samples)
-        val keyword = engine.accept(samples) ?: return
+        val keyword = engine.accept(samples)
+        recordNearMiss(engine)
+        keyword ?: return
         val now = clock()
         engine.reset()
-        if (!admits(now)) return
+        if (!admits(engine, now)) return
         lastDetectionAt = now
         Log.i(TAG, "wake word spotted")
         _detections.emit(WakeWordDetection(keyword, now))
@@ -235,12 +260,40 @@ class WakeWordListener(
     // Whether a spotted phrase may fire: past the refractory window, and past the voice-match
     // gate on the trailing audio window. A rejection is not counted against the refractory window
     // (lastDetectionAt is set only on a real emit), so a non-owner phrase never delays the owner's.
-    private fun admits(now: Long): Boolean {
+    private fun admits(
+        engine: WakeWordEngine,
+        now: Long,
+    ): Boolean {
         val last = lastDetectionAt
         if (last != null && now - last < refractoryMillis) return false
         val allowed = gate.allow(audioRing.snapshot())
         if (!allowed) Log.i(TAG, "wake suppressed by voice match")
+        recordWake(engine, now, if (allowed) WakeKind.ACCEPTED else WakeKind.VOICE_MATCH_REJECTED)
         return allowed
+    }
+
+    // Diagnostics (issue #464). Only an engine that scores records anything. record never blocks.
+    private fun recordWake(
+        engine: WakeWordEngine,
+        now: Long,
+        kind: WakeKind,
+    ) {
+        val peak = engine.lastDetectionPeak ?: return
+        val threshold = engine.threshold ?: return
+        diagnostics.record(WakeEvent(now, kind, peak, threshold, gate.lastScore))
+    }
+
+    // A long utterance is one near miss per window, not one per hop.
+    private fun recordNearMiss(engine: WakeWordEngine) {
+        val peak = engine.takeNearMissPeak()
+        val threshold = engine.threshold
+        if (peak == null || threshold == null) return
+        val now = clock()
+        val last = lastNearMissAt
+        if (last == null || now - last !in 0 until NEAR_MISS_MIN_INTERVAL_MILLIS) {
+            lastNearMissAt = now
+            diagnostics.record(WakeEvent(now, WakeKind.NEAR_MISS, peak, threshold, matchScore = null))
+        }
     }
 }
 
@@ -251,6 +304,7 @@ private class LoopStopped(
 ) : Exception(message, cause)
 
 private const val TAG = "SottoWakeWord"
+private const val NEAR_MISS_MIN_INTERVAL_MILLIS = 2_000L
 private const val MODEL_ERROR = "Wake word model failed to load"
 private const val CAPTURE_ERROR = "Wake word capture failed"
 private const val CAPTURE_ENDED = "Wake word capture ended"

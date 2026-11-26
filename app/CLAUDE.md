@@ -205,7 +205,8 @@ Voice, wake word, overlay and spoken confirmation: read
   and SSE clients are built per call, so they share `LinkEventCollapser.dataPlane(context)`.
 - PROBE failures are `TIMEOUT` or `OTHER` only: `SidecarHealthProbe` folds every error into `false`,
   so `OTHER` there means "not reachable", not an unknown fault. CONTROL and SYNC carry the types.
-- `record` never blocks or throws; call it freely from the audio and dial paths. `clear` and the
+- Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws;
+  call it freely from the audio and dial paths. `clear` and the
   flush share one mutex, so a scheduled flush cannot re-create an erased file.
 - Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in
   `PREFERENCE_FILES`, and the process log is in the eraser's live stores (a pinned test). A new

@@ -140,6 +140,15 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   adversarial near-miss (including "sotto voce") stayed at or below 0.11. 0.30 catches 95% with a
   0.19 margin over the false-positive ceiling. Far-field and very quiet attempts are the residual
   hard case that per-user calibration helps.
+- **Scores are logged, the decision is not touched** (diagnostics log, `app/CLAUDE.md`). `WakeWordListener`
+  records a `WakeEvent` for an accepted wake, a voice-match rejection (with the gate's `lastScore`),
+  and a near miss: a run of hops at or above `OwwDetector.NEAR_MISS_FLOOR` (0.10, so the real 0.13 miss
+  and the 0.11 "sotto voce" both show) that ended without firing, at most one per 2 s. The detector
+  tracks the run peak beside its decision (`lastRunPeak`, `takeNearMissPeak`); the engine exposes both
+  plus `threshold` through default members on `WakeWordEngine`, and an engine that does not score
+  records nothing. `record` is non-blocking, so the audio loop never waits on it. The floor only
+  chooses what is logged. Threshold, patience, refractory window and the gate's fall-open stay as
+  tuned; read the scores before touching any of them. The warm-up counts classifier scores, not frames.
 - `WakeWordService` is a `microphone` foreground service, off by default, running a
   `WakeWordListener`, and pre-warms the process-wide `VoiceEngines.dictation` so a spotted wake meets
   an already-loaded STT model.
