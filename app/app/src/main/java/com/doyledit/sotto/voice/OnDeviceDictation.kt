@@ -94,7 +94,13 @@ class OnDeviceDictation(
 
     @Volatile private var capturing = false
 
-    private val ledger = CaptureLedger()
+    private val coordinator =
+        CaptureCoordinator(
+            _state,
+            setCapturing = { capturing = it },
+            launch = { capture -> captureJob = scope.launch { captureLoop(capture) } },
+        )
+    private val ledger = coordinator.ledger
 
     /** Hands-free mode: finalize automatically when the speaker pauses (an endpoint), so
      * voice mode can segment utterances without a manual confirm. */
@@ -104,8 +110,6 @@ class OnDeviceDictation(
     @Volatile private var contactBias = true
 
     @Volatile private var captureJob: Job? = null
-
-    private var startRequested = false
 
     init {
         // Build the models once, eagerly, off the main thread so the first press is
@@ -130,7 +134,7 @@ class OnDeviceDictation(
                     .onFailure { Log.w(TAG, "caser load failed", it) }
                     .getOrNull()
             Log.i(TAG, "engines ready stt=${recognizer != null} punct=${punctuation != null} case=${caser != null}")
-            if (recognizer != null && startRequested) startCapture()
+            if (recognizer != null) coordinator.modelsReady()
         }
     }
 
@@ -143,33 +147,19 @@ class OnDeviceDictation(
         handsFree: Boolean,
         contactBias: Boolean,
     ) {
-        startRequested = true
         autoEndpoint = handsFree
         this.contactBias = contactBias
-        _state.value = DictationState(isListening = true)
         Log.i(TAG, "start(handsFree=$handsFree) recognizerReady=${recognizer != null}")
-        if (recognizer != null) startCapture()
+        coordinator.start(ready = recognizer != null)
     }
 
     /** Stop capturing; the recognizer is drained and emits its final result. */
-    override fun stop() {
-        startRequested = false
-        // A start deferred behind a cancelled capture must not open a mic nobody will close.
-        // Nothing will ever finish the "listening" that start published, so settle it here: no
-        // phantom listening UI, and the wake listener is no longer held off by it.
-        if (ledger.dropPending()) _state.update { it.copy(isListening = false, capturing = false) }
-        capturing = false
-    }
+    override fun stop() = coordinator.stop()
 
     /** Abandon the session and drop any pending transcript (a dismissal or after commit).
      * Clears state at once so a stale transcript cannot leak to the next consumer of the
      * shared engine; the capture loop's discard path also settles on a clean state. */
-    override fun cancel() {
-        startRequested = false
-        ledger.cancel()
-        capturing = false
-        _state.value = DictationState()
-    }
+    override fun cancel() = coordinator.cancel()
 
     /**
      * Suspend until the capture coroutine has fully unwound and released the [AudioRecord].
@@ -197,21 +187,6 @@ class OnDeviceDictation(
             caser = null
         }
         scope.cancel()
-    }
-
-    /**
-     * Begin a capture unless one is live (adopted: its final is this start's) or a cancelled one is
-     * still unwinding (deferred: a fresh capture begins when it releases the recorder, so its
-     * transcript can never land as this start's).
-     */
-    private fun startCapture() {
-        if (ledger.request() == CaptureStart.BEGIN) beginCapture()
-    }
-
-    private fun beginCapture() {
-        val capture = ledger.begin()
-        capturing = true
-        captureJob = scope.launch { captureLoop(capture) }
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -259,7 +234,7 @@ class OnDeviceDictation(
             }
             captureJob = null
             // A start made while this capture was unwinding begins now that the recorder is free.
-            if (ledger.end(capture)) beginCapture()
+            coordinator.ended(capture)
         }
     }
 

@@ -35,9 +35,12 @@ internal class CaptureLedger {
     private var running: Capture? = null
     private var pending = false
 
+    // A capture [end] created for a deferred start that has not been launched yet.
+    private var unlaunched: Capture? = null
+
     /**
      * Decide what a start does. A cancelled capture still unwinding is never adopted: the start
-     * is remembered and [end] reports it, so the caller begins a fresh capture then.
+     * is remembered and [end] hands over a fresh capture when the old one releases the recorder.
      */
     fun request(): CaptureStart =
         synchronized(lock) {
@@ -49,9 +52,13 @@ internal class CaptureLedger {
             }
         }
 
-    /** Record a new running capture and return it. */
-    fun begin(): Capture =
+    /**
+     * Record a new running capture and return it, or null when one began since [request] said
+     * BEGIN (two threads starting at once), in which case the caller adopts it.
+     */
+    fun begin(): Capture? =
         synchronized(lock) {
+            if (running != null) return null
             pending = false
             Capture().also { running = it }
         }
@@ -71,23 +78,46 @@ internal class CaptureLedger {
      * Record that [capture] has released the recorder.
      *
      * Returns:
-     *     True when a start was deferred behind it and the caller must begin a fresh capture.
+     *     The fresh capture to launch (through [launch]) when a start was deferred behind it, else
+     *     null. It is already the running capture, so a start made meanwhile adopts it.
      */
-    fun end(capture: Capture): Boolean =
+    fun end(capture: Capture): Capture? =
         synchronized(lock) {
             if (running === capture) running = null
-            pending.also { pending = false }
+            if (!pending) return null
+            pending = false
+            Capture().also {
+                running = it
+                unlaunched = it
+            }
         }
 
     /**
-     * Drop a start waiting on a cancelled capture (a stop that followed it).
+     * Claim the right to open the recorder for a capture [end] handed over.
      *
      * Returns:
-     *     True when a start was waiting, so no capture will ever settle the state it published.
+     *     False when a stop arrived first and discarded it; the caller must not open the mic and
+     *     calls [end] on it for any start that queued behind.
+     */
+    fun launch(capture: Capture): Boolean =
+        synchronized(lock) {
+            if (unlaunched === capture) unlaunched = null
+            !capture.discarded
+        }
+
+    /**
+     * Drop a start that has not opened the mic yet (a stop that followed it): one waiting on a
+     * cancelled capture, or a capture [end] handed over but [launch] has not claimed.
+     *
+     * Returns:
+     *     True when a start was dropped, so no capture will ever settle the state it published.
      */
     fun dropPending(): Boolean =
         synchronized(lock) {
-            pending.also { pending = false }
+            val handedOver = unlaunched
+            handedOver?.discarded = true
+            unlaunched = null
+            (pending || handedOver != null).also { pending = false }
         }
 
     /** Run [publish] only while [capture] may still publish. */

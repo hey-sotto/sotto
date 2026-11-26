@@ -47,7 +47,14 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   lifecycle's ON_START and leaves on ON_STOP or ON_DESTROY (`bindDictationOwnership`, a lifecycle
   observer, never a recomposition: the overlay window's recomposer pauses at ON_STOP). The overlay
   host drops to CREATED in `onHide` (`toHidden`), so ownership returns even if the session is kept
-  warm.
+  warm. **In-app voice mode and composer dictation therefore stop capturing when the app leaves the
+  screen** (Home, another app, screen off): the engine is cancelled at ON_STOP, a composer partial
+  is lost, and the voice loop reopens its mic on return. While voice mode is up and the app is
+  stopped, `WakeWordHandoff` keeps the wake listener paused.
+- **Known limit (stack policy, #441).** A shown surface always goes to the top, so an in-app surface
+  recreated by a configuration change while the overlay is up is pushed above the overlay and
+  cancels its capture; the overlay's question then falls to the card. Whether the overlay should
+  take precedence is undecided.
 - **`OwnedDictation.state` follows the engine inline** (an `Unconfined` collector, plus a republish
   after each `start`/`stop`/`cancel`). A mirror that trails by a dispatch made a confirmation's
   `listenOnce` read the pre-start state and settle as silence, denying every spoken confirmation.
@@ -58,7 +65,10 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   `start` while a live capture runs adopts it (a hot hands-free mic); a `start` while a cancelled
   one is still unwinding is deferred and begins a fresh capture once the recorder is released. A
   `stop` or `cancel` drops a deferred start, so push-to-talk released early leaves no hot mic;
-  `stop` also clears the `isListening` that start published, since no capture will.
+  `stop` also clears the `isListening` that start published, since no capture will. The hand-off of
+  a deferred start is one step in the ledger (`end` returns the fresh capture, `launch` claims it),
+  so a `stop` landing between the two discards it and no mic opens. The decisions live in
+  `CaptureCoordinator`, which `OnDeviceDictation` delegates to, so the state they publish is tested.
 
 ## Spoken tool confirmation
 
