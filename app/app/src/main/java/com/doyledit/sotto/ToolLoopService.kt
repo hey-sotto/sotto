@@ -13,11 +13,13 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import com.doyledit.sotto.notify.Alerts
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.transport.MacPeerStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -38,11 +40,13 @@ import kotlinx.coroutines.launch
  * Lifecycle: both loops run in [scope]; [onDestroy] cancels it, which closes the current
  * control and sync streams and stops both reconnect loops, so stopping the service leaks no
  * coroutine or socket. A voice barge-in cancels a turn through the handler, not the service, so the link
- * stays up across turns. On Android 14+ a `dataSync` foreground service is time-limited, so
- * [onTimeout] stops it cleanly rather than letting the platform kill the app.
+ * stays up across turns. The service declares the `specialUse` type because Android 15
+ * time-limits `dataSync` to about six hours per 24; if the platform still calls [onTimeout],
+ * [ToolLinkTimeout] stops the loops and raises a standing "link paused" notice.
  */
 class ToolLoopService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val loops = mutableListOf<Job>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -50,11 +54,11 @@ class ToolLoopService : Service() {
         super.onCreate()
         startForegroundNotified()
         val controller = ToolLoop.getInstance(this).controller
-        scope.launch { controller.run() }
+        loops += scope.launch { controller.run() }
         // The sync session rides the same lifetime as the tool link: both are the phone's
         // standing connections to the Mac, and both must die with the service (sync.md 10).
         val sync = SyncGraph.getInstance(this).engine
-        scope.launch { sync.run() }
+        loops += scope.launch { sync.run() }
     }
 
     override fun onStartCommand(
@@ -63,11 +67,9 @@ class ToolLoopService : Service() {
         startId: Int,
     ): Int = START_STICKY
 
-    // Android 14+ time-limits a dataSync foreground service (a cumulative budget of about six
-    // hours a day). When it is spent the platform calls onTimeout, and the service MUST stop
-    // promptly or the app is killed for the policy violation. Stop cleanly; the link is
-    // re-established the next time the app is foregrounded (MainActivity restarts it). Both the
-    // API 34 and API 35 signatures are overridden so the right one is honored per platform.
+    // If the platform ends the foreground-service time limit it calls onTimeout, and the service
+    // MUST stop promptly or the app is killed for the policy violation. Both the API 34 and API 35
+    // signatures are overridden so the right one is honored per platform.
     override fun onTimeout(startId: Int) = stopOnTimeout()
 
     override fun onTimeout(
@@ -81,8 +83,8 @@ class ToolLoopService : Service() {
     }
 
     private fun stopOnTimeout() {
-        Log.i(TAG, "dataSync foreground-service timeout reached; stopping the tool link")
-        stopSelf()
+        Log.i(TAG, "foreground-service timeout reached; stopping the tool link")
+        ToolLinkTimeout(loops.toList(), Alerts.getInstance(this), ::stopSelf).onTimeout()
     }
 
     private fun startForegroundNotified() {
@@ -102,7 +104,7 @@ class ToolLoopService : Service() {
                 .setOngoing(true)
                 .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }

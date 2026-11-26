@@ -35,7 +35,7 @@ class LinkLossWatcherTest {
         repeat(3) { watcher.onDialResult(opened = false) }
         watcher.onDialResult(opened = true)
 
-        assertEquals(listOf(AlertSlot.LINK_LOST), notifier.cleared)
+        assertTrue(AlertSlot.LINK_LOST in notifier.cleared)
 
         watcher.onDialResult(opened = false)
         watcher.onDialResult(opened = false)
@@ -50,5 +50,12 @@ class LinkLossWatcherTest {
         repeat(3) { watcher.onDialResult(opened = false) }
 
         assertEquals(2, notifier.posted.size)
+    }
+
+    @Test
+    fun aReconnectAlsoResolvesThePausedNotice() {
+        watcher.onDialResult(opened = true)
+
+        assertTrue(AlertSlot.LINK_PAUSED in notifier.cleared)
     }
 }

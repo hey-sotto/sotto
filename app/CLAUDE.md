@@ -97,6 +97,13 @@ Voice, wake word, overlay and spoken confirmation: read
 - `ToolLoopService` (foreground) runs `ToolLoopController`: opens `sotto/ctrl/1` to the paired Mac
   (via `MacPeerStore`), reconnects, pumps `tool.invoke` frames through one `ToolInvocationHandler`,
   sends the opening `caps.report`, and writes results back.
+  It declares `foregroundServiceType="specialUse"` (manifest and `startForeground`, API 34+ guard)
+  with the `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` explanation, not `dataSync`: the app targets SDK 36, so
+  Android 15 caps `dataSync` at about 6 hours per 24. If the platform still calls `onTimeout` (both
+  signatures), `ToolLinkTimeout` cancels both loops, raises the standing `SottoAlert.LinkPaused`
+  (`AlertSlot.LINK_PAUSED`) once, and stops the service; `LinkLossWatcher` resolves it when the control
+  stream next opens. Nothing restarts the service but `MainActivity` and pairing. Do not move it back
+  to `dataSync`; `ToolLoopManifestTest` pins the types (`WakeWordService` stays `microphone`).
 - The Tools screen renders the Mac's `GET /v1/tools` catalog (`ToolCatalogClient`,
   `ToolsListViewModel`) grouped by risk, cached in a DataStore (`ToolCatalogSource`) so it renders
   offline, and refetched once per drained sync session (`CatalogRefreshingListener`). The permission
