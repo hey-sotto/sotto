@@ -209,9 +209,12 @@ Voice, wake word, overlay and spoken confirmation: read
   turn. `begin` is the owner's invocation (a typed send or retry in the ViewModel; the voice loop at
   mic start or hold), `finish` is the reply end or failure (ViewModel: `Done`, `Failed`, a dead
   stream). A cancelled stream still ends the turn: the chat or project switch and `onCleared` call
-  `finish(ok = false, failure = null)` before the cancel (never from the cancelled coroutine, which
+  `abandon` (not ok, no failure class) before the cancel (never from the cancelled coroutine, which
   unwinds after the next `begin`), so stamps never leak into the next turn and a dismissed overlay
-  still logs its turn. An owner interruption therefore reads as not ok with no failure class. Stage
+  still logs its turn (an unsent voice turn is left to `discardUnsent`, never logged as a failure). A
+  stream's marks and finish carry the turn `serial` it started under (`markFor`, `finishFor`), so a
+  reply still streaming at a push-to-talk barge-in cannot write to the next turn. An owner
+  interruption therefore reads as not ok with no failure class. Stage
   stamps use the monotonic clock (`SystemClock.elapsedRealtime`), the wall clock only stamps
   `atMillis`. A successful voice turn is held after `finish` until first audio or `settle()`, because a
   short reply can finish streaming before it is spoken. `ON_DEVICE` only when `ServedLocally`

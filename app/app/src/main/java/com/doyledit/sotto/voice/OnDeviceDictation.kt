@@ -105,13 +105,23 @@ class OnDeviceDictation(
 
     @Volatile private var captureJob: Job? = null
 
+    private val speechEndHooks = HookStack<() -> Unit>()
+
     /**
-     * Called once when a capture ends because the speaker stopped (a hands-free pause, or the
+     * Run [hook] once when a capture ends because the speaker stopped (a hands-free pause, or the
      * hold released), before the final transcript lands. The turn timer's speech-end stamp
      * (issue #464). It carries nothing, runs on the capture thread (or on the caller of [stop])
-     * and must be cheap; a throw is swallowed so timing can never break dictation.
+     * and must be cheap; a throw is swallowed so timing can never break dictation. This engine is
+     * shared by the in-app screen and the overlay: the newest installed hook runs, and removing
+     * one never disturbs another.
+     *
+     * Arguments:
+     *     hook: What to run at the end of speech.
+     *
+     * Returns:
+     *     The removal to run when the installer goes away.
      */
-    @Volatile var onSpeechEnd: (() -> Unit)? = null
+    fun installSpeechEndHook(hook: () -> Unit): () -> Unit = speechEndHooks.install(hook)
 
     private var startRequested = false
 
@@ -206,7 +216,7 @@ class OnDeviceDictation(
     }
 
     private fun speechEnded() {
-        runCatching { onSpeechEnd?.invoke() }
+        runCatching { speechEndHooks.top()?.invoke() }
     }
 
     private fun beginCapture() {

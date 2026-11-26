@@ -65,7 +65,6 @@ import com.doyledit.sotto.voice.StreamingSpeechSegmenter
 import com.doyledit.sotto.voice.VoiceEarcon
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
-import com.doyledit.sotto.voice.swapHook
 import kotlinx.coroutines.delay
 
 /** The stages of a voice turn. Idle is the resting state in push-to-talk (awaiting a hold). */
@@ -173,13 +172,8 @@ internal fun rememberVoiceLoop(
     // reads this through a holder rather than a stale capture.
     val confirmingNow by rememberUpdatedState(confirming)
     DisposableEffect(dictation) {
-        val restore =
-            swapHook(
-                get = { dictation.onSpeechEnd },
-                set = { dictation.onSpeechEnd = it },
-                hook = { if (!confirmingNow) timer.mark(TurnStage.SPEECH_END) },
-            )
-        onDispose(restore)
+        val remove = dictation.installSpeechEndHook { if (!confirmingNow) timer.mark(TurnStage.SPEECH_END) }
+        onDispose(remove)
     }
     // A chat opened from the drawer is still loading: the conversation cannot take a turn yet,
     // so the mic stays closed until it can (issue #444).

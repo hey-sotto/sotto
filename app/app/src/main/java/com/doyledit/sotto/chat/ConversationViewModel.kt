@@ -260,7 +260,8 @@ class ConversationViewModel(
         // The turn goes to the chat this conversation is bound to (issue #444), read when the
         // turn starts; the Mac's echo of a new chat binds it through reduceStreamEvent.
         val binding = _state.value.binding
-        streamJob = viewModelScope.launch { collectStream(history, voice, turnId, binding) }
+        val serial = turnTimer.serial
+        streamJob = viewModelScope.launch { collectStream(history, voice, turnId, binding, serial) }
     }
 
     private suspend fun collectStream(
@@ -268,11 +269,12 @@ class ConversationViewModel(
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        serial: Long,
     ) {
         val progress = TurnProgress(startedBound = binding?.chatId != null)
         client
             .stream(history, voice, turnId, binding)
-            .catch { failTurn(history) }
+            .catch { failTurn(history, serial) }
             .collect { event ->
                 progress.observe(event)
                 when (event) {
@@ -286,22 +288,23 @@ class ConversationViewModel(
                             linkStatusSource.recheck()
                         }
                         val failure = LinkFailureMapper.fromTurnFailure(event.code)
-                        turnTimer.finish(turnServedBy, ok = false, failure = failure)
+                        turnTimer.finishFor(serial, turnServedBy, ok = false, failure = failure)
                     }
                     // The phone only answers a turn the Mac produced nothing for, so this
                     // is itself evidence the link moved since the last check.
                     StreamEvent.ServedLocally -> {
-                        turnServedBy = ServedBy.ON_DEVICE
+                        if (turnTimer.serial == serial) turnServedBy = ServedBy.ON_DEVICE
                         linkStatusSource.recheck()
                     }
                     is StreamEvent.ServedBy -> servedModels.report(event.model)
-                    is StreamEvent.Delta -> if (event.content.isNotEmpty()) turnTimer.mark(TurnStage.FIRST_BYTE)
-                    StreamEvent.Done -> turnTimer.finish(turnServedBy, ok = true, failure = null)
+                    is StreamEvent.Delta ->
+                        if (event.content.isNotEmpty()) turnTimer.markFor(serial, TurnStage.FIRST_BYTE)
+                    StreamEvent.Done -> turnTimer.finishFor(serial, turnServedBy, ok = true, failure = null)
                     else -> Unit
                 }
                 _state.update { reduceStreamEvent(it, event) }
             }
-        if (!progress.sawDone && _state.value.error == null) failTurn(history)
+        if (!progress.sawDone && _state.value.error == null) failTurn(history, serial)
         if (progress.changedChats(boundNow = _state.value.selectedChatId != null)) chatManager.refresh()
         // A new chat's project gone from the Mac: the drawer drops it too.
         if (_state.value.error == PROJECT_GONE_NOTICE) chatOrganizer.loadProjects()
@@ -311,7 +314,7 @@ class ConversationViewModel(
     // owner's interruption: not ok, no failure class. Called before the cancel, never from the
     // cancelled coroutine, which unwinds after the next turn has begun.
     private fun abandonTurn() {
-        turnTimer.finish(turnServedBy, ok = false, failure = null)
+        turnTimer.abandon(turnServedBy)
     }
 
     override fun onCleared() {
@@ -319,9 +322,12 @@ class ConversationViewModel(
         turnTimer.settle()
     }
 
-    private fun failTurn(history: List<ChatMessage>) {
+    private fun failTurn(
+        history: List<ChatMessage>,
+        serial: Long,
+    ) {
         retryHistory = history
-        turnTimer.finish(turnServedBy, ok = false, failure = LinkFailure.DROPPED)
+        turnTimer.finishFor(serial, turnServedBy, ok = false, failure = LinkFailure.DROPPED)
         // A turn that died on the transport is exactly when the link may have moved (the
         // Mac slept, the network changed), so ask the source to re-check now instead of
         // leaving a bare error over a link the UI still claims is online.

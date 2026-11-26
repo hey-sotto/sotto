@@ -222,6 +222,47 @@ class ConversationTurnTimingTest {
         }
 
     @Test
+    fun `a reply still streaming at barge-in cannot write to the next turn`() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            timer.begin(TurnMode.VOICE_APP)
+            timer.mark(TurnStage.FINAL_TRANSCRIPT)
+            vm.say("one", voice = true)
+            runCurrent()
+            // The owner holds to talk while reply A is still streaming.
+            now = 2_000
+            timer.begin(TurnMode.VOICE_APP)
+            now = 2_500
+            events.trySend(StreamEvent.Delta("still talking"))
+            events.trySend(StreamEvent.ServedLocally)
+            events.trySend(StreamEvent.Done)
+            runCurrent()
+
+            assertFalse(turns.single().ok)
+            assertTrue(timer.isOpen)
+            now = 3_000
+            timer.mark(TurnStage.FINAL_TRANSCRIPT)
+            timer.finish(ServedBy.MAC, ok = true, failure = null)
+            timer.settle()
+            val second = turns.last()
+            assertNull(second.transcriptToFirstByteMillis)
+            assertEquals(ServedBy.MAC, second.servedBy)
+        }
+
+    @Test
+    fun `switching chat with an unsent voice turn logs nothing`() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            timer.begin(TurnMode.VOICE_APP)
+            timer.mark(TurnStage.MIC_OPEN)
+
+            vm.onIntent(ConversationIntent.SelectProject("planning"))
+            runCurrent()
+
+            assertTrue(turns.isEmpty())
+        }
+
+    @Test
     fun `clearing the view model records a turn still in flight as not ok`() =
         runTest(dispatcher) {
             val store = ViewModelStore()

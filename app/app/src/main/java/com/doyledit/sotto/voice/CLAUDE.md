@@ -34,14 +34,15 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   transcript or none is open, `isAwaitingSpeech`, so a barge-in starts a fresh turn). For the overlay
   the WAKE stamp is the overlay's mic start, not the spotter firing, so `wakeToMicOpen` excludes the
   service and session start-up; `MIC_OPEN` on
-  `DictationState.capturing`; `SPEECH_END` from `OnDeviceDictation.onSpeechEnd` (hands-free endpoint
+  `DictationState.capturing`; `SPEECH_END` from `OnDeviceDictation.installSpeechEndHook` (hands-free endpoint
   or hold release, before the final text); `FINAL_TRANSCRIPT` just before the send; `FIRST_AUDIO` when
   `tts.isSpeaking` turns on for the reply. A confirmation question owns the mic and TTS while it runs,
   so every mark is skipped while `confirming`, and a question never ends or restarts the turn. A turn
   that never produced a transcript is ended with `discardUnsent`: dropped when the mic had opened
-  (silence, mute, a refused utterance), logged as not ok (`OTHER`) when it never opened. The
-  `onSpeechEnd` hook on the process-wide dictation is installed with `swapHook`, so a loop leaving
-  never clears a newer loop's hook.
+  (silence, mute, a refused utterance), logged as not ok (`OTHER`) when it never opened and is over a second old (a mic still opening on a
+  quick tap is dropped). The speech-end hook on the shared dictation is a `HookStack`: the newest
+  live hook runs, and a loop leaving in any order never clears a newer loop's hook or revives a gone
+  one.
 - The voice loop is hosted by `rememberVoiceLoop` (shared by `VoiceModeScreen` and `VoiceOverlay`).
 
 ## Spoken tool confirmation

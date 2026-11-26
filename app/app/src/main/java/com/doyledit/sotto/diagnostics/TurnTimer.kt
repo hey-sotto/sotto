@@ -45,6 +45,10 @@ class TurnTimer(
 
     private var turn: Turn? = null
 
+    /** Counts turns begun. A stream captures it so its late events cannot touch a newer turn. */
+    @Volatile var serial: Long = 0L
+        private set
+
     /** Whether a turn is running. A finished turn held for its first audio is not. */
     @get:Synchronized
     val isOpen: Boolean get() = turn?.finished == false
@@ -67,6 +71,7 @@ class TurnTimer(
     fun begin(mode: TurnMode) {
         turn?.let { emit(it, forceFailed = !it.finished) }
         val next = Turn(mode)
+        serial++
         next.stamps[TurnStage.WAKE.ordinal] = monotonicClock()
         turn = next
     }
@@ -110,6 +115,55 @@ class TurnTimer(
         if (!awaitingAudio) emitAndClear(current)
     }
 
+    /**
+     * [mark] for the turn with [serial]; ignored once a newer turn has begun.
+     *
+     * Arguments:
+     *     serial: The [serial] the caller captured when its turn began.
+     *     stage: The moment that was just reached.
+     */
+    @Synchronized
+    fun markFor(
+        serial: Long,
+        stage: TurnStage,
+    ) {
+        if (serial == this.serial) mark(stage)
+    }
+
+    /**
+     * [finish] for the turn with [serial]; ignored once a newer turn has begun.
+     *
+     * Arguments:
+     *     serial: The [serial] the caller captured when its turn began.
+     *     servedBy: [ServedBy.ON_DEVICE] only when the on-device fallback answered.
+     *     ok: Whether the reply completed.
+     *     failure: The class of failure when not ok.
+     */
+    @Synchronized
+    fun finishFor(
+        serial: Long,
+        servedBy: ServedBy,
+        ok: Boolean,
+        failure: LinkFailure?,
+    ) {
+        if (serial == this.serial) finish(servedBy, ok, failure)
+    }
+
+    /**
+     * End the open turn because its stream was cut off (a chat or project switch, a cleared
+     * ViewModel). An unsent voice turn is left alone: it was never a reply, and [discardUnsent]
+     * decides what the log keeps of it.
+     *
+     * Arguments:
+     *     servedBy: What was answering the turn.
+     */
+    @Synchronized
+    fun abandon(servedBy: ServedBy) {
+        val current = turn ?: return
+        val unsent = current.mode != TurnMode.TYPED && !current.has(TurnStage.FINAL_TRANSCRIPT)
+        if (!unsent) finish(servedBy, ok = false, failure = null)
+    }
+
     /** Record a finished turn that was held for first audio and will never get any. */
     @Synchronized
     fun settle() {
@@ -121,14 +175,17 @@ class TurnTimer(
      * End a voice turn that never produced a transcript (the mic closed, the owner left). A turn
      * whose mic opened was silence, so it is dropped. A turn whose mic never opened is a
      * reliability failure (the hand-off failed, the recognizer never started), so it is recorded
-     * as not ok with [LinkFailure.OTHER]. A turn that was sent is kept.
+     * as not ok with [LinkFailure.OTHER], unless it is under a second old (the mic may still be
+     * opening). A turn that was sent is kept.
      */
     @Synchronized
     fun discardUnsent() {
         val current = turn ?: return
         val unsent = !current.finished && !current.has(TurnStage.FINAL_TRANSCRIPT) && current.mode != TurnMode.TYPED
         if (!unsent) return
-        if (current.has(TurnStage.MIC_OPEN)) {
+        // A mic that is still opening (a quick tap, a mute inside the start-up gap) is not a failure.
+        val openingStill = monotonicClock() - current.stamps[TurnStage.WAKE.ordinal] < MIC_OPEN_GRACE_MILLIS
+        if (current.has(TurnStage.MIC_OPEN) || openingStill) {
             turn = null
         } else {
             current.ok = false
@@ -165,5 +222,6 @@ class TurnTimer(
 
     private companion object {
         const val UNSET = -1L
+        const val MIC_OPEN_GRACE_MILLIS = 1_000L
     }
 }

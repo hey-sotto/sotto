@@ -211,12 +211,49 @@ class TurnTimerTest {
     fun `discardUnsent records a turn whose mic never opened as a failed turn`() {
         at(1_000) { timer.begin(TurnMode.VOICE_OVERLAY) }
 
-        at(1_500) { timer.discardUnsent() }
+        at(2_500) { timer.discardUnsent() }
 
         val event = turns.single()
         assertFalse(event.ok)
         assertEquals(LinkFailure.OTHER, event.failure)
         assertNull(event.wakeToMicOpenMillis)
         assertFalse(timer.isOpen)
+    }
+
+    @Test
+    fun `discardUnsent leaves a mic that is still opening alone`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+
+        at(1_400) { timer.discardUnsent() }
+
+        assertTrue(turns.isEmpty())
+        assertFalse(timer.isOpen)
+    }
+
+    @Test
+    fun `abandon ignores an unsent voice turn but ends a sent one`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        at(1_100) { timer.mark(TurnStage.MIC_OPEN) }
+        timer.abandon(ServedBy.MAC)
+        assertTrue(turns.isEmpty())
+        assertTrue(timer.isOpen)
+
+        at(2_000) { timer.mark(TurnStage.FINAL_TRANSCRIPT) }
+        timer.abandon(ServedBy.MAC)
+
+        assertFalse(turns.single().ok)
+    }
+
+    @Test
+    fun `a stale serial cannot mark or finish the current turn`() {
+        at(1_000) { timer.begin(TurnMode.VOICE_APP) }
+        val old = timer.serial
+        at(2_000) { timer.begin(TurnMode.VOICE_APP) }
+
+        at(2_100) { timer.markFor(old, TurnStage.FIRST_BYTE) }
+        at(2_200) { timer.finishFor(old, ServedBy.MAC, ok = true, failure = null) }
+
+        assertTrue(timer.isOpen)
+        assertEquals(1, turns.size)
     }
 }
