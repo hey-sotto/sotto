@@ -84,4 +84,38 @@ class CaptureCoordinatorTest {
 
         assertEquals(1, launched.size)
     }
+
+    @Test
+    fun aStopAndAFreshPressInsideTheHandOffWindowLeaveTheEngineFree() {
+        val dying = aCaptureCancelledAndStillUnwinding()
+        coordinator.start(ready = true)
+        // Push-to-talk released and pressed again between the hand-off and the mic opening.
+        duringHandOff = {
+            coordinator.stop()
+            coordinator.start(ready = true)
+        }
+
+        coordinator.ended(dying)
+
+        assertEquals("the queued press gets its own capture", 2, launched.size)
+        assertEquals(true, capturing)
+        assertEquals(true, state.value.isListening)
+
+        // That capture ends; the engine must not be wedged for the next press.
+        coordinator.ended(launched.last())
+        coordinator.start(ready = true)
+        assertEquals("a later start launches", 3, launched.size)
+    }
+
+    @Test
+    fun aLaterStartLaunchesAfterAStopDroppedTheHandOff() {
+        val dying = aCaptureCancelledAndStillUnwinding()
+        coordinator.start(ready = true)
+        duringHandOff = { coordinator.stop() }
+        coordinator.ended(dying)
+
+        coordinator.start(ready = true)
+
+        assertEquals("the dropped hand-off must not hold the ledger", 2, launched.size)
+    }
 }

@@ -65,9 +65,10 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   `start` while a live capture runs adopts it (a hot hands-free mic); a `start` while a cancelled
   one is still unwinding is deferred and begins a fresh capture once the recorder is released. A
   `stop` or `cancel` drops a deferred start, so push-to-talk released early leaves no hot mic;
-  `stop` also clears the `isListening` that start published, since no capture will. The hand-off of
-  a deferred start is one step in the ledger (`end` returns the fresh capture, `launch` claims it),
-  so a `stop` landing between the two discards it and no mic opens. The decisions live in
+  `stop` also clears the `isListening` that start published, since no capture will. `end` hands a
+  deferred start over as a fresh capture that is already running, and `launch` claims it before the
+  mic opens, so a `stop` landing between the two discards it and no mic opens; a start queued behind
+  that stop gets its own capture. The decisions live in
   `CaptureCoordinator`, which `OnDeviceDictation` delegates to, so the state they publish is tested.
 
 ## Spoken tool confirmation
