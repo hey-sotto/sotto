@@ -169,3 +169,43 @@ def test_lock_forgets_the_turn_note_memo() -> None:
     agent._DEFAULT_TURN_NOTES.put(turn_note_key("chat-1", 0, "call mom"), "[Sotto: note]")
     panic.lock()
     assert len(agent._DEFAULT_TURN_NOTES) == 0
+
+
+def test_encrypted_store_without_a_key_is_locked_with_no_panic() -> None:
+    """Encryption on and no key held is locked even though no panic ever ran."""
+    crypto.configure(enabled=True)
+
+    assert panic.is_locked() is True
+
+
+def test_encrypted_store_with_a_key_is_not_locked() -> None:
+    """Encryption on with a key held is not locked."""
+    crypto.configure(enabled=True)
+    crypto.unlock(crypto.generate_key())
+
+    assert panic.is_locked() is False
+
+
+def test_boot_locked_unlock_stays_locked_if_epoch_bump_fails() -> None:
+    """A boot-locked unlock whose epoch bump fails stays locked and drops the key."""
+    crypto.configure(enabled=True)
+    panic.register_epoch_bumper(lambda: (_ for _ in ()).throw(RuntimeError("db locked")))
+
+    with pytest.raises(RuntimeError):
+        panic.unlock(crypto.generate_key())
+
+    assert panic.is_locked() is True
+    assert crypto.is_unlocked() is False
+
+
+def test_panic_unlock_with_key_stays_locked_if_epoch_bump_fails() -> None:
+    """A panic unlock that supplies a key and fails the epoch bump stays locked."""
+    crypto.configure(enabled=True)
+    crypto.unlock(crypto.generate_key())
+    panic.register_epoch_bumper(lambda: (_ for _ in ()).throw(RuntimeError("db locked")))
+    panic.lock()
+
+    with pytest.raises(RuntimeError):
+        panic.unlock(crypto.generate_key())
+
+    assert panic.is_locked() is True
