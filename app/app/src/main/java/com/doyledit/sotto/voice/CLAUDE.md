@@ -54,8 +54,9 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
 - **A surface rebuilt by a configuration change joins below, not on top.** `show(surface, onTop =
   false)` puts it at the bottom of the stack (the owner only when nothing else is shown) and leaves
   a surface already in the stack where it is. `rememberOwnedDictation` passes it for the first bind
-  of an instance whose `rememberSaveable` flag was restored, so a recreated in-app surface never
-  takes the engine from a shown overlay, cancels its capture, or pulls its question to the card; it
+  of an instance whose `rememberSaveable` flag was restored (its first show only; later starts go on
+  top; a restore after process death also counts, harmlessly, since no overlay survives it), so a
+  recreated in-app surface never takes the engine from a shown overlay, cancels its capture, or pulls its question to the card; it
   reopens its mic when the overlay hides. A later toggle of `enabled` is the owner's own act and
   goes on top as usual.
 - **`OwnedDictation.state` follows the engine inline** (an `Unconfined` collector, plus a republish
@@ -109,9 +110,12 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   request stays on `ToolConfirmationCard` (Approve or Deny resolves it once). Any other exit
   (back, leaving voice mode) calls `close()` and denies. `voiceMode` is `rememberSaveable`, so the
   new surface reopens voice mode (building its TTS at once) and draws the one card; the question is
-  never re-asked aloud, since the new surface minted no turn id for it. A yes heard in the teardown
-  cannot approve: `withdraw` runs before the answer is read. Deliberately not fixed with
-  `android:configChanges`.
+  never re-asked aloud, since the new surface minted no turn id for it. A yes the recognizer had
+  already finished and classified before the teardown began can still approve (it is a clear yes to
+  the read-back, and the relaunch gives no recomposition to flip the gate first); an answer that
+  arrives after the withdraw cannot. A restored `voiceMode` is dropped when `RECORD_AUDIO` is no
+  longer granted (`restoredVoiceMode`), since a restore after process death skips the permission
+  gate. Deliberately not fixed with `android:configChanges`.
 - The read-back is built on the phone (`SpokenConfirmation.readBack`) from the resolved recipient and
   arguments, carried on `ConfirmationRequest.readBack`. It names the real contact, so it is never sent
   to the Mac. **Every question must end on "no"**, so every tail of it classifies as a no: a tail like

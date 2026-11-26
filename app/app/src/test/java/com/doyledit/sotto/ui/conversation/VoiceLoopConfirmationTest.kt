@@ -118,6 +118,8 @@ class VoiceLoopConfirmationTest {
             controller.unregisterVoice(subject)
             subject.endSurface(changingConfigurations = true)
             runCurrent()
+            assertEquals("the card holds it", "call_1", controller.state.value.pending?.invocationId)
+            assertEquals("not denied by the teardown", false, decision.isCompleted)
             controller.onIntent(ToolConfirmationIntent.Deny("call_1"))
             controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
 

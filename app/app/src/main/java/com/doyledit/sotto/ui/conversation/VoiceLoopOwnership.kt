@@ -66,8 +66,8 @@ internal fun rememberOwnedDictation(
  *     ownership: The engine's arbiter.
  *     surface: The surface's identity token.
  *     enabled: Whether the surface is in use at all; a disabled one is never shown.
- *     recreated: Whether a configuration change rebuilt the surface. It then joins below any
- *         surface already shown (an overlay) instead of on top, so it cannot cancel the overlay's
+ *     recreated: Whether a configuration change rebuilt the surface. Its first show then joins
+ *         below any surface already shown (an overlay) instead of on top, so it cannot cancel the overlay's
  *         capture or spoken question (issue #441).
  *
  * Returns:
@@ -79,10 +79,16 @@ internal fun Lifecycle.bindDictationOwnership(
     enabled: Boolean,
     recreated: Boolean = false,
 ): () -> Unit {
+    // One-shot: only the first show after the rebuild joins quietly, later starts go on top.
+    var quiet = recreated
     val observer =
         LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> if (enabled) ownership.show(surface, onTop = !recreated)
+                Lifecycle.Event.ON_START ->
+                    if (enabled) {
+                        ownership.show(surface, onTop = !quiet)
+                        quiet = false
+                    }
                 Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> ownership.hide(surface)
                 else -> Unit
             }
@@ -93,3 +99,17 @@ internal fun Lifecycle.bindDictationOwnership(
         ownership.hide(surface)
     }
 }
+
+/**
+ * Voice mode as it comes back from saved state: kept only while the microphone is still granted,
+ * since a restore does not pass the permission gate a fresh entry does (a revoked grant kills the
+ * process, and the restored screen would open a mic the OS refuses).
+ *
+ * Arguments:
+ *     restored: The saved value.
+ *     micGranted: Whether `RECORD_AUDIO` is granted now.
+ */
+internal fun restoredVoiceMode(
+    restored: Boolean,
+    micGranted: Boolean,
+): Boolean = restored && micGranted

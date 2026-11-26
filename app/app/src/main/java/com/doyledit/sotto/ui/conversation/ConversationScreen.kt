@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.ui.conversation
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -56,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.chat.ChatMessage
@@ -206,7 +209,15 @@ private fun rememberVoiceSession(): VoiceSession {
     // STT model. It is not closed here (it outlives any one screen); leaving just cancels capture.
     val dictation = remember { VoiceEngines.dictation(context) }
     // Saveable: a configuration change reopens voice mode (issue #441); its question is on the card.
+    // A restore after process death (or a back-stack return) skips the permission gate, so a
+    // restored voice mode is dropped unless the microphone is still granted.
     var voiceMode by rememberSaveable { mutableStateOf(false) }
+    remember {
+        val granted =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        voiceMode = restoredVoiceMode(voiceMode, granted)
+    }
     // A restored voice mode needs its voice at once, since the voice screen (and the card it draws)
     // waits for one.
     var tts by remember { mutableStateOf(if (voiceMode) OnDeviceTts(context.applicationContext) else null) }
