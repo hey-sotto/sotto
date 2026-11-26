@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -118,23 +119,28 @@ class FileDiagnosticsLog(
     override suspend fun exportText(): String = DiagnosticsText.render(snapshot())
 
     override suspend fun clear() {
-        loader.join()
-        fileLock.withLock {
-            // Streaks still pending in the producers would otherwise be written into the emptied
-            // log. Discarded first, so a flush racing the wipe below is wiped with the rest.
-            LinkEventCollapser.discardFor(this)
-            // The file goes before memory: nothing can flush while this holds the lock, so a death
-            // between the two cannot bring the old file back on the next launch.
-            // Disk work: the screen calls this from the main thread, so it hops off it here.
-            withContext(ioDispatcher) {
-                file.delete()
-                DiagnosticsFileIo.sweepLeftovers(file)
-            }
-            synchronized(state) {
-                clearCount.incrementAndGet()
-                memory.clear()
-                pending.clear()
-                rewriteNeeded = false
+        // One unit that a cancelled caller (a screen left mid-clear) cannot split: either the file
+        // and memory both go, or neither does. A cancellation point between the file delete and the
+        // memory wipe would leave erased events in memory, to be rewritten to disk by the next flush.
+        withContext(NonCancellable) {
+            loader.join()
+            fileLock.withLock {
+                // Streaks still pending in the producers would otherwise be written into the emptied
+                // log. Discarded first, so a flush racing the wipe below is wiped with the rest.
+                LinkEventCollapser.discardFor(this@FileDiagnosticsLog)
+                // The file goes before memory: nothing can flush while this holds the lock, so a
+                // death between the two cannot bring the old file back on the next launch.
+                // Disk work: the screen calls this from the main thread, so it hops off it here.
+                withContext(ioDispatcher) {
+                    file.delete()
+                    DiagnosticsFileIo.sweepLeftovers(file)
+                }
+                synchronized(state) {
+                    clearCount.incrementAndGet()
+                    memory.clear()
+                    pending.clear()
+                    rewriteNeeded = false
+                }
             }
         }
     }

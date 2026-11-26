@@ -7,6 +7,7 @@ import com.doyledit.sotto.settings.FakePreferenceBackend
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -118,6 +119,44 @@ class FileDiagnosticsLogTest {
             subject.record(link(at = now))
 
             assertEquals(listOf(500L), subject.snapshot().map { it.atMillis })
+        }
+
+    @Test
+    fun aClearWhoseCallerIsCancelledMidwayStillWipesFileAndMemory() =
+        runTest {
+            val parked = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
+            val parking =
+                object : CoroutineDispatcher() {
+                    override fun dispatch(
+                        context: CoroutineContext,
+                        block: Runnable,
+                    ) {
+                        parked += block
+                    }
+                }
+            val subject =
+                FileDiagnosticsLog(
+                    file = file(),
+                    prefs = FakePreferenceBackend(),
+                    scope = this,
+                    clock = { currentTime },
+                    ioDispatcher = parking,
+                )
+            subject.record(link(at = 1))
+            subject.flush()
+            assertTrue(file().exists())
+
+            val caller = launch { subject.clear() }
+            runCurrent()
+            assertEquals("the file work is parked on the IO dispatcher", 1, parked.size)
+            caller.cancel()
+            runCurrent()
+            parked.forEach { Dispatchers.IO.dispatch(coroutineContext, it) }
+            caller.join()
+
+            assertFalse("the file must go", file().exists())
+            assertTrue("memory must go with it", subject.snapshot().isEmpty())
+            assertEquals(1L, subject.clears)
         }
 
     @Test
