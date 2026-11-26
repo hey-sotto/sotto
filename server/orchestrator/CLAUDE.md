@@ -107,8 +107,13 @@ word. Rules (agent-loop.md 7.1, 7.3):
   and a sidecar socket are on; one `control.attach` always pending, 0.5 s to 30 s backoff). It holds
   the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
   and fails its waiting invocations, so a dead queued stream cannot shadow a live one. A `tool.invoke`
-  goes to the most recent peer, and an inbound frame only reaches invocations sent on its own stream,
-  so one peer cannot answer, approve or cancel another's call.
+  goes to the turn's own phone (`peer_id`, from `X-Sotto-Peer` via `TurnContext.peer_id`, passed
+  through `ToolDispatcher.dispatch` and `ToolChannel.invoke`): only that peer's stream, waiting the
+  attach budget for it, else `unavailable / phone_unreachable`. **It never falls back to another
+  phone**, and the newest attach is never a target. A turn with no peer id (the Mac app's own chats)
+  uses the stream only when exactly one phone is attached; with several it is refused. Trap: a new
+  `ToolDispatcher` or `ToolChannel` fake must accept `peer_id`. An inbound frame only reaches
+  invocations sent on its own stream, so one peer cannot answer, approve or cancel another's call.
 - **Turn id scope.** The completion route binds `X-Sotto-Turn-Id` (api.md 7.7, `400
   invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel` of
   that turn. The scope is opened inside the streamed body via `iterate_in_turn_scope`, because a
@@ -116,7 +121,9 @@ word. Rules (agent-loop.md 7.1, 7.3):
   confirmation answers only a `turn_id` it sent, so breaking this silently sends voice
   confirmations to the card.
 - The compose-time caps gate (`granted_capabilities` / `resolve_exposure`) has no live caller: exposure
-  is policy-only and the dispatch-time backstop refuses a reported-ungranted call.
+  is policy-only and the dispatch-time backstop refuses a reported-ungranted call, using the targeted
+  peer's caps. `granted_capabilities(None)` means the only attached phone (none granted with zero or
+  several attached).
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
   log is built at all. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII, an
   announced state (startup log, `GET /v1/audit/status`). The trail is append-only: export and clear
@@ -248,8 +255,10 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **Rebuild and restart the sidecar before the orchestrator.** The acceptor checks the `alpn` the
   sidecar echoes on `control.attach`; an old sidecar ignores it and hands over the phone's next ctrl
   stream. On a mismatch (`SidecarAlpnMismatchError`) the acceptor logs one error and stops attaching
-  for the process, so it never steals the tool channel's streams. Tool-control attach sends no
-  `alpn`.
+  for the process, so it never steals the tool channel's streams. Tool-control attach
+  (`attach_control`) sends `alpn: sotto/ctrl/1` and checks the echo for logging only: a missing or
+  different echo logs one error per `SidecarClient` ("rebuild and restart the sidecar before the
+  orchestrator") and the stream is still served.
 - The acceptor runs whenever `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`.
   It keeps one `control.attach` pending (0.5 s to 30 s backoff), runs the tool-policy backfill then
   reconcile under the hub's ordering lock (a stream arriving first waits), and hands each stream a
@@ -305,6 +314,12 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   (`orchestrator_locked`), and sweepers skip while locked so a vanished store file never triggers a
   crash or fresh-empty-DB recreate. No `diskutil`: an external script unmounts. `/v1/unlock` bumps
   the epoch each call, so the phone delivers the key only to a Mac that reports locked.
+- **`panic.is_locked()` is derived:** the panic flag, or encryption on with no key held. A process
+  that boots encrypted without `SOTTO_STORE_KEY` is therefore locked from its first request
+  (middleware 503, `/health/ready` 503, sync `hello` answered `locked`, sweepers and background
+  work stand down), so the phone's `StoreKeyDeliverer` sees `orchestrator_locked` and sends the
+  key. `POST /v1/unlock` with a key clears it like a panic. Tests that set `crypto.configure(
+  enabled=True)` without a key are locked; call `crypto.reset_for_test()` after.
 - **The store can fail closed.** `SOTTO_STORE_REQUIRE_EXISTING` (off by default) arms
   `db.preflight_store`, which aborts when the SQLite store file is absent, so an unmounted relocated
   volume cannot make a fresh empty store on the boot disk. It checks the file, not the parent dir

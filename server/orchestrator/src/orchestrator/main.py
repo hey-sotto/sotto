@@ -1176,8 +1176,12 @@ async def refuse_when_locked(request: Request, call_next):  # type: ignore[no-un
     500, this fails closed at the edge with the OpenAI error envelope (api.md section
     9, ``service_unavailable`` / ``orchestrator_locked``).
 
+    The gate reads :func:`orchestrator.panic.is_locked`, not the panic flag alone: an
+    encrypted store that booted with no session key is locked too, until the phone
+    delivers the key.
+
     The health probes stay reachable so readiness can report the locked state, and
-    the lock control plane stays reachable so the panic can be lifted; every other
+    the lock control plane stays reachable so the lock can be lifted; every other
     path is refused (issue #312).
 
     Arguments:
