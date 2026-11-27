@@ -2608,7 +2608,16 @@ async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
                 code="rotation_failed",
             ) from exc
         # Committed: the store is sealed under the new key, so the process must hold it now.
-        await run_in_threadpool(_switch_key_after_commit, new_key)
+        # From here nothing may raise: the phone discards its new key on any answer but a
+        # 200, and the store can no longer be opened with the old one.
+        try:
+            await run_in_threadpool(_switch_key_after_commit, new_key)
+        except Exception:
+            logger.error(
+                "key rotation committed but the held key could not be switched; "
+                "unlock with the NEW key",
+                exc_info=True,
+            )
         try:
             if panic.is_locked():
                 # A panic landed after the commit: it already bumped the epoch and disposed
@@ -2625,10 +2634,32 @@ async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
                 exc_info=True,
             )
     finally:
-        crypto.resume_sealing()
-        key_rotation.end()
-        if not panic.is_locked():
-            _resume_sync_acceptor()
+        _release_after_rotation()
+
+
+def _release_after_rotation() -> None:
+    """Lift the sealing refusal, the rotation flag and the sync pause, each on its own.
+
+    A failing step is logged and never raised, so one failure cannot skip the others and
+    cannot turn a committed rotation into a ``500`` (or replace the error of a rolled-back
+    one). The log names the step only, never a key or an envelope.
+    """
+    steps: list[tuple[str, Callable[[], None]]] = [
+        ("sealing resume", crypto.resume_sealing),
+        ("rotation flag release", key_rotation.end),
+        ("sync acceptor resume", _resume_sync_acceptor_unless_locked),
+    ]
+    for name, step in steps:
+        try:
+            step()
+        except Exception:
+            logger.error("key rotation could not finish the %s", name, exc_info=True)
+
+
+def _resume_sync_acceptor_unless_locked() -> None:
+    """Serve sync sessions again unless a panic lock is on."""
+    if not panic.is_locked():
+        _resume_sync_acceptor()
 
 
 class ConfirmRotationRequest(BaseModel):

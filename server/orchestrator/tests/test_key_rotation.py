@@ -1875,3 +1875,72 @@ def test_no_bare_thread_hop_touches_a_store_outside_the_tracked_helper() -> None
                 continue
             offenders.append(f"{rel}:{node.lineno} {callee}({target})")
     assert not offenders, offenders
+
+
+# --- Fix round 3: nothing after the commit may turn the answer into a 500 ---------------
+
+
+def _boom(*_args: object, **_kwargs: object) -> None:
+    raise RuntimeError("step failed after the commit")
+
+
+@pytest.mark.parametrize(
+    ("target", "attribute"),
+    [
+        (main, "_switch_key_after_commit"),
+        (main, "_resume_sync_acceptor"),
+        (crypto, "resume_sealing"),
+        (key_rotation, "end"),
+    ],
+)
+async def test_a_step_failing_after_the_commit_still_reports_rotated(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    target: Any,
+    attribute: str,
+) -> None:
+    """The store is sealed under NEW at the commit, so the phone must hear 200 whatever follows."""
+    _seed_all(sql_store, OLD)
+    if attribute == "end":
+        real_end = key_rotation.end
+        calls: list[int] = []
+
+        def end_once_broken() -> None:
+            calls.append(1)
+            real_end()
+            raise RuntimeError("step failed after the commit")
+
+        monkeypatch.setattr(target, attribute, end_once_broken)
+    else:
+        monkeypatch.setattr(target, attribute, _boom)
+
+    with caplog.at_level("ERROR"):
+        response = await _rotate(client, OLD, NEW)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "rotated"}
+    assert _b64(NEW) not in caplog.text
+    assert "sotto:enc:v1:" not in caplog.text
+    assert "after the commit" in caplog.text or attribute in caplog.text
+
+
+async def test_a_failing_step_before_the_commit_is_not_masked_by_a_failing_release(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rolled-back rotation keeps its own 500 even when the release steps also fail."""
+    _seed_all(sql_store, OLD)
+    monkeypatch.setattr(main, "_resume_sync_acceptor", _boom)
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise key_rotation.RotationFailedError("boom")
+
+    monkeypatch.setattr(key_rotation, "rotate_store", refuse)
+    response = await _rotate(client, OLD, NEW)
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "rotation_failed"
