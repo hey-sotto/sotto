@@ -15,7 +15,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.io.BufferedReader
 
 /** What the orchestrator reports about its ability to serve a turn right now. */
 enum class Readiness {
@@ -99,7 +98,7 @@ class TunnelingStoreUnlockClient(
             output.write(SidecarDataPlane.get(HEALTH_READY).toByteArray())
             output.flush()
 
-            val code = readStatus(reader) ?: return Readiness.Unavailable
+            val code = readHead(reader)?.code ?: return Readiness.Unavailable
             val rest = reader.readText()
             return when {
                 code in HTTP_OK_MIN..HTTP_OK_MAX -> Readiness.Ready
@@ -136,43 +135,6 @@ class TunnelingStoreUnlockClient(
             code?.jsonPrimitive?.contentOrNull == KEY_MISMATCH_CODE
         }.getOrDefault(false)
 
-    /**
-     * Read at most [MAX_BODY_CHARS] of the body. A declared length is honored so a keep-alive
-     * connection is not waited on until it closes; without one, read to the end of the stream.
-     */
-    private fun readBoundedBody(
-        reader: BufferedReader,
-        contentLength: Int?,
-    ): String {
-        val limit = (contentLength ?: MAX_BODY_CHARS).coerceIn(0, MAX_BODY_CHARS)
-        val buffer = CharArray(limit)
-        var read = 0
-        while (read < limit) {
-            val n = reader.read(buffer, read, limit - read)
-            if (n < 0) break
-            read += n
-        }
-        return String(buffer, 0, read)
-    }
-
-    private class Head(val code: Int, val contentLength: Int?)
-
-    /** Read the status line and the headers, returning the status code and declared length. */
-    private fun readHead(reader: BufferedReader): Head? {
-        val code = reader.readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull()
-        var length: Int? = null
-        do {
-            val header = reader.readLine()
-            if (header != null && header.startsWith(CONTENT_LENGTH, ignoreCase = true)) {
-                length = header.substringAfter(':').trim().toIntOrNull()
-            }
-        } while (!header.isNullOrEmpty())
-        return code?.let { Head(it, length) }
-    }
-
-    /** Read the status line, drain the headers, and return the status code (or null). */
-    private fun readStatus(reader: BufferedReader): Int? = readHead(reader)?.code
-
     private companion object {
         const val HEALTH_READY = "/health/ready"
         const val UNLOCK_PATH = "/v1/unlock"
@@ -182,8 +144,6 @@ class TunnelingStoreUnlockClient(
         const val HTTP_LOCKED = 503
         const val HTTP_CONFLICT = 409
         const val KEY_MISMATCH_CODE = "key_mismatch"
-        const val CONTENT_LENGTH = "content-length:"
-        const val MAX_BODY_CHARS = 4096
     }
 }
 

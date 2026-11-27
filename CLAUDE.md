@@ -71,8 +71,8 @@ lists its own open gaps in detail; the headline ones:
 - Packaging: no PyInstaller build of the orchestrator, Ollama is not vendored, and no
   release feed is published yet (#244, #304).
 - Data at rest: the Mac refuses a wrong key at unlock (`409 key_mismatch`) and the phone shows a
-  Restore or Retry message in Settings and on each chat turn. The Mac half of key rotation
-  (`POST /v1/rotate-key` and `/confirm`) is done; the phone's two-phase flow is left (#468). No `SOTTO_STORE_KEY`
+  Restore or Retry message in Settings and on each chat turn. Key rotation is done on both halves
+  (`POST /v1/rotate-key` and `/confirm`, and the phone's two-phase flow in Settings, #468). No `SOTTO_STORE_KEY`
   dev path (#311, #314).
 - Ops: the human half of mini durability (power, auto-login, first tested restore, #148).
 

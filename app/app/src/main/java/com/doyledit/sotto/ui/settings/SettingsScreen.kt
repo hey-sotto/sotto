@@ -124,6 +124,7 @@ fun SettingsScreen(
     }
     ConfirmDialog(state.confirming, viewModel::confirm, viewModel::dismiss)
     KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup)
+    KeyRotationDialog(state.confirmingRotation, onRotate = viewModel::rotateKey, onCancel = viewModel::dismissRotateKey)
 }
 
 @Composable
@@ -243,5 +244,8 @@ private fun StoreKeySection(
         keyMismatch = state.keyMismatch,
         keyRetry = state.keyRetry,
         onRetryKeyDelivery = viewModel::retryKeyDelivery,
+        rotation = state.rotation,
+        onRotate = viewModel::askRotateKey,
+        onDismissRotationResult = viewModel::dismissRotationResult,
     )
 }

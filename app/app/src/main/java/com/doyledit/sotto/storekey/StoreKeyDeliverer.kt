@@ -84,12 +84,21 @@ enum class Outcome {
  *     client: Speaks readiness and unlock to the Mac over the transport.
  *     timeoutMillis: The deadline for the whole probe-and-deliver, defaulting to 15 s.
  *     peerId: The paired Mac's node id, or null when unpaired; scopes a key-mismatch hold.
+ *     onPendingPromoted: Called after an unresolved rotation's pending key was accepted by the Mac
+ *         and promoted, so the caller can owe the confirm and the backup.
+ *
+ * An unresolved rotation (a pending key beside the active one, left by a lost response) is
+ * resolved here: when the Mac refuses the active key as `key_mismatch` and a pending key exists,
+ * the pending key is offered once. Accepted, it is promoted. Refused too, it is discarded and the
+ * ordinary mismatch is held for the active key, which is never deleted or replaced.
  */
+@Suppress("TooManyFunctions") // delivery, hold bookkeeping and the pending retry share one lock
 class StoreKeyDeliverer(
     private val vault: KeyVault,
     private val client: StoreUnlockClient,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
     private val peerId: () -> String? = { null },
+    private val onPendingPromoted: suspend () -> Unit = {},
 ) {
     private val mutex = Mutex()
     private val _keyMismatch = MutableStateFlow(false)
@@ -150,6 +159,12 @@ class StoreKeyDeliverer(
 
     suspend fun ensureUnlocked(): Outcome = attempt(clearMismatch = false)
 
+    /**
+     * Run [block] while no delivery can run, so a rotation reading and replacing the key cannot
+     * interleave with an unlock that reads it.
+     */
+    suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
+
     // The clear happens under the mutex so an in-flight delivery of the old key cannot flag a
     // mismatch after the owner has already moved on to a new one.
     private suspend fun attempt(clearMismatch: Boolean): Outcome =
@@ -197,12 +212,36 @@ class StoreKeyDeliverer(
                     _deliveries.value++
                     Outcome.Delivered
                 }
-                UnlockResult.KeyMismatch -> holdIfCurrent(offered, started)
+                UnlockResult.KeyMismatch -> retryWithPending() ?: holdIfCurrent(offered, started)
                 UnlockResult.Failed -> Outcome.Failed
             }
         }
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(Outcome.Failed)
+
+    // The Mac refused the active key. With an unresolved rotation the pending key is offered once:
+    // null means "fall through to the ordinary mismatch" (no pending key, or it was refused too and
+    // has been discarded).
+    private suspend fun retryWithPending(): Outcome? {
+        val pending = vault.peekPendingKey() ?: return null
+        try {
+            return when (client.unlock(Base64.getEncoder().encodeToString(pending))) {
+                UnlockResult.Unlocked -> {
+                    vault.promotePending()
+                    _deliveries.value++
+                    onPendingPromoted()
+                    Outcome.Delivered
+                }
+                UnlockResult.KeyMismatch -> {
+                    vault.discardPending()
+                    null
+                }
+                UnlockResult.Failed -> Outcome.Failed
+            }
+        } finally {
+            pending.fill(0)
+        }
+    }
 
     // The answer can land long after the call started (the deadline is 15 s). Hold it only when
     // the Mac and key it answered for are still the current ones; a re-pair, unpair, erase or

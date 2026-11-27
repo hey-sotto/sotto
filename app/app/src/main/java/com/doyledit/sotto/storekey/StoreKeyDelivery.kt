@@ -20,6 +20,7 @@ object StoreKeyDelivery {
     fun forContext(context: Context): StoreKeyDeliverer =
         instance ?: synchronized(this) {
             instance ?: context.applicationContext.let { app ->
+                val rotationState = PreferenceRotationStateStore.forContext(app)
                 StoreKeyDeliverer(
                     vault = AndroidStoreKeyVault.forContext(app),
                     client =
@@ -28,6 +29,37 @@ object StoreKeyDelivery {
                             macPeer = MacPeerStore.forContext(app)::load,
                         ),
                     peerId = { MacPeerStore.forContext(app).load()?.nodeId },
+                    // An unresolved rotation settled on this unlock: the new key is active, so
+                    // the Mac's old-key copy and the owner's backup are both still owed.
+                    onPendingPromoted = {
+                        rotationState.confirmOwed = true
+                        rotationState.backupOwed = true
+                    },
+                ).also { instance = it }
+            }
+        }
+}
+
+/**
+ * The process-wide [KeyRotationController], over the same vault and deliverer as
+ * [StoreKeyDelivery] so a rotation and a delivery never disagree about the key.
+ */
+object KeyRotation {
+    @Volatile private var instance: KeyRotationController? = null
+
+    /** The one rotation controller for this process. */
+    fun forContext(context: Context): KeyRotationController =
+        instance ?: synchronized(this) {
+            instance ?: context.applicationContext.let { app ->
+                val connector = LocalSocketConnector(SidecarHost.socketPath(app))
+                val peers = MacPeerStore.forContext(app)
+                KeyRotationController(
+                    vault = AndroidStoreKeyVault.forContext(app),
+                    client = TunnelingStoreRotationClient(connector, macPeer = peers::load),
+                    readiness = TunnelingStoreUnlockClient(connector, macPeer = peers::load)::readiness,
+                    deliverer = StoreKeyDelivery.forContext(app),
+                    state = PreferenceRotationStateStore.forContext(app),
+                    paired = { peers.load() != null },
                 ).also { instance = it }
             }
         }

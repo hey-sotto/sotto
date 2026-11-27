@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.doyledit.sotto.storekey.KEY_MISMATCH_MESSAGE
+import com.doyledit.sotto.storekey.RotationOutcome
+import com.doyledit.sotto.storekey.RotationStatus
+import com.doyledit.sotto.ui.a11y.announces
+import com.doyledit.sotto.ui.a11y.decorative
+
+// The "Rotate store key" row of the Store key section (issue #468), and its confirmation dialog.
+// Every decision lives in KeyRotationController and SettingsViewModel; this file only draws them.
+
+/**
+ * The rotate-key row: what it does, the button, progress while it runs, and the last result.
+ *
+ * Arguments:
+ *     status: The rotation's state.
+ *     onRotate: Opens the confirmation dialog.
+ *     onBackUp: Starts the key backup, offered while the new key is not yet backed up.
+ *     onDismissResult: Hides the last result.
+ */
+@Composable
+internal fun KeyRotationRows(
+    status: RotationStatus,
+    onRotate: () -> Unit,
+    onBackUp: () -> Unit,
+    onDismissResult: () -> Unit,
+) {
+    Text(
+        "Rotate the key your Mac's store is encrypted with. Use it if you think the old key " +
+            "leaked. Your Mac re-encrypts everything under a new key.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedButton(onClick = onRotate, enabled = !status.inFlight) {
+            Text(if (status.inFlight) "Rotating" else "Rotate store key")
+        }
+        if (status.backupOwed && !status.inFlight) {
+            OutlinedButton(onClick = onBackUp) { Text("Back up new key") }
+        }
+    }
+    if (status.inFlight) {
+        val text = "Your Mac is re-encrypting its store. Chat is unavailable for a few seconds."
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().decorative())
+        Text(
+            text,
+            modifier = Modifier.announces(text),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    status.outcome?.let { outcome ->
+        val text = outcomeText(outcome)
+        val good = outcome == RotationOutcome.Rotated
+        Text(
+            text,
+            modifier = Modifier.announces(text),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (good) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        )
+        TextButton(onClick = onDismissResult) { Text("Dismiss") }
+    }
+    if (status.backupOwed && status.outcome != RotationOutcome.Rotated) {
+        Text(
+            BACK_UP_NOW,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    if (status.copyNotDeleted) {
+        Text(
+            "Your Mac could not delete its copy of the database from before the rotation. Remove " +
+                "the file ending in .pre-rotation next to the store by hand.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    if (status.unresolved && status.outcome != RotationOutcome.Unresolved) {
+        Text(
+            UNRESOLVED,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * The confirmation before a rotation: what it does and what it costs, with Rotate and Cancel.
+ *
+ * Arguments:
+ *     visible: Whether the dialog is open.
+ *     onRotate: The owner confirmed.
+ *     onCancel: The owner backed out; nothing was sent.
+ */
+@Composable
+internal fun KeyRotationDialog(
+    visible: Boolean,
+    onRotate: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    if (!visible) return
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Rotate the store key?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Your Mac re-encrypts everything it has stored under a new key. This takes a " +
+                        "few seconds, and chat is briefly unavailable.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Right after, you must back up the new key. Until you do, a lost phone means " +
+                        "your Mac's data cannot be opened.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onRotate) { Text("Rotate") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
+}
+
+private const val BACK_UP_NOW = "The key was rotated. Back up the new key now."
+private const val UNRESOLVED =
+    "A rotation did not finish cleanly. It is settled the next time your Mac unlocks, and " +
+        "nothing is lost."
+
+private fun outcomeText(outcome: RotationOutcome): String =
+    when (outcome) {
+        RotationOutcome.Rotated -> BACK_UP_NOW
+        is RotationOutcome.RolledBack ->
+            "The rotation failed and was rolled back. Your old key still works." +
+                (outcome.detail?.let { " Your Mac said: $it" } ?: "")
+        RotationOutcome.EncryptionDisabled -> "Your Mac's store is not encrypted, so there is no key to rotate."
+        RotationOutcome.OldKeyRefused -> KEY_MISMATCH_MESSAGE
+        RotationOutcome.TryAgain -> "Your Mac is busy. Try again in a moment."
+        RotationOutcome.MacLocked -> "Your Mac is locked. Unlock it, then try again."
+        RotationOutcome.MacUnreachable -> "Your Mac could not be reached. Nothing was changed."
+        RotationOutcome.NotPaired -> "Pair a Mac first."
+        RotationOutcome.MismatchHeld -> "Your Mac refused this phone's key. Fix that before rotating."
+        RotationOutcome.Unresolved ->
+            "Your Mac did not answer, so it is not known whether the rotation finished. It is " +
+                "settled the next time your Mac unlocks. Nothing is lost."
+        RotationOutcome.VaultFailed -> "This phone's key store could not be read. Nothing was changed."
+    }

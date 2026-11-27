@@ -5,6 +5,7 @@ package com.doyledit.sotto.ui.settings
 
 import com.doyledit.sotto.settings.AppPreferences
 import com.doyledit.sotto.settings.TextSizeOption
+import com.doyledit.sotto.storekey.RotationStatus
 import com.doyledit.sotto.voice.VoicePreferences
 
 /**
@@ -57,6 +58,8 @@ enum class DestructiveAction {
  *     keyBackup: The store-key backup section: its passphrase prompt and last outcome.
  *     keyMismatch: True when the Mac refused this phone's key as not matching its data.
  *     keyRetry: How the last Retry went, or null before one.
+ *     rotation: The store-key rotation section: progress, last result, what it still owes.
+ *     confirmingRotation: The rotate-key confirmation dialog is open.
  */
 data class SettingsUiState(
     val paired: Boolean = false,
@@ -73,6 +76,8 @@ data class SettingsUiState(
     val keyBackup: KeyBackupUiState = KeyBackupUiState(),
     val keyMismatch: Boolean = false,
     val keyRetry: KeyRetryStatus? = null,
+    val rotation: RotationStatus = RotationStatus(),
+    val confirmingRotation: Boolean = false,
 ) {
     /** The offered text size the stored scale reads as, for the chips. */
     val textSize: TextSizeOption get() = preferences.textSize

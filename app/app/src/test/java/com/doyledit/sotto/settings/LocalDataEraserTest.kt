@@ -4,6 +4,7 @@
 package com.doyledit.sotto.settings
 
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.PreferenceRotationStateStore
 import com.doyledit.sotto.tools.ContactHistoryStore
 import com.doyledit.sotto.tools.ToolPolicyStore
 import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
@@ -170,6 +171,7 @@ class LocalDataEraserTest {
                 OnboardingCompletionStore.FILE,
                 BlockedGrantStore.FILE,
                 ContactHistoryStore.FILE,
+                PreferenceRotationStateStore.FILE,
             ),
             LocalDataEraser.PREFERENCE_FILES,
         )
@@ -178,7 +180,11 @@ class LocalDataEraserTest {
     @Test
     fun theRealEraserDropsTheStoreKeyAndKeepsTheToolPolicy() {
         assertEquals(
-            listOf(AndroidStoreKeyVault.BLOB_FILE, AndroidVoiceprintVault.BLOB_FILE),
+            listOf(
+                AndroidStoreKeyVault.BLOB_FILE,
+                AndroidStoreKeyVault.PENDING_BLOB_FILE,
+                AndroidVoiceprintVault.BLOB_FILE,
+            ),
             LocalDataEraser.ERASABLE_FILES,
         )
         assertFalse(

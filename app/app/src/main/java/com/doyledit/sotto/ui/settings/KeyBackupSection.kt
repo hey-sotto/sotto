@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.storekey.ExportFailure
 import com.doyledit.sotto.storekey.KEY_MISMATCH_MESSAGE
 import com.doyledit.sotto.storekey.RestoreFailure
+import com.doyledit.sotto.storekey.RotationStatus
 import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 import com.doyledit.sotto.ui.a11y.announces
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +80,11 @@ private val PASSPHRASE_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Pa
  *     keyMismatch: True when the Mac refused this phone's key as not matching its data.
  *     keyRetry: How the last Retry went, or null before one.
  *     onRetryKeyDelivery: Clears the mismatch and offers the key to the Mac again.
+ *     rotation: The store-key rotation's state, drawn below the backup actions.
+ *     onRotate: Opens the rotate-key confirmation.
+ *     onDismissRotationResult: Hides the last rotation result.
  */
+@Suppress("LongParameterList") // a Compose section: state plus one callback per action
 @Composable
 internal fun KeyBackupSection(
     state: KeyBackupUiState,
@@ -87,6 +92,9 @@ internal fun KeyBackupSection(
     keyMismatch: Boolean = false,
     keyRetry: KeyRetryStatus? = null,
     onRetryKeyDelivery: () -> Unit = {},
+    rotation: RotationStatus = RotationStatus(),
+    onRotate: () -> Unit = {},
+    onDismissRotationResult: () -> Unit = {},
 ) {
     SectionCard("Store key") {
         // Kept up while a Retry runs, so the message does not blink out and back.
@@ -131,6 +139,12 @@ internal fun KeyBackupSection(
             OutlinedButton(onClick = { onIntent(KeyBackupIntent.StartRestore) }) { Text("Restore key") }
         }
         state.notice?.let { KeyBackupNoticeText(it) }
+        KeyRotationRows(
+            status = rotation,
+            onRotate = onRotate,
+            onBackUp = { onIntent(KeyBackupIntent.StartExport) },
+            onDismissResult = onDismissRotationResult,
+        )
     }
 }
 

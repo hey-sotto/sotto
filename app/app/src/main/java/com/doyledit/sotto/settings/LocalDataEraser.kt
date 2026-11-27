@@ -5,6 +5,7 @@ package com.doyledit.sotto.settings
 
 import android.content.Context
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.PreferenceRotationStateStore
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.tools.ContactHistoryStore
 import com.doyledit.sotto.transport.LocalSocketConnector
@@ -105,7 +106,12 @@ class LocalDataEraser(
         // or the Mac's older "on" rows would switch the tools back on (sync.md 7.4).
         // The store-key blob, and the sealed voice-match set (the owner's voice, which an erase
         // must not leave behind; the vault reads the file on every use, so a delete is enough).
-        internal val ERASABLE_FILES = listOf(AndroidStoreKeyVault.BLOB_FILE, AndroidVoiceprintVault.BLOB_FILE)
+        internal val ERASABLE_FILES =
+            listOf(
+                AndroidStoreKeyVault.BLOB_FILE,
+                AndroidStoreKeyVault.PENDING_BLOB_FILE,
+                AndroidVoiceprintVault.BLOB_FILE,
+            )
 
         /** Every preference file the app writes; [forContext] clears each one on erase. */
         internal val PREFERENCE_FILES =
@@ -118,6 +124,8 @@ class LocalDataEraser(
                 // Sotto's own count of whom it texted or called (issue #450), which ranks the
                 // contact names the recognizer is biased toward.
                 ContactHistoryStore.FILE,
+                // What a finished key rotation still owes (a confirm, a backup): booleans only.
+                PreferenceRotationStateStore.FILE,
             )
 
         /** The eraser over this app's real stores. */

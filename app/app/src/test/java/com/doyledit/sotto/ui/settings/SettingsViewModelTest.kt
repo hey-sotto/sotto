@@ -9,12 +9,17 @@ import com.doyledit.sotto.settings.FakePreferenceBackend
 import com.doyledit.sotto.settings.LocalDataEraser
 import com.doyledit.sotto.settings.TextSizeOption
 import com.doyledit.sotto.settings.ThemeMode
+import com.doyledit.sotto.storekey.ConfirmResult
 import com.doyledit.sotto.storekey.ExportResult
+import com.doyledit.sotto.storekey.FakeRotationState
 import com.doyledit.sotto.storekey.IdentityKeyWrapper
+import com.doyledit.sotto.storekey.KeyRotationController
 import com.doyledit.sotto.storekey.Readiness
 import com.doyledit.sotto.storekey.RestoreResult
+import com.doyledit.sotto.storekey.RotateResult
 import com.doyledit.sotto.storekey.StoreKeyBackup
 import com.doyledit.sotto.storekey.StoreKeyDeliverer
+import com.doyledit.sotto.storekey.StoreRotationClient
 import com.doyledit.sotto.storekey.StoreUnlockClient
 import com.doyledit.sotto.storekey.UnlockResult
 import com.doyledit.sotto.storekey.WrappedFileKeyVault
@@ -137,6 +142,23 @@ class SettingsViewModelTest {
             // and forwards its effects, so this is the vault-backed seam over a temp file.
             storeKeyBackup = backup,
             keyDelivery = deliverer,
+            rotation =
+                KeyRotationController(
+                    vault = storeVault,
+                    client =
+                        object : StoreRotationClient {
+                            override suspend fun rotate(
+                                oldKeyB64: String,
+                                newKeyB64: String,
+                            ) = RotateResult.NotSent
+
+                            override suspend fun confirm(keyB64: String) = ConfirmResult.Failed
+                        },
+                    readiness = { Readiness.Unavailable },
+                    deliverer = deliverer,
+                    state = FakeRotationState(),
+                    paired = { paired },
+                ),
         )
     }
 

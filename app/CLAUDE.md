@@ -243,7 +243,32 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   power cut can otherwise leave a zero-length blob in place of the only copy of the key.
 - A restored key reaches a Mac only while it is locked (the deliverer never sends to an unlocked
   Mac); Settings offers it right after a restore.
-- Open gaps: key rotation (#468) and a recovery phrase instead of a file.
+- **Rotation (#468, `KeyRotationController`, `StoreRotationClient`).** `KeyVault` keeps a PENDING
+  slot (`store-key.enc.pending`, sealed like the active blob): `beginRotation` (refused with no
+  active key or one already pending), `promotePending` (one same-directory rename, so a crash leaves
+  old-active plus pending or new-active alone), `discardPending`. The active key is never rewritten
+  before the Mac answers 200 on `POST /v1/rotate-key`. Settings runs it under `StoreKeyDeliverer.exclusive`
+  and refuses unless paired, Ready and no #372 hold. A definite refusal (invalid key, encryption off,
+  key mismatch, locked, busy, `rotation_failed` with the Mac's message naming the column, or a
+  request that never left, `NotSent`) discards pending. A lost answer (`Unknown`) keeps it:
+  the Mac may have committed. The client reads for up to 65 s; a watchdog closes the socket because a
+  blocking read ignores coroutine cancel.
+- **Settling an unresolved rotation.** When the Mac answers the active key `key_mismatch` and a
+  pending key exists, the deliverer offers pending ONCE: accepted, promote, set `confirmOwed` and
+  `backupOwed` (`RotationStateStore`, preference file in `PREFERENCE_FILES`); refused, discard and
+  hold the ordinary mismatch. A rotate tap with a pending key first probes with `confirm(pending)`
+  (the Mac checks the key against its live one): 200 promotes, `key_mismatch` discards, else it stays
+  unresolved and no new rotation runs.
+- After promotion the Settings flow opens the backup export at once, and `POST /v1/rotate-key/confirm`
+  (new key) makes the Mac delete its old-key database copy: retried 2 s, 5 s, 15 s on transport
+  failure or `rotation_in_progress`, and again on link-online (`ConversationViewModel`) while
+  `confirmOwed`. `locked`, `key_mismatch` and `copy_not_deleted` end it. `backupOwed` clears only on a
+  written backup file. A chat turn answered `503 rotation_in_progress` shows `ROTATION_MESSAGE`.
+  Erase deletes the pending blob and the flags; unpair keeps the pending key (it may be the only
+  record of a key the Mac committed).
+- Open gaps: a recovery phrase instead of a file. The owed flags are written with `apply()`, so a
+  kill in the instant after promotion can lose one (the Mac then removes its copy at the next
+  unlock with the new key instead).
 
 ## Keeping this file current
 
