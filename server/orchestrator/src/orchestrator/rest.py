@@ -18,7 +18,6 @@ chat, 400 for a bad cursor or limit, 422 for a body that fails schema validation
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 from collections.abc import Iterator
@@ -27,6 +26,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Query, Response, status
 
+from orchestrator.background_work import store_call
 from orchestrator.chat_titles import pending_titles
 from orchestrator.config import load_tools_config
 from orchestrator.errors import APIError
@@ -446,7 +446,7 @@ async def create_project(body: ProjectCreate) -> ProjectOut:
     tool_overrides = _tool_overrides(body.tool_overrides)
     writer = await _sync_writer() if tool_overrides else None
     store = get_store()
-    project = await asyncio.to_thread(
+    project = await store_call(
         store.create_project,
         name=body.name,
         instructions=body.instructions,
@@ -465,7 +465,7 @@ async def create_project(body: ProjectCreate) -> ProjectOut:
         except Exception:
             await _discard_created_project(writer, store, project.id)
             raise
-    return await asyncio.to_thread(_project_out, project)
+    return await store_call(_project_out, project)
 
 
 async def _discard_created_project(writer: _SyncWriter, store: ChatStore, project_id: str) -> None:
@@ -486,7 +486,7 @@ async def _discard_created_project(writer: _SyncWriter, store: ChatStore, projec
     except Exception:
         _logger.exception("could not tombstone the toggles of failed create %s", project_id)
     try:
-        await asyncio.to_thread(store.delete_project, project_id)
+        await store_call(store.delete_project, project_id)
     except Exception:
         _logger.exception("could not remove project %s after its create failed", project_id)
 
@@ -588,7 +588,7 @@ async def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
         changes["tool_overrides"] = overrides
     store = get_store()
     try:
-        project = await asyncio.to_thread(store.update_project, project_id, **changes)  # type: ignore[arg-type]
+        project = await store_call(store.update_project, project_id, **changes)  # type: ignore[arg-type]
     except KeyError as exc:
         raise _not_found(exc, param="project_id") from exc
     if overrides is not None and writer is not None:
@@ -599,7 +599,7 @@ async def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
             overrides=overrides,
             mac_device_id=writer.mac_device_id,
         )
-    return await asyncio.to_thread(_project_out, project)
+    return await store_call(_project_out, project)
 
 
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -643,16 +643,16 @@ async def delete_project(project_id: str) -> Response:
     writer = await _sync_writer()
     store = get_store()
     if writer is not None:
-        if await asyncio.to_thread(store.get_project, project_id) is None:
+        if await store_call(store.get_project, project_id) is None:
             raise _not_found(KeyError(f"unknown project: {project_id}"), param="project_id")
         await tombstone_project_toggles(
             writer.hub, store, project_id=project_id, mac_device_id=writer.mac_device_id
         )
     try:
-        await asyncio.to_thread(store.delete_project, project_id)
+        await store_call(store.delete_project, project_id)
     except KeyError as exc:
         raise _not_found(exc, param="project_id") from exc
-    await asyncio.to_thread(_forget_project_memories, project_id)
+    await store_call(_forget_project_memories, project_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -1196,10 +1196,7 @@ async def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
 
     writer = None if body.scope == "chat" else await _sync_writer()
     store = get_store()
-    if (
-        body.scope == "project"
-        and await asyncio.to_thread(store.get_project, str(body.scope_id)) is None
-    ):
+    if body.scope == "project" and await store_call(store.get_project, str(body.scope_id)) is None:
         raise APIError(
             status_code=404,
             message=f"unknown project: {body.scope_id}",
@@ -1208,7 +1205,7 @@ async def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
             code="not_found",
         )
     if writer is None:
-        policy = await asyncio.to_thread(_write_tool_policy, store, body)
+        policy = await store_call(_write_tool_policy, store, body)
         return _tool_policy_out(policy)
 
     published = await publish_tool_toggle(

@@ -1657,3 +1657,193 @@ async def test_confirm_works_after_a_restart_with_the_copy_still_on_disk(
         assert not copy.exists()
     finally:
         reopened.close()
+
+
+# --- Fix round 2: the epoch bump under a panic, every store thread tracked --------------
+
+
+async def test_a_panic_after_the_commit_leaves_the_engines_untouched(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A panic between the commit and the bump must not reconnect the disposed engines."""
+    _seed_all(sql_store, OLD)
+    real = panic.is_locked
+    after_commit = {"yes": False}
+    real_switch = key_rotation.switch_key
+
+    def switching(new_key: bytes) -> None:
+        real_switch(new_key)
+        after_commit["yes"] = True
+
+    monkeypatch.setattr(key_rotation, "switch_key", switching)
+    monkeypatch.setattr(panic, "is_locked", lambda: after_commit["yes"] or real())
+
+    response = await _rotate(client, OLD, NEW)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "rotated"}
+    assert probes["epoch"] == 0
+
+
+async def test_an_unlocked_rotation_bumps_the_epoch_exactly_once(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+) -> None:
+    _seed_all(sql_store, OLD)
+
+    assert (await _rotate(client, OLD, NEW)).status_code == 200
+    assert probes["epoch"] == 1
+
+
+def _blocked_store_thread(release: threading.Event, landed: list[str]) -> Any:
+    def work() -> None:
+        assert release.wait(10)
+        landed.append("done")
+
+    return work
+
+
+async def test_a_store_thread_whose_awaiter_was_cancelled_is_waited_for(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orchestrator import background_work
+
+    _seed_all(sql_store, OLD)
+    chat_id = _chat_id(sql_store)
+    release = threading.Event()
+    started = threading.Event()
+
+    def write_then_wait() -> None:
+        started.set()
+        assert release.wait(10)
+        sql_store.append_message(chat_id, Message(role="user", content="late"))
+
+    awaiter = asyncio.create_task(background_work.store_call(write_then_wait))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    awaiter.cancel()
+    await asyncio.gather(awaiter, return_exceptions=True)
+
+    rotation = asyncio.create_task(_rotate(client, OLD, NEW))
+    await asyncio.sleep(0.3)
+    assert not rotation.done()
+    release.set()
+    assert (await rotation).status_code == 200
+
+    assert all(_opens(NEW, e) and not _opens(OLD, e) for e in _envelopes(_raw(sql_store)))
+    assert not background_work._store_threads
+
+
+async def test_a_store_thread_that_outlives_the_wait_answers_busy_retry(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orchestrator import background_work
+
+    _seed_all(sql_store, OLD)
+    before = _raw(sql_store)
+    monkeypatch.setattr(key_rotation, "IDLE_TIMEOUT_S", 0.05)
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocked() -> None:
+        started.set()
+        assert release.wait(10)
+
+    awaiter = asyncio.create_task(background_work.store_call(blocked))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    awaiter.cancel()
+    await asyncio.gather(awaiter, return_exceptions=True)
+    try:
+        response = await _rotate(client, OLD, NEW)
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "busy_retry"
+        assert _raw(sql_store) == before
+        # The registration lives until the thread ends, not until the awaiter is cancelled.
+        assert len(background_work._store_threads) == 1
+    finally:
+        release.set()
+        await background_work.wait_store_calls()
+    assert not background_work._store_threads
+
+
+async def test_a_retention_sweep_cancelled_in_its_thread_is_still_waited_for(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orchestrator import background_work
+
+    _seed_all(sql_store, OLD)
+    release = threading.Event()
+    started = threading.Event()
+
+    class SlowMemory:
+        def sweep_retention(self, *args: Any) -> Any:
+            started.set()
+            assert release.wait(10)
+            raise RuntimeError("stop")
+
+    monkeypatch.setattr(main, "memory_store", SlowMemory())
+    sweeper = asyncio.create_task(main._retention_sweep_loop(0.0))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    sweeper.cancel()
+    await asyncio.gather(sweeper, return_exceptions=True)
+    monkeypatch.setattr(key_rotation, "IDLE_TIMEOUT_S", 0.05)
+    try:
+        response = await _rotate(client, OLD, NEW)
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "busy_retry"
+    finally:
+        release.set()
+        await background_work.wait_store_calls()
+
+
+# Callees that a bare thread hop may name in main.py and rest.py: none of them is a
+# store call that can seal a value (lock and unlock machinery, the rotation's own
+# steps, building the stores, and a report file). Everything else goes through
+# ``background_work.store_call`` so a rotation waits for it.
+_BARE_THREAD_ALLOWED = {
+    "_open_stores",
+    "_quiesce_for_rotation",
+    "_switch_key_after_commit",
+    "panic.lock",
+    "panic.bump_epoch",
+    "unlock_check.prove_offered_key",
+    "key_rotation.canary_opens",
+    "key_rotation.discard_copy_after_unlock",
+    "functools.partial(_hold_key_unless_rotated, raw_key, switches)",
+    "functools.partial(key_rotation.rotate_store, store, old_key, new_key, "
+    "before_copy=_refuse_if_locked, before_commit=_refuse_if_locked)",
+}
+
+
+def test_no_bare_thread_hop_touches_a_store_in_main_or_rest() -> None:
+    import ast
+
+    root = Path(main.__file__).parent
+    offenders: list[str] = []
+    for name in ("main.py", "rest.py"):
+        tree = ast.parse((root / name).read_text())
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            callee = ast.unparse(node.func)
+            if callee not in ("asyncio.to_thread", "run_in_threadpool"):
+                continue
+            target = ast.unparse(node.args[0])
+            if target not in _BARE_THREAD_ALLOWED:
+                offenders.append(f"{name}:{node.lineno} {callee}({target})")
+    assert not offenders, offenders

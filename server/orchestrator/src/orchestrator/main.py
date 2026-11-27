@@ -237,9 +237,7 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
         # that lands while the sweep is still in its worker thread forgets nothing.
         removed = False
         try:
-            report = await run_in_threadpool(
-                memory_store.sweep_retention, time.time(), _RETENTION_CONFIG
-            )
+            report = await store_call(memory_store.sweep_retention, time.time(), _RETENTION_CONFIG)
             removed = bool(report.soft_deleted or report.cap_evicted)
         except asyncio.CancelledError:
             raise
@@ -1049,7 +1047,7 @@ async def _audit_sweep_loop(interval_seconds: float, window_seconds: float) -> N
         if log is None:
             continue
         try:
-            await run_in_threadpool(log.prune, time.time() - window_seconds)
+            await store_call(log.prune, time.time() - window_seconds)
         except asyncio.CancelledError:
             raise
         except Exception:  # a prune failure must not kill the periodic task
@@ -2612,7 +2610,12 @@ async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
         # Committed: the store is sealed under the new key, so the process must hold it now.
         await run_in_threadpool(_switch_key_after_commit, new_key)
         try:
-            await run_in_threadpool(panic.bump_epoch)
+            if panic.is_locked():
+                # A panic landed after the commit: it already bumped the epoch and disposed
+                # the engines, and the unlock bumps again. A bump now would reconnect them.
+                logger.warning("key rotation committed under a panic lock; epoch bump skipped")
+            else:
+                await run_in_threadpool(panic.bump_epoch)
         except Exception:
             logger.error(
                 "key rotation committed but the sync epoch could not be bumped; "
@@ -2878,7 +2881,7 @@ async def _recall_memories(ctx: TurnContext, overrides: MemoryOverrides) -> list
         config=config,
     )
     try:
-        return await run_in_threadpool(recall)
+        return await store_call(recall)
     except Exception:  # best-effort context never breaks the turn
         logger.warning("memory recall failed, continuing without memories", exc_info=True)
         return []

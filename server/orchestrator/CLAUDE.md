@@ -222,8 +222,8 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 - **Rules for a job:** safe to cancel at any `await` and to run again (a live turn cancels it and
   requeues it first); read `selected_model()` and take its `model_usage` lease when it runs, never
   at submit; make store calls through `background_work.store_call`, never a bare
-  `asyncio.to_thread`, since a cancel cannot stop a store call already in its thread and the panic
-  pause waits on them. Nothing starts while the store is locked, and a panic stops the running job
+  `asyncio.to_thread` or `run_in_threadpool` (a guard test covers `main.py` and `rest.py`): a cancel
+  cannot stop a store call already in its thread, and the panic pause and a rotation wait on them. Nothing starts while the store is locked, and a panic stops the running job
   first (`main._pause_background_work`).
 - **Pre-warm** (agent-loop.md 7.5): `POST /v1/chats/{id}/warm` and every REST write that changes a
   project's notes block queue a warm of the next turn's exact system message (`warm:` + SHA-256 via
@@ -372,7 +372,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **Key rotation** (`key_rotation.py`, `POST /v1/rotate-key`, api.md 9.3; in neither exempt set). The
   flag is claimed and `old_key` checked (`crypto.key_matches`) with no `await` between. The acceptor
   and background work pause; requests drain (30 s); the hub's detached writes (`SyncHub.wait_idle`)
-  and background store threads (`wait_store_calls`) finish (10 s); a timeout is `503 busy_retry`. Then
+  and every `store_call` thread (`wait_store_calls`, kept until the thread ends even if its awaiter was cancelled: jobs, sweeps, project routes) finish (10 s); a timeout is `503 busy_retry`. Then
   `crypto.pause_sealing()` makes `crypto.encrypt` raise `SealingPausedError` (SQLAlchemy wraps it in a
   `StatementError`; `errors.is_sealing_paused` unwraps it into a retryable `503 rotation_in_progress`),
   so a straggler fails instead of sealing under the old key. `switch_key` lifts it with the key switch
