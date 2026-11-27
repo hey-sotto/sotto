@@ -72,7 +72,12 @@ from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
-from orchestrator.background_work import background_work, store_call, store_locked
+from orchestrator.background_work import (
+    background_work,
+    store_call,
+    store_locked,
+    wait_store_calls,
+)
 from orchestrator.chat_organization import (
     NOTES_SESSION_GAP_S,
     PROMOTE_AFTER_USER_TURNS,
@@ -1301,7 +1306,11 @@ def _locked_response() -> JSONResponse:
 # A key rotation (issue #468) answers 503 on every path but these: the health probes, the
 # lock control plane (a panic must still win), and the rotation route itself (a second
 # rotate gets its own 409). None of them is counted as in flight.
-_ROTATION_EXEMPT_PATHS = _LOCK_EXEMPT_PATHS | frozenset({"/v1/rotate-key"})
+# A confirm is exempt too so it answers its own 409 (the gate would say 503); it is still
+# peer-authenticated and refused while locked.
+_ROTATION_EXEMPT_PATHS = _LOCK_EXEMPT_PATHS | frozenset(
+    {"/v1/rotate-key", "/v1/rotate-key/confirm"}
+)
 
 
 def _rotation_response() -> JSONResponse:
@@ -1325,6 +1334,14 @@ def _rotation_response() -> JSONResponse:
 _ROTATION_RETRY_AFTER_S = 2
 
 
+def _lacks_required_peer(scope: Scope) -> bool:
+    """Return whether the peer-header backstop will refuse this request (it has no peer)."""
+    if scope["path"] in _PEER_EXEMPT_PATHS or not require_peer_header():
+        return False
+    name = PEER_HEADER.lower().encode("latin-1")
+    return not any(key == name and value.strip() for key, value in scope.get("headers", []))
+
+
 class RotationGate:
     """Pure ASGI gate: refuse while a key rotation runs, and count requests in flight.
 
@@ -1342,6 +1359,11 @@ class RotationGate:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] in _ROTATION_EXEMPT_PATHS:
+            await self.app(scope, receive, send)
+            return
+        if _lacks_required_peer(scope):
+            # The peer check answers 403 before any handler runs, so this request touches
+            # nothing; saying "rotating" here would tell a stranger that a rotation runs.
             await self.app(scope, receive, send)
             return
         if key_rotation.in_progress():
@@ -2288,6 +2310,10 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
             409 ``key_mismatch`` when encryption is on and the key does not open the
             store's canary or sealed data (nothing is held, the lock stays).
     """
+    # A rotation owns the key and the store until it ends: an unlock now could resume the
+    # sync acceptor mid-rewrite, or put the old key back over the new one (issue #468).
+    switches = key_rotation.generation()
+    _refuse_unlock_during_rotation()
     raw_key: bytes | None = None
     if request.key is not None:
         try:
@@ -2312,7 +2338,9 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
                 code="key_mismatch",
             ) from exc
     try:
-        await run_in_threadpool(functools.partial(panic.unlock, raw_key))
+        await run_in_threadpool(functools.partial(_hold_key_unless_rotated, raw_key, switches))
+    except key_rotation.RotationInProgressError as exc:
+        raise _unlock_during_rotation_error() from exc
     except crypto.SessionKeyUnavailableError as exc:
         raise APIError(
             status_code=400,
@@ -2321,13 +2349,53 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
             param="key",
             code="key_required",
         ) from exc
-    _resume_sync_acceptor()
+    if not key_rotation.in_progress():
+        # A rotation that began meanwhile resumes the acceptor itself when it ends.
+        _resume_sync_acceptor()
     if raw_key is not None and crypto.encryption_enabled():
         # The key opened the live canary, so a pre-rotation copy sealed with another key
         # has done its job (issue #468). Best effort, loud, never undoes the unlock.
         await run_in_threadpool(key_rotation.discard_copy_after_unlock, store, raw_key)
     _anchor_once_unlocked()
     return JSONResponse(status_code=200, content={"status": "unlocked"})
+
+
+def _unlock_during_rotation_error() -> APIError:
+    """Return the 409 an unlock or confirm gets while the store key rotates."""
+    return APIError(
+        status_code=409,
+        message="a store key rotation is running or just finished; retry shortly",
+        type_="invalid_request_error",
+        param=None,
+        code="rotation_in_progress",
+        headers={"Retry-After": str(_ROTATION_RETRY_AFTER_S)},
+    )
+
+
+def _refuse_unlock_during_rotation() -> None:
+    """Raise the rotation 409 when a rotation is running."""
+    if key_rotation.in_progress():
+        raise _unlock_during_rotation_error()
+
+
+def _hold_key_unless_rotated(raw_key: bytes | None, switches: int) -> None:
+    """Run :func:`panic.unlock` unless a rotation started or switched the key since ``switches``.
+
+    Holds :data:`key_rotation.key_switch_lock`, which the rotation's own key switch also
+    takes, so the key an unlock proved against the old canary can never be put back after
+    the rotation committed.
+
+    Arguments:
+        raw_key: The proven key, or None.
+        switches: :func:`key_rotation.generation` when the unlock began.
+
+    Raises:
+        key_rotation.RotationInProgressError: When a rotation is running or has switched.
+    """
+    with key_rotation.key_switch_lock:
+        if key_rotation.in_progress() or key_rotation.generation() != switches:
+            raise key_rotation.RotationInProgressError
+        panic.unlock(raw_key)
 
 
 class RotateKeyRequest(BaseModel):
@@ -2430,17 +2498,64 @@ def _quiesce_for_rotation() -> None:
     _pause_background_work()
 
 
-def _refuse_commit_if_locked() -> None:
-    """Abort the rotation just before its commit when a panic lock landed meanwhile."""
+def _refuse_if_locked() -> None:
+    """Abort the rotation when a panic lock landed meanwhile (before the copy and the commit)."""
     if panic.is_locked():
         raise key_rotation.RotationAbortedError("locked during the rotation")
+
+
+def _locked_during_rotation_error() -> APIError:
+    """Return the 503 for a panic lock that landed during a rotation (nothing changed)."""
+    return APIError(
+        status_code=503,
+        message="the orchestrator was locked during the rotation; nothing changed",
+        type_="service_unavailable",
+        param=None,
+        code="orchestrator_locked",
+    )
+
+
+def _busy_error(message: str) -> APIError:
+    """Return the retryable 503 for a rotation that could not quiesce the store."""
+    return APIError(
+        status_code=503,
+        message=message,
+        type_="service_unavailable",
+        param=None,
+        code="busy_retry",
+        headers={"Retry-After": str(_ROTATION_RETRY_AFTER_S)},
+    )
+
+
+def _switch_key_after_commit(new_key: bytes) -> None:
+    """Hold the new key and let writers seal again (blocking; run in a worker thread).
+
+    Under a panic lock no key is held. A panic that lands between the check and the
+    switch is caught by the second look: the key is dropped again, so a lock never
+    leaves a key resident.
+
+    Arguments:
+        new_key: The key the store is now sealed under.
+    """
+    if panic.is_locked():
+        logger.warning(
+            "the store key was rotated while a panic lock was on; unlock with the NEW key"
+        )
+        key_rotation.switch_key(new_key, hold=False)
+        return
+    key_rotation.switch_key(new_key)
+    if panic.is_locked():
+        crypto.lock()
 
 
 async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
     """Quiesce, rotate, switch the held key, bump the epoch, then reopen (issue #468).
 
     The caller already holds the rotation flag, so the gate is refusing other requests.
-    The flag is released and the acceptor resumed whatever happens.
+    After the drain the rotation waits for detached sync writes and background store
+    threads, then makes :func:`crypto.encrypt` refuse so a straggler that still binds
+    fails instead of sealing under the old key. The flag, the refusal and the acceptor
+    are released whatever happens.
 
     Arguments:
         old_key: The held key, already verified.
@@ -2452,14 +2567,14 @@ async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
     try:
         await run_in_threadpool(_quiesce_for_rotation)
         if not await key_rotation.drain():
-            raise APIError(
-                status_code=503,
-                message="requests are still running; retry the rotation shortly",
-                type_="service_unavailable",
-                param=None,
-                code="busy_retry",
-                headers={"Retry-After": str(_ROTATION_RETRY_AFTER_S)},
-            )
+            raise _busy_error("requests are still running; retry the rotation shortly")
+        if panic.is_locked():
+            raise _locked_during_rotation_error()
+        if not await key_rotation.wait_idle(sync_hub.wait_idle, wait_store_calls):
+            raise _busy_error("store writes are still running; retry the rotation shortly")
+        if panic.is_locked():
+            raise _locked_during_rotation_error()
+        crypto.pause_sealing()
         try:
             await run_in_threadpool(
                 functools.partial(
@@ -2467,20 +2582,25 @@ async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
                     store,
                     old_key,
                     new_key,
-                    before_commit=_refuse_commit_if_locked,
+                    before_copy=_refuse_if_locked,
+                    before_commit=_refuse_if_locked,
                 )
             )
         except key_rotation.RotationAbortedError as exc:
+            raise _locked_during_rotation_error() from exc
+        except key_rotation.RotationFailedError as exc:
+            # The message names a column and a count, never a value or a key.
+            logger.error("key rotation failed and was rolled back: %s", exc)
             raise APIError(
-                status_code=503,
-                message="the orchestrator was locked during the rotation; nothing changed",
-                type_="service_unavailable",
+                status_code=500,
+                message=f"the key rotation failed and was rolled back ({exc}); "
+                "the old key still works",
+                type_="server_error",
                 param=None,
-                code="orchestrator_locked",
+                code="rotation_failed",
             ) from exc
         except Exception as exc:
-            # The exception text can carry store or driver detail; keep it in the log
-            # (never key material: nothing here puts a key in a message) and out of the reply.
+            # The engines hide bound parameters, so the traceback carries no envelope text.
             logger.error("key rotation failed and was rolled back", exc_info=True)
             raise APIError(
                 status_code=500,
@@ -2490,12 +2610,7 @@ async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
                 code="rotation_failed",
             ) from exc
         # Committed: the store is sealed under the new key, so the process must hold it now.
-        if panic.is_locked():
-            logger.warning(
-                "the store key was rotated while a panic lock was on; unlock with the NEW key"
-            )
-        else:
-            crypto.unlock(new_key)
+        await run_in_threadpool(_switch_key_after_commit, new_key)
         try:
             await run_in_threadpool(panic.bump_epoch)
         except Exception:
@@ -2505,9 +2620,64 @@ async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
                 exc_info=True,
             )
     finally:
+        crypto.resume_sealing()
         key_rotation.end()
         if not panic.is_locked():
             _resume_sync_acceptor()
+
+
+class ConfirmRotationRequest(BaseModel):
+    """The body of a rotation confirmation (issue #468).
+
+    Arguments:
+        key: Base64 (standard alphabet) of the 32-byte key the phone now holds as active.
+    """
+
+    key: str
+
+
+@app.post("/v1/rotate-key/confirm")
+async def confirm_key_rotation(request: ConfirmRotationRequest) -> JSONResponse:
+    """Prove the new key and delete the pre-rotation copy (issue #468).
+
+    The phone calls this once it has promoted the new key and backed it up. Unlike
+    ``/v1/unlock`` it changes nothing about the session: no epoch bump, no acceptor
+    resume, no key put back. It is peer-authenticated and refused while locked.
+
+    Arguments:
+        request: The key to prove.
+
+    Returns:
+        A 200 JSON ``{"status": "confirmed"}``, also when no copy was pending.
+
+    Raises:
+        APIError: 400 ``invalid_key``; 409 ``key_mismatch`` (not the held key, or it does
+            not open the live canary; the copy is untouched); 409 ``rotation_in_progress``;
+            500 ``copy_not_deleted`` (the file could not be removed; remove it by hand).
+    """
+    key = _rotation_key(request.key, "key")
+    _refuse_unlock_during_rotation()
+    mismatch = APIError(
+        status_code=409,
+        message="key does not match the key this orchestrator holds",
+        type_="invalid_request_error",
+        param="key",
+        code="key_mismatch",
+    )
+    if not crypto.key_matches(key):
+        raise mismatch
+    if not await run_in_threadpool(key_rotation.canary_opens, store, key):
+        raise mismatch
+    if not await run_in_threadpool(key_rotation.discard_copy_after_unlock, store, key):
+        _refuse_unlock_during_rotation()
+        raise APIError(
+            status_code=500,
+            message="the pre-rotation copy could not be deleted; remove it by hand",
+            type_="server_error",
+            param=None,
+            code="copy_not_deleted",
+        )
+    return JSONResponse(status_code=200, content={"status": "confirmed"})
 
 
 def _decode_session_key(key_b64: str) -> bytes:

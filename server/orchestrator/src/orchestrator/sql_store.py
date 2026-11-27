@@ -37,6 +37,7 @@ takes the database's write lock before anything is read.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
@@ -148,6 +149,12 @@ def sealed_columns() -> list[Column]:
         for column in table.columns
         if isinstance(column.type, EncryptedText | EncryptedJSON)
     ]
+
+
+def _digest_value(digest: hashlib._Hash, key: tuple[object, ...], plaintext: str) -> None:
+    """Fold one row's primary key and plaintext into a rotation digest."""
+    body = plaintext.encode("utf-8")
+    digest.update(repr(key).encode("utf-8") + b"\x00" + str(len(body)).encode() + b":" + body)
 
 
 def _column_name(column: Column) -> str:
@@ -1129,10 +1136,11 @@ class SqlChatStore(ChatStore):
         with self._session_factory() as session, session.begin():
             _hold_sqlite_write_lock(session)
             before = {name: self._count_sealed(session, column) for name, column in pairs}
-            rewritten = {
+            results = {
                 name: self._rewrite_column(session, column, old_key, new_key)
                 for name, column in pairs
             }
+            rewritten = {name: count for name, (count, _digest) in results.items()}
             canary = key_rotation.reseal_canary(self._canary_in(session), old_key, new_key)
             if session.get(StoreCanaryRow, _CANARY_ID) is None:
                 session.add(StoreCanaryRow(id=_CANARY_ID, envelope=canary, created_at=time.time()))
@@ -1145,11 +1153,15 @@ class SqlChatStore(ChatStore):
                 )
             session.flush()
             for name, column in pairs:
-                opened = sum(1 for _ in self._iter_sealed(session, column, new_key))
+                opened, digest = self._plaintext_digest(session, column, new_key)
                 if opened != rewritten[name]:
                     raise key_rotation.RotationFailedError(
                         f"{name}: {opened} values open under the new key, "
                         f"expected {rewritten[name]}"
+                    )
+                if digest != results[name][1]:
+                    raise key_rotation.RotationFailedError(
+                        f"{name}: the plaintexts differ from before the rewrite"
                     )
                 if self._count_sealed(session, column) != before[name]:
                     raise key_rotation.RotationFailedError(f"{name}: the row count changed")
@@ -1166,21 +1178,16 @@ class SqlChatStore(ChatStore):
         ).scalar_one_or_none()
 
     def _iter_sealed(
-        self, session: Session, column: Column, open_with: bytes | None = None
+        self, session: Session, column: Column
     ) -> Iterator[tuple[tuple[object, ...], str]]:
         """Yield ``(primary key, envelope)`` for each well-formed envelope in a column.
 
         Keyset-paged by primary key, ``_ROTATION_CHUNK`` rows at a time, so a large table
-        never sits in one Python list. With ``open_with`` every envelope is also opened
-        under that key and a failure raises.
+        never sits in one Python list.
 
         Arguments:
             session: The open rotation session.
             column: The sealed column.
-            open_with: A key every yielded envelope must open under, or None.
-
-        Raises:
-            RotationFailedError: When ``open_with`` is given and an envelope does not open.
         """
         is_json = isinstance(column.type, EncryptedJSON)
         prefix = ('"' if is_json else "") + ENVELOPE_PREFIX
@@ -1201,13 +1208,6 @@ class SqlChatStore(ChatStore):
                 envelope = _envelope_of(row[-1], is_json=is_json)
                 if envelope is None:
                     continue
-                if open_with is not None:
-                    try:
-                        crypto.decrypt_with_key(open_with, envelope)
-                    except crypto.DecryptError as exc:
-                        raise key_rotation.RotationFailedError(
-                            f"{_column_name(column)}: a value does not open under the new key"
-                        ) from exc
                 yield tuple(row[:-1]), envelope
             if len(rows) < _ROTATION_CHUNK:
                 return
@@ -1215,8 +1215,11 @@ class SqlChatStore(ChatStore):
 
     def _rewrite_column(
         self, session: Session, column: Column, old_key: bytes, new_key: bytes
-    ) -> int:
-        """Reseal one column's envelopes chunk by chunk; return how many were rewritten.
+    ) -> tuple[int, str]:
+        """Reseal one column's envelopes chunk by chunk; return how many and a digest.
+
+        The digest covers every plaintext with its primary key, in key order, so the
+        verification can prove the same plaintext sits under the same row afterwards.
 
         The update binds the sealed text with the column's underlying type
         (``column.type.impl``), so a JSON column stores the quoted envelope exactly as a
@@ -1234,6 +1237,7 @@ class SqlChatStore(ChatStore):
             .execution_options(synchronize_session=False)
         )
         total = 0
+        digest = hashlib.sha256()
         batch: list[dict[str, object]] = []
         for key, envelope in self._iter_sealed(session, column):
             try:
@@ -1242,6 +1246,7 @@ class SqlChatStore(ChatStore):
                 raise key_rotation.RotationFailedError(
                     f"{_column_name(column)}: a value does not open under the old key"
                 ) from exc
+            _digest_value(digest, key, plaintext)
             sealed = crypto.encrypt_with_key(new_key, plaintext)
             batch.append(
                 {**{f"pk_{c.key}": v for c, v in zip(pk, key, strict=True)}, "sealed": sealed}
@@ -1252,7 +1257,26 @@ class SqlChatStore(ChatStore):
                 batch = []
         if batch:
             session.execute(stmt, batch)
-        return total
+        return total, digest.hexdigest()
+
+    def _plaintext_digest(self, session: Session, column: Column, key: bytes) -> tuple[int, str]:
+        """Open every envelope of a column under ``key``; return the count and digest.
+
+        Raises:
+            RotationFailedError: When a value does not open under ``key``.
+        """
+        total = 0
+        digest = hashlib.sha256()
+        for row_key, envelope in self._iter_sealed(session, column):
+            try:
+                plaintext = crypto.decrypt_with_key(key, envelope)
+            except crypto.DecryptError as exc:
+                raise key_rotation.RotationFailedError(
+                    f"{_column_name(column)}: a value does not open under the new key"
+                ) from exc
+            _digest_value(digest, row_key, plaintext)
+            total += 1
+        return total, digest.hexdigest()
 
 
 def _replace_project_overrides(

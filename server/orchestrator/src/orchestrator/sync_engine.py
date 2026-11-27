@@ -745,6 +745,19 @@ class SyncHub:
             # the loop, so their discard callbacks would never run: drop them here.
             self._writes.difference_update(writes)
 
+    async def wait_idle(self) -> None:
+        """Wait until no detached write is running, without closing the hub.
+
+        A key rotation (issue #468) calls this once the sessions are stopped, so a
+        phone push or publish that outlived its caller has finished before the store
+        is rewritten.
+        """
+        while True:
+            pending = [w for w in self._writes if not w.done()]
+            if not pending:
+                return
+            await asyncio.wait(pending)
+
     @contextlib.asynccontextmanager
     async def ordering(self) -> AsyncIterator[None]:
         """Hold the lock that orders apply-through-enqueue across writers.

@@ -855,3 +855,805 @@ def test_rotation_hands_the_copy_a_path_beside_the_store(sql_store: SqlChatStore
 def test_the_unlock_hook_is_a_noop_without_a_copy(sql_store: SqlChatStore) -> None:
     key_rotation.discard_copy_after_unlock(sql_store)
     key_rotation.discard_copy_after_unlock(InMemoryChatStore())
+
+
+# --- Fix round 1: stragglers, unlock, panic, confirm -------------------------------------
+
+
+def _chat_id(store: SqlChatStore) -> str:
+    with store._session_factory() as session:
+        found = session.execute(select(ChatRow.id)).scalars().first()
+    assert found is not None
+    return str(found)
+
+
+def _is_paused_refusal(exc: BaseException | None) -> bool:
+    """Whether ``exc`` or anything it wraps is the sealing-paused refusal."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if type(exc).__name__ == "SealingPausedError":
+            return True
+        exc = getattr(exc, "orig", None) or exc.__cause__
+    return False
+
+
+def _straggler(store: SqlChatStore, chat_id: str) -> list[BaseException]:
+    """Run one ``append_message`` on a second thread and return what it raised."""
+    errors: list[BaseException] = []
+
+    def go() -> None:
+        try:
+            store.append_message(chat_id, Message(role="user", content="straggler"))
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=go)
+    worker.start()
+    worker.join(20)
+    assert not worker.is_alive()
+    return errors
+
+
+def _message_count(store: SqlChatStore) -> int:
+    with store._session_factory() as session:
+        return len(session.execute(text("SELECT id FROM messages")).all())
+
+
+@pytest.mark.parametrize("phase", ["before_the_transaction", "inside_the_transaction"])
+async def test_a_writer_that_binds_during_the_rewrite_is_refused(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+) -> None:
+    _seed_all(sql_store, OLD)
+    chat_id = _chat_id(sql_store)
+    messages_before = _message_count(sql_store)
+    errors: list[BaseException] = []
+    real = sql_store.rotate_sealed
+
+    def wrapped(old: bytes, new: bytes, *, before_commit: Any = None) -> dict[str, int]:
+        if phase == "before_the_transaction":
+            errors.extend(_straggler(sql_store, chat_id))
+            return real(old, new, before_commit=before_commit)
+
+        def hook() -> None:
+            errors.extend(_straggler(sql_store, chat_id))
+            if before_commit is not None:
+                before_commit()
+
+        return real(old, new, before_commit=hook)
+
+    monkeypatch.setattr(sql_store, "rotate_sealed", wrapped)
+
+    response = await _rotate(client, OLD, NEW)
+
+    assert response.status_code == 200
+    assert len(errors) == 1 and _is_paused_refusal(errors[0]), errors
+    assert _message_count(sql_store) == messages_before
+    assert all(_opens(NEW, e) and not _opens(OLD, e) for e in _envelopes(_raw(sql_store)))
+    assert not crypto.sealing_paused()
+    # Sealing works again, under the new key.
+    sql_store.append_message(chat_id, Message(role="user", content="after"))
+    assert crypto.key_matches(NEW)
+
+
+async def test_sealing_resumes_after_a_failed_rotation(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_all(sql_store, OLD)
+    seen: list[bool] = []
+
+    def failing(*args: Any, **kwargs: Any) -> dict[str, int]:
+        seen.append(crypto.sealing_paused())
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(sql_store, "rotate_sealed", failing)
+
+    response = await _rotate(client, OLD, NEW)
+
+    assert response.status_code == 500
+    assert seen == [True]
+    assert not crypto.sealing_paused()
+    sql_store.append_message(_chat_id(sql_store), Message(role="user", content="still old"))
+
+
+async def test_the_encrypt_refusal_is_mapped_to_a_retryable_envelope(
+    client: httpx.AsyncClient, sql_store: SqlChatStore
+) -> None:
+    _seed_all(sql_store, OLD)
+    crypto.pause_sealing()
+    try:
+        response = await client.post(
+            "/v1/projects",
+            json={"name": "late", "instructions": "sealed"},
+            headers={"X-Sotto-Peer": "p"},
+        )
+    finally:
+        crypto.resume_sealing()
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "rotation_in_progress"
+    assert int(response.headers["Retry-After"]) >= 1
+
+
+async def test_rotation_waits_for_a_detached_sync_write(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_all(sql_store, OLD)
+    started, release = _blocking_rewrite(sql_store, monkeypatch)
+    release.set()
+    gate = asyncio.Event()
+
+    async def detached() -> None:
+        await gate.wait()
+
+    write = asyncio.ensure_future(detached())
+    main.sync_hub.track(write)
+    rotation = asyncio.create_task(_rotate(client, OLD, NEW))
+    await asyncio.sleep(0.3)
+    assert not started.is_set()
+    assert not rotation.done()
+
+    gate.set()
+    assert (await rotation).status_code == 200
+    assert started.is_set()
+
+
+async def test_rotation_waits_for_a_background_store_thread(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orchestrator import background_work
+
+    _seed_all(sql_store, OLD)
+    started, release = _blocking_rewrite(sql_store, monkeypatch)
+    release.set()
+    gate = asyncio.Event()
+    thread = asyncio.ensure_future(gate.wait())
+    background_work._store_threads.add(thread)
+    try:
+        rotation = asyncio.create_task(_rotate(client, OLD, NEW))
+        await asyncio.sleep(0.3)
+        assert not started.is_set()
+        gate.set()
+        assert (await rotation).status_code == 200
+        assert started.is_set()
+    finally:
+        gate.set()
+        await thread
+        background_work._store_threads.discard(thread)
+
+
+async def test_a_detached_sync_write_that_never_ends_aborts_the_rotation(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_all(sql_store, OLD)
+    before = _raw(sql_store)
+    monkeypatch.setattr(key_rotation, "IDLE_TIMEOUT_S", 0.05)
+    gate = asyncio.Event()
+
+    async def detached() -> None:
+        await gate.wait()
+
+    write = asyncio.ensure_future(detached())
+    main.sync_hub.track(write)
+    try:
+        response = await _rotate(client, OLD, NEW)
+
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "busy_retry"
+        assert response.headers["Retry-After"]
+        assert _raw(sql_store) == before
+        assert not key_rotation.in_progress()
+        assert not crypto.sealing_paused()
+        assert probes["epoch"] == 0
+    finally:
+        gate.set()
+        await write
+
+
+async def test_a_background_store_thread_that_never_ends_aborts_the_rotation(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orchestrator import background_work
+
+    _seed_all(sql_store, OLD)
+    before = _raw(sql_store)
+    monkeypatch.setattr(key_rotation, "IDLE_TIMEOUT_S", 0.05)
+    gate = asyncio.Event()
+    thread = asyncio.ensure_future(gate.wait())
+    background_work._store_threads.add(thread)
+    try:
+        response = await _rotate(client, OLD, NEW)
+
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "busy_retry"
+        assert _raw(sql_store) == before
+        assert not crypto.sealing_paused()
+    finally:
+        gate.set()
+        await thread
+        background_work._store_threads.discard(thread)
+
+
+# --- Unlock during a rotation (I2) -----------------------------------------------------
+
+
+async def test_unlock_is_refused_while_a_rotation_runs(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_all(sql_store, OLD)
+    from orchestrator import unlock_check
+
+    proofs: list[bytes] = []
+    monkeypatch.setattr(unlock_check, "prove_offered_key", lambda _s, key: proofs.append(key))
+    started, release = _blocking_rewrite(sql_store, monkeypatch)
+    rotation = asyncio.create_task(_rotate(client, OLD, NEW))
+    assert await asyncio.to_thread(started.wait, 10)
+    resumed = probes["resume"]
+
+    refused = await _unlock(client, OLD)
+    keyless = await client.post("/v1/unlock", json={"key": None})
+    lock = await client.post("/v1/lock")
+    release.set()
+    done = await rotation
+
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "rotation_in_progress"
+    assert refused.headers["Retry-After"] == "2"
+    assert keyless.status_code == 409
+    assert lock.status_code == 200  # a panic still wins
+    assert probes["resume"] == resumed  # nothing resumed the acceptor mid-rotation
+    assert proofs == []  # the refusal came before any key was proved
+    assert done.status_code == 503  # the lock landed mid-rewrite, so it rolled back
+
+
+async def test_an_unlock_proven_before_the_commit_cannot_put_the_old_key_back(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orchestrator import unlock_check
+
+    _seed_all(sql_store, OLD)
+    proven, go = threading.Event(), threading.Event()
+    real_prove = unlock_check.prove_offered_key
+
+    def slow_prove(store: Any, key: bytes) -> None:
+        real_prove(store, key)
+        proven.set()
+        assert go.wait(10)
+
+    monkeypatch.setattr(unlock_check, "prove_offered_key", slow_prove)
+    unlock = asyncio.create_task(_unlock(client, OLD))
+    assert await asyncio.to_thread(proven.wait, 10)
+
+    assert (await _rotate(client, OLD, NEW)).status_code == 200
+    go.set()
+    late = await unlock
+
+    assert late.status_code == 409
+    assert late.json()["error"]["code"] == "rotation_in_progress"
+    assert crypto.key_matches(NEW)
+    assert not crypto.key_matches(OLD)
+
+
+async def test_an_unlock_never_resumes_the_acceptor_for_a_rotation_that_just_began(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_all(sql_store, OLD)
+    real = main._hold_key_unless_rotated
+
+    def hold_then_a_rotation_begins(raw_key: bytes | None, switches: int) -> None:
+        real(raw_key, switches)
+        assert key_rotation.begin()
+
+    monkeypatch.setattr(main, "_hold_key_unless_rotated", hold_then_a_rotation_begins)
+    try:
+        response = await _unlock(client, OLD)
+        assert response.status_code == 200
+        assert probes["resume"] == 0
+    finally:
+        key_rotation.end()
+
+
+# --- A panic during the quiesce or drain (I3) -------------------------------------------
+
+
+async def test_a_panic_lock_during_the_drain_stops_the_rotation_before_the_copy(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_all(sql_store, OLD)
+    before = _raw(sql_store)
+    entered, leave = asyncio.Event(), asyncio.Event()
+
+    async def slow() -> dict[str, str]:
+        entered.set()
+        await leave.wait()
+        return {}
+
+    touched: list[str] = []
+    waited: list[str] = []
+
+    async def spy_wait(*_waiters: Any) -> bool:
+        waited.append("idle")
+        return True
+
+    monkeypatch.setattr(key_rotation, "wait_idle", spy_wait)
+    monkeypatch.setattr(sql_store, "snapshot_to", lambda dest: touched.append("copy"))
+    monkeypatch.setattr(sql_store, "rotate_sealed", lambda *a, **k: touched.append("rewrite") or {})
+    main.app.add_api_route("/v1/_slow_test", slow, methods=["GET"])
+    try:
+        in_flight = asyncio.create_task(client.get("/v1/_slow_test"))
+        await entered.wait()
+        rotation = asyncio.create_task(_rotate(client, OLD, NEW))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert (await client.post("/v1/lock")).status_code == 200
+        leave.set()
+        await in_flight
+        response = await rotation
+    finally:
+        main.app.router.routes[:] = [
+            r for r in main.app.router.routes if getattr(r, "path", "") != "/v1/_slow_test"
+        ]
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "orchestrator_locked"
+    assert touched == []
+    assert waited == []  # it stopped before it waited for anything else
+    assert not _copy_file(sql_store).exists()
+    assert not key_rotation.in_progress()
+    assert not crypto.sealing_paused()
+    assert _raw(sql_store) == before
+
+
+async def test_a_panic_lock_while_waiting_for_detached_writes_stops_before_the_copy(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_all(sql_store, OLD)
+    before = _raw(sql_store)
+    touched: list[str] = []
+
+    async def lock_while_waiting(*_waiters: Any) -> bool:
+        await asyncio.to_thread(panic.lock)
+        return True
+
+    monkeypatch.setattr(key_rotation, "wait_idle", lock_while_waiting)
+    monkeypatch.setattr(sql_store, "snapshot_to", lambda dest: touched.append("copy"))
+
+    response = await _rotate(client, OLD, NEW)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "orchestrator_locked"
+    assert touched == []
+    assert not crypto.sealing_paused()
+    assert _raw(sql_store) == before
+
+
+def test_rotate_store_checks_the_lock_before_it_copies_anything(
+    sql_store: SqlChatStore,
+) -> None:
+    _seed_all(sql_store, OLD)
+
+    def refuse() -> None:
+        raise key_rotation.RotationAbortedError("locked")
+
+    with pytest.raises(key_rotation.RotationAbortedError):
+        key_rotation.rotate_store(sql_store, OLD, NEW, before_copy=refuse)
+
+    assert not _copy_file(sql_store).exists()
+
+
+async def test_a_panic_racing_the_key_switch_leaves_no_key_resident(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_all(sql_store, OLD)
+    real = panic.is_locked
+    calls = {"after_commit": False}
+    real_switch = key_rotation.switch_key
+
+    def switching(new_key: bytes) -> None:
+        calls["after_commit"] = True
+        real_switch(new_key)
+
+    monkeypatch.setattr(key_rotation, "switch_key", switching)
+
+    def racing() -> bool:
+        # The first look after the commit sees no panic; a panic lands right after it.
+        if calls["after_commit"]:
+            return True
+        return real()
+
+    monkeypatch.setattr(panic, "is_locked", racing)
+
+    response = await _rotate(client, OLD, NEW)
+
+    assert response.status_code == 200
+    assert not crypto.is_unlocked()
+    assert not crypto.sealing_paused()
+
+
+# --- The gate answers after the peer check (N5) ------------------------------------------
+
+
+async def test_an_unauthenticated_caller_cannot_see_that_a_rotation_runs(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_all(sql_store, OLD)
+    started, release = _blocking_rewrite(sql_store, monkeypatch)
+    rotation = asyncio.create_task(_rotate(client, OLD, NEW))
+    assert await asyncio.to_thread(started.wait, 10)
+    monkeypatch.setattr(main, "require_peer_header", lambda: True)
+
+    anonymous = await client.get("/v1/projects")
+    peer = await client.get("/v1/projects", headers={"X-Sotto-Peer": "p"})
+    release.set()
+    await rotation
+
+    assert anonymous.status_code == 403
+    assert anonymous.json()["error"]["code"] == "peer_header_required"
+    assert peer.status_code == 503
+    assert peer.json()["error"]["code"] == "rotation_in_progress"
+
+
+# --- Verification (N2) -------------------------------------------------------------------
+
+
+def test_a_value_that_opens_only_under_the_old_key_fails_verification(
+    sql_store: SqlChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_all(sql_store, OLD)
+    before = _raw(sql_store)
+    real = SqlChatStore._rewrite_column
+
+    def plant(self: SqlChatStore, session: Any, column: Any, old: bytes, new: bytes) -> Any:
+        result = real(self, session, column, old, new)
+        if column.table.name == "memory" and column.name == "content":
+            session.execute(
+                text("UPDATE memory SET content = :v"),
+                {"v": crypto.encrypt_with_key(OLD, "sealed memory")},
+            )
+        return result
+
+    monkeypatch.setattr(SqlChatStore, "_rewrite_column", plant)
+
+    with pytest.raises(key_rotation.RotationFailedError, match="does not open under the new key"):
+        sql_store.rotate_sealed(OLD, NEW)
+    assert _raw(sql_store) == before
+
+
+def test_rows_that_swap_plaintexts_fail_the_digest_comparison(
+    sql_store: SqlChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_all(sql_store, OLD)
+    sql_store.append_message(_chat_id(sql_store), Message(role="user", content="second body"))
+    before = _raw(sql_store)
+    real = SqlChatStore._rewrite_column
+
+    def swap(self: SqlChatStore, session: Any, column: Any, old: bytes, new: bytes) -> Any:
+        result = real(self, session, column, old, new)
+        if column.table.name == "messages" and column.name == "content":
+            rows = session.execute(text("SELECT id, content FROM messages ORDER BY id")).all()
+            assert len(rows) >= 2
+            (id_a, a), (id_b, b) = rows[0], rows[1]
+            session.execute(
+                text("UPDATE messages SET content = :v WHERE id = :i"), {"v": b, "i": id_a}
+            )
+            session.execute(
+                text("UPDATE messages SET content = :v WHERE id = :i"), {"v": a, "i": id_b}
+            )
+        return result
+
+    monkeypatch.setattr(SqlChatStore, "_rewrite_column", swap)
+
+    with pytest.raises(key_rotation.RotationFailedError, match=r"messages\.content"):
+        sql_store.rotate_sealed(OLD, NEW)
+    assert _raw(sql_store) == before
+
+
+# --- Logs and messages (N4, N6) ----------------------------------------------------------
+
+
+async def test_a_failed_rewrite_logs_no_ciphertext(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _seed_all(sql_store, OLD)
+    with sql_store._session_factory() as session:
+        session.execute(
+            text(
+                "CREATE TRIGGER refuse_update BEFORE UPDATE OF content ON messages "
+                "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            )
+        )
+        session.commit()
+
+    with caplog.at_level("DEBUG"):
+        response = await _rotate(client, OLD, NEW)
+
+    assert response.status_code == 500
+    assert "refused" in caplog.text  # the failure itself is logged
+    assert "sotto:enc:v1:" not in caplog.text
+    assert "sotto:enc:v1:" not in response.text
+
+
+async def test_a_third_key_row_names_its_column_in_the_error(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _seed_all(sql_store, OLD)
+    with sql_store._session_factory() as session:
+        session.execute(
+            text("UPDATE memory SET content = :v"),
+            {"v": crypto.encrypt_with_key(OTHER, "third key")},
+        )
+        session.commit()
+    before = _raw(sql_store)
+
+    response = await _rotate(client, OLD, NEW)
+
+    assert response.status_code == 500
+    error = response.json()["error"]
+    assert error["code"] == "rotation_failed"
+    assert "memory.content" in error["message"]
+    assert "sotto:enc:v1:" not in response.text
+    assert _raw(sql_store) == before
+
+
+# --- Copy and sweeper guards (N3) --------------------------------------------------------
+
+
+async def _rotated_with_copy(client: httpx.AsyncClient, store: SqlChatStore) -> Path:
+    _seed_all(store, OLD)
+    assert (await _rotate(client, OLD, NEW)).status_code == 200
+    copy = _copy_file(store)
+    assert copy.exists()
+    return copy
+
+
+async def test_the_copy_is_kept_while_another_rotation_runs(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    assert key_rotation.begin()
+    try:
+        key_rotation.discard_copy_after_unlock(sql_store, NEW)
+        assert copy.exists()
+    finally:
+        key_rotation.end()
+    key_rotation.discard_copy_after_unlock(sql_store, NEW)
+    assert not copy.exists()
+
+
+async def test_the_copy_is_kept_when_the_key_does_not_open_the_live_canary(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+
+    key_rotation.discard_copy_after_unlock(sql_store, OLD)  # the canary is under NEW now
+    key_rotation.discard_copy_after_unlock(sql_store, OTHER)
+    assert copy.exists()
+
+    key_rotation.discard_copy_after_unlock(sql_store, NEW)
+    assert not copy.exists()
+
+
+async def test_the_retention_sweepers_stand_down_while_a_rotation_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    class FakeMemory:
+        def sweep_retention(self, *args: Any) -> Any:
+            calls.append("memory")
+            raise RuntimeError("stop")
+
+    class FakeAudit:
+        def prune(self, *args: Any) -> None:
+            calls.append("audit")
+
+    monkeypatch.setattr(main, "memory_store", FakeMemory())
+    monkeypatch.setattr(main, "_audit_log", FakeAudit())
+    assert key_rotation.begin()
+    try:
+        tasks = [
+            asyncio.create_task(main._retention_sweep_loop(0.0)),
+            asyncio.create_task(main._audit_sweep_loop(0.0, window_seconds=1.0)),
+        ]
+        for _ in range(30):
+            await asyncio.sleep(0)
+        assert calls == []
+    finally:
+        key_rotation.end()
+    for _ in range(30):
+        await asyncio.sleep(0.001)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    assert {"memory", "audit"} <= set(calls)
+
+
+# --- The confirm route -------------------------------------------------------------------
+
+
+async def _confirm(client: httpx.AsyncClient, key: bytes | str) -> httpx.Response:
+    value = key if isinstance(key, str) else _b64(key)
+    return await client.post("/v1/rotate-key/confirm", json={"key": value})
+
+
+async def test_confirm_deletes_the_copy_without_touching_the_session(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    epochs, resumes = probes["epoch"], probes["resume"]
+
+    response = await _confirm(client, NEW)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "confirmed"}
+    assert not copy.exists()
+    assert probes["epoch"] == epochs  # no second epoch bump
+    assert probes["resume"] == resumes  # no acceptor resume
+    assert crypto.key_matches(NEW)  # the Mac stayed unlocked
+    assert (await client.get("/v1/projects")).status_code == 200
+
+
+async def test_confirm_with_the_wrong_key_leaves_the_copy(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+
+    for wrong in (OLD, OTHER):
+        response = await _confirm(client, wrong)
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "key_mismatch"
+        assert copy.exists()
+
+
+async def test_confirm_needs_the_key_to_be_the_held_key(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    crypto.unlock(OTHER)  # the canary opens under NEW, but this process holds another key
+
+    response = await _confirm(client, NEW)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "key_mismatch"
+    assert copy.exists()
+
+
+async def test_confirm_needs_the_key_to_open_the_live_canary(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    sql_store.replace_canary(crypto.encrypt_with_key(OTHER, crypto.CANARY_PLAINTEXT))
+
+    response = await _confirm(client, NEW)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "key_mismatch"
+    assert copy.exists()
+
+
+async def test_confirm_without_a_copy_is_still_confirmed(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    assert (await _confirm(client, NEW)).status_code == 200
+    assert not copy.exists()
+
+    again = await _confirm(client, NEW)
+
+    assert again.status_code == 200
+    assert again.json() == {"status": "confirmed"}
+
+
+async def test_confirm_with_a_malformed_key_is_invalid_key(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _seed_all(sql_store, OLD)
+
+    response = await _confirm(client, "not base64!!")
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_key"
+
+
+async def test_confirm_during_a_rotation_is_refused_and_the_copy_stays(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    started, release = _blocking_rewrite(sql_store, monkeypatch)
+    rotation = asyncio.create_task(_rotate(client, NEW, OTHER))
+    assert await asyncio.to_thread(started.wait, 10)
+
+    probed: list[bytes] = []
+    monkeypatch.setattr(key_rotation, "canary_opens", lambda _s, key: probed.append(key) or True)
+    response = await _confirm(client, NEW)
+    release.set()
+    await rotation
+
+    assert probed == []  # refused before it read anything
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "rotation_in_progress"
+    assert response.headers["Retry-After"] == "2"
+    assert copy.exists()  # the second rotation replaced it, never the confirm deleting it
+
+
+async def test_confirm_is_peer_authenticated_and_not_lock_exempt(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert "/v1/rotate-key/confirm" not in main._PEER_EXEMPT_PATHS
+    assert "/v1/rotate-key/confirm" not in main._LOCK_EXEMPT_PATHS
+    _seed_all(sql_store, OLD)
+    monkeypatch.setattr(main, "require_peer_header", lambda: True)
+    anonymous = await _confirm(client, OLD)
+    assert anonymous.status_code == 403
+    assert anonymous.json()["error"]["code"] == "peer_header_required"
+    monkeypatch.undo()
+
+    panic.lock()
+    locked = await _confirm(client, OLD)
+    assert locked.status_code == 503
+    assert locked.json()["error"]["code"] == "orchestrator_locked"
+
+
+async def test_confirm_works_after_a_restart_with_the_copy_still_on_disk(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    database = _db_file(sql_store)
+    sql_store.close()
+    reopened = build_store(f"sqlite+pysqlite:///{database}")
+    assert isinstance(reopened, SqlChatStore)
+    monkeypatch.setattr(main, "store", reopened)
+    try:
+        assert copy.exists()
+        assert (await _confirm(client, NEW)).status_code == 200
+        assert not copy.exists()
+    finally:
+        reopened.close()

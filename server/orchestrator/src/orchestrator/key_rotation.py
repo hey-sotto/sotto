@@ -9,13 +9,17 @@ the result before it commits, and rolls the whole thing back on any failure. Thi
 holds the pieces around that transaction:
 
 - the rotation flag and the in-flight request counter the quiesce gate in ``main`` uses
-  (:func:`begin`, :func:`end`, :func:`in_progress`, :func:`drain`);
+  (:func:`begin`, :func:`end`, :func:`in_progress`, :func:`drain`, :func:`wait_idle`);
+- the key switch (:func:`switch_key`): the one place the held key changes after a commit,
+  under a lock an unlock shares, so an unlock proven before the commit can never put the
+  old key back;
 - the canary helpers both stores share (:func:`reseal_canary`);
 - the SQLite pre-rotation copy (:func:`rotate_store`): a ``VACUUM INTO`` file beside the
   store, sealed with the OLD key. It must never outlive a proven rotation, so
   :func:`discard_copy_after_unlock` deletes it at the first unlock that opens the live
-  canary, and :func:`warn_if_copy_pending` names it on every start until then. The file
-  itself is the pending state, so a restart in between changes nothing.
+  canary (or ``POST /v1/rotate-key/confirm`` does, for a phone that proved the new key), and
+  :func:`warn_if_copy_pending` names it on every start until then. The file itself is the
+  pending state, so a restart in between changes nothing.
 
 Nothing here logs or returns key material.
 """
@@ -27,7 +31,7 @@ import contextlib
 import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -46,6 +50,9 @@ _TMP_SUFFIX = ".tmp"
 # How long a rotation waits for requests already in flight before it gives up.
 DRAIN_TIMEOUT_S = 30.0
 
+# How long it then waits for detached sync writes and background store threads.
+IDLE_TIMEOUT_S = 10.0
+
 
 class RotationFailedError(Exception):
     """The re-encrypt or its verification failed; the transaction was rolled back.
@@ -55,7 +62,11 @@ class RotationFailedError(Exception):
 
 
 class RotationAbortedError(Exception):
-    """The pre-commit check refused the commit (the orchestrator was locked meanwhile)."""
+    """A lock check refused the rotation (the orchestrator was locked meanwhile)."""
+
+
+class RotationInProgressError(Exception):
+    """An unlock met a rotation, or a key switch that happened after it began."""
 
 
 # --- The rotation flag and in-flight tracking ------------------------------------------
@@ -65,6 +76,13 @@ _active = False
 # Touched only on the event loop thread (the gate middleware and drain), so no lock.
 _inflight = 0
 _drained: asyncio.Event | None = None
+
+# Held by :func:`switch_key` and by an unlock while it holds a key, so the two never
+# interleave. ``_generation`` counts committed key switches.
+key_switch_lock = threading.Lock()
+_generation = 0
+# Serializes writing the pre-rotation copy against deleting it.
+_copy_lock = threading.Lock()
 
 
 def begin() -> bool:
@@ -128,12 +146,52 @@ async def drain() -> bool:
     return True
 
 
+async def wait_idle(*waiters: Callable[[], Awaitable[None]]) -> bool:
+    """Wait for detached work to finish, up to :data:`IDLE_TIMEOUT_S` in all.
+
+    Arguments:
+        *waiters: Callables returning an awaitable that completes when one source of
+            detached store writes (the sync hub, background store threads) is idle.
+
+    Returns:
+        True when every source went idle, False when the wait timed out.
+    """
+    try:
+        await asyncio.wait_for(asyncio.gather(*(w() for w in waiters)), IDLE_TIMEOUT_S)
+    except TimeoutError:
+        return False
+    return True
+
+
+def generation() -> int:
+    """Return how many key switches have committed (an unlock compares it before and after)."""
+    return _generation
+
+
+def switch_key(new_key: bytes, *, hold: bool = True) -> None:
+    """Switch the held key after a commit and let writers seal again, as one step.
+
+    Blocking (it takes :data:`key_switch_lock`); run it in a worker thread.
+
+    Arguments:
+        new_key: The key the store is now sealed under.
+        hold: Whether to hold it. False under a panic lock, where no key may be held.
+    """
+    global _generation
+    with key_switch_lock:
+        if hold:
+            crypto.unlock(new_key)
+        _generation += 1
+        crypto.resume_sealing()
+
+
 def reset_for_test() -> None:
     """Clear the rotation flag and the in-flight counter (test-only)."""
-    global _active, _inflight, _drained
+    global _active, _inflight, _drained, _generation
     _active = False
     _inflight = 0
     _drained = None
+    _generation = 0
 
 
 # --- The canary --------------------------------------------------------------------------
@@ -209,6 +267,7 @@ def rotate_store(
     old_key: bytes,
     new_key: bytes,
     *,
+    before_copy: Callable[[], None] | None = None,
     before_commit: Callable[[], None] | None = None,
 ) -> dict[str, int]:
     """Copy the SQLite file, then run the verified re-encrypt transaction.
@@ -222,6 +281,7 @@ def rotate_store(
         store: The chat store to rotate.
         old_key: The 32-byte key the store is sealed under (already checked against RAM).
         new_key: The 32-byte key to seal it under.
+        before_copy: Called first, before the store is touched; may raise to abort.
         before_commit: Called inside the transaction after verification; may raise to
             abort.
 
@@ -232,14 +292,18 @@ def rotate_store(
         RotationFailedError: When the rewrite or its verification failed.
         RotationAbortedError: When ``before_commit`` refused the commit.
     """
+    if before_copy is not None:
+        before_copy()
     copy = copy_path(store)
     if copy is not None:
-        _write_copy(store, copy)
+        with _copy_lock:
+            _write_copy(store, copy)
     try:
         return store.rotate_sealed(old_key, new_key, before_commit=before_commit)
     except BaseException:
         if copy is not None:
-            _delete_copy(copy, "after a failed rotation")
+            with _copy_lock:
+                _delete_copy(copy, "after a failed rotation")
         raise
 
 
@@ -291,31 +355,48 @@ def _delete_copy(copy: Path, when: str) -> bool:
     return True
 
 
-def discard_copy_after_unlock(store: ChatStore, key: bytes | None = None) -> None:
-    """Delete the pre-rotation copy once an unlock proved the rotation took.
+def canary_opens(store: ChatStore, key: bytes) -> bool:
+    """Return whether the store's live canary opens under ``key``."""
+    canary = store.read_canary()
+    if canary is None:
+        return False
+    try:
+        return crypto.decrypt_with_key(key, canary) == crypto.CANARY_PLAINTEXT
+    except crypto.DecryptError:
+        return False
 
-    Called after ``POST /v1/unlock`` accepted a key. It does nothing while a rotation is
-    running (an unlock with the old key must not delete the copy that rotation is
+
+def discard_copy_after_unlock(store: ChatStore, key: bytes | None = None) -> bool:
+    """Delete the pre-rotation copy once a proven key shows the rotation took.
+
+    Called after ``POST /v1/unlock`` accepted a key and by :func:`confirm_rotation`. It
+    does nothing while a rotation is running (the copy is what that rotation is
     protected by). With ``key`` it also requires the live canary to open under it.
     Deletion is best effort and loud: a failure is logged at error level and never
     raised, so an unlock is not undone by it.
 
     Arguments:
         store: The chat store.
-        key: The key the unlock proved, or None to skip the canary re-check.
+        key: The key that was proven, or None to skip the canary re-check.
+
+    Returns:
+        True when no copy remains afterwards, False when one was kept (a rotation is
+        running, the key does not open the canary, or the delete failed).
     """
     copy = copy_path(store)
-    if copy is None or in_progress() or not os.path.lexists(copy):
-        return
-    if key is not None:
-        canary = store.read_canary()
-        try:
-            if canary is None or crypto.decrypt_with_key(key, canary) != crypto.CANARY_PLAINTEXT:
-                return
-        except crypto.DecryptError:
-            return
-    if _delete_copy(copy, "after the first unlock with the new key"):
+    if copy is None:
+        return True
+    with _copy_lock:
+        if in_progress():
+            return False
+        if not os.path.lexists(copy):
+            return True
+        if key is not None and not canary_opens(store, key):
+            return False
+        deleted = _delete_copy(copy, "after the new key was proven")
+    if deleted:
         logger.info("deleted the pre-rotation copy %s: the new key opened the store", copy)
+    return deleted
 
 
 def warn_if_copy_pending(store: ChatStore) -> None:
@@ -328,6 +409,7 @@ def warn_if_copy_pending(store: ChatStore) -> None:
     if copy is not None and os.path.lexists(copy):
         logger.warning(
             "a pre-rotation copy of the store is still on disk at %s, sealed with the OLD key. "
-            "Unlock with the new key to delete it, or restore from it and discard the new key.",
+            "Confirm or unlock with the new key to delete it, or restore from it and discard "
+            "the new key.",
             copy,
         )

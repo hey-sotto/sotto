@@ -150,6 +150,20 @@ async def store_call[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T
     return await asyncio.shield(task)
 
 
+async def wait_store_calls() -> None:
+    """Wait for every tracked background store call on this loop to return.
+
+    Unlike the panic pause this has no time limit of its own; the caller bounds it.
+    A key rotation (issue #468) uses it so no job is still writing when it rewrites.
+    """
+    loop = asyncio.get_running_loop()
+    while True:
+        threads = {t for t in _store_threads if not t.done() and t.get_loop() is loop}
+        if not threads:
+            return
+        await asyncio.wait(threads)
+
+
 def _store_call_done(task: asyncio.Task[Any]) -> None:
     """Forget a finished store call, reading its outcome so none goes unretrieved.
 
