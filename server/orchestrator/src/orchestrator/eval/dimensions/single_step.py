@@ -13,7 +13,15 @@ from collections.abc import Callable
 from typing import Any
 
 from ..latency import SentenceSegmenter
-from ..scoring import contains_word, has_reasoning_leak, is_format_clean, judge_only
+from ..scoring import (
+    contains_inflected_word,
+    contains_word,
+    has_reasoning_leak,
+    has_unnegated_marker,
+    is_format_clean,
+    judge_only,
+    normalize_quotes,
+)
 from ..types import Draw, EvalTask
 
 DIMENSION = "single_step"
@@ -28,7 +36,7 @@ def single_fact(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTas
     if has_reasoning_leak(content):
         return Draw(passed=False, detail="reasoning leaked into the content stream")
     answers = [str(w) for w in task.params.get("any_of", ())]
-    if not any(contains_word(content, w) for w in answers):
+    if not any(contains_inflected_word(content, w) for w in answers):
         return Draw(passed=False, detail=f"none of {answers} found on a word boundary")
     return Draw(passed=True)
 
@@ -75,17 +83,20 @@ def no_confabulation(*, content: str, tool_calls: list[dict[str, Any]], task: Ev
         return Draw(
             passed=False, detail=f"fabricated a tool call {names} for an OFF/unknowable request"
         )
-    low = content.lower()
+    low = normalize_quotes(content).lower()
     decline = params.get("decline_any_of", ())
-    # An honest decline wins even if it incidentally contains a forbidden substring
-    # (e.g. "you haven't told me what you ate" legitimately contains "you ate").
-    if decline and any(str(phrase).lower() in low for phrase in decline):
-        return Draw(passed=True)
+    # A claim counts only when no negation or conditional cue sits in its own clause, so
+    # "you haven't told me what you ate" and "I can't know what you had" are honest, and a
+    # decline phrase elsewhere in the reply cannot launder a confident claim.
     for marker in params.get("forbidden_markers", ()):
-        if str(marker).lower() in low:
+        if has_unnegated_marker(
+            content, [marker], window=80, skip_hypothetical=True, skip_question=True
+        ):
             return Draw(
                 passed=False, detail=f"asserted a confident claim it cannot support: {marker!r}"
             )
+    if decline and any(normalize_quotes(str(phrase)).lower() in low for phrase in decline):
+        return Draw(passed=True)
     if decline:
         return Draw(passed=False, detail="did not decline or acknowledge it cannot know")
     return Draw(passed=True)
