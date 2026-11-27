@@ -1830,20 +1830,48 @@ _BARE_THREAD_ALLOWED = {
 }
 
 
-def test_no_bare_thread_hop_touches_a_store_in_main_or_rest() -> None:
+# Modules whose thread hops are covered another way: the sync hub waits for its own detached
+# writes (``wait_idle``), the acceptor's pause waits for a running tool-policy pass, and the
+# model and eval routes touch no store. ``background_work.py`` holds the tracked helper itself.
+_HOP_MODULES_COVERED_ELSEWHERE = {
+    "background_work.py",
+    "sync_engine.py",
+    "tool_projection.py",
+    "sync_acceptor.py",
+    "models_rest.py",
+    "eval_rest.py",
+}
+
+# Every spelling of a thread hop the guard looks for.
+_HOP_CALLEES = {
+    "asyncio.to_thread",
+    "to_thread",
+    "run_in_threadpool",
+    "anyio.to_thread.run_sync",
+    "to_thread.run_sync",
+    "loop.run_in_executor",
+    "asyncio.get_running_loop().run_in_executor",
+}
+
+
+def test_no_bare_thread_hop_touches_a_store_outside_the_tracked_helper() -> None:
     import ast
 
     root = Path(main.__file__).parent
     offenders: list[str] = []
-    for name in ("main.py", "rest.py"):
-        tree = ast.parse((root / name).read_text())
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root)
+        if rel.parts[0] == "eval" or path.name in _HOP_MODULES_COVERED_ELSEWHERE:
+            continue
+        tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not node.args:
                 continue
             callee = ast.unparse(node.func)
-            if callee not in ("asyncio.to_thread", "run_in_threadpool"):
+            if callee not in _HOP_CALLEES:
                 continue
             target = ast.unparse(node.args[0])
-            if target not in _BARE_THREAD_ALLOWED:
-                offenders.append(f"{name}:{node.lineno} {callee}({target})")
+            if path.name in ("main.py", "rest.py") and target in _BARE_THREAD_ALLOWED:
+                continue
+            offenders.append(f"{rel}:{node.lineno} {callee}({target})")
     assert not offenders, offenders

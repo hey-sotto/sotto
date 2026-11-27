@@ -2613,6 +2613,8 @@ async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
             if panic.is_locked():
                 # A panic landed after the commit: it already bumped the epoch and disposed
                 # the engines, and the unlock bumps again. A bump now would reconnect them.
+                # A panic landing between this check and the bump itself is not excluded
+                # (the same window every request has); the unlock bumps again then too.
                 logger.warning("key rotation committed under a panic lock; epoch bump skipped")
             else:
                 await run_in_threadpool(panic.bump_epoch)
