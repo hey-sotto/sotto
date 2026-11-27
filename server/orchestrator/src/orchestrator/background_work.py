@@ -59,7 +59,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from orchestrator import panic
+from orchestrator import key_rotation, panic
 
 logger = logging.getLogger(__name__)
 
@@ -111,14 +111,16 @@ class _Running:
 
 
 def store_locked() -> bool:
-    """Whether the stores cannot be read: a panic lock, or encryption on with no key.
+    """Whether the stores cannot be used: a panic lock, encryption on with no key, or a rotation.
 
-    Delegates to :func:`orchestrator.panic.is_locked`, which covers both.
+    Delegates to :func:`orchestrator.panic.is_locked` for the first two. A key rotation
+    (issue #468) rewrites every sealed value under one transaction, so no job may read or
+    write a store until it ends.
 
     Returns:
         True while background work must not start.
     """
-    return panic.is_locked()
+    return panic.is_locked() or key_rotation.in_progress()
 
 
 # The store calls jobs have started in worker threads and that have not returned,

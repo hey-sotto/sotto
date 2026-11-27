@@ -33,6 +33,7 @@ local/dev bring-up path (``SOTTO_STORE_ENCRYPTION`` and an optional base64
 from __future__ import annotations
 
 import base64
+import hmac
 import os
 import secrets
 
@@ -192,6 +193,22 @@ def is_unlocked() -> bool:
         True when encrypt/decrypt can run, False when locked.
     """
     return _key is not None
+
+
+def key_matches(candidate: bytes) -> bool:
+    """Return whether ``candidate`` equals the held session key, in constant time.
+
+    The held key has no accessor on purpose; rotation (issue #468) needs to know that
+    the caller really holds it, and nothing more.
+
+    Arguments:
+        candidate: The key a caller offered.
+
+    Returns:
+        True only when a key is held and ``candidate`` is byte-for-byte equal to it.
+    """
+    key = _key
+    return key is not None and hmac.compare_digest(key, candidate)
 
 
 def _require_key() -> bytes:

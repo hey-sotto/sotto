@@ -26,8 +26,10 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal, get_args
 
+from orchestrator import key_rotation
 from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.project_notes import one_line, render_notes_block
 
@@ -1216,6 +1218,52 @@ class ChatStore(ABC):
         """
 
     @abstractmethod
+    def rotate_sealed(
+        self,
+        old_key: bytes,
+        new_key: bytes,
+        *,
+        before_commit: Callable[[], None] | None = None,
+    ) -> dict[str, int]:
+        """Re-encrypt every sealed value and the canary from ``old_key`` to ``new_key``.
+
+        One transaction. Every column from the model metadata is rewritten (so a future
+        sealed column is rotated without anyone listing it), values that are not
+        well-formed envelopes are left alone, and before the commit every rewritten value
+        is re-read and opened under ``new_key``, per-column counts are compared with the
+        counts before, and the canary is opened under ``new_key``. Any failure rolls the
+        whole transaction back and leaves the store untouched (issue #468).
+
+        Arguments:
+            old_key: The key the store is sealed under.
+            new_key: The key to seal it under.
+            before_commit: Called after verification, inside the transaction; raising
+                aborts it.
+
+        Returns:
+            The number of values rewritten, keyed ``table.column`` (empty for a store
+            that holds nothing sealed).
+
+        Raises:
+            RotationFailedError: When the rewrite or its verification failed.
+        """
+
+    def database_file(self) -> Path | None:
+        """Return the SQLite file backing this store, or None (in-memory, Postgres)."""
+        return None
+
+    def snapshot_to(self, dest: Path) -> None:
+        """Write a consistent copy of the database file to ``dest`` (SQLite only).
+
+        Arguments:
+            dest: An existing empty file to fill.
+
+        Raises:
+            NotImplementedError: For a backend with no database file.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     def sealed_samples(self) -> list[str]:
         """Return real sealed values from every sealed column, raw and undecrypted.
 
@@ -2177,6 +2225,21 @@ class InMemoryChatStore(ChatStore):
                 return False
             self._canary = envelope
             return True
+
+    def rotate_sealed(
+        self,
+        old_key: bytes,
+        new_key: bytes,
+        *,
+        before_commit: Callable[[], None] | None = None,
+    ) -> dict[str, int]:
+        """Reseal the canary; nothing else is sealed here. See ChatStore.rotate_sealed."""
+        with self._lock:
+            replacement = key_rotation.reseal_canary(self._canary, old_key, new_key)
+            if before_commit is not None:
+                before_commit()
+            self._canary = replacement
+        return {}
 
     def sealed_samples(self) -> list[str]:
         """Hold nothing sealed: this backend keeps plaintext. See ChatStore.sealed_samples."""
