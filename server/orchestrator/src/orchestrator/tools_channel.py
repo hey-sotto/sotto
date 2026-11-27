@@ -57,11 +57,10 @@ route binds it from the ``X-Sotto-Turn-Id`` header (api.md section 7.7), which t
 phone sends on a voice turn so it can match a confirmation request to the turn it
 spoke; with no header each invocation gets a fresh id.
 
-A few public seams here are working and covered by tests but have no production
-caller yet: :meth:`SidecarControlChannel.granted_capabilities` is staged for the
-compose-time capability gate (``resolve_exposure`` / ``ToolExposure`` in
-:mod:`orchestrator.tools`), and :meth:`SidecarControlChannel.cancel_turn` is staged
-for the voice barge-in path. Their per-symbol docstrings note the intended consumer.
+Two public seams are working and covered by tests but have no production caller:
+:meth:`SidecarControlChannel.granted_capabilities` (the compose-time gate reads
+:meth:`SidecarControlChannel.caps_report` instead) and
+:meth:`SidecarControlChannel.cancel_turn`, which is staged for the voice barge-in path.
 """
 
 from __future__ import annotations
@@ -79,7 +78,7 @@ from orchestrator import appctrl
 from orchestrator.audit import AuditLog, PermissionGrant
 from orchestrator.model.types import ConfirmDecision, ToolCall, ToolResult, ToolSpec
 from orchestrator.sidecar import SidecarError
-from orchestrator.tools import capability_available
+from orchestrator.tools import capability_available, gated_tools
 
 _logger = logging.getLogger(__name__)
 
@@ -238,6 +237,13 @@ class SidecarControlChannel:
             ``caps.report`` is recorded as a :class:`PermissionGrant` snapshot so
             the granted-capability state is auditable over time (tools.md sections
             4.3 and 7.2). None leaves the grant trail unwritten.
+        on_gated_change: Optional hook called, synchronously and without awaiting
+            anything, when the set of tools the sole attached phone's ``caps.report``
+            gates changes: a report that lifts or adds a gate, or any attach or drop
+            that changes which phone is the sole one (one to two, two to one, one to
+            none). Not called once the channel is closing. The prompt's tool block
+            changes with it, so the owner re-anchors the prompt cache. With several
+            phones attached the gated set is empty (policy-only).
         retry_initial: The first backoff after a failed attach, in seconds.
         retry_max: The backoff ceiling, in seconds.
     """
@@ -251,9 +257,11 @@ class SidecarControlChannel:
         attach_timeout: float = 5.0,
         narrator: ConfirmNarrator | None = None,
         audit: AuditLog | None = None,
+        on_gated_change: Callable[[], None] | None = None,
         retry_initial: float = RETRY_INITIAL_S,
         retry_max: float = RETRY_MAX_S,
     ) -> None:
+        self._on_gated_change = on_gated_change
         self._attacher = attacher
         self._tool_timeout = tool_timeout
         self._human_timeout = human_timeout
@@ -319,10 +327,8 @@ class SidecarControlChannel:
         treated as holding no client capabilities, never as all-granted (the caps
         race, tools.md section 4.3).
 
-        This is the dispatch-side accessor the compose-time capability gate
-        (``resolve_exposure`` / ``ToolExposure`` in :mod:`orchestrator.tools`) will
-        read once per-turn tool exposure is resolved from the phone's ``caps.report``;
-        it has no live caller yet and today is exercised only by tests.
+        The compose-time gate uses :meth:`caps_report` instead, which can tell "no
+        report" from "reported nothing".
 
         Arguments:
             peer_node_id: The peer to look up, or None for the only attached phone.
@@ -338,6 +344,33 @@ class SidecarControlChannel:
         caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
         if caps is None:
             return set(), False
+        return set(caps.granted), caps.shizuku
+
+    def caps_report(self, peer_node_id: str | None = None) -> tuple[set[str], bool] | None:
+        """Return a peer's cached ``caps.report``, or None when it has sent none.
+
+        The report lasts one connection: it is dropped when the peer's current stream
+        is lost, and kept when a reconnect replaces the stream (the new stream reports
+        again; until it does the old grants stand).
+
+        The compose-time capability gate reads this (tools.md 2.1, 4.3). Unlike
+        :meth:`granted_capabilities`, it tells "no report yet" (None, the gate stays
+        out of the way and the dispatch-time backstop covers the call) from "reported
+        nothing granted" (empty set, every phone tool needs a permission).
+
+        Arguments:
+            peer_node_id: The peer to look up, or None for the only attached phone.
+                With none or several attached, None names no phone and has no report.
+
+        Returns:
+            The granted capability keys and the Shizuku flag, or None when no report
+            exists for that peer.
+        """
+        if peer_node_id is None:
+            peer_node_id = self._only_peer()
+        caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
+        if caps is None:
+            return None
         return set(caps.granted), caps.shizuku
 
     async def invoke(
@@ -396,8 +429,8 @@ class SidecarControlChannel:
         # grant is missing and deliberately does not refuse here: the phone is
         # authoritative and rejects an ungranted call itself, so the Mac lets the
         # call round-trip rather than falsely refusing it. This is the dispatch-time
-        # backstop, distinct from the compose-time gate (granted_capabilities), which
-        # conservatively treats an unreported peer as holding nothing.
+        # backstop, and the compose-time gate (caps_report) likewise leaves an
+        # unreported peer's tools exposed.
         if caps is not None and not capability_available(
             spec.name, granted=set(caps.granted), shizuku=caps.shizuku
         ):
@@ -566,9 +599,11 @@ class SidecarControlChannel:
     async def _adopt(self, stream: ControlStreamLike) -> None:
         """Make ``stream`` its peer's stream and start reading it; close any older one."""
         peer = stream.peer_node_id
+        before = self._sole_gated()
         older = self._streams.pop(peer, None)
         # Re-inserted, so the peer moves to the end of the attach order.
         self._streams[peer] = stream
+        self._notify_if_sole_gated_changed(before)
         for waiter in self._attach_waiters:
             if not waiter.done():
                 waiter.set_result(None)
@@ -647,7 +682,13 @@ class SidecarControlChannel:
                 else frozenset()
             )
             shizuku = bool(message.get("shizuku"))
+            if self._streams.get(peer_node_id) is not stream:
+                # A report on a stream already replaced or retired describes a dead
+                # connection, so it must not repopulate a cache its loss cleared.
+                return
+            before = self._sole_gated()
             self._caps[peer_node_id] = _Caps(granted=granted_keys, shizuku=shizuku)
+            self._notify_if_sole_gated_changed(before)
             # Record the snapshot so the permission_grants trail is the sequence of
             # granted-capability states over time, not always empty (tools.md 7.2).
             # Every report appends a row; identical consecutive reports are not
@@ -780,12 +821,42 @@ class SidecarControlChannel:
         except (OSError, ValueError) as exc:
             _logger.warning("sending turn.cancel failed: %s", exc)
 
+    def _sole_gated(self) -> frozenset[str]:
+        """The tools gated for the phone ``caps_report(None)`` names (none when no sole phone)."""
+        return gated_tools(self.caps_report())
+
+    def _notify_if_sole_gated_changed(self, before: frozenset[str]) -> None:
+        """Fire the hook when the sole phone's gated set differs from ``before``.
+
+        Covers every change of which phone is "the sole phone" (one phone to two,
+        two to one, one to none) as well as a report that changes its grants, since
+        each one changes the tool block an anchor renders.
+        """
+        if before != self._sole_gated():
+            self._notify_gated_change()
+
+    def _notify_gated_change(self) -> None:
+        """Tell the owner the sole phone's gated tool set changed; never raises."""
+        if self._on_gated_change is None or self._closing:
+            return
+        try:
+            self._on_gated_change()
+        except Exception:
+            _logger.warning("the gated-tools change hook failed", exc_info=True)
+
     def _on_stream_lost(self, stream: ControlStreamLike) -> None:
         """Detach a dropped stream and fail every invocation that was sent on it."""
         peer = stream.peer_node_id
         if self._streams.get(peer) is stream:
+            before = self._sole_gated()
             del self._streams[peer]
             _logger.info("tools: the control stream for %s closed", peer)
+            # A report describes one connection: a phone whose current stream is
+            # gone may have changed its grants since, so it is policy-only again until
+            # it reports on its next stream. A stream replaced by a reconnect is not
+            # the current one here, so its peer's report is kept for the new stream.
+            self._caps.pop(peer, None)
+            self._notify_if_sole_gated_changed(before)
         for invocation_id, inv in list(self._pending.items()):
             if inv.stream is not stream:
                 continue

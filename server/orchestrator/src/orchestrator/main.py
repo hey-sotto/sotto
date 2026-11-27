@@ -361,6 +361,10 @@ async def _pin_selected_model_on_startup(
 # defer a switch's unload of it) for long.
 _ANCHOR_TIMEOUT_S = 120.0
 
+# The client and tag the last anchor ran on, so a change in the sole phone's gated tools
+# can anchor again (:func:`_reanchor_for_caps`), or None before any anchor.
+_last_anchor: tuple[object, str] | None = None
+
 # An anchor that could not read the store because it was locked: the client and tag
 # to anchor again after the next successful unlock, or None.
 _anchor_after_unlock: tuple[object, str] | None = None
@@ -370,6 +374,65 @@ _anchor_after_unlock: tuple[object, str] | None = None
 # with no key held yet (before the phone delivers it). One predicate with the
 # background work queue's, kept under this name so a test can patch it here.
 _store_locked = store_locked
+
+
+# Seconds the sole phone's gated tool set must stay unchanged before the anchor runs
+# again, so a phone on a flapping link costs one anchor per settled state, not two
+# model requests per cycle.
+_CAPS_SETTLE_S = 5.0
+
+
+def _call_later(delay: float, callback: Callable[[], None]) -> asyncio.TimerHandle:
+    """Run ``callback`` on the event loop after ``delay`` seconds (a test swaps this)."""
+    return asyncio.get_running_loop().call_later(delay, callback)
+
+
+# The pending settle timer of :func:`_reanchor_for_caps`, or None.
+_caps_reanchor_timer: asyncio.TimerHandle | None = None
+
+
+def _reanchor_for_caps() -> None:
+    """Note that the sole phone's gated tools changed; anchor again once that settles.
+
+    The control channel calls this from its report path, so it awaits nothing: it
+    only (re)starts a :data:`_CAPS_SETTLE_S` timer, and each newer change cancels the
+    one before it. :func:`_run_caps_reanchor` does the work when the timer fires.
+    """
+    global _caps_reanchor_timer
+    if _caps_reanchor_timer is not None:
+        _caps_reanchor_timer.cancel()
+    _caps_reanchor_timer = _call_later(_CAPS_SETTLE_S, _run_caps_reanchor)
+
+
+def cancel_caps_reanchor() -> None:
+    """Drop a pending settled re-anchor (shutdown)."""
+    global _caps_reanchor_timer
+    if _caps_reanchor_timer is not None:
+        _caps_reanchor_timer.cancel()
+        _caps_reanchor_timer = None
+
+
+def _run_caps_reanchor() -> None:
+    """Anchor the prompt cache again, now that the sole phone's gated tools settled.
+
+    The tool block is part of the prompt, so a change in what the sole phone gates
+    leaves the last anchor on a block no real turn renders. This schedules a fresh
+    anchor on the model in use, the way a switch does. It does nothing before the
+    first anchor (that one reads the current reports) or after a model switch away
+    from the anchored tag. While the store is locked it owes the anchor to the next
+    unlock (:func:`_anchor_once_unlocked`) instead of dropping it.
+    """
+    global _caps_reanchor_timer, _anchor_after_unlock
+    _caps_reanchor_timer = None
+    if _last_anchor is None:
+        return
+    client, tag = _last_anchor
+    if selected_model() != tag:
+        return
+    if _store_locked():
+        _anchor_after_unlock = (client, tag)
+        return
+    models_rest.schedule_anchor(tag, client, anchor_prompt_cache)  # type: ignore[arg-type]
 
 
 def _anchor_once_unlocked() -> None:
@@ -436,6 +499,7 @@ def warm_context(project: Project, chat_id: str | None) -> TurnContext:
         peer_id=None,
         web_search_configured=load_tools_config().searxng_url is not None,
         dispatch_enabled=_tool_dispatcher is not None,
+        caps_lookup=_caps_report,
     )
     ctx.project_notes = session_notes_block(project.id, chat_id, record=False)
     return ctx
@@ -461,9 +525,10 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
         client: The model client that pinned ``tag``; skipped unless it can stream.
         tag: The model to anchor.
     """
-    global _anchor_after_unlock
+    global _anchor_after_unlock, _last_anchor
     if not hasattr(client, "stream"):
         return
+    _last_anchor = (client, tag)
     if selected_model() != tag:
         logger.info("skipped the prompt-cache anchor on %s: it is no longer the model in use", tag)
         return
@@ -1079,6 +1144,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         for task in background:
             await _shutdown_step(f"the background task {task.get_name()}", _reap(task))
+        cancel_caps_reanchor()
         await _shutdown_step("the pending prompt anchors", cancel_pending_anchors())
         await _shutdown_step("the pending model releases", cancel_pending_releases())
 
@@ -1376,7 +1442,9 @@ def _build_tool_channel(
     if sidecar_socket is None:
         return None
     client = SidecarClient(sidecar_socket)
-    return SidecarControlChannel(client.attach_control, audit=audit)
+    return SidecarControlChannel(
+        client.attach_control, audit=audit, on_gated_change=lambda: _reanchor_for_caps()
+    )
 
 
 def _control_channel() -> SidecarControlChannel | None:
@@ -1386,6 +1454,19 @@ def _control_channel() -> SidecarControlChannel | None:
     """
     channel = getattr(_tool_dispatcher, "channel", None)
     return channel if isinstance(channel, SidecarControlChannel) else None
+
+
+def _caps_report(peer_id: str | None) -> tuple[set[str], bool] | None:
+    """Read a peer's cached ``caps.report`` for the turn's tool gate, or None.
+
+    Arguments:
+        peer_id: The turn's verified peer, or None for the only attached phone.
+
+    Returns:
+        The phone's ``(granted, shizuku)``, or None with no channel or no report.
+    """
+    channel = _control_channel()
+    return channel.caps_report(peer_id) if channel is not None else None
 
 
 def _build_tool_dispatcher(audit: AuditLog | None = None) -> SidecarToolDispatcher | None:
@@ -2886,6 +2967,7 @@ async def _run_routed_turn(
         peer_id=peer_id,
         web_search_configured=load_tools_config().searxng_url is not None,
         dispatch_enabled=_tool_dispatcher is not None,
+        caps_lookup=_caps_report,
     )
     # Read before the user message is recorded below, which moves the chat's last
     # activity to now and would hide the gap that ends a notes session.

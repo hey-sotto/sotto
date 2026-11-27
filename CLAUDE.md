@@ -63,8 +63,7 @@ off it.
 The remaining gaps cluster on the phone edge and in packaging. Each component guide
 lists its own open gaps in detail; the headline ones:
 
-- Tools: the compose-time capability gate has no live caller, and `app_control` /
-  `set_location_mode` (Shizuku) have no executor yet (#240).
+- Tools: `app_control` / `set_location_mode` (Shizuku) have no executor yet (#240).
 - Sync: the phone mirror is in-memory only and backfills each launch; projects, chats,
   messages and memories are not yet written through the change log (#285).
 - Memory: off by default; settle the persona's handling of recall hits, with a live

@@ -108,6 +108,23 @@ def fresh_turn_notes() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def fresh_anchor_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Start and end every test with no remembered anchor, owed anchor, or settle timer.
+
+    ``anchor_prompt_cache`` records the client it anchored on and a gating ``caps.report``
+    arms a settle timer, both in module state, so without this a test could schedule a
+    real anchor on a client an earlier test left behind.
+    """
+    from orchestrator import main
+
+    monkeypatch.setattr(main, "_last_anchor", None)
+    monkeypatch.setattr(main, "_anchor_after_unlock", None)
+    monkeypatch.setattr(main, "_caps_reanchor_timer", None)
+    yield
+    main.cancel_caps_reanchor()
+
+
+@pytest.fixture(autouse=True)
 def fresh_background_work() -> Iterator[None]:
     """Drop the background jobs a test queued on the process queue when it ends.
 

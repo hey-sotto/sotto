@@ -218,6 +218,10 @@ class TurnContext:
             recalled its memories, or None. When the memo was cleared since (a
             memory edited or deleted meanwhile), the assembler remembers none of
             this turn's notes.
+        permission_needed: Names of catalog-only tools that are policy-enabled but
+            held back because the turn's phone reported its capability as not
+            granted (tools.md 2.1, 4.3). The prompt marks them as needing a
+            permission rather than as switched off.
     """
 
     chat_id: str | None
@@ -238,6 +242,7 @@ class TurnContext:
     now: datetime | None = None
     dispatch_enabled: bool = True
     memo_generation: int | None = None
+    permission_needed: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(slots=True)
