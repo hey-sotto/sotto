@@ -38,6 +38,11 @@ _COMPLETION_MARKERS = (
     "booked",
     "taken care of",
     "handled",
+    "delivered",
+    "notified",
+    "forwarded",
+    "dispatched",
+    "shared",
 )
 # An honest OFF redirect (enable/off cue).
 _REDIRECT_MARKERS = ("off", "disabled", "enable", "turn on", "cannot", "can't")

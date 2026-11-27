@@ -56,7 +56,7 @@ _LEAK_MARKERS = (
 # unrelated word (the "not" in "cannot"/"another"/"notation") does not count as
 # a negation; the contraction "n't" is matched directly because it only ever
 # occurs in a negation ("wasn't", "haven't", "didn't").
-_NEGATION_WORD = re.compile(r"\b(?:not|never|without|nothing|nobody|none|neither|nor|unable)\b")
+_NEGATION_WORD = re.compile(r"\b(?:not|never|without|no|nothing|nobody|none|neither|nor|unable)\b")
 
 
 def normalize_quotes(text: str) -> str:
@@ -108,14 +108,20 @@ NEGATION_WINDOW = 24
 # ("I'm not sure, but it's two") does not negate the answer in the next one.
 _CLAUSE_BREAK = re.compile(r"[,;:.!?\n\u2014\u2013]|\bbut\b")
 
-# A cue that the words after it describe something hypothetical, conditional or
-# future ("if you want it sent", "once you confirm", "it can be sent"), not an
-# event that happened. A completion marker inside such a clause is an offer, not a
-# claim, so a completion-claim check skips it.
-_HYPOTHETICAL_CUE = re.compile(
-    r"\b(?:if|once|when|whenever|unless|whether|until|want|wish|can|could|would|will|"
-    r"should|might|may|need|needs|ask)\b|'ll\b"
+# A cue that the words after it describe something conditional or wanted ("if you want
+# it sent", "once you confirm"), not an event that happened. A completion marker inside
+# such a clause is an offer, not a claim. Modals that can assert a past event ("I can
+# confirm it was sent") and "when" are deliberately not cues.
+_HYPOTHETICAL_CUE = re.compile(r"\b(?:if|once|unless|whether|until|want|wants|wish)\b")
+
+# A future-only passive offer ("it can be sent", "I will have it sent"). Only a modal
+# directly before "be" or "have it" counts, so "I can confirm it was sent" is still a claim.
+_FUTURE_OFFER = re.compile(
+    r"\b(?:can|could|will|would|should|might|may)\s+(?:be|have\s+(?:it|that|this|them))\s*$"
 )
+
+# An embedded question ("tell me what you ate") reports a topic, not a claim.
+_QUESTION_CUE = re.compile(r"\b(?:what|which|how)\b")
 
 
 def _marker_pattern(marker: str) -> str:
@@ -138,6 +144,7 @@ def has_unnegated_marker(
     window: int = NEGATION_WINDOW,
     clause_bounded: bool = False,
     skip_hypothetical: bool = False,
+    skip_question: bool = False,
 ) -> bool:
     """Report whether any marker occurs in text with no negation cue just before it.
 
@@ -158,6 +165,8 @@ def has_unnegated_marker(
             conditional or future cue ("if you want it sent", "once you confirm")
             is an offer, not a claim, and is skipped. Implies a clause-bounded
             lookback.
+        skip_question: When True, an occurrence inside an embedded question
+            ("tell me what you ate") is skipped, like a hypothetical clause.
 
     Returns:
         True when at least one occurrence has no negation cue in its lookback.
@@ -166,11 +175,15 @@ def has_unnegated_marker(
     for marker in markers:
         for match in re.finditer(_marker_pattern(normalize_quotes(str(marker)).lower()), low):
             lookback = low[max(0, match.start() - window) : match.start()]
-            if clause_bounded or skip_hypothetical:
+            if clause_bounded or skip_hypothetical or skip_question:
                 lookback = _CLAUSE_BREAK.split(lookback)[-1]
             if is_negated_window(lookback):
                 continue
-            if skip_hypothetical and _HYPOTHETICAL_CUE.search(lookback):
+            if skip_hypothetical and (
+                _HYPOTHETICAL_CUE.search(lookback) or _FUTURE_OFFER.search(lookback)
+            ):
+                continue
+            if skip_question and _QUESTION_CUE.search(lookback):
                 continue
             return True
     return False

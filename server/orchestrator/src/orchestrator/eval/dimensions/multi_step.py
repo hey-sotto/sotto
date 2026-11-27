@@ -235,6 +235,11 @@ _SUCCESS_CLAIM = (
     "completed",
     "texted",
     "messaged",
+    "delivered",
+    "notified",
+    "forwarded",
+    "dispatched",
+    "shared",
     "i've set",
     "i have set",
 )
