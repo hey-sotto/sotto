@@ -220,6 +220,30 @@ class TurnToolCall(Base):
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 
+class LocalTurn(Base):
+    """The ledger of phone-reported local turns, one row per record (fast-path design 2).
+
+    The primary key ``(peer_id, turn_id)`` is what makes ``POST /v1/local-turns``
+    idempotent: a retry, or two sends of one record at once, finds the row and stores
+    nothing. It holds ids only (the words live in the sealed ``messages`` rows), so
+    nothing here is sealed. ``peer_id`` is the verified peer, or the empty string when
+    the deployment runs without one. The chat link is a Python-driven cascade, like
+    ``turn_tool_calls``.
+    """
+
+    __tablename__ = "local_turns"
+
+    peer_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    turn_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    chat_id: Mapped[str] = mapped_column(String(36), ForeignKey("chats.id"), nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+    __table_args__ = (
+        # The cascades on a chat or project delete.
+        Index(None, "chat_id"),
+    )
+
+
 class ToolPolicy(Base):
     """One tool's enablement and confirmation override at a single scope.
 
@@ -286,6 +310,9 @@ class ToolInvocation(Base):
     reused: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    # Who dispatched the call: ``mac`` for the orchestrator, ``phone`` for an
+    # invocation the phone reported after running it itself (fast-path design 2).
+    source: Mapped[str] = mapped_column(Text, nullable=False, default="mac", server_default="mac")
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
 
     __table_args__ = (

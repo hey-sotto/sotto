@@ -2775,6 +2775,146 @@ def test_turn_tool_calls_are_sealed_at_rest(encrypted_store: ChatStore, factory:
         assert secret not in str(raw)
 
 
+# --- Phone-reported local turns (fast-path design section 2) -------------------------
+
+_PEER = "aa" * 32
+_OTHER_PEER = "bb" * 32
+
+
+def test_append_message_takes_a_caller_supplied_time(store: ChatStore) -> None:
+    """A message stored later but stamped earlier lists in created_at order."""
+    chat = store.create_chat(store.create_project("P").id)
+    store.append_message(chat.id, Message(role="user", content="late", created_at=50.0))
+    store.append_message(chat.id, Message(role="user", content="early"), created_at=10.0)
+
+    listed = store.list_messages(chat.id).items
+    assert [(m.content, m.created_at) for m in listed] == [("early", 10.0), ("late", 50.0)]
+
+
+def test_local_turn_stores_both_messages_at_the_phones_time(store: ChatStore) -> None:
+    """The user message is at occurred_at, the reply 1 ms later, neither counted as a turn."""
+    chat = store.create_chat(store.create_project("P").id, hidden=True, origin="wake")
+    before = store.get_chat(chat.id)
+    assert before is not None
+
+    created = store.record_local_turn(
+        chat.id, _PEER, _TURN, "set a timer", "Timer set.", occurred_at=before.last_activity_at + 90
+    )
+
+    assert created is True
+    listed = store.list_messages(chat.id).items
+    assert [(m.role, m.content) for m in listed] == [
+        ("user", "set a timer"),
+        ("assistant", "Timer set."),
+    ]
+    assert listed[0].created_at == pytest.approx(before.last_activity_at + 90)
+    assert listed[1].created_at == pytest.approx(before.last_activity_at + 90.001)
+    after = store.get_chat(chat.id)
+    assert after is not None
+    assert after.user_turns == before.user_turns
+    assert after.hidden is True
+    assert after.last_activity_at == pytest.approx(before.last_activity_at + 90)
+
+
+def test_local_turn_never_moves_last_activity_back(store: ChatStore) -> None:
+    """A record older than the chat's last activity leaves last_activity_at alone."""
+    chat = store.create_chat(store.create_project("P").id)
+    store.record_turn(chat.id, at=9e9, promote_if_app_turn=True, promote_after_user_turns=3)
+
+    store.record_local_turn(chat.id, _PEER, _TURN, "pause", "Paused.", occurred_at=4000.0)
+
+    after = store.get_chat(chat.id)
+    assert after is not None
+    assert after.last_activity_at == 9e9
+
+
+def test_local_turn_is_stored_once_per_peer_and_turn(store: ChatStore) -> None:
+    """A retry stores nothing; another peer with the same turn id is a different record."""
+    chat = store.create_chat(store.create_project("P").id)
+
+    first = store.record_local_turn(chat.id, _PEER, _TURN, "a", "b", occurred_at=100.0)
+    again = store.record_local_turn(chat.id, _PEER, _TURN, "a", "b", occurred_at=100.0)
+    other_peer = store.record_local_turn(chat.id, _OTHER_PEER, _TURN, "a", "b", occurred_at=100.0)
+
+    assert (first, again, other_peer) == (True, False, True)
+    assert len(store.list_messages(chat.id).items) == 4
+    assert store.get_local_turn_chat(_PEER, _TURN) == chat.id
+    assert store.get_local_turn_chat(_PEER, _OTHER_TURN) is None
+
+
+def test_local_turn_needs_a_known_chat_and_leaves_no_ledger_row(store: ChatStore) -> None:
+    """An unknown chat is a KeyError and the turn id stays free."""
+    with pytest.raises(KeyError):
+        store.record_local_turn("ghost", _PEER, _TURN, "a", "b", occurred_at=100.0)
+    assert store.get_local_turn_chat(_PEER, _TURN) is None
+
+
+def test_local_turn_race_creates_exactly_one(store: ChatStore) -> None:
+    """Two or more sends of one record racing store one exchange."""
+    chat = store.create_chat(store.create_project("P").id)
+    barrier = threading.Barrier(8)
+    results: list[bool] = []
+    errors: list[BaseException] = []
+
+    def send() -> None:
+        try:
+            barrier.wait()
+            results.append(
+                store.record_local_turn(chat.id, _PEER, _TURN, "a", "b", occurred_at=9.0)
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=send) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert results.count(True) == 1
+    assert len(store.list_messages(chat.id).items) == 2
+
+
+def test_local_turn_goes_with_its_chat_and_project(store: ChatStore) -> None:
+    """Deleting the chat, or its project, frees the turn id."""
+    project = store.create_project("P")
+    chat_a = store.create_chat(project.id)
+    chat_b = store.create_chat(project.id)
+    store.record_local_turn(chat_a.id, _PEER, _TURN, "a", "b", occurred_at=9.0)
+    store.record_local_turn(chat_b.id, _PEER, _OTHER_TURN, "a", "b", occurred_at=9.0)
+
+    store.delete_chat(chat_a.id)
+    assert store.get_local_turn_chat(_PEER, _TURN) is None
+    assert store.get_local_turn_chat(_PEER, _OTHER_TURN) == chat_b.id
+
+    store.delete_project(project.id)
+    assert store.get_local_turn_chat(_PEER, _OTHER_TURN) is None
+
+
+def test_local_turn_messages_are_sealed_at_rest(
+    encrypted_store: ChatStore, factory: _Factory
+) -> None:
+    """The ledger holds ids only; the words live in the sealed messages column."""
+    import sqlalchemy as sa
+
+    chat = encrypted_store.create_chat(encrypted_store.create_project("P").id)
+    encrypted_store.record_local_turn(
+        chat.id, _PEER, _TURN, "private words said", "private reply", occurred_at=9.0
+    )
+
+    assert factory.url is not None
+    engine = sa.create_engine(factory.url)
+    try:
+        with engine.connect() as connection:
+            raw = str(connection.execute(sa.text("SELECT content FROM messages")).fetchall())
+            ledger = str(connection.execute(sa.text("SELECT * FROM local_turns")).fetchall())
+    finally:
+        engine.dispose()
+    assert "private" not in raw
+    assert "private" not in ledger
+
+
 # --- The store key canary (issue #372) ----------------------------------------------
 
 
