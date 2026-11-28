@@ -31,6 +31,9 @@ object DiagnosticsText {
                 is WakeEvent ->
                     "wake kind=${event.kind} peak=${event.peakScore} threshold=${event.threshold} " +
                         "match=${event.matchScore.text()}"
+                is FastPathEvent ->
+                    "fastpath intent=${event.intent} outcome=${event.outcome} step=${event.step.text()} " +
+                        "durationMs=${event.durationMillis}"
                 is TurnEvent ->
                     "turn mode=${event.mode} servedBy=${event.servedBy} ok=${event.ok} " +
                         "failure=${event.failure.text()} wakeToMicOpen=${event.wakeToMicOpenMillis.text()} " +

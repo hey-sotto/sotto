@@ -23,6 +23,19 @@ These constants are pinned once in code as `LatencyBudget.design_default()` (`se
 
 Why the end-to-end window is smaller than the sum of the stages: the stages overlap. STT completes on the uplink EOF, then the LLM begins; but TTS of the first sentence starts as soon as that sentence's tokens exist, so TTS first-chunk overlaps the tail of LLM generation, and playback overlaps synthesis of the rest. The perceived number is dominated by STT plus LLM-TTFT plus TTS-first-chunk plus a small jitter buffer, not by the full LLM decode or the full synthesis.
 
+### 1.1 Phone fast path (`test:hardware`)
+
+A covered spoken request (timer, alarm, flashlight, battery, media, the time) is answered on the phone. These are measured on the Pixel from the recognizer's final transcript (the design's evaluation table); the matcher timing also has a JVM benchmark guard in CI.
+
+| Measure | Target |
+| --- | --- |
+| Matcher time per utterance | p99 5 ms or less |
+| Extra time before a non-matching utterance's request leaves the phone | p99 10 ms or less |
+| Final transcript to device action started | p95 150 ms or less |
+| Final transcript to first reply audio, voice loaded | p50 500 ms or less, p95 1,000 ms or less |
+| Mac: `tool.result` received to the reply's first content chunk on the template path | 50 ms or less |
+| End-of-speech to first audio for a covered request routed to the Mac | record before and after; the second model pass should disappear |
+
 ## 2. What each metric means
 
 - **STT wall-clock.** Time from handing the complete utterance to the recognizer until the transcript is back. Parakeet V3 is a batch recognizer (the phone owns endpointing and closes the uplink body, `docs/specs/audio.md` section 4), so this is a single decode, not a stream. The backend also reports `decode_ms` and `rtf` under the response `x_sotto` diagnostics (`audio.md` section 5.2); the harness records both the backend number and its own independent wall-clock, and the budget check uses the wall-clock.

@@ -109,6 +109,15 @@ fun VoicePreferencesForm(
             checked = preferences.wakeWord,
             onCheckedChange = { onChange(preferences.copy(wakeWord = it)) },
         )
+        SectionLabel("Quick commands")
+        SwitchRow(
+            title = "Quick commands on this phone",
+            subtitle =
+                "Timers, alarms, the flashlight, battery, media keys and the time are answered here, " +
+                    "even offline. Turn off to send everything to your Mac.",
+            checked = preferences.quickCommands,
+            onCheckedChange = { onChange(preferences.copy(quickCommands = it)) },
+        )
     }
 }
 

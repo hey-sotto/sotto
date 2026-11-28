@@ -145,6 +145,21 @@ class ToolLoop private constructor(context: Context) {
             ),
         )
 
+    /**
+     * The runner the phone's own fast path uses: the handler's precheck and guarded execute over the
+     * same [alertingExecutors], so a quick command and a Mac `tool.invoke` share one device path.
+     */
+    val localRunner: LocalToolRunner by lazy { LocalToolRunner(availability, alertingExecutors, elevated) }
+
+    /** Whether the fast path may run a tool here (policy, confirm, capability, risk, synced toggles). */
+    val fastPathGate: FastPathToolGate by lazy {
+        FastPathToolGate(
+            availability = availability,
+            confirmOf = { tool -> policyStore.toggles.value[tool]?.confirm ?: ToolToggle.CONFIRM_DEFAULT },
+            mirror = { SyncGraph.getInstance(appContext).mirror.snapshot.value },
+        )
+    }
+
     private val capabilitySignal = CapabilityChangeSignal(grantManager.grantState)
 
     private val capabilityProbe = CapabilityProbe.fromContext(appContext) { grantManager.capabilityGranted }

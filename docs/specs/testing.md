@@ -454,3 +454,12 @@ gate: fail if recall@5 drops below the pinned floor (regression tripwire only)
 
 Per `docs/plans/autonomous-execution.md`: each issue PRs into its `milestone/phase-N` integration branch and **auto-merges on a green gate**, where "green gate" means all `test:ci` for the touched component pass and lint/format are clean. There is **one final PR per milestone into `main`**, and that PR is a human checkpoint: it is where the accumulated `test:hardware` and `test:manual` acceptance checklists (sections 3 and 8/9) are run and signed off before the phase reaches `main`. An autonomous runner advances the integration branch; a human advances `main`.
 
+
+## 11. The fast-path corpus gate
+
+`docs/specs/fast-path.json` is the one data file for the fast path (design: `docs/superpowers/specs/2026-11-06-fast-path-design.md`). It holds the shared screen, the phone grammar, the reply vocabulary, and the corpus: at least 150 `positives`, at least 300 `near_misses` over every Evaluation category plus the Mac-screen rulings, and `screen_vectors`. Each build runs the same file (`test:ci`).
+
+- **Mac:** `server/orchestrator/tests/test_fast_path_contract.py` locks `fast_replies.py` to the file (veto list, prefixes and suffixes, `MAX_WORDS`, the punctuation and look-alike sets, every screen vector, every reply vector, the `render_duration` vectors) and checks the veto list shares no word with the templates. `tests/fast_path_reference.py` reads the grammar straight from the file, so a positive the grammar would not match, or a near miss it would, fails the build.
+- **Phone:** its matcher test runs the same corpus. One false match on a near miss fails the gate. A positive that declines is a coverage note.
+- **Held-out set:** at least 100 near misses written by someone who never saw the grammar. It is not in this file and is run separately as the acceptance gate.
+- Edit the corpus by hand, keep it sorted with one object per line, and change the file and both builds in one change.

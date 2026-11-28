@@ -20,10 +20,14 @@ enum class Role { User, Assistant }
  * [servedOnDevice] marks an assistant turn the phone's own model answered because the Mac
  * was unreachable. It is surfaced in the transcript rather than kept internal: a smaller
  * model's answer must never read as the Mac's.
+ *
+ * [silent] marks a phone-handled reply the voice loop must not speak (a media key that worked
+ * plays an earcon instead). The text is still stored and shown.
  */
 data class ChatMessage(
     val role: Role,
     val content: String,
     val isStreaming: Boolean = false,
     val servedOnDevice: Boolean = false,
+    val silent: Boolean = false,
 )

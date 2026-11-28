@@ -44,6 +44,18 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   `HookStack`: the newest live hook runs, and a loop leaving in any order never clears a newer
   loop's hook or revives a gone one. A loop installs it only while it owns the engine.
 - The voice loop is hosted by `rememberVoiceLoop` (shared by `VoiceModeScreen` and `VoiceOverlay`).
+- **Quick commands run inside the loop's final-text effect** (design 2026-11-06, `app/CLAUDE.md` Fast
+  path). The effect passes `DictationState.rawFull` (the corrected raw transcript, never `finalText`)
+  on `Send` and asks `viewModel.fastPathApplies(raw)` before `refusedSpokenTurn`, so a covered request
+  skips the offline refusal and is answered on the phone. The ownership, handback and confirmation
+  rules are unchanged: only an owner's final reaches this effect, and a covered tool never asks for
+  confirmation (`send_sms`, `place_call` and Shizuku tools are vetoed or high risk and stay on the Mac).
+- **A phone-handled reply is an ordinary finished assistant message to the reply effect**, so
+  `turnsStarted` still gates it. A `ChatMessage.silent` reply (a media key that worked) is never
+  spoken: the effect rests, calls `timer.settle()` and the phone has already played
+  `VoiceEarcon.playDone`. Any other reply, Mac or phone, first awaits `awaitVoiceLoaded(tts.isLoaded)`
+  (3 s bound), because `OnDeviceTts.speak` and `startStreaming` return silently while Kokoro loads and
+  a fast reply arrives before it. The overlay builds its own `OnDeviceTts`, so it hits this most.
 - **One voice surface owns the dictation engine at a time.** In-app voice mode and the wake overlay can
   both be composed over the one `VoiceEngines.dictation`. `DictationOwnership` (`VoiceEngines.ownership`)
   is a stack: a surface is shown while its lifecycle is at least STARTED (`rememberOwnedDictation`),
@@ -320,4 +332,4 @@ itself and the conversation does not compose a second copy (TalkBack could reach
 ## Keeping this file current
 
 Edit this file in the same PR as the code it describes. Replace stale lines rather than appending
-new ones. Record current behavior and traps, not history, and keep the file under 300 lines.
+new ones. Record current behavior and traps, not history, and keep the file under 400 lines.
