@@ -194,14 +194,6 @@ private fun backupText(line: BackupLine): String =
         BackupLine.NONE -> ""
     }
 
-/** The note for a held rotation: the backup when it is owed, else the Mac's old copy; null when not held. */
-internal fun holdTextRes(status: RotationStatus): Int? =
-    when {
-        status.backupOwed -> R.string.rotation_back_up_first
-        status.confirmOwed -> R.string.rotation_confirm_first
-        else -> null
-    }
-
 /** What explains an unsettled rotation, or null when there is nothing to explain. */
 internal fun unresolvedNote(status: RotationStatus): String? =
     when {
@@ -247,13 +239,12 @@ private fun outcomeText(outcome: RotationOutcome): String =
 
 @Composable
 private fun pendingText(outcome: RotationOutcome): String =
-    when (outcome) {
-        RotationOutcome.PromoteFailed ->
-            "Your Mac rotated its key, but this phone could not switch to the new one. The new key " +
-                "is kept and this phone tries again when you open Settings or your Mac unlocks. " +
-                "Erase, unpair and restore stay available."
-        RotationOutcome.NotPaired -> "Pair a Mac first."
-        RotationOutcome.BackupOwed -> stringResource(R.string.rotation_back_up_first)
-        RotationOutcome.ConfirmOwed -> stringResource(R.string.rotation_confirm_first)
-        else -> "An unfinished rotation belongs to a different Mac. Pair that Mac again to finish it."
-    }
+    holdOutcomeTextRes(outcome)?.let { stringResource(it) }
+        ?: when (outcome) {
+            RotationOutcome.PromoteFailed ->
+                "Your Mac rotated its key, but this phone could not switch to the new one. The new key " +
+                    "is kept and this phone tries again when you open Settings or your Mac unlocks. " +
+                    "Erase, unpair and restore stay available."
+            RotationOutcome.NotPaired -> "Pair a Mac first."
+            else -> "An unfinished rotation belongs to a different Mac. Pair that Mac again to finish it."
+        }

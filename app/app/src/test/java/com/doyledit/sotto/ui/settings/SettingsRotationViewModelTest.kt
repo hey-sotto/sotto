@@ -513,6 +513,29 @@ class SettingsRotationViewModelTest {
     }
 
     @Test
+    fun theOutcomeLineNamesTheBackupOrTheOldCopyAndNothingElse() {
+        assertEquals(R.string.rotation_back_up_first, holdOutcomeTextRes(RotationOutcome.BackupOwed))
+        assertEquals(R.string.rotation_confirm_first, holdOutcomeTextRes(RotationOutcome.ConfirmOwed))
+        val others: List<RotationOutcome> =
+            listOf(
+                RotationOutcome.Rotated,
+                RotationOutcome.RolledBack(null),
+                RotationOutcome.EncryptionDisabled,
+                RotationOutcome.OldKeyRefused,
+                RotationOutcome.TryAgain,
+                RotationOutcome.MacLocked,
+                RotationOutcome.MacUnreachable,
+                RotationOutcome.NotPaired,
+                RotationOutcome.MismatchHeld,
+                RotationOutcome.Unresolved,
+                RotationOutcome.VaultFailed,
+                RotationOutcome.PromoteFailed,
+                RotationOutcome.OtherMacPending,
+            )
+        others.forEach { assertNull("$it has no hold text", holdOutcomeTextRes(it)) }
+    }
+
+    @Test
     fun theRotatedLineAsksForTheBackupOnlyWhileOneIsOwedAndTheKeyIsSettled() {
         val owed = RotationStatus(backupOwed = true, outcome = RotationOutcome.Rotated)
         assertEquals(BackupLine.BACK_UP_NOW, backupLine(owed))
