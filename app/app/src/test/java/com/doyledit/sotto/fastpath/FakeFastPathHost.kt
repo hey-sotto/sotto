@@ -23,6 +23,8 @@ class FakeFastPathHost : FastPathHost {
     val blockQueries = mutableListOf<Pair<String, String?>>()
     var earcons = 0
     var contactReads = 0
+    var pairedReads = 0
+    var hold: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override fun quickCommandsOn() = on
 
@@ -30,7 +32,10 @@ class FakeFastPathHost : FastPathHost {
         earcons++
     }
 
-    override fun paired() = isPaired
+    override suspend fun paired(): Boolean {
+        pairedReads++
+        return isPaired
+    }
 
     override suspend fun contactWords(): Set<String> {
         contactReads++
@@ -60,6 +65,7 @@ class FakeFastPathHost : FastPathHost {
         arguments: JsonObject,
     ): ToolOutcome {
         executed += tool to arguments
+        hold?.await()
         return outcome
     }
 }

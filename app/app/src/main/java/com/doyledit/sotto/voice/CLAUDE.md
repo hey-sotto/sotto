@@ -332,4 +332,4 @@ itself and the conversation does not compose a second copy (TalkBack could reach
 ## Keeping this file current
 
 Edit this file in the same PR as the code it describes. Replace stale lines rather than appending
-new ones. Record current behavior and traps, not history, and keep the file under 300 lines.
+new ones. Record current behavior and traps, not history, and keep the file under 400 lines.

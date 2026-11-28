@@ -161,4 +161,23 @@ class VoiceLoopChatRulesTest {
         assertEquals("Loading chat", caption(ui(VoicePhase.Idle)))
         assertEquals("Hold to talk", caption(ui(VoicePhase.Idle, loadingChat = false)))
     }
+
+    @Test
+    fun anOnlineSendNeverAsksTheFastPath() =
+        kotlinx.coroutines.test.runTest {
+            var asked = 0
+            val online = ConversationUiState(input = "Set a timer", linkStatus = LinkStatus.Online)
+
+            assertNull(refusalUnlessQuick(online) { asked++ > -1 })
+            assertEquals(0, asked)
+        }
+
+    @Test
+    fun aRefusedSendIsLiftedWhenTheFastPathTakesIt() =
+        kotlinx.coroutines.test.runTest {
+            val offline = ConversationUiState(input = "Set a timer", linkStatus = LinkStatus.Offline)
+
+            assertNull(refusalUnlessQuick(offline) { true })
+            assertEquals(SPOKEN_MAC_UNREACHABLE, refusalUnlessQuick(offline) { false })
+        }
 }

@@ -87,6 +87,23 @@ internal fun refusedSpokenTurn(state: ConversationUiState): String? =
     }
 
 /**
+ * [refusedSpokenTurn], except that the phone's quick commands run before the refusal: a request
+ * the fast path will take needs neither the Mac nor a phone model. [fastPathApplies] is asked only
+ * when the send would be refused, so an online turn plans its quick command once, inside the send.
+ *
+ * Arguments:
+ *     state: The conversation state with the utterance as its draft.
+ *     fastPathApplies: Whether the fast path would take this utterance right now.
+ *
+ * Returns:
+ *     The line to speak, or null when the turn can be sent.
+ */
+internal suspend fun refusalUnlessQuick(
+    state: ConversationUiState,
+    fastPathApplies: suspend () -> Boolean,
+): String? = refusedSpokenTurn(state)?.takeUnless { fastPathApplies() }
+
+/**
  * What to say when a spoken turn failed, or null to stay silent as before. Only a chat or project
  * gone from the Mac is spoken: the words the owner said are not sent, and voice mode shows no
  * banner.

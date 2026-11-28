@@ -21,9 +21,8 @@ actions. The root `CLAUDE.md` still applies. Code lives under
   that calls `connector.open().use` directly reintroduces the hang. `DuplexStream.close` is
   idempotent. The production close shuts down the socket's input and output first
   (`closeWakingReaders`), because a bare close of a Unix socket fd does not wake a blocked reader.
-  Framed sync and control `receive()` close the stream when cancelled (a half-read frame is
-  unusable); a receive that finishes leaves it open. `TunnelingStoreRotationClient` is the one
-  deliberate exception: its own watchdog closes the socket on timeout and on cancel.
+  Framed sync and control `receive()` close the stream when cancelled; a receive that finishes
+  leaves it open. `TunnelingStoreRotationClient` is the exception: its own watchdog closes it.
 - REST clients throw `RestHttpException` (status plus error envelope) for a refusal and a plain
   `IllegalStateException` for a transport fault or a reply with no status line. Tell them apart by
   type, never by message.
@@ -50,8 +49,7 @@ Voice, wake word, overlay and spoken confirmation: read
 - `ProbingLinkStatusSource` dials a tunnel and calls the peer-exempt `GET /health`
   (`SidecarHealthProbe`). Backoff 2 s to 60 s while offline, no polling while online, `recheck()` on
   demand (a recheck that cuts a wait short does not advance the ladder), 15 s per probe, never for
-  an unpaired phone. It probes because the sidecar's `peer.connected` events are unbuilt
-  (transport.md 2.6) and the data plane opens a tunnel per request, so events would flap the banner.
+  an unpaired phone. It probes because `peer.connected` events are unbuilt (transport.md 2.6).
 
 ## Chat and conversation
 
@@ -239,7 +237,8 @@ Voice, wake word, overlay and spoken confirmation: read
   `SIDECAR_DOWN`, `dial_timeout` `TIMEOUT`, `dial_failed` `REFUSED`; a stream that opened then ended
   is `DROPPED` with its lifetime (not an erase pause or cancel). A rate-limited ok (CONTROL and SYNC
   30 s, DATA 1 min) leaves a failure streak running; a 5xx is a failure, any other answer ok. REST and
-  SSE clients are built per call, so they share `LinkEventCollapser.dataPlane(context)`.
+  SSE clients are built per call, so they share `LinkEventCollapser.dataPlane(context)`. PROBE
+  failures are only `TIMEOUT` or `OTHER`.
 - Turn timing: one `TurnTimer` per `ConversationViewModel` (`viewModel.turnTimer`), one `TurnEvent` per
   turn. `begin` is the owner's invocation (a typed send or retry; the voice loop at mic start or
   hold), `finish` the reply end or failure. A chat or project switch and `onCleared` call `abandon`
@@ -249,26 +248,27 @@ Voice, wake word, overlay and spoken confirmation: read
   barge-in cannot write to the next turn. Stamps use `SystemClock.elapsedRealtime`. A successful
   voice turn is held after `finish` until first audio or `settle()`. `ON_DEVICE` when `ServedLocally`
   arrived or the fast path answered. Failures come from `LinkFailureMapper.fromTurnFailure`. The
-  timer holds stamps and a mode only: never pass text, ids or names into it.
+  timer holds stamps and a mode only: never pass text, ids or names into it. `mark` and `finish` are
+  cheap and non-suspending, so the audio callback may call them.
 - Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws.
   `clear` and the flush share one mutex, so a flush cannot re-create an erased file; `clear` does its
-  file work on `ioDispatcher` and is non-cancellable. It drops pending producer state by generation,
+  file work on `ioDispatcher` and is non-cancellable, with no suspension point between the file
+  delete and the memory wipe. It drops pending producer state by generation,
   never by timestamp: a producer holding an event across a clear (`TurnTimer`, the wake listener's
   held miss) reads `clears` at start and writes with `recordUnlessCleared`. A new producer that
   holds state must do the same.
 - Screen (`ui/diagnostics/`, Settings -> Diagnostics, `Route.Diagnostics`): one `LazyColumn` (a 200
   percent font scale never clips), stacked buttons, no row line cap. It draws the newest 200 rows
   (`MAX_ROWS`) and says how many more exist; Export carries everything. It re-reads on resume. Row
-  keys are `atMillis` plus a counter. The first turn stage is "Mic open delay" (the overlay stamps
-  WAKE after the mic is up). The privacy line names what is not stored (audio, words, contact names,
-  phone numbers), never "no numbers": events hold durations and scores.
+  keys are `atMillis` plus a counter. The first turn stage is "Mic open delay". The privacy line
+  names what is not stored (audio, words, contact names, phone numbers), never "no numbers".
 - Export: `CreateDocument("text/plain")`, `sotto-diagnostics.txt`, no permission. The ViewModel holds
-  the text until the picker answers (never `rememberSaveable`: 5,000 lines overrun the saved-state
-  limit) and rebuilds it after process death. A backed-out picker reports nothing; a second tap is
-  ignored. The write runs on `Dispatchers.IO`.
+  the text until the picker answers (never `rememberSaveable`: it overruns the saved-state limit) and
+  rebuilds it after process death. A backed-out picker reports nothing. The write runs on IO.
 - Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`; each row and the summary are
   one `readsAs` node; clear is confirmed. Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`,
-  `diagnostics_prefs` in `PREFERENCE_FILES` and the log in the eraser's live stores (a test pins it).
+  `diagnostics_prefs` in `PREFERENCE_FILES` and the log in the eraser's live stores. The eraser calls
+  `clear` from the main thread; a test pins the hop.
 
 ## Accessibility
 

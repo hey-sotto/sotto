@@ -312,9 +312,10 @@ internal fun rememberVoiceLoop(
             // loop waiting for one would sit in Thinking for good. Say why, and leave the
             // owner's typed draft as it was.
             // The phone's quick commands run before that refusal, so a timer works with no Mac and no
-            // phone model. A transcript the fast path will not take falls through unchanged.
-            val quick = viewModel.fastPathApplies(raw)
-            refusedSpokenTurn(viewModel.state.value).takeUnless { quick }?.let { line ->
+            // phone model. The fast path is asked only when the send would be refused; a
+            // transcript it will not take falls through unchanged.
+            timer.mark(TurnStage.FINAL_TRANSCRIPT)
+            refusalUnlessQuick(viewModel.state.value) { viewModel.fastPathApplies(raw) }?.let { line ->
                 Log.i(VOICE_TAG, "utterance refused: $line")
                 viewModel.onIntent(ConversationIntent.InputChanged(draft))
                 timer.discardUnsent()
@@ -322,7 +323,6 @@ internal fun rememberVoiceLoop(
                 return@LaunchedEffect
             }
             Log.i(VOICE_TAG, "utterance -> send (${text.length} chars)")
-            timer.mark(TurnStage.FINAL_TRANSCRIPT)
             phase = VoicePhase.Thinking
             segmenter.reset()
             turnBaseline = viewModel.state.value.turnsStarted

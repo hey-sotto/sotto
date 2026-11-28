@@ -39,7 +39,8 @@ class PhoneFastPathHost(context: Context) : FastPathHost {
         return preferences.state.value.quickCommands
     }
 
-    override fun paired(): Boolean = peers.load() != null
+    // A file read and a JSON decode, so off the main thread.
+    override suspend fun paired(): Boolean = withContext(Dispatchers.IO) { peers.load() != null }
 
     override suspend fun contactWords(): Set<String> =
         withContext(Dispatchers.IO) {

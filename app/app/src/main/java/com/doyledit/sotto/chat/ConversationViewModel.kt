@@ -250,6 +250,9 @@ class ConversationViewModel(
         rawTranscript: String?,
     ): Boolean = voice && !rawTranscript.isNullOrBlank() && _state.value.input.isNotBlank()
 
+    /** Which chat the transcript on screen belongs to: changes on a chat or project switch. */
+    private fun chatKey(s: ConversationUiState) = Triple(s.selectedProjectId, s.selectedChatId, s.binding)
+
     private fun fastPathScene(state: ConversationUiState) =
         FastPathScene(
             streaming = state.isStreaming,
@@ -265,20 +268,27 @@ class ConversationViewModel(
     ): Boolean {
         val shown = _state.value.input.trim()
         val serial = turnTimer.serial
+        val chat = chatKey(_state.value)
         val plan = coordinator.plan(rawTranscript, fastPathScene(_state.value)) ?: return false
         val reply = coordinator.run(plan)
         retryHistory = null
+        // The action is done either way; the exchange belongs to the chat it was said in, so a
+        // switch while it ran leaves the transcript now on screen alone.
         _state.update {
-            it.copy(
-                messages =
-                    it.messages +
-                        ChatMessage(Role.User, shown) +
-                        ChatMessage(Role.Assistant, reply.text, silent = !reply.speak),
-                input = "",
-                isStreaming = false,
-                error = null,
-                turnsStarted = it.turnsStarted + 1,
-            )
+            if (chatKey(it) != chat) {
+                it.copy(turnsStarted = it.turnsStarted + 1)
+            } else {
+                it.copy(
+                    messages =
+                        it.messages +
+                            ChatMessage(Role.User, shown) +
+                            ChatMessage(Role.Assistant, reply.text, silent = !reply.speak),
+                    input = "",
+                    isStreaming = false,
+                    error = null,
+                    turnsStarted = it.turnsStarted + 1,
+                )
+            }
         }
         turnTimer.markFor(serial, TurnStage.FIRST_BYTE)
         val failure = if (reply.ok) null else LinkFailure.OTHER

@@ -17,7 +17,7 @@ interface FastPathHost {
     fun quickCommandsOn(): Boolean
 
     /** Whether the phone is paired with a Mac (the fast path never runs on an unpaired phone). */
-    fun paired(): Boolean
+    suspend fun paired(): Boolean
 
     /** The words of every contact name in the book, already normalized; empty without READ_CONTACTS. */
     suspend fun contactWords(): Set<String>

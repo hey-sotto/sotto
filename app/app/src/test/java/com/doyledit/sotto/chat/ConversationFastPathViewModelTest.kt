@@ -226,7 +226,8 @@ class ConversationFastPathViewModelTest {
     @Test
     fun a_conversation_bound_to_a_project_chat_sends_the_request_to_the_mac() =
         runTest(dispatcher) {
-            val vm = viewModel(CountingClient(projectId = "p-work"))
+            val projectClient = CountingClient(projectId = "p-work")
+            val vm = viewModel(projectClient)
             vm.onIntent(ConversationIntent.InputChanged("hello"))
             vm.onIntent(ConversationIntent.Send())
             advanceUntilIdle()
@@ -236,6 +237,26 @@ class ConversationFastPathViewModelTest {
             advanceUntilIdle()
 
             assertTrue(host.executed.isEmpty())
+            assertEquals(2, projectClient.calls)
+            assertEquals("Hi.", vm.state.value.messages.last().content)
+        }
+
+    @Test
+    fun a_chat_switch_while_the_action_runs_keeps_the_action_but_not_the_exchange() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            host.hold = kotlinx.coroutines.CompletableDeferred()
+
+            vm.say("Set a timer for five minutes.", "set a timer for five minutes")
+            advanceUntilIdle()
+            assertEquals(1, host.executed.size)
+
+            vm.onIntent(ConversationIntent.SelectProject("p-other"))
+            host.hold?.complete(Unit)
+            advanceUntilIdle()
+
+            assertTrue(vm.state.value.messages.isEmpty())
+            assertEquals(1, host.executed.size)
         }
 
     @Test
