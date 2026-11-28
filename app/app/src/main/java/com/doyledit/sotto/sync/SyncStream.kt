@@ -4,6 +4,7 @@
 package com.doyledit.sotto.sync
 
 import com.doyledit.sotto.transport.DuplexStream
+import com.doyledit.sotto.transport.closeOnCancel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -71,8 +72,12 @@ class FramedSyncStream(
 
     override suspend fun receive(): JsonObject? =
         withContext(ioDispatcher) {
-            val frame = SyncFrames.readFrame(stream.input) ?: return@withContext null
-            json.parseToJsonElement(frame.toString(Charsets.UTF_8)).jsonObject
+            // A cancelled receive closes the stream: the read cannot be interrupted, and a
+            // half-read frame would leave the stream off its length prefix anyway.
+            stream.closeOnCancel {
+                val frame = SyncFrames.readFrame(stream.input) ?: return@closeOnCancel null
+                json.parseToJsonElement(frame.toString(Charsets.UTF_8)).jsonObject
+            }
         }
 
     override fun close() = stream.close()

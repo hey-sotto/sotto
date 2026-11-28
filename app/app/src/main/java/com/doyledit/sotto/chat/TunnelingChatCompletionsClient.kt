@@ -8,6 +8,7 @@ import com.doyledit.sotto.diagnostics.LinkFailure
 import com.doyledit.sotto.diagnostics.LinkFailureMapper
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
+import com.doyledit.sotto.transport.useConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -96,7 +97,7 @@ class TunnelingChatCompletionsClient(
         started: LongArray,
     ): Flow<StreamEvent> =
         flow {
-            connector.open().use { connection ->
+            connector.useConnection { connection ->
                 val reader = connection.input.bufferedReader()
                 val output = connection.output
 
@@ -108,7 +109,7 @@ class TunnelingChatCompletionsClient(
                 if (!isOk(tunnelReply)) {
                     linkEvents.failure(LinkFailureMapper.fromTunnelRefusal(errorCode(tunnelReply)))
                     emit(StreamEvent.Failed("the tunnel to the Mac could not be opened", MAC_UNREACHABLE))
-                    return@use
+                    return@useConnection
                 }
 
                 output.write(completionRequest(json, model, messages, voice, turnId, binding, origin).toByteArray())

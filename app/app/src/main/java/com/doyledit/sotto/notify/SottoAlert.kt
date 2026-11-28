@@ -56,6 +56,9 @@ enum class AlertSlot(val notificationId: Int) {
 
     /** The link to the Mac is down. */
     LINK_LOST(2005),
+
+    /** The platform stopped the tool-link foreground service on its time limit. */
+    LINK_PAUSED(2006),
 }
 
 /**
@@ -137,6 +140,19 @@ sealed interface SottoAlert {
         override val channel = AlertChannel.ERRORS
         override val title = "Sotto cannot reach your Mac"
         override val body = "The link dropped. Sotto keeps trying and picks up where it left off."
+        override val standing = true
+    }
+
+    /**
+     * The platform stopped the tool-link foreground service on its time limit, so the phone no
+     * longer answers `tool.invoke` or syncs until Sotto is opened. The source ([LinkLossWatcher])
+     * resolves it when the control stream opens again.
+     */
+    data object LinkPaused : SottoAlert {
+        override val slot = AlertSlot.LINK_PAUSED
+        override val channel = AlertChannel.ERRORS
+        override val title = "Sotto link paused, open Sotto to reconnect"
+        override val body = "Android stopped the background link to your Mac. Opening Sotto brings it back."
         override val standing = true
     }
 

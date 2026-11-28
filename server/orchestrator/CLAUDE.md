@@ -90,59 +90,58 @@ word. Rules (agent-loop.md 7.1, 7.3):
 - A phone tool is enabled only by a global row; a narrower `True` is treated as inherit, so setting
   one `true` below global (policy `PUT` or project `tool_overrides`) is `422 invalid_tool_policy`.
   Override keys are checked against the registry (`422 unknown_tool`). Project overrides are
-  `tool_policy` rows (`scope='project'`); the `projects.tool_overrides` JSON column is unread and
-  unwritten, and `POST`/`PATCH /v1/projects` write rows as a replacement.
+  `tool_policy` rows (`scope='project'`; `POST`/`PATCH /v1/projects` write them as a replacement);
+  the `projects.tool_overrides` column is unread and unwritten.
 - **Dispatch needs `SOTTO_TOOLS_ENABLED`** (default off; every deployment sets it). With no
-  dispatcher every exposed tool goes into the catalog-only tier, so the model is never handed a
-  callable schema whose calls would be dropped. The `web_search` withholding rule is the single
-  `tools.is_withheld` predicate, shared by the turn resolver and the effective-policy route.
-- `knowledge_search` is declared `available=False`: `DECLARED_TOOLS` keeps it for spec parity while
-  the live `TOOL_REGISTRY` is the available subset, so it reaches no tier and the policy route
-  rejects it as `unknown_tool` (tools.md 6.3). The flag is Mac-only; a phone tool with no executor is
-  the phone's own report.
+  dispatcher every exposed tool goes into the catalog-only tier, so the model never gets a callable
+  schema whose calls would be dropped. `tools.is_withheld` is the single `web_search` withholding rule.
+- `knowledge_search` is declared `available=False`: `DECLARED_TOOLS` keeps it for spec parity, the
+  live `TOOL_REGISTRY` is the available subset, and the policy route rejects it as `unknown_tool`.
 - **`SidecarControlChannel` (`tools_channel.py`) attaches eagerly** (lifespan starts it when dispatch
   and a sidecar socket are on; one `control.attach` always pending, 0.5 s to 30 s backoff). It holds
   the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
-  and fails its waiting invocations, so a dead queued stream cannot shadow a live one. A `tool.invoke`
-  goes to the turn's own phone (`peer_id`, from `X-Sotto-Peer` via `TurnContext.peer_id`, through
-  `ToolDispatcher.dispatch` and `ToolChannel.invoke`): only that peer's stream, waiting the attach
-  budget, else `unavailable / phone_unreachable`. **It never falls back to another phone.** A turn with
-  no peer id (the Mac app's own chats) uses the stream only when exactly one phone is attached. Trap: a
-  new `ToolDispatcher` or `ToolChannel` fake must accept `peer_id`. An inbound frame only reaches
-  invocations sent on its own stream, so one peer cannot answer, approve or cancel another's call.
+  and fails its waiting invocations. A `tool.invoke` goes to the turn's own phone (`peer_id`, from
+  `X-Sotto-Peer` via `TurnContext.peer_id`, `ToolDispatcher.dispatch`, `ToolChannel.invoke`): only that
+  peer's stream, waiting the attach budget, else `unavailable / phone_unreachable`, **never another
+  phone**. A turn with no peer id (the Mac app's own chats) uses the stream only when exactly one
+  phone is attached. Trap: a new `ToolDispatcher` or `ToolChannel` fake must accept `peer_id`.
 - **Turn id scope.** The completion route binds `X-Sotto-Turn-Id` (api.md 7.7, `400
-  invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel` of
-  that turn. The scope is opened inside the streamed body via `iterate_in_turn_scope`, because a
-  scope opened in the handler has exited by the time the body streams. The phone's spoken
-  confirmation answers only a `turn_id` it sent, so breaking this silently sends voice
-  confirmations to the card.
+  invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel` of that
+  turn, opened inside the streamed body via `iterate_in_turn_scope` (a scope opened in the handler
+  has exited by then). The phone's spoken confirmation answers only a `turn_id` it sent, so breaking
+  this silently sends voice confirmations to the card.
 - **Caps gate** (tools.md 2.1, 4.3). `apply_turn_tools(..., caps_lookup=)` (main passes
   `main._caps_report`, over `SidecarControlChannel.caps_report(peer_id)`) reads the turn's phone
-  report once at turn start. With a report, a policy-enabled phone tool whose capability is not
-  granted moves to the catalog tier and into `TurnContext.permission_needed`; `agent.py` renders
-  those under `## Tools that need a permission on the phone`, never under the OFF heading.
-  **With no report for that peer, exposure stays policy-only** and the dispatch-time backstop in
-  `invoke` refuses an ungranted call. Dispatch off changes nothing. A mid-turn report does not change
-  the running turn. `GET /v1/tools/policy/effective` stays policy-only. `caps_report(None)` means the
-  only attached phone (None with zero or several). `granted_capabilities` is not used by the gate.
-- **A report lasts one connection.** `_on_stream_lost` drops the peer's report only when that stream
-  is still the peer's current one; a reconnect keeps the old report until the new stream reports. A
-  `caps.report` on a stream no longer current is ignored. A phone that dropped is policy-only until it
-  reports again, so a stale revoke cannot hide a tool it now allows.
+  report once at turn start. A policy-enabled phone tool whose capability is not granted moves to
+  the catalog tier and into `TurnContext.permission_needed`, rendered by `agent.py` under `## Tools
+  that need a permission on the phone`, never under the OFF heading. **With no report for that peer,
+  exposure stays policy-only** and the dispatch-time backstop in `invoke` refuses an ungranted call.
+  A mid-turn report does not change the running turn; `GET /v1/tools/policy/effective` stays
+  policy-only. `caps_report(None)` means the only attached phone (None with zero or several).
+- **A report lasts one connection.** `_on_stream_lost` drops it only when that stream is still
+  current; a reconnect keeps the old report until the new stream reports, and a `caps.report` on a
+  stale stream is ignored. A dropped phone is policy-only until it reports again.
 - **Trap: the tool block is part of the prompt.** The anchor and warm jobs call `apply_turn_tools`
-  with no peer, so they use the sole attached phone's report (none or several: policy-only) and match
-  a real turn from that phone. A grant change alters the tool block once (one cold prompt). The
-  channel's `on_gated_change` hook fires when `tools.gated_tools(caps_report(None))` changes (a report,
-  or an attach or drop that changes which phone is the sole one; never while closing). It calls
-  `main._reanchor_for_caps`, which only (re)starts a 5 s settle timer (`_CAPS_SETTLE_S`), so a flapping
-  link costs one anchor. The timer runs `_run_caps_reanchor`: `models_rest.schedule_anchor` on the last
-  anchored client and tag, or, with the store locked, `_anchor_once_unlocked` owes it. Module state
-  (`_last_anchor`, `_caps_reanchor_timer`, `_anchor_after_unlock`) is reset by `fresh_anchor_state`.
-  `tests/test_caps_gate.py` compares real text and voice routes to the anchored block.
+  with no peer, so they use the sole attached phone's report. A grant change alters the tool block
+  once (one cold prompt). `on_gated_change` fires when `tools.gated_tools(caps_report(None))`
+  changes (never while closing) and calls `main._reanchor_for_caps`, which only (re)starts a 5 s
+  settle timer (`_CAPS_SETTLE_S`), so a flapping link costs one anchor; `_run_caps_reanchor` then
+  anchors (`_anchor_once_unlocked` owes it while the store is locked). `fresh_anchor_state` resets
+  the module state; `tests/test_caps_gate.py` compares real routes to the anchored block.
+- **Template replies** (`fast_replies.py`, fast-path design sections 3 and 4): the loop ends a turn
+  with one templated sentence, no second model pass, only when all hold: first model step, no text
+  streamed, exactly one call to `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight` or
+  `media_control`, a `low` spec with `requires_confirmation` false, an `ok` result after
+  `_enforce_consent`, no project instructions, and the latest raw user message passes
+  `screen_request`. Anything else is the normal path; a missed template costs a model call, a wrong
+  one is a lie. `template_reply` returns None unless every field it reads from the tool's `ok`
+  output is present, typed, in range and agrees with the call; changing a phone executor's output
+  keys silently turns its template off. The vocabulary, veto list and screen rulings live only in
+  `fast_replies.py` and must match the phone matcher (#465, #466), which can only decline more. The
+  screen reads the raw `ctx.history`, never the assembler's noted copy, or it would veto everything.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
-  log is built at all. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII, an
-  announced state (startup log, `GET /v1/audit/status`). The trail is append-only: export and clear
-  only, no per-record delete.
+  log is built at all. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (startup
+  log, `GET /v1/audit/status`). The trail is append-only: export and clear only.
 
 ### Web search
 
@@ -223,8 +222,9 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   requeues it first); read `selected_model()` and take its `model_usage` lease when it runs, never
   at submit; make store calls through `background_work.store_call`, never a bare
   `asyncio.to_thread` or `run_in_threadpool` (a guard test covers `main.py` and `rest.py`): a cancel
-  cannot stop a store call already in its thread, and the panic pause and a rotation wait on them. Nothing starts while the store is locked, and a panic stops the running job
-  first (`main._pause_background_work`).
+  cannot stop a store call already in its thread, and the panic pause and a rotation wait on them.
+  Nothing starts while the store is locked, and a panic stops the running job first
+  (`main._pause_background_work`).
 - **Pre-warm** (agent-loop.md 7.5): `POST /v1/chats/{id}/warm` and every REST write that changes a
   project's notes block queue a warm of the next turn's exact system message (`warm:` + SHA-256 via
   `prompt_anchor.warm_key`, or `warm-project:<id>`) from `main.warm_context`, which never freezes a

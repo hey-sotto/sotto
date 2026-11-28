@@ -13,9 +13,10 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- The tool-loop foreground service keeps the app-control stream to the Mac attached
          while backgrounded, so phone-side tool.invoke frames are answered (docs/specs/tools.md
-         section 3). It is a persistent data sync to the paired peer. -->
+         section 3). It declares the specialUse type: a dataSync service is capped at about six
+         hours per 24 on Android 15, and this link is meant to stay up. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- The wake-word foreground service listens for "Hey Sotto" on-device, so it holds the
          microphone while it runs and declares the microphone service type (the system then
          shows the microphone indicator the whole time). Off by default; started only when the
@@ -82,7 +83,11 @@
         <service
             android:name=".ToolLoopService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Standing encrypted link to the user's own paired Mac for phone-side tool calls and sync" />
+        </service>
 
         <!-- Listens on-device for "Hey Sotto" so a turn can start hands-free (issue #288).
              Started only when the user turns the wake word on and the microphone permission is

@@ -8,6 +8,7 @@ import com.doyledit.sotto.diagnostics.LinkFailure
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
+import com.doyledit.sotto.transport.useConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -76,7 +77,7 @@ internal class SidecarHttpExchange(
         val response =
             try {
                 withContext(ioDispatcher) {
-                    connector.open().use { connection ->
+                    connector.useConnection { connection ->
                         val reader = connection.input.bufferedReader()
                         val output = connection.output
                         dataPlane.handshake(reader, output)

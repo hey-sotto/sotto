@@ -44,7 +44,7 @@ internal class SidecarRpc(
         onError: (String) -> Exception,
     ): JsonObject =
         withContext(ioDispatcher) {
-            connector.open().use { connection ->
+            connector.useConnection { connection ->
                 val request =
                     buildJsonObject {
                         put("id", "1")

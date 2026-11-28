@@ -3,9 +3,11 @@
 
 package com.doyledit.sotto.sync
 
+import com.doyledit.sotto.transport.DuplexStream
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarErrorCode
+import com.doyledit.sotto.transport.closeOnCancel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,21 +77,26 @@ class SidecarSyncStreamClient(
         @Suppress("TooGenericExceptionCaught")
         try {
             val deviceId =
-                withContext(ioDispatcher) {
-                    val hello = request(connection.output, connection.input, helloRequest())
-                    val reported = hello["node_id"]?.jsonPrimitive?.content.orEmpty()
-                    if (reported.isEmpty()) {
-                        throw SyncStreamException("the sidecar did not report this phone's endpoint id")
-                    }
-                    request(connection.output, connection.input, tunnelRequest(peer))
-                    reported
-                }
+                withContext(ioDispatcher) { connection.closeOnCancel { handshake(connection, peer) } }
             onDeviceId(deviceId)
             return FramedSyncStream(deviceId, connection, ioDispatcher, json)
         } catch (failure: Throwable) {
             runCatching { connection.close() }
             throw failure
         }
+    }
+
+    private fun handshake(
+        connection: DuplexStream,
+        peer: MacPeer,
+    ): String {
+        val hello = request(connection.output, connection.input, helloRequest())
+        val reported = hello["node_id"]?.jsonPrimitive?.content.orEmpty()
+        if (reported.isEmpty()) {
+            throw SyncStreamException("the sidecar did not report this phone's endpoint id")
+        }
+        request(connection.output, connection.input, tunnelRequest(peer))
+        return reported
     }
 
     /** Write one NDJSON control request and return its `result`, throwing on a refusal. */

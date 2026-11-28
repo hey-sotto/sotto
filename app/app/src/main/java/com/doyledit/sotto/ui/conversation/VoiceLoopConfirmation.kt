@@ -14,7 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.doyledit.sotto.tools.ToolLoop
-import com.doyledit.sotto.voice.OnDeviceDictation
+import com.doyledit.sotto.voice.DictationEngine
 import com.doyledit.sotto.voice.OnDeviceTts
 import com.doyledit.sotto.voice.ScreenOffInterrupts
 import com.doyledit.sotto.voice.VoiceConfirmationSession
@@ -72,13 +72,16 @@ internal class SpokenConfirmationSurface(
  *     tts: The surface's voice.
  *     prefsStore: The owner's voice and pace.
  *     muted: Whether the owner muted the surface's mic.
+ *     owns: Whether the surface owns the shared dictation engine. A surface that does not is not
+ *         registered and never asks out loud, so its requests go to the card or to the owner.
  */
 @Composable
 internal fun rememberSpokenConfirmation(
-    dictation: OnDeviceDictation,
+    dictation: DictationEngine,
     tts: OnDeviceTts,
     prefsStore: VoicePreferencesStore,
     muted: Boolean,
+    owns: Boolean,
 ): SpokenConfirmationSurface {
     val context = LocalContext.current
     val controller = remember(context) { ToolLoop.getInstance(context).confirmation }
@@ -92,7 +95,7 @@ internal fun rememberSpokenConfirmation(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     SideEffect {
-        gate.visible = visible
+        gate.visible = visible && owns
         gate.muted = muted
     }
     val session =
@@ -117,8 +120,9 @@ internal fun rememberSpokenConfirmation(
             session.close()
         }
     }
-    DisposableEffect(controller, session, muted, visible) {
-        if (!muted && visible && !gate.isDeviceLocked()) {
+    DisposableEffect(controller, session, muted, visible, owns) {
+        val mayRegister = !muted && visible && owns
+        if (mayRegister && !gate.isDeviceLocked()) {
             controller.registerVoice(session)
         } else {
             // Muted or off screen mid-question: stop the voice and the mic, and use the card.
