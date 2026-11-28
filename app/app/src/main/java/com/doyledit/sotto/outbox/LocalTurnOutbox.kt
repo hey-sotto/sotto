@@ -6,8 +6,8 @@ package com.doyledit.sotto.outbox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -65,7 +65,11 @@ class LocalTurnOutbox(
     private val lock = Mutex()
     private var cache: OutboxSnapshot? = null
     private val triggers = Channel<Unit>(Channel.CONFLATED)
-    private val echoed = MutableSharedFlow<LocalTurnEcho>(extraBufferCapacity = ECHO_BUFFER, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val echoed =
+        MutableSharedFlow<LocalTurnEcho>(
+            extraBufferCapacity = ECHO_BUFFER,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
 
     /**
      * The chat the Mac named in each `200` or `201` it answered, by conversation key. A
@@ -245,7 +249,8 @@ class LocalTurnOutbox(
         turn.chatId?.takeIf(ROUTING_ID::matches)?.let { headers[CHAT_HEADER] = it }
         turn.projectId?.takeIf(ROUTING_ID::matches)?.let { headers[PROJECT_HEADER] = it }
         if (turn.wake) headers[ORIGIN_HEADER] = WAKE
-        return LocalTurnRequest(headers, OutboxJson.encodeToString(LocalTurnRecord.serializer(), turn.record), turn.peer)
+        val body = OutboxJson.encodeToString(LocalTurnRecord.serializer(), turn.record)
+        return LocalTurnRequest(headers, body, turn.peer)
     }
 
     private fun echoedIds(body: String): Pair<String?, String?> {
