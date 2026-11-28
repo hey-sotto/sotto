@@ -495,3 +495,75 @@ def test_store_canary_table_comes_and_goes_with_its_migration(
 
     command.downgrade(config, "d3e4f5a6b7c8")
     assert "store_canary" not in _table_names(db_url)
+
+
+# --- Local turns and the audit source column (fast-path design 2) ------------------
+
+_AUDIT_ROW = (
+    "INSERT INTO tool_invocations (id, tool_name, risk, executor, requires_confirmation,"
+    " status, reused, created_at) VALUES ('i1', 'set_timer', 'low', 'phone', false, 'ok', false, 1.0)"
+)
+
+
+def _local_turns_round_trip(db_url: str) -> None:
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "b3d5f7a9c1e2")
+    engine = make_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(sa.text(_AUDIT_ROW))
+    engine.dispose()
+
+    command.upgrade(config, "head")
+
+    engine = make_engine(db_url)
+    try:
+        inspector = sa.inspect(engine)
+        with engine.connect() as connection:
+            source = connection.execute(sa.text("SELECT source FROM tool_invocations")).scalar()
+        pk = inspector.get_pk_constraint("local_turns")["constrained_columns"]
+        indexes = [list(i["column_names"]) for i in inspector.get_indexes("local_turns")]
+    finally:
+        engine.dispose()
+    assert source == "mac"
+    assert pk == ["peer_id", "turn_id"]
+    assert ["chat_id"] in indexes
+
+    command.downgrade(config, "b3d5f7a9c1e2")
+    engine = make_engine(db_url)
+    try:
+        inspector = sa.inspect(engine)
+        assert "local_turns" not in inspector.get_table_names()
+        assert "source" not in {c["name"] for c in inspector.get_columns("tool_invocations")}
+    finally:
+        engine.dispose()
+
+
+def test_local_turns_migration_backfills_source_mac_and_round_trips(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An existing audit row becomes ``mac``; the ledger is unique on (peer, turn id)."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'local_turns.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    _local_turns_round_trip(db_url)
+
+
+def test_postgres_local_turns_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same backfill and ledger on Postgres (CI only)."""
+    pg_url = os.environ.get("SOTTO_TEST_PG_URL")
+    if not pg_url:
+        pytest.skip("SOTTO_TEST_PG_URL not set; Postgres migration test is CI-only")
+    monkeypatch.setenv("DATABASE_URL", pg_url)
+    config = make_alembic_config(pg_url)
+    command.downgrade(config, "base")
+    try:
+        _local_turns_round_trip(pg_url)
+    finally:
+        command.downgrade(config, "base")
+
+
+def test_the_migration_history_has_one_head() -> None:
+    """Two branches would make ``upgrade head`` ambiguous."""
+    from alembic.script import ScriptDirectory
+
+    config = make_alembic_config("sqlite+pysqlite:///:memory:")
+    assert len(ScriptDirectory.from_config(config).get_heads()) == 1
