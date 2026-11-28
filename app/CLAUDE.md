@@ -31,7 +31,8 @@ actions. The root `CLAUDE.md` still applies. Code lives under
   forward every argument, binding and turn id included. `stream(messages, voice, turnId, binding)`
   is the one abstract method so no implementation can drop the ids.
 - Gate: `./gradlew ktlintCheck detekt test`. JVM tests pass on software Keystore keys and fake
-  audio, so several traps below only show on a device.
+  audio, so several traps below only show on a device. Gradle's build cache replays a passed test
+  task, so loop a flaky test with `--no-build-cache` (and `cleanTestDebugUnitTest`) or it proves nothing.
 
 ## Voice
 
@@ -117,6 +118,10 @@ Voice, wake word, overlay and spoken confirmation: read
   `tool:global:*` record and applies a mirror record that beats the store. Every reconcile runs under
   the store's policy lock with a compare-and-set, so a tap is never undone by a sync. The first sync
   is the union of both sides ("on if on anywhere").
+- DataStore must stay at 1.3.0 or newer. In 1.1.x and 1.2.x a `data` collector could stay on a stale
+  value for good when an edit landed during its first read, which froze `ToolPolicyStore.toggles` and
+  the synchronous `isEnabled` veto. `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot`
+  pins it (reliably red on 1.1.1), so a version revert fails the gate.
 - Erase records an explicit off for every stored toggle and cached catalog tool and keeps them until
   they sync to the next paired Mac (it unpairs first), so that Mac's older "on" rows cannot re-enable
   wiped tools.

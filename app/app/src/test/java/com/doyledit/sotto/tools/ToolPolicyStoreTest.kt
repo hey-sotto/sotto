@@ -16,16 +16,19 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,6 +40,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The DataStore-backed tool policy mirror (docs/specs/tools.md section 4.1): its edits
@@ -311,6 +315,50 @@ class ToolPolicyStoreTest {
             job.cancelAndJoin()
         }
 
+    /**
+     * DataStore before 1.3.0 could leave `data` collectors on a stale value for good when an
+     * edit landed while the first read was still in flight, which froze [ToolPolicyStore.toggles]
+     * and the synchronous veto. This fires many first-moment edits at once so the interleaving
+     * shows up reliably (red on DataStore 1.1.1). A store counts as stuck only when the file
+     * holds the last edit and the snapshot is still stale after two waits, so a merely slow
+     * host cannot fail it. A file that does not hold the last edit is a different bug (a lost
+     * write) and fails separately.
+     */
+    @Test
+    fun editsDuringStartupAlwaysReachTheSnapshot() =
+        runBlocking {
+            val stuck = AtomicInteger()
+            val lostWrite = AtomicInteger()
+            coroutineScope {
+                repeat(STRESS_WORKERS) {
+                    launch(Dispatchers.Default) {
+                        repeat(STRESS_STORES) {
+                            val job = SupervisorJob()
+                            val scope = CoroutineScope(job + Dispatchers.IO)
+                            val store = ToolPolicyStore(dataStore(policyFile(), scope), scope, now = { 500L })
+                            store.setEnabled("send_sms", true)
+                            store.setEnabled("send_sms", false)
+                            val caughtUp =
+                                suspend {
+                                    withTimeoutOrNull(STRESS_WAIT_MILLIS) {
+                                        store.toggles.first { it["send_sms"]?.enabled == false }
+                                    } != null
+                                }
+                            val fileHoldsLastEdit = store.current()["send_sms"]?.enabled == false
+                            if (!fileHoldsLastEdit) {
+                                lostWrite.incrementAndGet()
+                            } else if (!caughtUp() && !caughtUp()) {
+                                stuck.incrementAndGet()
+                            }
+                            job.cancelAndJoin()
+                        }
+                    }
+                }
+            }
+            assertEquals("stores whose file lost the last edit (a write bug)", 0, lostWrite.get())
+            assertEquals("stores whose snapshot never caught up with the last edit", 0, stuck.get())
+        }
+
     @Test
     fun twoEditsInOneMillisecondDoNotTie() =
         runBlocking {
@@ -486,4 +534,10 @@ class ToolPolicyStoreTest {
             assertFalse(store.isEnabled("send_sms"))
             job.cancelAndJoin()
         }
+
+    private companion object {
+        const val STRESS_WORKERS = 24
+        const val STRESS_STORES = 10
+        const val STRESS_WAIT_MILLIS = 5_000L
+    }
 }
