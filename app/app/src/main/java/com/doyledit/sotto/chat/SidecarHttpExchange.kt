@@ -3,10 +3,13 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
+import com.doyledit.sotto.diagnostics.LinkFailure
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
 import com.doyledit.sotto.transport.useConnection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -45,12 +48,16 @@ internal data class SidecarResponse(val code: Int, val body: String) {
  *     macPeer: The paired Mac to dial (its NodeId and optional address).
  *     ioDispatcher: The dispatcher the blocking socket work runs on.
  *     json: The codec for the control handshake frames.
+ *     linkEvents: Where each request's outcome goes (issue #464): a failed request is a DATA
+ *         failure (folded into streaks), a reply is an ok (rate limited by the collapser). A
+ *         5xx counts as a failure, any other answered status as ok, since the link worked.
  */
 internal class SidecarHttpExchange(
     private val connector: SidecarConnector,
     macPeer: MacPeer,
     private val ioDispatcher: CoroutineDispatcher,
     json: Json,
+    private val linkEvents: LinkEventCollapser = LinkEventCollapser.None,
 ) {
     private val dataPlane = SidecarDataPlane(macPeer, json)
 
@@ -66,17 +73,38 @@ internal class SidecarHttpExchange(
         method: String,
         path: String,
         body: String?,
-    ): SidecarResponse =
-        withContext(ioDispatcher) {
-            connector.useConnection { connection ->
-                val reader = connection.input.bufferedReader()
-                val output = connection.output
-                dataPlane.handshake(reader, output)
-                output.write(SidecarDataPlane.request(method, path, body).toByteArray())
-                output.flush()
-                readResponse(reader)
+    ): SidecarResponse {
+        val response =
+            try {
+                withContext(ioDispatcher) {
+                    connector.useConnection { connection ->
+                        val reader = connection.input.bufferedReader()
+                        val output = connection.output
+                        dataPlane.handshake(reader, output)
+                        output.write(SidecarDataPlane.request(method, path, body).toByteArray())
+                        output.flush()
+                        readResponse(reader)
+                    }
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (
+                @Suppress("TooGenericExceptionCaught") failure: Exception,
+            ) {
+                linkEvents.failure(failure)
+                throw failure
             }
+        record(response)
+        return response
+    }
+
+    private fun record(response: SidecarResponse) {
+        when {
+            !response.answered -> linkEvents.failure(LinkFailure.DROPPED)
+            response.code >= HTTP_SERVER_ERROR -> linkEvents.failure(LinkFailure.HTTP_STATUS, response.code)
+            else -> linkEvents.ok()
         }
+    }
 
     private fun readResponse(reader: BufferedReader): SidecarResponse {
         val code = reader.readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: SidecarResponse.NO_STATUS
@@ -109,6 +137,7 @@ internal class SidecarHttpExchange(
 
     private companion object {
         const val HTTP_NO_CONTENT = 204
+        const val HTTP_SERVER_ERROR = 500
         const val HEX = 16
     }
 }

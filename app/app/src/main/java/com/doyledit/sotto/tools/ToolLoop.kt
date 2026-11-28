@@ -5,6 +5,8 @@ package com.doyledit.sotto.tools
 
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.doyledit.sotto.diagnostics.AndroidDeviceContextSource
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
 import com.doyledit.sotto.notify.Alerts
 import com.doyledit.sotto.notify.LinkLossWatcher
 import com.doyledit.sotto.sync.SyncGraph
@@ -185,7 +187,13 @@ class ToolLoop private constructor(context: Context) {
 
     /** Drives the control stream to the Mac; run in the foreground service's scope. */
     val controller: ToolLoopController =
-        ToolLoopController(opener, ::buildHandler, onDialResult = linkLoss::onDialResult)
+        ToolLoopController(
+            opener,
+            ::buildHandler,
+            onDialResult = linkLoss::onDialResult,
+            diagnostics = DiagnosticsLog.get(appContext),
+            deviceContext = AndroidDeviceContextSource(appContext),
+        )
 
     private fun buildHandler(stream: ControlStream): ToolInvocationHandler =
         ToolInvocationHandler(

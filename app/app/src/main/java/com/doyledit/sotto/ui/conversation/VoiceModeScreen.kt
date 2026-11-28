@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,8 @@ import com.doyledit.sotto.WakeWordService
 import com.doyledit.sotto.chat.ConversationIntent
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
+import com.doyledit.sotto.diagnostics.TurnMode
+import com.doyledit.sotto.diagnostics.TurnStage
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.a11y.decorative
@@ -136,6 +139,9 @@ internal fun rememberVoiceLoop(
     chimeOnListen: Boolean = false,
 ): VoiceLoopState {
     val context = LocalContext.current
+    // Per-turn timing for the diagnostics log (issue #464). Marks carry no text and no ids.
+    val timer = viewModel.turnTimer
+    val turnMode = if (chimeOnListen) TurnMode.VOICE_OVERLAY else TurnMode.VOICE_APP
     // The recognizer is shared with every other voice surface; only the one shown last owns it
     // (issue #440). A covered surface hears nothing and opens no mic.
     val dictation = rememberOwnedDictation(sharedDictation)
@@ -169,6 +175,20 @@ internal fun rememberVoiceLoop(
     val confirmState by confirmation.state.collectAsStateWithLifecycle()
     // A spoken tool confirmation owns the voice and the mic right now.
     val confirming = confirmState != ConfirmationVoiceState.IDLE
+    // The dictation engine is shared with the confirmation question, so its speech-end callback
+    // reads this through a holder rather than a stale capture.
+    val confirmingNow by rememberUpdatedState(confirming)
+    // The hook lives on the shared engine (the owned view has none) and only while this surface
+    // owns it, so a covered surface never takes the newest-hook slot from the owner.
+    DisposableEffect(sharedDictation, owns) {
+        val remove =
+            if (owns) {
+                sharedDictation.installSpeechEndHook { if (!confirmingNow) timer.mark(TurnStage.SPEECH_END) }
+            } else {
+                {}
+            }
+        onDispose(remove)
+    }
     // A chat opened from the drawer is still loading: the conversation cannot take a turn yet,
     // so the mic stays closed until it can (issue #444).
     val chatLoading = chatState.loadingChatId != null
@@ -188,6 +208,7 @@ internal fun rememberVoiceLoop(
     LaunchedEffect(preferences.mode) {
         tts.stop()
         dictation.cancel()
+        timer.discardUnsent()
         streamingTts = false
         ttsTurnActive = false
         phase = restPhase
@@ -213,6 +234,7 @@ internal fun rememberVoiceLoop(
         if (!handsFree) return@LaunchedEffect
         if (mayListen(muted, showSettings, phase, chatLoading)) {
             if (!dictationState.isListening) {
+                if (!timer.isAwaitingSpeech) timer.begin(turnMode)
                 // Take the mic from the wake listener first and wait for its recorder to close
                 // (the overlay already did, for its own loop): returning to the screen reopens
                 // this mic right after the listener was given it.
@@ -221,7 +243,19 @@ internal fun rememberVoiceLoop(
             }
         } else if (dictationState.isListening) {
             dictation.cancel()
+            timer.discardUnsent()
         }
+    }
+
+    // The mic is hot: the first stamp after the turn began. A confirmation question's own capture
+    // is not this turn's mic.
+    LaunchedEffect(dictationState.capturing) {
+        if (dictationState.capturing && !confirming) timer.mark(TurnStage.MIC_OPEN)
+    }
+
+    // The reply's first spoken audio. The confirmation question speaks too, and is not the reply.
+    LaunchedEffect(speaking) {
+        if (speaking && !confirming && speakingReply) timer.mark(TurnStage.FIRST_AUDIO)
     }
 
     // A soft chime the instant the mic actually goes hot (capture began, past the model-load and
@@ -248,6 +282,7 @@ internal fun rememberVoiceLoop(
         if (!waiting || confirming) return@LaunchedEffect
         delay(FOLLOW_UP_SILENCE_MS)
         dictation.cancel()
+        timer.discardUnsent()
         followUp = false
         phase = VoicePhase.Idle
     }
@@ -277,10 +312,12 @@ internal fun rememberVoiceLoop(
             refusedSpokenTurn(viewModel.state.value)?.let { line ->
                 Log.i(VOICE_TAG, "utterance refused: $line")
                 viewModel.onIntent(ConversationIntent.InputChanged(draft))
+                timer.discardUnsent()
                 sayInstead(line)
                 return@LaunchedEffect
             }
             Log.i(VOICE_TAG, "utterance -> send (${text.length} chars)")
+            timer.mark(TurnStage.FINAL_TRANSCRIPT)
             phase = VoicePhase.Thinking
             segmenter.reset()
             turnBaseline = viewModel.state.value.turnsStarted
@@ -334,7 +371,10 @@ internal fun rememberVoiceLoop(
             streamingTts = false
             ttsTurnActive = false
             // Nothing was ever spoken (a blank reply never left Thinking): rest, no Speaking blip.
-            if (phase == VoicePhase.Thinking) phase = restPhase
+            if (phase == VoicePhase.Thinking) {
+                phase = restPhase
+                timer.settle()
+            }
         }
     }
 
@@ -346,6 +386,7 @@ internal fun rememberVoiceLoop(
         val replyHeard = !speaking && !ttsTurnActive && !confirming
         if (phase == VoicePhase.Speaking && replyHeard) {
             streamingTts = false
+            timer.settle()
             // Push-to-talk has no mute, so only the open settings sheet holds the follow-up off.
             // A line said instead of a reply never reopens it, and the follow-up obeys the same
             // rule a push-to-talk hold does (no confirmation, no chat still loading).
@@ -361,6 +402,7 @@ internal fun rememberVoiceLoop(
                 )
             ) {
                 followUp = true
+                if (!timer.isAwaitingSpeech) timer.begin(turnMode)
                 dictation.start(handsFree = true)
                 phase = VoicePhase.Listening
             } else {
@@ -376,6 +418,8 @@ internal fun rememberVoiceLoop(
         onDispose {
             dictation.cancel()
             tts.stop()
+            timer.discardUnsent()
+            timer.settle()
         }
     }
 
@@ -412,6 +456,7 @@ internal fun rememberVoiceLoop(
                         ttsTurnActive = false
                     }
                     phase = VoicePhase.Listening
+                    if (!timer.isAwaitingSpeech) timer.begin(turnMode)
                     dictation.start(handsFree = false)
                 }
             },

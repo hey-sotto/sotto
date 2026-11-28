@@ -112,4 +112,21 @@ class SidecarSyncStreamClientTest {
             .jsonObject["method"]
             ?.jsonPrimitive
             ?.content
+
+    @Test
+    fun `an unpaired phone and a refused tunnel carry a fixed sidecar code`() {
+        val unpaired =
+            assertThrows(SyncStreamException::class.java) {
+                runBlocking { SidecarSyncStreamClient(FakeConnector(ByteArray(0)), macPeer = { null }).open() }
+            }
+        assertEquals("not_paired", unpaired.code)
+
+        val refused = """{"id":"2","ok":false,"error":{"code":"dial_failed","message":"no route"}}"""
+        val connector = FakeConnector((HELLO_OK + "\n" + refused + "\n").toByteArray())
+        val failure =
+            assertThrows(SyncStreamException::class.java) {
+                runBlocking { SidecarSyncStreamClient(connector, macPeer = { MacPeer(MAC) }).open() }
+            }
+        assertEquals("dial_failed", failure.code)
+    }
 }

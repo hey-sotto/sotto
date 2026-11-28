@@ -27,6 +27,12 @@ fun interface WakeGate {
      */
     fun allow(window: FloatArray): Boolean
 
+    /**
+     * The voice-match similarity of the last [allow] call, for the diagnostics log (issue #464).
+     * Null for a gate that does not score, and when the last call fell open without a score.
+     */
+    val lastScore: Float? get() = null
+
     /** Release any native resources the gate holds (a speaker embedder). Default: nothing. */
     fun close() {}
 
@@ -57,8 +63,13 @@ class SpeakerVerifyingGate(
     private var resolved = false
     private var embedder: SpeakerEmbedder? = null
 
+    @Volatile
+    override var lastScore: Float? = null
+        private set
+
     @Synchronized
     override fun allow(window: FloatArray): Boolean {
+        lastScore = null
         val active = embedderOrNull() ?: return true
         // Fall open on any embedding failure (shape mismatch, OOM, a partial window): the gate is
         // optional personalization, and a throw here would otherwise unwind the whole wake loop and
@@ -84,6 +95,7 @@ class SpeakerVerifyingGate(
             return true
         }
         val similarity = Voiceprint.maxSimilarity(embedding, voiceprints)
+        lastScore = similarity
         val admitted = similarity >= threshold
         Log.i(TAG, "voice match ${if (admitted) "accepted" else "rejected"} (similarity $similarity)")
         return admitted

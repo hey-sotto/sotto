@@ -3,6 +3,11 @@
 
 package com.doyledit.sotto.sync
 
+import com.doyledit.sotto.diagnostics.DeviceContextSource
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
+import com.doyledit.sotto.diagnostics.LinkFailure
+import com.doyledit.sotto.diagnostics.LinkPlane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -31,13 +36,29 @@ import kotlinx.coroutines.sync.withLock
  *     sessionFactory: Builds the per-connection session bound to the just-opened stream.
  *     baseReconnectDelayMillis: The pause before re-dialing after a session that ran.
  *     maxReconnectDelayMillis: The ceiling the failed-dial backoff doubles up to.
+ *     diagnostics: Where dial results and session lifetimes go (issue #464).
+ *     deviceContext: The phone state stamped on each event.
+ *     clock: Wall-clock milliseconds, for events and session lifetimes.
  */
+@Suppress("LongParameterList")
 class SyncEngine(
     private val opener: SyncStreamOpener,
     private val sessionFactory: (SyncStream) -> SyncSession,
     private val baseReconnectDelayMillis: Long = DEFAULT_BASE_RECONNECT_DELAY_MILLIS,
     private val maxReconnectDelayMillis: Long = DEFAULT_MAX_RECONNECT_DELAY_MILLIS,
+    diagnostics: DiagnosticsLog = DiagnosticsLog.None,
+    deviceContext: DeviceContextSource = DeviceContextSource.Unknown,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    private val linkEvents =
+        LinkEventCollapser(
+            diagnostics,
+            LinkPlane.SYNC,
+            deviceContext,
+            clock,
+            okMinIntervalMillis = RECONNECT_OK_MIN_INTERVAL_MILLIS,
+        )
+
     // Held while a session runs, and by withSessionsPaused, so the two never overlap.
     private val sessionGate = Mutex()
 
@@ -106,13 +127,23 @@ class SyncEngine(
      * itself guarded, since a real socket close can throw and must not abort the loop.
      */
     private suspend fun connectOnce(): Boolean {
+        val dialStartedAt = clock()
         val stream =
             runCatching { opener.open() }.getOrElse { failure ->
                 rethrowIfFatal(failure)
+                linkEvents.failure(failure, (clock() - dialStartedAt).coerceAtLeast(0))
                 return false
             }
+        val openedAt = clock()
+        linkEvents.ok((openedAt - dialStartedAt).coerceAtLeast(0))
         try {
-            sessionGate.withLock { runSession(stream) }
+            sessionGate.withLock {
+                runSession(stream)
+                // An erase pause ends its session on purpose; that is not a drop.
+                if (synchronized(liveLock) { pauses == 0 }) {
+                    linkEvents.failure(LinkFailure.DROPPED, durationMillis = (clock() - openedAt).coerceAtLeast(0))
+                }
+            }
         } finally {
             runCatching { stream.close() }
         }
@@ -148,6 +179,9 @@ class SyncEngine(
     }
 
     companion object {
+        /** A session that opens and drops in a loop writes one ok per 30 s, not one per cycle. */
+        const val RECONNECT_OK_MIN_INTERVAL_MILLIS: Long = 30_000L
+
         /** The pause before re-dialing after a session that ran: 2 s. */
         const val DEFAULT_BASE_RECONNECT_DELAY_MILLIS: Long = 2_000L
 

@@ -49,6 +49,7 @@ import com.doyledit.sotto.ui.conversation.VoicePreferencesForm
  *     onBack: Leave settings.
  *     onPair: Open the pairing ceremony.
  *     onOpenWakeWord: Open wake-word enrollment (threshold calibration and voice match).
+ *     onOpenDiagnostics: Open the diagnostics log screen.
  *     onErased: Called once every local store has been cleared, so the caller can restart the
  *         app at first-run onboarding.
  */
@@ -59,6 +60,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onPair: () -> Unit,
     onOpenWakeWord: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     onErased: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(LocalContext.current)),
@@ -118,6 +120,7 @@ fun SettingsScreen(
             AssistantRoleCard(modifier = Modifier.fillMaxWidth())
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
             StoreKeySection(state, viewModel)
+            DiagnosticsSection(onOpenDiagnostics)
             AboutSection(state)
             DataSection(viewModel::ask, enabled = !state.rotation.destructiveBlocked)
         }
@@ -213,6 +216,19 @@ private fun AboutSection(state: SettingsUiState) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+private fun DiagnosticsSection(onOpen: () -> Unit) {
+    SectionCard("Diagnostics") {
+        Text(
+            "A log of link drops, wake near misses and how long each turn took, to explain a " +
+                "slow or missed reply. It stays on this phone.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) { Text("Diagnostics") }
     }
 }
 

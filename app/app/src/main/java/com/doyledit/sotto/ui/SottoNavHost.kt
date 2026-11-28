@@ -22,6 +22,7 @@ import androidx.navigation.navArgument
 import com.doyledit.sotto.assist.AssistInvocations
 import com.doyledit.sotto.ui.conversation.ConversationScreen
 import com.doyledit.sotto.ui.conversation.DrawerNavigation
+import com.doyledit.sotto.ui.diagnostics.DiagnosticsScreen
 import com.doyledit.sotto.ui.enrollment.WakeWordEnrollmentScreen
 import com.doyledit.sotto.ui.enrollment.WakeWordStatusScreen
 import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
@@ -89,6 +90,7 @@ fun SottoNavHost(
                 onBack = { navController.popBackStack() },
                 onPair = { navController.navigate(Route.Pairing.path) },
                 onOpenWakeWord = { navController.navigate(Route.WakeWord.path) },
+                onOpenDiagnostics = { navController.navigate(Route.Diagnostics.path) },
                 // An erase returns the app to a fresh install, including the onboarding flag, so
                 // the user lands back on the welcome with nothing behind it on the back stack.
                 onErased = {
@@ -97,6 +99,9 @@ fun SottoNavHost(
                     }
                 },
             )
+        }
+        composable(Route.Diagnostics.path) {
+            DiagnosticsScreen(onBack = { navController.popBackStack() })
         }
         composable(Route.Pairing.path) {
             PairingScreen(

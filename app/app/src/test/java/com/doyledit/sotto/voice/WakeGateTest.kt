@@ -6,6 +6,7 @@ package com.doyledit.sotto.voice
 import com.doyledit.sotto.voice.enroll.SpeakerEmbedder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -111,5 +112,20 @@ class WakeGateTest {
 
         assertEquals(1, builds)
         assertEquals(2, embedder.embeds)
+    }
+
+    @Test
+    fun exposesTheMatchScoreOfTheLastCheck() {
+        val gate = SpeakerVerifyingGate(arrayOf(enrolled), threshold = 0.5f) { FakeEmbedder(floatArrayOf(0f, 1f)) }
+        assertNull(gate.lastScore)
+        gate.allow(window)
+        assertEquals(0f, gate.lastScore!!, 1e-6f)
+    }
+
+    @Test
+    fun aFallOpenCheckHasNoScore() {
+        val gate = SpeakerVerifyingGate(arrayOf(enrolled), threshold = 0.5f) { null }
+        gate.allow(window)
+        assertNull(gate.lastScore)
     }
 }

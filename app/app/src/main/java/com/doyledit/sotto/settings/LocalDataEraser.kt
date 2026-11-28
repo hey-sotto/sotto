@@ -4,6 +4,8 @@
 package com.doyledit.sotto.settings
 
 import android.content.Context
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
+import com.doyledit.sotto.diagnostics.FileDiagnosticsLog
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.storekey.PreferenceRotationStateStore
 import com.doyledit.sotto.sync.SyncGraph
@@ -106,6 +108,9 @@ class LocalDataEraser(
     }
 
     companion object {
+        // The diagnostics log is a process singleton holding its events in memory, so it also goes
+        // through liveStores (diagnosticsStores): deleting the file alone would leave the list and
+        // any batched, unwritten events behind.
         // The tool-policy file is not here: its store records every tool as an explicit
         // "off" on erase, and those records must outlive a process death until they sync,
         // or the Mac's older "on" rows would switch the tools back on (sync.md 7.4).
@@ -116,6 +121,7 @@ class LocalDataEraser(
                 AndroidStoreKeyVault.BLOB_FILE,
                 AndroidStoreKeyVault.PENDING_BLOB_FILE,
                 AndroidVoiceprintVault.BLOB_FILE,
+                FileDiagnosticsLog.FILE_NAME,
             )
 
         /** Every preference file the app writes; [forContext] clears each one on erase. */
@@ -131,6 +137,23 @@ class LocalDataEraser(
                 ContactHistoryStore.FILE,
                 // What a finished key rotation still owes (a confirm, a backup): booleans only.
                 PreferenceRotationStateStore.FILE,
+                // The diagnostics switch (issue #464).
+                FileDiagnosticsLog.PREFS_FILE,
+            )
+
+        /**
+         * The live-store entry that wipes [log]: empties its memory and file, then switches it
+         * back on so the in-memory flag matches the cleared preference file.
+         *
+         * Arguments:
+         *     log: The process's diagnostics log.
+         */
+        internal fun diagnosticsStores(log: DiagnosticsLog): List<ClearableStore> =
+            listOf(
+                ClearableStore {
+                    log.clear()
+                    log.setEnabled(true)
+                },
             )
 
         /** The eraser over this app's real stores. */
@@ -150,7 +173,7 @@ class LocalDataEraser(
                         // the Mac sent live only in memory (docs/specs/sync.md section 1), and no
                         // other unpushed phone record may reach the next paired Mac.
                         ClearableStore { syncGraph.eraseLocalState() },
-                    ),
+                    ) + diagnosticsStores(DiagnosticsLog.get(app)),
             )
         }
     }

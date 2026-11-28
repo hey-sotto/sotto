@@ -6,6 +6,7 @@ package com.doyledit.sotto.sync
 import com.doyledit.sotto.transport.DuplexStream
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
+import com.doyledit.sotto.transport.SidecarErrorCode
 import com.doyledit.sotto.transport.closeOnCancel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +26,11 @@ import java.io.InputStream
 import java.io.OutputStream
 
 /** A sync stream the sidecar refused to open. */
-class SyncStreamException(message: String) : Exception(message)
+class SyncStreamException(
+    message: String,
+    /** The sidecar's fixed `error.code` (transport.md 2.4), or null when it gave none. Never text. */
+    val code: String? = null,
+) : Exception(message)
 
 /**
  * The dialer half of the sync stream (docs/specs/sync.md section 2, transport spec 2.6). It
@@ -58,7 +63,11 @@ class SidecarSyncStreamClient(
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) : SyncStreamOpener {
     override suspend fun open(): SyncStream {
-        val peer = macPeer() ?: throw SyncStreamException("no Mac is paired, so there is nothing to sync with")
+        val peer =
+            macPeer() ?: throw SyncStreamException(
+                "no Mac is paired, so there is nothing to sync with",
+                SidecarErrorCode.NOT_PAIRED,
+            )
         val connection = connector.open()
         // Every failure past this point must close the connection. The engine re-dials on a
         // backoff forever, so a refused handshake that leaked its socket would leak one file
@@ -104,7 +113,8 @@ class SidecarSyncStreamClient(
         val response = json.parseToJsonElement(line).jsonObject
         if (response["ok"]?.jsonPrimitive?.booleanOrNull != true) {
             val message = response["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-            throw SyncStreamException(message ?: "the sidecar refused the sync stream")
+            val code = response["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content
+            throw SyncStreamException(message ?: "the sidecar refused the sync stream", code)
         }
         return response["result"]?.jsonObject ?: JsonObject(emptyMap())
     }

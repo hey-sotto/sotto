@@ -6,6 +6,7 @@ package com.doyledit.sotto.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
 import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
 import com.doyledit.sotto.voice.enroll.SpeakerEmbedder
 import com.doyledit.sotto.voice.oww.OpenWakeWordEngine
@@ -142,6 +143,7 @@ class WakeWord private constructor(context: Context) {
             // enrolls (or changes the setting) picks it up. Falls open unless voice match is on
             // and a voiceprint is enrolled (#390).
             gateFactory = { buildGate() },
+            diagnostics = DiagnosticsLog.get(appContext),
         )
 
     private fun buildGate(): WakeGate {

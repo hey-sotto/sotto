@@ -3,14 +3,19 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
+import com.doyledit.sotto.diagnostics.LinkFailure
+import com.doyledit.sotto.diagnostics.LinkFailureMapper
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.useConnection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.Serializable
@@ -55,12 +60,41 @@ class TunnelingChatCompletionsClient(
     private val json: Json = DEFAULT_JSON,
     /** The surface this client's turns come from; only the wake overlay's sends a header. */
     internal val origin: ChatOrigin = ChatOrigin.APP,
+    /** Where each turn's link outcome goes (issue #464). */
+    private val linkEvents: LinkEventCollapser = LinkEventCollapser.None,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : ChatCompletionsClient {
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+    ): Flow<StreamEvent> =
+        flow {
+            // Set once the response starts, so a reset mid-stream can still log its lifetime.
+            val started = LongArray(1) { NOT_STARTED }
+            emitAll(
+                exchange(messages, voice, turnId, binding, started)
+                    .catch { cause ->
+                        // Logging skips a cancellation; the failure event is emitted exactly as before.
+                        if (cause !is CancellationException) {
+                            val lifetime =
+                                started[0].takeIf { it != NOT_STARTED }?.let { (clock() - it).coerceAtLeast(0) }
+                            linkEvents.failure(cause, durationMillis = lifetime)
+                        }
+                        emit(StreamEvent.Failed(cause.message ?: "transport error", MAC_UNREACHABLE))
+                    },
+            )
+        }
+            .flowOn(ioDispatcher)
+
+    /** The dial, handshake, request and response, as a flow that may throw; [stream] catches it. */
+    private fun exchange(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
+        binding: ChatBinding?,
+        started: LongArray,
     ): Flow<StreamEvent> =
         flow {
             connector.useConnection { connection ->
@@ -71,31 +105,38 @@ class TunnelingChatCompletionsClient(
                 reader.readLine() // hello ok; any handshake fault surfaces as a dropped stream
 
                 sendControl(output, tunnelOpenRequest())
-                if (!isOk(reader.readLine())) {
+                val tunnelReply = reader.readLine()
+                if (!isOk(tunnelReply)) {
+                    linkEvents.failure(LinkFailureMapper.fromTunnelRefusal(errorCode(tunnelReply)))
                     emit(StreamEvent.Failed("the tunnel to the Mac could not be opened", MAC_UNREACHABLE))
                     return@useConnection
                 }
 
                 output.write(completionRequest(json, model, messages, voice, turnId, binding, origin).toByteArray())
                 output.flush()
-                streamHttpResponse(reader)
+                started[0] = clock()
+                streamHttpResponse(reader, started[0])
             }
         }
-            .catch { cause -> emit(StreamEvent.Failed(cause.message ?: "transport error", MAC_UNREACHABLE)) }
-            .flowOn(ioDispatcher)
 
-    private suspend fun FlowCollector<StreamEvent>.streamHttpResponse(reader: BufferedReader) {
+    private suspend fun FlowCollector<StreamEvent>.streamHttpResponse(
+        reader: BufferedReader,
+        startedAt: Long,
+    ) {
         val head = readResponseHead(reader)
         val code = head.status
         if (code == null) {
             // No status line at all: the tunnel opened but nothing on the far side answered
             // (the orchestrator is stopped), which is an unreachable Mac, not a Mac error.
+            linkEvents.failure(LinkFailure.DROPPED)
             emit(StreamEvent.Failed("the Mac sent no HTTP response", MAC_UNREACHABLE))
             return
         }
         if (code !in HTTP_OK_MIN..HTTP_OK_MAX) {
             // Read the error body so a locked Mac and a chat the Mac no longer has surface as
             // their own codes ([httpFailure]); every other status is a plain HTTP error.
+            // A 5xx is the Mac in trouble; any other answer means the link worked.
+            if (code >= HTTP_SERVER_ERROR) linkEvents.failure(LinkFailure.HTTP_STATUS, code) else linkEvents.ok()
             emit(httpFailure(code, reader.readText()))
             return
         }
@@ -103,7 +144,10 @@ class TunnelingChatCompletionsClient(
         // chat this turn landed in even if the stream dies later (issue #444).
         head.routed()?.let { emit(it) }
         if (!emitSseEvents(reader)) {
+            linkEvents.failure(LinkFailure.DROPPED, durationMillis = (clock() - startedAt).coerceAtLeast(0))
             emit(StreamEvent.Failed("the stream ended before completion", MAC_UNREACHABLE))
+        } else {
+            linkEvents.ok((clock() - startedAt).coerceAtLeast(0))
         }
     }
 
@@ -136,6 +180,14 @@ class TunnelingChatCompletionsClient(
         output.write((line + "\n").toByteArray())
         output.flush()
     }
+
+    /** The sidecar's fixed `error.code` from a control reply line, or null. Never the message. */
+    private fun errorCode(line: String?): String? =
+        line?.let {
+            runCatching {
+                json.parseToJsonElement(it).jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content
+            }.getOrNull()
+        }
 
     private fun isOk(line: String?): Boolean =
         line != null &&
@@ -177,6 +229,8 @@ class TunnelingChatCompletionsClient(
         )
 
     companion object {
+        private const val NOT_STARTED = -1L
+
         /** The `X-Sotto-Turn-Id` format the Mac accepts (api.md); anything else is not sent. */
         val TURN_ID_FORMAT: Regex = Regex("^[0-9A-Za-z-]{8,64}$")
 
@@ -221,6 +275,7 @@ class TunnelingChatCompletionsClient(
         private const val CLIENT_VERSION = "0.3.1"
         private const val DATA_ALPN = "sotto/data/1"
         private const val PROTOCOL_VERSION = 1
+        private const val HTTP_SERVER_ERROR = 500
         private const val HTTP_OK_MIN = 200
         private const val HTTP_OK_MAX = 299
         private val DEFAULT_JSON =

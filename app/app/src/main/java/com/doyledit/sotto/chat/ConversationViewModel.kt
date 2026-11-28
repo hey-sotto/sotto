@@ -4,11 +4,21 @@
 package com.doyledit.sotto.chat
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.doyledit.sotto.diagnostics.AndroidDeviceContextSource
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
+import com.doyledit.sotto.diagnostics.LinkFailure
+import com.doyledit.sotto.diagnostics.LinkFailureMapper
+import com.doyledit.sotto.diagnostics.ServedBy
+import com.doyledit.sotto.diagnostics.TurnMode
+import com.doyledit.sotto.diagnostics.TurnStage
+import com.doyledit.sotto.diagnostics.TurnTimer
 import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
 import com.doyledit.sotto.models.ServedModelSink
 import com.doyledit.sotto.models.ServedModels
@@ -93,7 +103,7 @@ import kotlinx.coroutines.launch
  * @property projectsRestClient the Mac's own project listing, which marks the default project:
  *     the drawer groups chats under it and a move to "No project" names the default's id.
  */
-@Suppress("LongParameterList") // seam-injection aggregation point; 5 of 9 params are defaulted
+@Suppress("LongParameterList", "TooManyFunctions") // seam-injection point; the turn plumbing is one cohesive loop
 class ConversationViewModel(
     private val client: ChatCompletionsClient,
     private val projectsClient: ProjectsClient,
@@ -104,6 +114,8 @@ class ConversationViewModel(
     private val onLinkOnline: suspend () -> Unit = {},
     private val servedModels: ServedModelSink = ServedModels,
     private val projectsRestClient: ProjectsRestClient = StubProjectsRestClient,
+    /** Times each turn for the diagnostics log; the voice loop marks its own stages on it. */
+    val turnTimer: TurnTimer = TurnTimer(DiagnosticsLog.None, System::currentTimeMillis, SystemClock::elapsedRealtime),
 ) : ViewModel() {
     /**
      * Convenience constructor for callers that do not persist the session: it wires the
@@ -127,6 +139,9 @@ class ConversationViewModel(
 
     private var streamJob: Job? = null
 
+    /** What answered the turn in flight, for its timing record. */
+    private var turnServedBy = ServedBy.MAC
+
     /** The conversation to resend if [ConversationIntent.Retry] fires; null unless the
      * last turn failed on the stream. A load failure leaves this null so retry reloads. */
     private var retryHistory: List<ChatMessage>? = null
@@ -141,6 +156,7 @@ class ConversationViewModel(
             // failed turn's retry, so a later Retry can never resend one conversation's
             // transcript into another; tapping the open chat or deleting another keeps it.
             cancelStream = {
+                abandonTurn()
                 streamJob?.cancel()
                 retryHistory = null
             },
@@ -227,6 +243,10 @@ class ConversationViewModel(
         turnId: String? = null,
     ) {
         retryHistory = null
+        // A voice turn was begun by the voice loop when the owner invoked it; typed sends and
+        // retries begin here.
+        if (!voice) turnTimer.begin(TurnMode.TYPED)
+        turnServedBy = ServedBy.MAC
         _state.update {
             it.copy(
                 messages = history + ChatMessage(Role.Assistant, "", isStreaming = true),
@@ -239,7 +259,8 @@ class ConversationViewModel(
         // The turn goes to the chat this conversation is bound to (issue #444), read when the
         // turn starts; the Mac's echo of a new chat binds it through reduceStreamEvent.
         val binding = _state.value.binding
-        streamJob = viewModelScope.launch { collectStream(history, voice, turnId, binding) }
+        val serial = turnTimer.serial
+        streamJob = viewModelScope.launch { collectStream(history, voice, turnId, binding, serial) }
     }
 
     private suspend fun collectStream(
@@ -247,11 +268,12 @@ class ConversationViewModel(
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        serial: Long,
     ) {
         val progress = TurnProgress(startedBound = binding?.chatId != null)
         client
             .stream(history, voice, turnId, binding)
-            .catch { failTurn(history) }
+            .catch { failTurn(history, serial) }
             .collect { event ->
                 progress.observe(event)
                 when (event) {
@@ -264,23 +286,47 @@ class ConversationViewModel(
                         if (event.code == TunnelingChatCompletionsClient.MAC_UNREACHABLE) {
                             linkStatusSource.recheck()
                         }
+                        val failure = LinkFailureMapper.fromTurnFailure(event.code)
+                        turnTimer.finishFor(serial, turnServedBy, ok = false, failure = failure)
                     }
                     // The phone only answers a turn the Mac produced nothing for, so this
                     // is itself evidence the link moved since the last check.
-                    StreamEvent.ServedLocally -> linkStatusSource.recheck()
+                    StreamEvent.ServedLocally -> {
+                        turnServedBy = ServedBy.ON_DEVICE
+                        linkStatusSource.recheck()
+                    }
                     is StreamEvent.ServedBy -> servedModels.report(event.model)
+                    is StreamEvent.Delta ->
+                        if (event.content.isNotEmpty()) turnTimer.markFor(serial, TurnStage.FIRST_BYTE)
+                    StreamEvent.Done -> turnTimer.finishFor(serial, turnServedBy, ok = true, failure = null)
                     else -> Unit
                 }
                 _state.update { reduceStreamEvent(it, event) }
             }
-        if (!progress.sawDone && _state.value.error == null) failTurn(history)
+        if (!progress.sawDone && _state.value.error == null) failTurn(history, serial)
         if (progress.changedChats(boundNow = _state.value.selectedChatId != null)) chatManager.refresh()
         // A new chat's project gone from the Mac: the drawer drops it too.
         if (_state.value.error == PROJECT_GONE_NOTICE) chatOrganizer.loadProjects()
     }
 
-    private fun failTurn(history: List<ChatMessage>) {
+    // A turn the stream never finished (a chat or project switch, a cleared ViewModel) is the
+    // owner's interruption: not ok, no failure class. Called before the cancel, never from the
+    // cancelled coroutine, which unwinds after the next turn has begun.
+    private fun abandonTurn() {
+        turnTimer.abandon(turnServedBy)
+    }
+
+    override fun onCleared() {
+        abandonTurn()
+        turnTimer.settle()
+    }
+
+    private fun failTurn(
+        history: List<ChatMessage>,
+        serial: Long,
+    ) {
         retryHistory = history
+        turnTimer.finishFor(serial, turnServedBy, ok = false, failure = LinkFailure.DROPPED)
         // A turn that died on the transport is exactly when the link may have moved (the
         // Mac slept, the network changed), so ask the source to re-check now instead of
         // leaving a bare error over a link the UI still claims is online.
@@ -306,6 +352,7 @@ class ConversationViewModel(
 
     private fun selectProject(projectId: String?) {
         if (projectId == _state.value.selectedProjectId) return
+        abandonTurn()
         streamJob?.cancel()
         retryHistory = null
         _state.update { reduceProjectSelected(it, projectId) }
@@ -356,6 +403,7 @@ class ConversationViewModel(
                 initializer {
                     val store = MacPeerStore.forContext(context)
                     val socketPath = SidecarHost.socketPath(context)
+                    val dataLinkEvents = LinkEventCollapser.dataPlane(context)
                     val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
                     val deliverer = StoreKeyDelivery.forContext(context)
                     val rotation = KeyRotation.forContext(context)
@@ -371,6 +419,7 @@ class ConversationViewModel(
                                         socketPath = socketPath,
                                         edge = edge,
                                         origin = origin,
+                                        linkEvents = dataLinkEvents,
                                         macPeer = store::load,
                                     ),
                                 ) { deliverer.ensureUnlocked() },
@@ -381,9 +430,17 @@ class ConversationViewModel(
                             ProbingLinkStatusSource(
                                 probe = SidecarHealthProbe(LocalSocketConnector(socketPath), store::load),
                                 paired = { store.load() != null },
+                                diagnostics = DiagnosticsLog.get(context),
+                                deviceContext = AndroidDeviceContextSource(context),
+                            ),
+                        turnTimer =
+                            TurnTimer(
+                                DiagnosticsLog.get(context),
+                                System::currentTimeMillis,
+                                SystemClock::elapsedRealtime,
                             ),
                         sessionStore = InMemorySessionStateRepository(),
-                        chatsClient = PairingAwareChatsClient(socketPath, store::load),
+                        chatsClient = PairingAwareChatsClient(socketPath, store::load, dataLinkEvents),
                         // A phone that has never paired has no Mac to fall back from; it is
                         // in setup, not off-network, so it keeps the pairing prompt.
                         edgeReady = { store.load() != null && edge.isReady() },
@@ -399,7 +456,7 @@ class ConversationViewModel(
                         },
                         // The drawer's project groups and the default project come from the
                         // Mac's REST listing, resolved against the pairing state per call.
-                        projectsRestClient = PairingAwareProjectsRestClient(socketPath, store::load),
+                        projectsRestClient = PairingAwareProjectsRestClient(socketPath, store::load, dataLinkEvents),
                     )
                 }
             }

@@ -3,6 +3,11 @@
 
 package com.doyledit.sotto.tools
 
+import com.doyledit.sotto.diagnostics.FakeDeviceContext
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
+import com.doyledit.sotto.diagnostics.LinkFailure
+import com.doyledit.sotto.diagnostics.LinkPlane
+import com.doyledit.sotto.diagnostics.RecordingDiagnosticsLog
 import com.doyledit.sotto.tools.control.ControlMessage
 import com.doyledit.sotto.tools.control.ControlStream
 import com.doyledit.sotto.tools.control.ControlStreamException
@@ -18,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
@@ -245,5 +251,166 @@ class ToolLoopControllerTest {
             assertEquals(100L, gaps[0])
             assertEquals(200L, gaps[1])
             assertEquals(400L, gaps[2])
+        }
+
+    @Test
+    fun aFailedDialRecordsAControlFailureAndAnOpenedStreamRecordsOk() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            var calls = 0
+            val opener =
+                ControlStreamOpener {
+                    if (calls++ == 0) throw ControlStreamException("secret detail") else FakeControlStream()
+                }
+            val controller =
+                ToolLoopController(
+                    opener,
+                    handlerFactory(okExecutor),
+                    100,
+                    10_000,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            val job = launch { controller.run() }
+            advanceTimeBy(500)
+            runCurrent()
+            job.cancelAndJoin()
+
+            assertTrue(log.links.all { it.plane == LinkPlane.CONTROL })
+            assertEquals(listOf(false, true), log.links.map { it.ok })
+            assertEquals(LinkFailure.SIDECAR_DOWN, log.links[0].failure)
+            assertTrue(log.events.none { it.toString().contains("secret detail") })
+        }
+
+    @Test
+    fun aStreamThatOpenedThenEndedRecordsDroppedWithItsLifetime() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val stream = FakeControlStream()
+            var opened = false
+            val controller =
+                ToolLoopController(
+                    ControlStreamOpener {
+                        if (opened) throw ControlStreamException("down") else stream.also { opened = true }
+                    },
+                    handlerFactory(okExecutor),
+                    100,
+                    10_000,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            val job = launch { controller.run() }
+            runCurrent()
+            advanceTimeBy(5_000)
+            stream.endInbound()
+            runCurrent()
+            advanceTimeBy(1_000)
+            runCurrent()
+            job.cancelAndJoin()
+
+            val dropped = log.links.first { it.failure == LinkFailure.DROPPED }
+            assertEquals(5_000L, dropped.durationMillis)
+        }
+
+    @Test
+    fun cancellingTheLoopRecordsNoDrop() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val controller =
+                ToolLoopController(
+                    ControlStreamOpener { FakeControlStream() },
+                    handlerFactory(okExecutor),
+                    100,
+                    10_000,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            val job = launch { controller.run() }
+            runCurrent()
+            job.cancelAndJoin()
+            assertTrue(log.links.none { it.failure == LinkFailure.DROPPED })
+        }
+
+    @Test
+    fun anUnpairedDialRecordsNotPairedNotSidecarDown() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val opener = ControlStreamOpener { throw ControlStreamException("no paired Mac to dial", "not_paired") }
+            val controller =
+                ToolLoopController(
+                    opener,
+                    handlerFactory(okExecutor),
+                    100,
+                    10_000,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            val job = launch { controller.run() }
+            advanceTimeBy(500)
+            runCurrent()
+            job.cancelAndJoin()
+            LinkEventCollapser.flushAll()
+
+            assertEquals(LinkFailure.NOT_PAIRED, log.links.first().failure)
+        }
+
+    @Test
+    fun aClockThatJumpsBackNeverWritesANegativeDuration() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val stream = FakeControlStream()
+            var opened = false
+            var wall = 10_000_000L
+            val controller =
+                ToolLoopController(
+                    ControlStreamOpener {
+                        if (opened) throw ControlStreamException("down") else stream.also { opened = true }
+                    },
+                    handlerFactory(okExecutor),
+                    100,
+                    10_000,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { wall },
+                )
+            val job = launch { controller.run() }
+            runCurrent()
+            wall -= 3_600_000
+            stream.endInbound()
+            runCurrent()
+            advanceTimeBy(500)
+            runCurrent()
+            job.cancelAndJoin()
+            LinkEventCollapser.flushAll()
+
+            assertTrue(log.links.all { (it.durationMillis ?: 0L) >= 0L })
+        }
+
+    @Test
+    fun anOpenThenDropLoopFoldsIntoFewLinesBecauseTheOkRateLimitIsWired() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val controller =
+                ToolLoopController(
+                    ControlStreamOpener { FakeControlStream().also { it.endInbound() } },
+                    handlerFactory(okExecutor),
+                    100,
+                    10_000,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            val job = launch { controller.run() }
+            advanceTimeBy(1_500)
+            runCurrent()
+            job.cancelAndJoin()
+            LinkEventCollapser.flushAll()
+
+            assertTrue("lines: ${log.links.size}", log.links.size <= 4)
+            assertTrue(log.links.sumOf { it.repeats } >= 10)
         }
 }

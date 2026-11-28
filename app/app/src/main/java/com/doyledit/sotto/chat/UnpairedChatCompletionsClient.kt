@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeer
 import kotlinx.coroutines.flow.Flow
@@ -44,16 +45,18 @@ object UnpairedChatCompletionsClient : ChatCompletionsClient {
  * @property edge the on-device fallback, or null on a build without one.
  * @property origin the surface this conversation's turns come from (the wake overlay's sends
  *     `X-Sotto-Origin: wake`; every other surface sends none).
+ * @property linkEvents where each turn's link outcome is recorded in the diagnostics log.
  * @property macPeer reads the currently paired Mac, or null when unpaired.
  */
 class PairingAwareChatCompletionsClient(
     private val socketPath: String,
     private val edge: LocalCompletions? = null,
     private val origin: ChatOrigin = ChatOrigin.APP,
+    private val linkEvents: LinkEventCollapser = LinkEventCollapser.None,
     private val macPeer: () -> MacPeer?,
 ) : ChatCompletionsClient {
     /** The client this turn streams through, for the pairing state right now. */
-    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath, edge, origin)
+    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath, edge, origin, linkEvents)
 
     override fun stream(
         messages: List<ChatMessage>,
@@ -69,13 +72,15 @@ class PairingAwareChatCompletionsClient(
  *
  * @property socketPath the in-process sidecar's control socket path.
  * @property macPeer reads the currently paired Mac, or null when unpaired.
+ * @property linkEvents where each request's outcome is recorded in the diagnostics log.
  */
 class PairingAwareChatsClient(
     private val socketPath: String,
     private val macPeer: () -> MacPeer?,
+    private val linkEvents: LinkEventCollapser = LinkEventCollapser.None,
 ) : ChatsClient {
     /** The client this call runs against, for the pairing state right now. */
-    fun delegate(): ChatsClient = chatsClientFor(macPeer(), socketPath)
+    fun delegate(): ChatsClient = chatsClientFor(macPeer(), socketPath, linkEvents)
 
     override suspend fun list(hidden: HiddenFilter): List<Chat> = delegate().list(hidden)
 
@@ -117,6 +122,7 @@ class PairingAwareChatsClient(
  * @param socketPath the in-process sidecar's control socket path.
  * @param edge the on-device fallback, or null when the build has none.
  * @param origin the surface the conversation's turns come from.
+ * @param linkEvents where each turn's link outcome is recorded in the diagnostics log.
  * @return the client the conversation should stream through.
  */
 fun completionsClientFor(
@@ -124,6 +130,7 @@ fun completionsClientFor(
     socketPath: String,
     edge: LocalCompletions? = null,
     origin: ChatOrigin = ChatOrigin.APP,
+    linkEvents: LinkEventCollapser = LinkEventCollapser.None,
 ): ChatCompletionsClient =
     macPeer?.let { peer ->
         val tunneling =
@@ -131,6 +138,7 @@ fun completionsClientFor(
                 connector = LocalSocketConnector(socketPath),
                 macPeer = peer,
                 origin = origin,
+                linkEvents = linkEvents,
             )
         edge?.let { FallbackChatCompletionsClient(tunneling, it) } ?: tunneling
     } ?: UnpairedChatCompletionsClient
@@ -141,12 +149,14 @@ fun completionsClientFor(
  *
  * @param macPeer the paired Mac, or null when this phone has not paired.
  * @param socketPath the in-process sidecar's control socket path.
+ * @param linkEvents where each request's outcome is recorded in the diagnostics log.
  * @return the client the drawer lists chats through.
  */
 fun chatsClientFor(
     macPeer: MacPeer?,
     socketPath: String,
+    linkEvents: LinkEventCollapser = LinkEventCollapser.None,
 ): ChatsClient =
     macPeer?.let {
-        TunnelingChatsClient(connector = LocalSocketConnector(socketPath), macPeer = it)
+        TunnelingChatsClient(connector = LocalSocketConnector(socketPath), macPeer = it, linkEvents = linkEvents)
     } ?: StubChatsClient

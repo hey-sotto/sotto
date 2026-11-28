@@ -111,6 +111,24 @@ class OnDeviceDictation(
 
     @Volatile private var captureJob: Job? = null
 
+    private val speechEndHooks = HookStack<() -> Unit>()
+
+    /**
+     * Run [hook] once when a capture ends because the speaker stopped (a hands-free pause, or the
+     * hold released), before the final transcript lands. The turn timer's speech-end stamp
+     * (issue #464). It carries nothing, runs on the capture thread (or on the caller of [stop])
+     * and must be cheap; a throw is swallowed so timing can never break dictation. This engine is
+     * shared by the in-app screen and the overlay: the newest installed hook runs, and removing
+     * one never disturbs another.
+     *
+     * Arguments:
+     *     hook: What to run at the end of speech.
+     *
+     * Returns:
+     *     The removal to run when the installer goes away.
+     */
+    fun installSpeechEndHook(hook: () -> Unit): () -> Unit = speechEndHooks.install(hook)
+
     init {
         // Build the models once, eagerly, off the main thread so the first press is
         // instant rather than blocking on loading the large encoder into ONNX Runtime.
@@ -154,7 +172,10 @@ class OnDeviceDictation(
     }
 
     /** Stop capturing; the recognizer is drained and emits its final result. */
-    override fun stop() = coordinator.stop()
+    override fun stop() {
+        if (capturing) speechEnded()
+        coordinator.stop()
+    }
 
     /** Abandon the session and drop any pending transcript (a dismissal or after commit).
      * Clears state at once so a stale transcript cannot leak to the next consumer of the
@@ -187,6 +208,10 @@ class OnDeviceDictation(
             caser = null
         }
         scope.cancel()
+    }
+
+    private fun speechEnded() {
+        runCatching { speechEndHooks.top()?.invoke() }
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -291,7 +316,10 @@ class OnDeviceDictation(
                 val partial = if (endpoint) committed else join(committed, text)
                 // Hands-free: a pause after real speech ends the utterance, so stop
                 // capturing and let the drain below emit the final text.
-                if (endpoint && autoEndpoint && committed.isNotBlank()) capturing = false
+                if (endpoint && autoEndpoint && committed.isNotBlank()) {
+                    speechEnded()
+                    capturing = false
+                }
                 rawPartials.trySend(partial)
             }
             // Drain whatever is buffered so the last words are not lost. Stop the punctuation

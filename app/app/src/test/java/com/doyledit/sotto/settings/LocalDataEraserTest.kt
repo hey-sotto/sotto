@@ -3,6 +3,9 @@
 
 package com.doyledit.sotto.settings
 
+import com.doyledit.sotto.diagnostics.FileDiagnosticsLog
+import com.doyledit.sotto.diagnostics.WakeEvent
+import com.doyledit.sotto.diagnostics.WakeKind
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.storekey.PreferenceRotationStateStore
 import com.doyledit.sotto.tools.ContactHistoryStore
@@ -11,6 +14,7 @@ import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -199,6 +203,7 @@ class LocalDataEraserTest {
                 BlockedGrantStore.FILE,
                 ContactHistoryStore.FILE,
                 PreferenceRotationStateStore.FILE,
+                FileDiagnosticsLog.PREFS_FILE,
             ),
             LocalDataEraser.PREFERENCE_FILES,
         )
@@ -211,6 +216,7 @@ class LocalDataEraserTest {
                 AndroidStoreKeyVault.BLOB_FILE,
                 AndroidStoreKeyVault.PENDING_BLOB_FILE,
                 AndroidVoiceprintVault.BLOB_FILE,
+                FileDiagnosticsLog.FILE_NAME,
             ),
             LocalDataEraser.ERASABLE_FILES,
         )
@@ -219,6 +225,39 @@ class LocalDataEraserTest {
             ToolPolicyStore.FILE_NAME in LocalDataEraser.ERASABLE_FILES,
         )
     }
+
+    @Test
+    fun eraseEverythingWipesTheDiagnosticsLogFileMemoryAndPausedFlag() =
+        runBlocking {
+            filesDir = tmp.newFolder("files")
+            val prefs = FakePreferenceBackend()
+            val log =
+                FileDiagnosticsLog(
+                    file = File(filesDir, FileDiagnosticsLog.FILE_NAME),
+                    prefs = prefs,
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    clock = { 1_000L },
+                )
+            log.record(
+                WakeEvent(1_000L, WakeKind.NEAR_MISS, peakScore = 0.2f, threshold = 0.3f, matchScore = null),
+            )
+            log.flush()
+            assertTrue(exists(FileDiagnosticsLog.FILE_NAME))
+            log.setEnabled(false)
+            val leftover = File(filesDir, "diagnostics-77.tmp").apply { writeText("{}") }
+
+            LocalDataEraser(
+                filesDir = filesDir,
+                preferences = listOf(prefs),
+                liveStores = LocalDataEraser.diagnosticsStores(log),
+            ).eraseEverything()
+
+            assertFalse(exists(FileDiagnosticsLog.FILE_NAME))
+            assertFalse("a crashed rewrite's temp copy must not survive an erase", leftover.exists())
+            assertTrue(log.snapshot().isEmpty())
+            assertTrue("erase returns logging to its default, on", log.enabled.value)
+            assertEquals(1, prefs.clears)
+        }
 
     @Test
     fun eraseEverythingEmptiesTheContactHistory() =

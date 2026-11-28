@@ -3,7 +3,9 @@
 
 package com.doyledit.sotto.voice.oww
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,5 +60,52 @@ class OwwDetectorTest {
         d.reset()
         // After reset the warm-up applies again, so an immediate hot hop is ignored.
         assertFalse(d.onScore(0.9f))
+    }
+
+    private fun warmed() = detector().also { d -> repeat(3) { d.onScore(0f) } }
+
+    @Test
+    fun aRunThatEndsWithoutFiringReportsItsPeakAsANearMiss() {
+        val d = warmed()
+        listOf(0.0f, 0.14f, 0.2f, 0.05f).forEach { assertFalse(d.onScore(it)) }
+        assertEquals(0.2f, d.takeNearMissPeak()!!, 0f)
+        assertNull(d.takeNearMissPeak())
+    }
+
+    @Test
+    fun aRunThatFiresIsNotANearMissAndKeepsItsPeak() {
+        val d = warmed()
+        assertFalse(d.onScore(0.7f))
+        assertTrue(d.onScore(0.9f))
+        assertEquals(0.9f, d.lastRunPeak, 0f)
+        d.onScore(0.0f)
+        assertNull(d.takeNearMissPeak())
+    }
+
+    @Test
+    fun aSingleHotHopThatFallsShortOfPatienceIsANearMiss() {
+        val d = warmed()
+        d.onScore(0.9f)
+        d.onScore(0.0f)
+        assertEquals(0.9f, d.takeNearMissPeak()!!, 0f)
+    }
+
+    @Test
+    fun scoresBelowTheNearMissFloorReportNothing() {
+        val d = warmed()
+        listOf(0.09f, 0.09f, 0.0f).forEach { d.onScore(it) }
+        assertNull(d.takeNearMissPeak())
+    }
+
+    @Test
+    fun nearMissesWithinOneTakeKeepTheLargestPeak() {
+        val d = warmed()
+        listOf(0.15f, 0.0f, 0.25f, 0.0f).forEach { d.onScore(it) }
+        assertEquals(0.25f, d.takeNearMissPeak()!!, 0f)
+    }
+
+    @Test
+    fun exposesItsThreshold() {
+        assertEquals(0.5f, detector().threshold, 0f)
     }
 }

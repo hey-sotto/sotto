@@ -4,6 +4,8 @@
 package com.doyledit.sotto.sync
 
 import android.content.Context
+import com.doyledit.sotto.diagnostics.AndroidDeviceContextSource
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
 import com.doyledit.sotto.projects.ProjectsClient
 import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.tools.ToolPolicyWriteThrough
@@ -95,6 +97,8 @@ class SyncGraph private constructor(context: Context) {
                     onDeviceId = { deviceId = it },
                 ),
             sessionFactory = { stream -> SyncSession(stream, mirror, outbox, listener = catalogRefreshing) },
+            diagnostics = DiagnosticsLog.get(appContext),
+            deviceContext = AndroidDeviceContextSource(appContext),
         )
 
     companion object {

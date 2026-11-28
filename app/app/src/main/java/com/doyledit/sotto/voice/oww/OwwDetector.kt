@@ -19,7 +19,7 @@ package com.doyledit.sotto.voice.oww
  * class does not itself debounce across the phrase.
  */
 class OwwDetector(
-    private val threshold: Float = DEFAULT_THRESHOLD,
+    val threshold: Float = DEFAULT_THRESHOLD,
     private val patience: Int = DEFAULT_PATIENCE,
     private val warmupHops: Int = DEFAULT_WARMUP_HOPS,
 ) {
@@ -30,6 +30,20 @@ class OwwDetector(
 
     private var seenHops = 0
     private var consecutiveHot = 0
+
+    // Diagnostics only (issue #464): a run is a stretch of hops at or above [NEAR_MISS_FLOOR]. None of
+    // this feeds the decision in [onScore].
+    private var inRun = false
+    private var runPeak = 0f
+    private var runFired = false
+    private var pendingNearMiss: Float? = null
+
+    /**
+     * The highest score of the run of hops at or above [NEAR_MISS_FLOOR] that is in progress, or that
+     * ended or fired last. After [onScore] returns true it is the peak behind that detection.
+     */
+    var lastRunPeak: Float = 0f
+        private set
 
     /**
      * Fold one classifier probability into the detector.
@@ -43,19 +57,54 @@ class OwwDetector(
     fun onScore(score: Float): Boolean {
         seenHops++
         if (seenHops <= warmupHops) return false
+        trackRun(score)
         consecutiveHot = if (score >= threshold) consecutiveHot + 1 else 0
         val fired = consecutiveHot >= patience
-        if (fired) consecutiveHot = 0
+        if (fired) {
+            consecutiveHot = 0
+            runFired = true
+        }
         return fired
+    }
+
+    /**
+     * The peak of the largest run that ended without firing since the last call, or null. A run is
+     * a stretch of hops at or above [NEAR_MISS_FLOOR]; one that fired is a detection, not a near
+     * miss. Reading clears it.
+     */
+    fun takeNearMissPeak(): Float? = pendingNearMiss.also { pendingNearMiss = null }
+
+    private fun trackRun(score: Float) {
+        if (score >= NEAR_MISS_FLOOR) {
+            inRun = true
+            runPeak = maxOf(runPeak, score)
+            lastRunPeak = runPeak
+        } else if (inRun) {
+            if (!runFired) pendingNearMiss = maxOf(pendingNearMiss ?: 0f, runPeak)
+            inRun = false
+            runPeak = 0f
+            runFired = false
+        }
     }
 
     /** Forget the warm-up and the current hot run, so a fresh capture starts clean. */
     fun reset() {
         seenHops = 0
         consecutiveHot = 0
+        inRun = false
+        runPeak = 0f
+        runFired = false
+        pendingNearMiss = null
     }
 
     companion object {
+        /**
+         * The lowest score worth logging as a near miss (issue #464). Real misses ran 0.13 and the
+         * adversarial "sotto voce" at or below 0.11, so 0.10 logs both and the owner reads the
+         * scores. It only decides what is logged; it never changes when a wake fires.
+         */
+        const val NEAR_MISS_FLOOR: Float = 0.10f
+
         /**
          * Tuned on device against a real mic/room. Across ~30 utterances spanning normal, quiet,
          * loud, far-field, high and low pitch, peaks ran 0.13-0.76; every adversarial near-miss

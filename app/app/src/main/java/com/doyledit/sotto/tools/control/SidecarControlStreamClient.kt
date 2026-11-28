@@ -121,8 +121,9 @@ class SidecarControlStreamClient(
         val response = json.parseToJsonElement(line).jsonObject
         val ok = response["ok"]?.jsonPrimitive?.booleanOrNull ?: false
         if (!ok) {
-            val message = response["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-            throw ControlStreamException(message ?: "control.open failed")
+            val error = response["error"]?.jsonObject
+            val message = error?.get("message")?.jsonPrimitive?.content
+            throw ControlStreamException(message ?: "control.open failed", error?.get("code")?.jsonPrimitive?.content)
         }
         return response["result"]?.jsonObject ?: JsonObject(emptyMap())
     }
@@ -134,4 +135,8 @@ class SidecarControlStreamClient(
 }
 
 /** A control-stream open the sidecar rejected. */
-class ControlStreamException(message: String) : Exception(message)
+class ControlStreamException(
+    message: String,
+    /** The sidecar's fixed `error.code` (transport.md 2.4), or null when it gave none. Never text. */
+    val code: String? = null,
+) : Exception(message)

@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.tools.control
 
+import com.doyledit.sotto.transport.SidecarErrorCode
+
 /**
  * Opens a fresh [ControlStream] to the paired Mac (docs/specs/tools.md section 3.1). The
  * tool-loop controller calls this on connect and on every reconnect, so an implementation
@@ -39,6 +41,6 @@ fun sidecarControlStreamOpener(
     macNodeId: () -> String?,
 ): ControlStreamOpener =
     ControlStreamOpener {
-        val nodeId = macNodeId() ?: throw ControlStreamException("no paired Mac to dial")
+        val nodeId = macNodeId() ?: throw ControlStreamException("no paired Mac to dial", SidecarErrorCode.NOT_PAIRED)
         client.open(nodeId).stream
     }

@@ -192,8 +192,8 @@ Voice, wake word, overlay and spoken confirmation: read
   would mint a new key and the Mac would refuse it as a mismatch (recoverable by restoring).
 - Erase (`LocalDataEraser`) empties the live tool-policy and sync stores through their own APIs
   (deleting a DataStore file under a process singleton leaves every enabled tool callable), clears
-  every file in `LocalDataEraser.PREFERENCE_FILES` (pinned by a test), deletes `voiceprint.enc` and
-  the store-key blob, and keeps `tool_policy.preferences_pb` (the offs must survive a process death).
+  every file in `LocalDataEraser.PREFERENCE_FILES` (pinned by a test), deletes `voiceprint.enc`, the
+  store-key blob and `diagnostics.jsonl`, and keeps `tool_policy.preferences_pb` (the offs must survive a process death).
   It spares `sidecar/node.key` and the model bundle.
 - Notifications (`notify/`: two channels, `AlertCenter`, `AndroidNotifier`). Rules before adding an
   alert source: nothing posts while the app is on screen; a standing alert (`SottoAlert.standing`)
@@ -204,6 +204,67 @@ Voice, wake word, overlay and spoken confirmation: read
   `ToolConfirmationController`, and `LinkLossWatcher` (five consecutive failed dials; an open dial also resolves `LINK_PAUSED`).
   `AlertCenter` holds its lock across the `Notifier` call on purpose: posting outside it let a resolve
   overtake the post it should follow and cancel a live alert.
+
+## Diagnostics log (`diagnostics/`)
+
+- A local, bounded, content-free log of link events, wake scores and turn timing: at most 7 days and
+  5,000 events (`FileDiagnosticsLog`), JSON lines in `diagnostics.jsonl`, batched off the caller's
+  thread (5 s or 50 events, and on activity stop). It never leaves the phone (no network, header,
+  sync record or notification text). On by default; the switch pauses and does not clear.
+- **The schema is closed.** Events hold numbers, booleans and enums only. A String property fails
+  `DiagnosticsSchemaTest`; never add one, and map failures to `LinkFailure`, never to a message. No
+  transcripts, contact data, chat, turn or project ids, or the Mac's address.
+- Link events: one `LinkEventCollapser` per plane (PROBE in `ProbingLinkStatusSource`, CONTROL in
+  `ToolLoopController`, SYNC in `SyncEngine`, DATA in `SidecarHttpExchange` and the chat SSE stream in
+  `TunnelingChatCompletionsClient`) folds identical consecutive failures into one event with
+  `repeats`, written when the streak ends, every 5 minutes of a continuing one, and on activity stop
+  (`LinkEventCollapser.flushAll`). `LinkFailureMapper` reads the exception type, HTTP status and the
+  sidecar's fixed `error.code` (`SidecarErrorCode`), never a message. Unpaired dials are `NOT_PAIRED`;
+  `SIDECAR_DOWN` means an internal fault or no code; a refused tunnel maps from its code
+  (`dial_timeout` is `TIMEOUT`, `dial_failed` is `REFUSED`). A stream that opened then ended is
+  `DROPPED` with its lifetime, except an erase pause or a cancel. A rate-limited ok (CONTROL and SYNC
+  30 s, DATA 1 min) leaves a failure streak running, so an open-then-drop loop is one line. A 5xx is
+  a failure, any other answer is ok. REST and SSE clients are built per call, so they share
+  `LinkEventCollapser.dataPlane(context)`.
+- PROBE failures are `TIMEOUT` or `OTHER` ("not reachable"); CONTROL and SYNC carry the types.
+- Turn timing: one `TurnTimer` per `ConversationViewModel` (`viewModel.turnTimer`), one `TurnEvent` per
+  turn. `begin` is the owner's invocation (a typed send or retry in the ViewModel; the voice loop at
+  mic start or hold), `finish` is the reply end or failure (ViewModel: `Done`, `Failed`, a dead
+  stream). A cancelled stream still ends the turn: the chat or project switch and `onCleared` call
+  `abandon` (not ok, no failure class) before the cancel (never from the cancelled coroutine, which
+  unwinds after the next `begin`), so stamps never leak into the next turn and a dismissed overlay
+  still logs its turn (an unsent voice turn is left to `discardUnsent`, never logged as a failure). A
+  stream's marks and finish carry the turn `serial` it started under (`markFor`, `finishFor`), so a
+  reply streaming at a push-to-talk barge-in cannot write to the next turn. Stage stamps use the monotonic clock
+  (`SystemClock.elapsedRealtime`), the wall clock only stamps `atMillis`. A successful voice turn is
+  held after `finish` until first audio or `settle()`, because a short reply can finish streaming
+  before it is spoken. `ON_DEVICE` only when `ServedLocally` arrived; failures come from
+  `LinkFailureMapper.fromTurnFailure` (a fixed code lookup, never the message). The timer holds stamps
+  and a mode only: never pass text, ids or names into it. `mark` and `finish` are cheap and
+  non-suspending, so the audio callback may call them.
+- Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws;
+  call it freely from the audio and dial paths. `clear` and the flush share one mutex, so a flush
+  cannot re-create an erased file. `clear` does its file work on `ioDispatcher` (default
+  `Dispatchers.IO`) because the screen and the eraser call it from the main thread (a test pins the
+  hop). The whole clear is non-cancellable (no suspension point between the file delete and
+  the memory wipe). It drops pending producer state by generation, never by timestamp (a clock step
+  must not black out recording): it discards its collapsers' streaks, and a producer holding an event
+  across a clear (`TurnTimer`, the wake listener's held miss) reads `clears` when it starts and writes
+  with `recordUnlessCleared`. A new producer that holds state must do the same.
+- Screen (`ui/diagnostics/`, Settings -> Diagnostics, `Route.Diagnostics`): one `LazyColumn`, so a
+  200 percent font scale never clips; buttons are stacked, rows have no line cap. It draws the
+  newest 200 rows (`MAX_ROWS`) and says how many more exist; Export carries everything. It re-reads
+  on resume (no change feed). Row keys are `atMillis` plus a counter. The first turn stage is "Mic
+  open delay" (the overlay stamps WAKE after the mic is up), never "wake to mic". The privacy line names what is not stored (audio, words, contact names, phone
+  numbers), never "no numbers": events hold durations and scores.
+- Export: `CreateDocument("text/plain")`, `sotto-diagnostics.txt`, no permission. The ViewModel holds
+  the text until the picker answers (never `rememberSaveable`: 5,000 lines overrun the saved-state
+  limit) and rebuilds it after process death. A backed-out picker reports nothing; `exporting`
+  ignores a second tap. The write runs on `Dispatchers.IO`.
+- Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics` (screen and TalkBack agree);
+  each row and the summary are one `readsAs` node; clear is confirmed.
+- Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in `PREFERENCE_FILES`
+  and the process log in the eraser's live stores (pinned by a test). A new file joins them.
 
 ## Accessibility
 
