@@ -71,7 +71,7 @@ from orchestrator.agent import (
 )
 from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
-from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
+from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog, ToolInvocation
 from orchestrator.audit_rest import router as audit_router
 from orchestrator.background_work import (
     background_work,
@@ -115,6 +115,11 @@ from orchestrator.eval.packaged import (
 )
 from orchestrator.eval_rest import router as eval_router
 from orchestrator.lazy import Lazy
+from orchestrator.local_turns import (
+    LocalTurnRequest,
+    LocalTurnResponse,
+    clamp_occurred_at,
+)
 from orchestrator.memory import MemoryStore, RetentionConfig
 from orchestrator.memory_capture import (
     CaptureConfig,
@@ -181,6 +186,7 @@ from orchestrator.sync_acceptor import SyncAcceptor
 from orchestrator.sync_engine import SyncHub
 from orchestrator.sync_store import SyncStore, build_sync_store
 from orchestrator.tool_dispatch import ServerToolFn, SidecarToolDispatcher
+from orchestrator.tools import TOOL_REGISTRY, effective_enabled
 from orchestrator.tools_channel import SidecarControlChannel, iterate_in_turn_scope, turn_scope
 from orchestrator.turn_gate import TurnGate
 from orchestrator.turn_tools import apply_turn_tools, normalize_peer
@@ -3298,6 +3304,188 @@ async def chat_completions(
     except BaseException:
         lease.release()
         raise
+
+
+@app.post("/v1/local-turns", response_model=LocalTurnResponse, status_code=201)
+def post_local_turn(
+    record: LocalTurnRequest,
+    response: Response,
+    x_sotto_project_id: str | None = Header(default=None),
+    x_sotto_chat_id: str | None = Header(default=None),
+    x_sotto_peer: str | None = Header(default=None),
+    x_sotto_origin: str | None = Header(default=None),
+) -> LocalTurnResponse:
+    """Store an exchange the phone answered itself (api.md 7.9, fast-path design 2).
+
+    The body is validated first (422), then the chat is resolved by the completion's
+    own rules (:func:`resolve_project_chat`), then the exchange is stored once per
+    ``(verified peer, turn_id)``: ``201`` for a record this call stored, ``200`` for
+    one already held (a retry, or the loser of two sends racing). Both messages are
+    stored at the phone's ``occurred_at`` clamped into the window the Mac trusts. The
+    record is not a turn: it is not counted in ``user_turns``, never promotes a hidden
+    chat, and makes no model call, so a wake chat of commands stays out of the list.
+
+    Arguments:
+        record: The validated record.
+        response: The response object, for the status and the echoed id headers.
+        x_sotto_project_id: The ``X-Sotto-Project-Id`` routing header.
+        x_sotto_chat_id: The ``X-Sotto-Chat-Id`` routing header.
+        x_sotto_peer: The verified peer the sidecar stamped; half the idempotency key.
+        x_sotto_origin: ``wake`` when the phone's wake overlay sent it, which hides a
+            chat the record creates.
+
+    Returns:
+        The record's turn id and the chat and project it is stored in.
+
+    Raises:
+        APIError: 400 ``invalid_origin``, or 404 ``chat_not_found`` /
+            ``project_not_found`` as for a completion.
+    """
+    origin = _origin_from_header(x_sotto_origin)
+    peer_id = normalize_peer(x_sotto_peer)
+    ledger_peer = peer_id or ""
+
+    held = store.get_local_turn_chat(ledger_peer, record.turn_id)
+    if held is not None:
+        return _local_turn_answer(record, response, held, status_code=200)
+
+    project_id = _pick_id(x_sotto_project_id, None, field="project_id")
+    named_chat = _pick_id(x_sotto_chat_id, None, field="chat_id")
+    stand_in = fallback_title(record.user)
+    _, chat_id = resolve_project_chat(
+        project_id, named_chat, new_chat_title=stand_in, origin=origin
+    )
+    created_chat = named_chat is None
+    if not created_chat and stand_in is not None:
+        _give_stand_in_title(chat_id, stand_in)
+
+    occurred_at = clamp_occurred_at(record.occurred_at, now=_wall_clock())
+    try:
+        stored = store.record_local_turn(
+            chat_id,
+            ledger_peer,
+            record.turn_id,
+            record.user,
+            record.assistant,
+            occurred_at=occurred_at,
+        )
+    except KeyError as exc:
+        # The chat was deleted between its resolution and the write.
+        raise APIError(
+            status_code=404,
+            message=f"chat '{chat_id}' does not exist",
+            type_="not_found",
+            param="chat_id",
+            code="chat_not_found",
+        ) from exc
+    if not stored:
+        # Another send of this record won the claim. A chat this call created for it
+        # is an orphan; answer with the winner's chat.
+        if created_chat:
+            with contextlib.suppress(KeyError):
+                store.delete_chat(chat_id)
+        winner = store.get_local_turn_chat(ledger_peer, record.turn_id)
+        return _local_turn_answer(record, response, winner or chat_id, status_code=200)
+
+    _audit_local_turn(record, chat_id, peer_id, occurred_at)
+    return _local_turn_answer(record, response, chat_id, status_code=201)
+
+
+def _local_turn_answer(
+    record: LocalTurnRequest, response: Response, chat_id: str, *, status_code: int
+) -> LocalTurnResponse:
+    """Build the answer to a local-turn record and echo its ids (api.md 7.4).
+
+    Arguments:
+        record: The record answered.
+        response: The response to set the status and headers on.
+        chat_id: The chat the record is stored in.
+        status_code: 201 for a record this call stored, 200 for one already held.
+
+    Returns:
+        The answer body. The project is the chat's current one.
+    """
+    chat = store.get_chat(chat_id)
+    project_id = chat.project_id if chat is not None else None
+    response.status_code = status_code
+    response.headers["X-Sotto-Chat-Id"] = chat_id
+    if project_id is not None:
+        response.headers["X-Sotto-Project-Id"] = project_id
+    return LocalTurnResponse(turn_id=record.turn_id, chat_id=chat_id, project_id=project_id)
+
+
+def _give_stand_in_title(chat_id: str, stand_in: str) -> None:
+    """Give an existing untitled, empty chat the record's stand-in title.
+
+    The same rule as a completion's first turn, without the model title that follows
+    it: a record makes no model call. A chat with a title or with messages is left
+    alone.
+
+    Arguments:
+        chat_id: The existing chat the record names.
+        stand_in: The first words of the record's user text.
+    """
+    if not store.list_messages(chat_id, limit=1).items:
+        store.replace_chat_title(chat_id, None, stand_in)
+
+
+def _audit_local_turn(
+    record: LocalTurnRequest, chat_id: str, peer_id: str | None, occurred_at: float
+) -> None:
+    """Audit the tool a stored record reports, and warn when policy would have refused it.
+
+    The row is a phone-reported invocation (``source`` ``phone``): the phone ran the
+    tool, so nothing was dispatched and no confirmation was asked. It is written only
+    when a trail is kept (``SOTTO_AUDIT_RETENTION``). A disagreeing policy resolution
+    (a chat-scope off the phone could not see) never refuses the record, since the
+    action happened; it is logged.
+
+    Arguments:
+        record: The stored record.
+        chat_id: The chat it was stored in.
+        peer_id: The verified peer, or None.
+        occurred_at: The clamped time the messages were stored at.
+    """
+    tool = record.tool
+    if tool is None:
+        return
+    descriptor = next((d for d in TOOL_REGISTRY if d.name == tool.name), None)
+    if descriptor is None:  # pragma: no cover - validated against the registry
+        return
+    chat = store.get_chat(chat_id)
+    policy = store.resolve_tool_policy(
+        project_id=chat.project_id if chat is not None else None, chat_id=chat_id
+    )
+    if not effective_enabled(descriptor, policy):
+        logger.warning(
+            "phone reported %s in chat %s, which the Mac's tool policy has switched off; stored it",
+            tool.name,
+            chat_id,
+        )
+    if _audit_log is None:
+        return
+    try:
+        _audit_log.record_invocation(
+            ToolInvocation(
+                tool_name=tool.name,
+                risk=descriptor.risk,
+                executor="phone",
+                status=tool.status,
+                arguments=dict(tool.arguments),
+                requires_confirmation=False,
+                decision=None,
+                error_code=tool.error_code,
+                chat_id=chat_id,
+                turn_id=record.turn_id,
+                peer_id=peer_id,
+                source="phone",
+                created_at=occurred_at,
+            )
+        )
+    except Exception:
+        # The exchange is stored and a retry would answer 200 without auditing, so
+        # failing the request would lose the record's ack for nothing.
+        logger.exception("could not audit the phone-reported %s in chat %s", tool.name, chat_id)
 
 
 class _LeaseReleasingStreamingResponse(StreamingResponse):

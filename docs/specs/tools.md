@@ -1088,6 +1088,7 @@ of the persistence layer:
 | `status` | text | The terminal `tool.result` status (section 3.6): `ok`, `denied`, `error`, `unavailable`, or `timeout`. |
 | `error_code` | text or null | The `error.code` on a non-ok status. |
 | `peer_id` | text or null | The verified iroh peer NodeId that drove the turn. |
+| `source` | text | `mac` for a call the orchestrator dispatched, `phone` for an invocation the phone ran itself and reported through `POST /v1/local-turns` (`api.md` 7.9). The orchestrator is the one place that dispatches, so a `phone` row is a different kind of evidence: the phone's own claim, with `executor` `phone`, `requires_confirmation` false, `decision` null, `risk` from the registry, `peer_id` the verified sender, and `created_at` the record's clamped time. Existing rows are `mac`. |
 | `reused` | bool | True when a retried turn reused this call's result from an earlier run (`api.md` 7.7) and the tool was not dispatched again. The row records that the model made the call, not a second execution: count executions with `reused` false. Default false. |
 | `created_at` | real | Unix seconds, assigned on record. |
 

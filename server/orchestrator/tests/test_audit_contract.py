@@ -345,3 +345,15 @@ def test_reused_flag_round_trips_and_defaults_false(log: AuditLog) -> None:
     exported = {r.invocation_id: r for r in log.export().invocations}
     assert exported["call_reused"].reused is True
     assert reused.reused is True
+
+
+def test_source_round_trips_and_defaults_to_mac(log: AuditLog) -> None:
+    """A phone-reported invocation says so; every other row is the orchestrator's (tools.md 7)."""
+    log.record_invocation(_invocation(invocation_id="call_mac"))
+    log.record_invocation(_invocation(invocation_id="call_phone", source="phone"))
+
+    listed = {r.invocation_id: r for r in log.list_invocations(limit=10).items}
+    assert listed["call_mac"].source == "mac"
+    assert listed["call_phone"].source == "phone"
+    exported = {r.invocation_id: r for r in log.export().invocations}
+    assert exported["call_phone"].source == "phone"

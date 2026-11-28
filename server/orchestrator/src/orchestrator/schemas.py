@@ -500,6 +500,8 @@ class AuditInvocationOut(BaseModel):
         peer_id: Verified iroh peer, or null.
         reused: True when the result was reused from an earlier run of the same
             turn and the tool was not dispatched again.
+        source: ``mac`` for a call the orchestrator dispatched, ``phone`` for one the
+            phone ran itself and reported (``POST /v1/local-turns``).
         created_at: Unix seconds when recorded.
     """
 
@@ -517,6 +519,7 @@ class AuditInvocationOut(BaseModel):
     error_code: str | None
     peer_id: str | None
     reused: bool = False
+    source: str = "mac"
     created_at: float
 
 

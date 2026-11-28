@@ -8,8 +8,6 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 
 ## Layout
 
-- Routes in `main.py` / `rest.py`, streaming in `sse.py`, loop in `agent.py`, persistence in
-  `store.py` (in-memory) and `sql_store.py` (SQLite default, Postgres), migrations in `migrations/`.
 - REST fixtures (`client`, `isolated_store`, `isolated_memory_store`) are in `tests/conftest.py`, not
   autouse: a module opts in with `pytest.mark.usefixtures`. A test counting a fake model's calls must
   expect the extra title call (`is_title_request`).
@@ -144,7 +142,7 @@ word. Rules (agent-loop.md 7.1, 7.3):
   screen reads the raw `ctx.history`, never the assembler's noted copy, or it would veto everything.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
   log is built. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET
-  /v1/audit/status`). Append-only: export and clear only.
+  /v1/audit/status`). Append-only: export and clear only. `ToolInvocation.source` is `mac` or `phone`.
 
 ### Web search
 
@@ -169,7 +167,7 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   it ends) is marked renamed by the `PATCH` route under the lock the title write checks.
 - The title call runs before `[DONE]` (the SSE `after_reply` hook; Ollama serializes requests) under
   the turn's `model_usage` lease, bounded by `_TITLE_TIMEOUT_SECONDS`; failure keeps the stand-in.
-  Only the first turn titles; the fused `/v1/voice/turn` does not.
+  Only the first turn titles; the fused `/v1/voice/turn` and a local turn never do.
 - **`PATCH /v1/chats/{id}` keys on presence** (pin, keep with `"hidden": false` only, share, move,
   title). An empty body is a no-op; a clear is an explicit `"title": null`. Naming the default
   project (or `null`) moves a chat into the default project, never into no project (a project-less
@@ -193,8 +191,11 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 - Typed store refusals are translated app-wide in `errors.install_error_handlers`: `ChatNotInProject`
   `409`, `NotesWriteRefused` `409 notes_write_refused`, `InvalidChatOrigin` `400`, `StoreBusy` `503
   busy_retry` with `Retry-After: 1`.
-- Open: a chat with no project (old eager New chat) is `404` on a completion. Memory recall in the
-  turn note is unmeasured (no eval); needed before recall goes on.
+- **`POST /v1/local-turns`** (api.md 7.9, `main.post_local_turn`, `local_turns.py`): 422 before any
+  write, then one `ChatStore.record_local_turn` transaction: claim `(peer or "", turn_id)` in
+  `local_turns`, messages at the clamped `occurred_at` (reply +1 ms), activity only moves up, never
+  `record_user_turn`. A lost claim deletes a chat it created; a chat delete drops `local_turns` rows.
+- Open: a chat with no project (old eager New chat) is `404` on a completion. Recall in the turn note is unmeasured (no eval).
 
 ### Project notes, sessions, extraction
 

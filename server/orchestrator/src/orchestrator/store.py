@@ -38,6 +38,9 @@ from orchestrator.project_notes import one_line, render_notes_block
 type ProjectId = str
 type ChatId = str
 
+LOCAL_TURN_REPLY_OFFSET_S = 0.001
+"""A phone-reported reply is stored this long after the user message it answers."""
+
 # Where a chat started: typed or in-app voice (``app``), or the wake-word overlay
 # (``wake``).
 type ChatOrigin = Literal["app", "wake"]
@@ -888,15 +891,20 @@ class ChatStore(ABC):
     # --- Messages ----------------------------------------------------------
 
     @abstractmethod
-    def append_message(self, chat_id: ChatId, message: Message) -> Message:
+    def append_message(
+        self, chat_id: ChatId, message: Message, *, created_at: float | None = None
+    ) -> Message:
         """Append a message to an existing chat.
 
         Assigns ``id`` (if unset) and ``chat_id``, persists the message, and
-        returns the stored object.
+        returns the stored object. Messages list in ``created_at`` order, so a
+        caller-supplied time places a late message among earlier ones.
 
         Arguments:
             chat_id: Identifier of the target chat.
             message: The message to append.
+            created_at: The time to store it at, replacing ``message.created_at``,
+                or None to keep the message's own (its creation time by default).
 
         Returns:
             The stored message, with id and chat_id populated.
@@ -925,6 +933,53 @@ class ChatStore(ABC):
         Raises:
             KeyError: If the chat does not exist.
             ValueError: If ``message.turn_id`` is None.
+        """
+
+    @abstractmethod
+    def record_local_turn(
+        self,
+        chat_id: ChatId,
+        peer_id: str,
+        turn_id: str,
+        user_text: str,
+        assistant_text: str,
+        *,
+        occurred_at: float,
+    ) -> bool:
+        """Store a phone-reported exchange once per ``(peer, turn id)``.
+
+        In one transaction: claim ``(peer_id, turn_id)`` in the ledger, append the
+        user message at ``occurred_at`` and the assistant message 1 ms later, and move
+        the chat's ``last_activity_at`` up to ``occurred_at`` (never back). The
+        exchange is not counted in ``user_turns`` and never promotes a hidden chat.
+        Two callers racing on one key store exactly one exchange.
+
+        Arguments:
+            chat_id: Identifier of the chat the exchange belongs to.
+            peer_id: The verified peer that sent it (empty when none was stamped).
+            turn_id: The phone's id for the spoken turn.
+            user_text: What the owner said.
+            assistant_text: The reply the phone spoke.
+            occurred_at: When it happened, already clamped by the caller.
+
+        Returns:
+            True when this call stored the exchange, False when the key was already
+            held (nothing was written).
+
+        Raises:
+            KeyError: If the chat does not exist (the key stays free).
+        """
+
+    @abstractmethod
+    def get_local_turn_chat(self, peer_id: str, turn_id: str) -> ChatId | None:
+        """Return the chat a phone-reported turn was stored in, or None.
+
+        Arguments:
+            peer_id: The verified peer that sent the record.
+            turn_id: The phone's id for the turn.
+
+        Returns:
+            The chat id, or None when no such record is held (or its chat is gone).
         """
 
     @abstractmethod
@@ -1766,6 +1821,8 @@ class InMemoryChatStore(ChatStore):
         self._notes: dict[str, ProjectNote] = {}
         self._tool_policies: dict[tuple[str, str, str | None], ToolPolicy] = {}
         self._turn_tool_calls: dict[tuple[ChatId, str, int], TurnToolCall] = {}
+        # (peer id, turn id) -> chat id, the phone-reported turn ledger.
+        self._local_turns: dict[tuple[str, str], ChatId] = {}
         self._lock = threading.RLock()
         self._canary: str | None = None
 
@@ -2031,6 +2088,8 @@ class InMemoryChatStore(ChatStore):
                 del self._tool_policies[key]
             for call_key in [k for k in self._turn_tool_calls if k[0] == chat_id]:
                 del self._turn_tool_calls[call_key]
+            for local_key in [k for k, v in self._local_turns.items() if v == chat_id]:
+                del self._local_turns[local_key]
 
     def rename_chat(self, chat_id: ChatId, title: str | None) -> Chat:
         """Set a chat's title. See ChatStore.rename_chat."""
@@ -2050,7 +2109,9 @@ class InMemoryChatStore(ChatStore):
             chat.title = title
             return True
 
-    def append_message(self, chat_id: ChatId, message: Message) -> Message:
+    def append_message(
+        self, chat_id: ChatId, message: Message, *, created_at: float | None = None
+    ) -> Message:
         """Append a message to a chat. See ChatStore.append_message."""
         with self._lock:
             chat = self._chats.get(chat_id)
@@ -2059,6 +2120,8 @@ class InMemoryChatStore(ChatStore):
             if not message.id:
                 message.id = str(uuid.uuid4())
             message.chat_id = chat_id
+            if created_at is not None:
+                message.created_at = created_at
             chat.messages.append(dataclasses.replace(message))
             return dataclasses.replace(message)
 
@@ -2074,6 +2137,40 @@ class InMemoryChatStore(ChatStore):
                 if existing.turn_id == message.turn_id:
                     return dataclasses.replace(existing), False
             return self.append_message(chat_id, message), True
+
+    def record_local_turn(
+        self,
+        chat_id: ChatId,
+        peer_id: str,
+        turn_id: str,
+        user_text: str,
+        assistant_text: str,
+        *,
+        occurred_at: float,
+    ) -> bool:
+        """Store a phone-reported exchange once. See ChatStore.record_local_turn."""
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            if (peer_id, turn_id) in self._local_turns:
+                return False
+            self._local_turns[(peer_id, turn_id)] = chat_id
+            self.append_message(
+                chat_id, Message(role="user", content=user_text), created_at=occurred_at
+            )
+            self.append_message(
+                chat_id,
+                Message(role="assistant", content=assistant_text),
+                created_at=occurred_at + LOCAL_TURN_REPLY_OFFSET_S,
+            )
+            chat.last_activity_at = max(chat.last_activity_at, occurred_at)
+            return True
+
+    def get_local_turn_chat(self, peer_id: str, turn_id: str) -> ChatId | None:
+        """Return the chat a phone-reported turn landed in. See ChatStore."""
+        with self._lock:
+            return self._local_turns.get((peer_id, turn_id))
 
     def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> TurnReply | None:
         """Return the stored reply of a keyed turn. See ChatStore.get_turn_reply."""
