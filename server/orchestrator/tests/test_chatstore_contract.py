@@ -2587,3 +2587,73 @@ def test_sqlite_share_check_holds_until_its_write(
         reopened.close()
     assert final is not None
     assert (final.project_id, final.shared) == (default.id, False)
+
+
+# --- The store key canary (issue #372) ----------------------------------------------
+
+
+def test_canary_is_absent_on_a_fresh_store(store: ChatStore) -> None:
+    """A store that never saw an unlock holds no canary."""
+    assert store.read_canary() is None
+
+
+def test_write_canary_round_trips_and_is_insert_if_absent(store: ChatStore) -> None:
+    """The first write lands and reports it; a second write loses and changes nothing."""
+    assert store.write_canary("envelope-one") is True
+    assert store.read_canary() == "envelope-one"
+    assert store.write_canary("envelope-two") is False
+    assert store.read_canary() == "envelope-one"
+
+
+def test_replace_canary_overwrites_and_creates(store: ChatStore) -> None:
+    """Rotation's replace swaps the envelope, and works with none stored yet."""
+    store.replace_canary("first")
+    assert store.read_canary() == "first"
+    store.replace_canary("second")
+    assert store.read_canary() == "second"
+
+
+def test_canary_survives_reopen(factory: _Factory) -> None:
+    """A durable backend still holds the canary after a reopen."""
+    if not factory.durable:
+        pytest.skip("in-memory store does not persist")
+    first = factory.open()
+    first.write_canary("kept")
+    first.close()
+    assert factory.open().read_canary() == "kept"
+
+
+def test_canary_is_stored_plain_so_it_reads_while_locked(factory: _Factory) -> None:
+    """The envelope is not sealed by a column type: a locked process reads it back."""
+    store = factory.open()
+    crypto.configure(enabled=True)
+    try:
+        crypto.unlock(bytes(range(32)))
+        envelope = crypto.encrypt("canary")
+        store.write_canary(envelope)
+        crypto.lock()
+        assert store.read_canary() == envelope
+    finally:
+        crypto.reset_for_test()
+
+
+def test_sealed_samples_is_empty_without_sealed_rows(store: ChatStore) -> None:
+    """No sealed value exists when encryption never ran."""
+    chat = store.create_chat(title="plain")
+    store.append_message(chat.id, Message(role="user", content="hello"))
+    assert store.sealed_samples() == []
+
+
+def test_replace_canary_if_swaps_only_a_matching_envelope(store: ChatStore) -> None:
+    """The guarded replace is a compare-and-swap: a stale expectation changes nothing."""
+    store.write_canary("damaged")
+    assert store.replace_canary_if("damaged", "repaired") is True
+    assert store.read_canary() == "repaired"
+    assert store.replace_canary_if("damaged", "other") is False
+    assert store.read_canary() == "repaired"
+
+
+def test_replace_canary_if_on_an_absent_canary_changes_nothing(store: ChatStore) -> None:
+    """With no canary stored there is nothing to match, so nothing is written."""
+    assert store.replace_canary_if("damaged", "repaired") is False
+    assert store.read_canary() is None

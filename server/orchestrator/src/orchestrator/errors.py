@@ -22,8 +22,10 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import StatementError
 from starlette.exceptions import HTTPException
 
+from orchestrator import crypto
 from orchestrator.store import ChatNotInProject, InvalidChatOrigin, NotesWriteRefused, StoreBusy
 
 logger = logging.getLogger(__name__)
@@ -162,6 +164,42 @@ def store_refusal(exc: Exception) -> APIError | None:
     return None
 
 
+ROTATION_RETRY_AFTER_S = 2
+"""The ``Retry-After`` seconds a ``rotation_in_progress`` answer carries."""
+
+
+def rotation_retry_error() -> APIError:
+    """Return the retryable refusal for a request that met a running key rotation."""
+    return APIError(
+        status_code=503,
+        message="the store key is being rotated; retry shortly",
+        type_="service_unavailable",
+        code="rotation_in_progress",
+        headers={"Retry-After": str(ROTATION_RETRY_AFTER_S)},
+    )
+
+
+def is_sealing_paused(exc: BaseException | None) -> bool:
+    """Return whether ``exc``, or anything it wraps, is :class:`crypto.SealingPausedError`.
+
+    SQLAlchemy wraps an error raised by a bind processor in a ``StatementError`` and keeps
+    the original as ``orig`` (and as the cause), so both links are followed.
+
+    Arguments:
+        exc: The exception a request raised.
+
+    Returns:
+        True when a rotation refused a seal somewhere in the chain.
+    """
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, crypto.SealingPausedError):
+            return True
+        exc = getattr(exc, "orig", None) or exc.__cause__
+    return False
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """Register the envelope handlers on the app (api.md section 9).
 
@@ -219,8 +257,7 @@ def install_error_handlers(app: FastAPI) -> None:
             ),
         )
 
-    @app.exception_handler(Exception)
-    async def _handle_unexpected(_request: Request, exc: Exception) -> JSONResponse:
+    def _unexpected_response() -> JSONResponse:
         # Any uncaught fault (for example a store write failure) must still return
         # the OpenAI envelope, not Starlette's plaintext "Internal Server Error"
         # (api.md section 9). The real cause is logged server-side, never leaked.
@@ -234,6 +271,32 @@ def install_error_handlers(app: FastAPI) -> None:
                 code="internal_error",
             ),
         )
+
+    async def _handle_rotation_refusal(_request: Request, exc: Exception) -> JSONResponse:
+        # A seal refused during a key rotation (issue #468) is the caller's to retry.
+        # SQLAlchemy wraps a bind-processor error in a StatementError, so both are routed
+        # here; any other StatementError is an ordinary unexpected fault.
+        if is_sealing_paused(exc):
+            _lift_stale_pause()
+            return rotation_retry_error().as_response()
+        return _unexpected_response()
+
+    app.add_exception_handler(crypto.SealingPausedError, _handle_rotation_refusal)
+    app.add_exception_handler(StatementError, _handle_rotation_refusal)
+
+    @app.exception_handler(Exception)
+    async def _handle_unexpected(_request: Request, exc: Exception) -> JSONResponse:
+        if is_sealing_paused(exc):
+            _lift_stale_pause()
+            return rotation_retry_error().as_response()
+        return _unexpected_response()
+
+
+def _lift_stale_pause() -> None:
+    """Lift a sealing pause no rotation owns, so the client's retry can succeed (#468)."""
+    from orchestrator import key_rotation  # local: key_rotation is not needed at import time
+
+    key_rotation.lift_stale_sealing_pause()
 
 
 def _first_body_field(errors: list[dict[str, object]]) -> str | None:

@@ -59,7 +59,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from orchestrator import crypto, panic
+from orchestrator import key_rotation, panic
 
 logger = logging.getLogger(__name__)
 
@@ -111,12 +111,16 @@ class _Running:
 
 
 def store_locked() -> bool:
-    """Whether the stores cannot be read: a panic lock, or encryption on with no key.
+    """Whether the stores cannot be used: a panic lock, encryption on with no key, or a rotation.
+
+    Delegates to :func:`orchestrator.panic.is_locked` for the first two. A key rotation
+    (issue #468) rewrites every sealed value under one transaction, so no job may read or
+    write a store until it ends.
 
     Returns:
         True while background work must not start.
     """
-    return panic.is_locked() or (crypto.encryption_enabled() and not crypto.is_unlocked())
+    return panic.is_locked() or key_rotation.in_progress()
 
 
 # The store calls jobs have started in worker threads and that have not returned,
@@ -144,6 +148,20 @@ async def store_call[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T
     _store_threads.add(task)
     task.add_done_callback(_store_call_done)
     return await asyncio.shield(task)
+
+
+async def wait_store_calls() -> None:
+    """Wait for every tracked background store call on this loop to return.
+
+    Unlike the panic pause this has no time limit of its own; the caller bounds it.
+    A key rotation (issue #468) uses it so no job is still writing when it rewrites.
+    """
+    loop = asyncio.get_running_loop()
+    while True:
+        threads = {t for t in _store_threads if not t.done() and t.get_loop() is loop}
+        if not threads:
+            return
+        await asyncio.wait(threads)
 
 
 def _store_call_done(task: asyncio.Task[Any]) -> None:

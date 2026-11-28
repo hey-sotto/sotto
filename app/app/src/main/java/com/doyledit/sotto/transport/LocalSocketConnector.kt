@@ -27,6 +27,9 @@ class LocalSocketConnector(
         withContext(ioDispatcher) {
             val socket = LocalSocket()
             socket.connect(LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM))
-            DuplexStream(socket.inputStream, socket.outputStream) { socket.close() }
+            DuplexStream(socket.inputStream, socket.outputStream) {
+                // A bare close() does not wake a thread blocked reading this socket, so shut it down first.
+                closeWakingReaders(socket::shutdownInput, socket::shutdownOutput, socket::close)
+            }
         }
 }

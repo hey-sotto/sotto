@@ -5,6 +5,7 @@ package com.doyledit.sotto.chat
 
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
+import com.doyledit.sotto.transport.useConnection
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -62,7 +63,7 @@ class TunnelingChatCompletionsClient(
         binding: ChatBinding?,
     ): Flow<StreamEvent> =
         flow {
-            connector.open().use { connection ->
+            connector.useConnection { connection ->
                 val reader = connection.input.bufferedReader()
                 val output = connection.output
 
@@ -72,7 +73,7 @@ class TunnelingChatCompletionsClient(
                 sendControl(output, tunnelOpenRequest())
                 if (!isOk(reader.readLine())) {
                     emit(StreamEvent.Failed("the tunnel to the Mac could not be opened", MAC_UNREACHABLE))
-                    return@use
+                    return@useConnection
                 }
 
                 output.write(completionRequest(json, model, messages, voice, turnId, binding, origin).toByteArray())
@@ -196,6 +197,13 @@ class TunnelingChatCompletionsClient(
          * deliver the store key and retry, so a genuine 4xx/5xx never triggers that path.
          */
         const val ORCHESTRATOR_LOCKED = "orchestrator_locked"
+
+        /**
+         * The failure code for a turn the Mac refused because it is rotating its store key
+         * (503 `rotation_in_progress`, issue #468). It lasts seconds, and the same turn works
+         * afterward, so the conversation shows a short message rather than an HTTP error.
+         */
+        const val ROTATION_IN_PROGRESS = "rotation_in_progress"
 
         /**
          * The failure code for a turn whose bound chat the Mac no longer has: a `404` with

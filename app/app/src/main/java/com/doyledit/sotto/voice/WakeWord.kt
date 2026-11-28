@@ -109,6 +109,20 @@ class WakeWord private constructor(context: Context) {
         }
     }
 
+    /**
+     * The microphone handoff between the app's own capture and this listener (see [AppMicPolicy]),
+     * sharing the overlay handoff's mutex so the two never interleave.
+     */
+    internal val appMic: AppMicPolicy by lazy {
+        AppMicPolicy(
+            pauseAndAwait = { listener.pauseAndAwait() },
+            resume = { listener.resume() },
+            armed = { isArmed(appContext) },
+            mutex = handoffMutex,
+            timeoutMs = MIC_HANDOFF_TIMEOUT_MS,
+        )
+    }
+
     /** The hotword loop. Run by the foreground service; paused by whoever takes the mic. */
     val listener: WakeWordListener =
         WakeWordListener(

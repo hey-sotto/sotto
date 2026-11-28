@@ -29,11 +29,18 @@ class _RecordingChannel:
     def __init__(self, result: ToolResult) -> None:
         self.result = result
         self.seen: list[tuple[str, bool]] = []
+        self.peers: list[str | None] = []
 
     async def invoke(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         self.seen.append((call.name, requires_confirmation))
+        self.peers.append(peer_id)
         return self.result
 
 
@@ -81,3 +88,19 @@ async def test_client_tool_without_a_channel_is_unavailable() -> None:
     )
     assert result.status == "unavailable"
     assert result.error is not None
+
+
+async def test_client_tool_passes_the_turns_peer_id_to_the_channel() -> None:
+    """The dispatcher hands the turn's peer id to the channel unchanged."""
+    channel = _RecordingChannel(ToolResult(status="ok", output={}))
+    dispatcher = SidecarToolDispatcher(channel=channel)
+    await dispatcher.dispatch(
+        _call("get_battery"),
+        _spec("client", name="get_battery"),
+        requires_confirmation=False,
+        peer_id="p1",
+    )
+    await dispatcher.dispatch(
+        _call("get_battery"), _spec("client", name="get_battery"), requires_confirmation=False
+    )
+    assert channel.peers == ["p1", None]

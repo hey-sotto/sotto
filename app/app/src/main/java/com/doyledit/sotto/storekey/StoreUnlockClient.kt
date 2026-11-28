@@ -6,13 +6,16 @@ package com.doyledit.sotto.storekey
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
+import com.doyledit.sotto.transport.useConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.BufferedReader
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** What the orchestrator reports about its ability to serve a turn right now. */
 enum class Readiness {
@@ -26,17 +29,32 @@ enum class Readiness {
     Unavailable,
 }
 
+/** What `POST /v1/unlock` came back with. */
+enum class UnlockResult {
+    /** A 200: the Mac is unlocked with the key it was given. */
+    Unlocked,
+
+    /**
+     * A `409 key_mismatch`: the Mac holds data sealed under a different key and stays locked.
+     * Offering the same key again cannot succeed, so callers stop retrying it.
+     */
+    KeyMismatch,
+
+    /** Any other answer, or no answer (transport fault, unpaired, another status). */
+    Failed,
+}
+
 /** Delivers the store key to the orchestrator's peer unlock path over the iroh tunnel. */
 interface StoreUnlockClient {
     /** Probe `GET /health/ready` and classify the answer. */
     suspend fun readiness(): Readiness
 
     /**
-     * `POST /v1/unlock` with the base64 session key. Returns true on a 200. This bumps the
-     * Mac's sync epoch (panic.py), so callers deliver only after [readiness] reports
+     * `POST /v1/unlock` with the base64 session key. This bumps the Mac's sync epoch
+     * (panic.py) on a 200, so callers deliver only after [readiness] reports
      * [Readiness.Locked].
      */
-    suspend fun unlock(keyB64: String): Boolean
+    suspend fun unlock(keyB64: String): UnlockResult
 }
 
 /**
@@ -64,56 +82,57 @@ class TunnelingStoreUnlockClient(
                 .getOrDefault(Readiness.Unavailable)
         }
 
-    override suspend fun unlock(keyB64: String): Boolean =
+    override suspend fun unlock(keyB64: String): UnlockResult =
         withContext(ioDispatcher) {
-            val peer = macPeer() ?: return@withContext false
+            val peer = macPeer() ?: return@withContext UnlockResult.Failed
             val body = json.encodeToString(UnlockBody.serializer(), UnlockBody(keyB64))
             runCatching { postUnlock(peer, body) }
                 .onFailure { if (it is CancellationException) throw it }
-                .getOrDefault(false)
+                .getOrDefault(UnlockResult.Failed)
         }
 
-    private suspend fun probeReadiness(peer: MacPeer): Readiness {
-        connector.open().use { connection ->
+    private suspend fun probeReadiness(peer: MacPeer): Readiness =
+        connector.useConnection { connection ->
             val reader = connection.input.bufferedReader()
             val output = connection.output
             SidecarDataPlane(peer, json).handshake(reader, output)
             output.write(SidecarDataPlane.get(HEALTH_READY).toByteArray())
             output.flush()
 
-            val code = readStatus(reader) ?: return Readiness.Unavailable
+            val code = readHead(reader)?.code ?: return@useConnection Readiness.Unavailable
             val rest = reader.readText()
-            return when {
+            when {
                 code in HTTP_OK_MIN..HTTP_OK_MAX -> Readiness.Ready
                 code == HTTP_LOCKED && rest.contains(LOCKED_CODE) -> Readiness.Locked
                 else -> Readiness.Unavailable
             }
         }
-    }
 
     private suspend fun postUnlock(
         peer: MacPeer,
         body: String,
-    ): Boolean {
-        connector.open().use { connection ->
+    ): UnlockResult =
+        connector.useConnection { connection ->
             val reader = connection.input.bufferedReader()
             val output = connection.output
             SidecarDataPlane(peer, json).handshake(reader, output)
             output.write(SidecarDataPlane.post(UNLOCK_PATH, body).toByteArray())
             output.flush()
-            val code = readStatus(reader) ?: return false
-            return code in HTTP_OK_MIN..HTTP_OK_MAX
+            val head = readHead(reader) ?: return@useConnection UnlockResult.Failed
+            when {
+                head.code in HTTP_OK_MIN..HTTP_OK_MAX -> UnlockResult.Unlocked
+                head.code == HTTP_CONFLICT && isKeyMismatch(readBoundedBody(reader, head.contentLength)) ->
+                    UnlockResult.KeyMismatch
+                else -> UnlockResult.Failed
+            }
         }
-    }
 
-    /** Read the status line, drain the headers, and return the status code (or null). */
-    private fun readStatus(reader: BufferedReader): Int? {
-        val code = reader.readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull()
-        do {
-            val header = reader.readLine()
-        } while (!header.isNullOrEmpty())
-        return code
-    }
+    /** True when [body] is the error envelope whose `error.code` is `key_mismatch`. */
+    private fun isKeyMismatch(body: String): Boolean =
+        runCatching {
+            val code = json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("code")
+            code?.jsonPrimitive?.contentOrNull == KEY_MISMATCH_CODE
+        }.getOrDefault(false)
 
     private companion object {
         const val HEALTH_READY = "/health/ready"
@@ -122,6 +141,8 @@ class TunnelingStoreUnlockClient(
         const val HTTP_OK_MIN = 200
         const val HTTP_OK_MAX = 299
         const val HTTP_LOCKED = 503
+        const val HTTP_CONFLICT = 409
+        const val KEY_MISMATCH_CODE = "key_mismatch"
     }
 }
 

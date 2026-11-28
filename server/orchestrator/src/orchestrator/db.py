@@ -61,6 +61,9 @@ def make_engine(db_url: str, **kwargs: object) -> Engine:
     Returns:
         A configured :class:`sqlalchemy.Engine`.
     """
+    # A driver error must never print bound values: they are sealed envelopes and,
+    # for a plaintext column, the content itself.
+    kwargs.setdefault("hide_parameters", True)
     engine = create_engine(db_url, **kwargs)
     if engine.dialect.name == "sqlite":
         _enable_sqlite_foreign_keys(engine)

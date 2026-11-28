@@ -65,6 +65,17 @@ class FakePreferenceBackend(
         values[key] = value
     }
 
+    /** Keys written through [putBooleanNow], in order, so a test can tell a flushed write from an `apply()`. */
+    val syncWrites = mutableListOf<String>()
+
+    override fun putBooleanNow(
+        key: String,
+        value: Boolean,
+    ) {
+        syncWrites += key
+        putBoolean(key, value)
+    }
+
     override fun clear() {
         clears++
         values.clear()

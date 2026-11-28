@@ -43,6 +43,42 @@ final class LockControllerTests: XCTestCase {
         XCTAssertEqual(controller.state, .unlocked)
     }
 
+    func testAKeyMismatchOnUnlockExplainsHowToRecover() async {
+        let control = FakeLockControl()
+        control.unlockError = LockControlError.http(status: 409, code: "key_mismatch")
+        let controller = LockController(control: control, initialState: .locked)
+
+        await controller.unlock(key: "c2VjcmV0")
+
+        XCTAssertEqual(
+            controller.lastError,
+            "The key does not match this Mac's data. Restore the key from the phone's backup."
+        )
+    }
+
+    func testAKeylessUnlockOverAStaleKeyPointsAtThePhone() async {
+        let control = FakeLockControl()
+        control.unlockError = LockControlError.http(status: 400, code: "key_required")
+        let controller = LockController(control: control, initialState: .locked)
+
+        await controller.unlock(key: nil)
+
+        XCTAssertEqual(
+            controller.lastError,
+            "This Mac holds no usable key. Unlock from the paired phone."
+        )
+    }
+
+    func testAnotherRefusalStillNamesItsCode() async {
+        let control = FakeLockControl()
+        control.unlockError = LockControlError.http(status: 400, code: "invalid_key")
+        let controller = LockController(control: control, initialState: .locked)
+
+        await controller.unlock(key: "x")
+
+        XCTAssertEqual(controller.lastError, "The orchestrator refused the request (invalid_key).")
+    }
+
     func testAFailedLockSurfacesAnErrorAndReflectsRealState() async {
         let control = FakeLockControl()
         control.lockError = LockControlError.http(status: 500, code: nil)
