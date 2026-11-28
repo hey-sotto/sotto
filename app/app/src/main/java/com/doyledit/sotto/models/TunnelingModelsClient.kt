@@ -6,6 +6,7 @@ package com.doyledit.sotto.models
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
+import com.doyledit.sotto.transport.useConnection
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -63,7 +64,7 @@ class TunnelingModelsClient(
 
     override fun pull(model: String): Flow<PullProgress> =
         flow {
-            connector.open().use { connection ->
+            connector.useConnection { connection ->
                 val reader = connection.input.bufferedReader()
                 val output = connection.output
                 dataPlane.handshake(reader, output)
@@ -83,7 +84,7 @@ class TunnelingModelsClient(
         action: String,
         decode: (String) -> T,
     ): T =
-        connector.open().use { connection ->
+        connector.useConnection { connection ->
             val reader = connection.input.bufferedReader()
             val output = connection.output
             dataPlane.handshake(reader, output)

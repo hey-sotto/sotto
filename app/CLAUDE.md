@@ -14,6 +14,16 @@ actions. The root `CLAUDE.md` still applies. Code lives under
 - A client that speaks the data plane reuses `transport/SidecarDataPlane` (`hello` + `tunnel.open`
   handshake, request framing). REST clients go through `chat/SidecarHttpExchange`;
   `TunnelingChatCompletionsClient` still carries its own copy for the SSE path.
+- **Every blocking tunnel read closes its socket on cancellation.** A socket read ignores coroutine
+  cancellation, so a `withTimeout` (the 15 s chat load, the link probe) bounds nothing unless the
+  socket is closed. Open connections with `SidecarConnector.useConnection { }` and wrap any other
+  read of a `DuplexStream` in `closeOnCancel { }` (`transport/SidecarConnector.kt`). A new client
+  that calls `connector.open().use` directly reintroduces the hang. `DuplexStream.close` is
+  idempotent. The production close shuts down the socket's input and output first
+  (`closeWakingReaders`), because a bare close of a Unix socket fd does not wake a blocked reader.
+  Framed sync and control `receive()` close the stream when cancelled (a half-read frame is
+  unusable); a receive that finishes leaves it open. `TunnelingStoreRotationClient` is the one
+  deliberate exception: its own watchdog closes the socket on timeout and on cancel.
 - REST clients throw `RestHttpException` (status plus error envelope) for a refusal and a plain
   `IllegalStateException` for a transport fault or a reply with no status line. Tell them apart by
   type, never by message.

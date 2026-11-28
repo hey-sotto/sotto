@@ -6,6 +6,7 @@ package com.doyledit.sotto.storekey
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
+import com.doyledit.sotto.transport.useConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -90,43 +91,41 @@ class TunnelingStoreUnlockClient(
                 .getOrDefault(UnlockResult.Failed)
         }
 
-    private suspend fun probeReadiness(peer: MacPeer): Readiness {
-        connector.open().use { connection ->
+    private suspend fun probeReadiness(peer: MacPeer): Readiness =
+        connector.useConnection { connection ->
             val reader = connection.input.bufferedReader()
             val output = connection.output
             SidecarDataPlane(peer, json).handshake(reader, output)
             output.write(SidecarDataPlane.get(HEALTH_READY).toByteArray())
             output.flush()
 
-            val code = readHead(reader)?.code ?: return Readiness.Unavailable
+            val code = readHead(reader)?.code ?: return@useConnection Readiness.Unavailable
             val rest = reader.readText()
-            return when {
+            when {
                 code in HTTP_OK_MIN..HTTP_OK_MAX -> Readiness.Ready
                 code == HTTP_LOCKED && rest.contains(LOCKED_CODE) -> Readiness.Locked
                 else -> Readiness.Unavailable
             }
         }
-    }
 
     private suspend fun postUnlock(
         peer: MacPeer,
         body: String,
-    ): UnlockResult {
-        connector.open().use { connection ->
+    ): UnlockResult =
+        connector.useConnection { connection ->
             val reader = connection.input.bufferedReader()
             val output = connection.output
             SidecarDataPlane(peer, json).handshake(reader, output)
             output.write(SidecarDataPlane.post(UNLOCK_PATH, body).toByteArray())
             output.flush()
-            val head = readHead(reader) ?: return UnlockResult.Failed
-            return when {
+            val head = readHead(reader) ?: return@useConnection UnlockResult.Failed
+            when {
                 head.code in HTTP_OK_MIN..HTTP_OK_MAX -> UnlockResult.Unlocked
                 head.code == HTTP_CONFLICT && isKeyMismatch(readBoundedBody(reader, head.contentLength)) ->
                     UnlockResult.KeyMismatch
                 else -> UnlockResult.Failed
             }
         }
-    }
 
     /** True when [body] is the error envelope whose `error.code` is `key_mismatch`. */
     private fun isKeyMismatch(body: String): Boolean =
