@@ -2667,9 +2667,11 @@ class ConfirmRotationRequest(BaseModel):
 
     Arguments:
         key: Base64 (standard alphabet) of the 32-byte key the phone now holds as active.
+        probe: When true, only check the key; never delete the pre-rotation copy.
     """
 
     key: str
+    probe: bool = False
 
 
 @app.post("/v1/rotate-key/confirm")
@@ -2680,11 +2682,15 @@ async def confirm_key_rotation(request: ConfirmRotationRequest) -> JSONResponse:
     ``/v1/unlock`` it changes nothing about the session: no epoch bump, no acceptor
     resume, no key put back. It is peer-authenticated and refused while locked.
 
+    With ``probe`` set it runs the same checks but never deletes the copy (the phone uses
+    it to learn whether the Mac holds a pending key before the new key is backed up).
+
     Arguments:
-        request: The key to prove.
+        request: The key to prove, and whether this is a non-deleting probe.
 
     Returns:
-        A 200 JSON ``{"status": "confirmed"}``, also when no copy was pending.
+        A 200 JSON ``{"status": "confirmed"}``, also when no copy was pending; with
+        ``probe``, ``{"status": "verified"}`` and the copy is untouched.
 
     Raises:
         APIError: 400 ``invalid_key``; 409 ``key_mismatch`` (not the held key, or it does
@@ -2704,6 +2710,8 @@ async def confirm_key_rotation(request: ConfirmRotationRequest) -> JSONResponse:
         raise mismatch
     if not await run_in_threadpool(key_rotation.canary_opens, store, key):
         raise mismatch
+    if request.probe:
+        return JSONResponse(status_code=200, content={"status": "verified"})
     if not await run_in_threadpool(key_rotation.discard_copy_after_unlock, store, key):
         _refuse_unlock_during_rotation()
         raise APIError(

@@ -395,5 +395,5 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   the transaction, replaced by a later rotation, removed on failure. It must not outlive a proven
   rotation: `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not lock-exempt; the held key AND
   the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens
-  the canary deletes it. A restart changes nothing and every start warns while it exists. Never a
+  the canary deletes it. `{"probe": true}` runs the same checks, never deletes, answers `verified`. A restart changes nothing and every start warns while it exists. Never a
   symlink. Postgres: no copy.

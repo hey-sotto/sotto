@@ -1513,9 +1513,14 @@ async def test_the_retention_sweepers_stand_down_while_a_rotation_runs(
 # --- The confirm route -------------------------------------------------------------------
 
 
-async def _confirm(client: httpx.AsyncClient, key: bytes | str) -> httpx.Response:
+async def _confirm(
+    client: httpx.AsyncClient, key: bytes | str, *, probe: bool | None = None
+) -> httpx.Response:
     value = key if isinstance(key, str) else _b64(key)
-    return await client.post("/v1/rotate-key/confirm", json={"key": value})
+    body: dict[str, object] = {"key": value}
+    if probe is not None:
+        body["probe"] = probe
+    return await client.post("/v1/rotate-key/confirm", json=body)
 
 
 async def test_confirm_deletes_the_copy_without_touching_the_session(
@@ -1944,3 +1949,91 @@ async def test_a_failing_step_before_the_commit_is_not_masked_by_a_failing_relea
     response = await _rotate(client, OLD, NEW)
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "rotation_failed"
+
+
+# --- The non-deleting probe ---------------------------------------------------------------
+
+
+async def test_probe_with_the_held_key_is_verified_and_keeps_the_copy(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    epochs, resumes = probes["epoch"], probes["resume"]
+
+    response = await _confirm(client, NEW, probe=True)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "verified"}
+    assert copy.exists()
+    assert probes["epoch"] == epochs
+    assert probes["resume"] == resumes
+    assert (await _confirm(client, NEW, probe=False)).json() == {"status": "confirmed"}
+    assert not copy.exists()
+
+
+async def test_probe_with_the_wrong_key_is_a_mismatch_and_keeps_the_copy(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+
+    for wrong in (OLD, OTHER):
+        response = await _confirm(client, wrong, probe=True)
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "key_mismatch"
+        assert copy.exists()
+
+
+async def test_probe_needs_the_key_to_open_the_live_canary(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    sql_store.replace_canary(crypto.encrypt_with_key(OTHER, crypto.CANARY_PLAINTEXT))
+
+    response = await _confirm(client, NEW, probe=True)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "key_mismatch"
+    assert copy.exists()
+
+
+async def test_probe_during_a_rotation_is_refused(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    started, release = _blocking_rewrite(sql_store, monkeypatch)
+    rotation = asyncio.create_task(_rotate(client, NEW, OTHER))
+    assert await asyncio.to_thread(started.wait, 10)
+
+    response = await _confirm(client, NEW, probe=True)
+    release.set()
+    await rotation
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "rotation_in_progress"
+    assert copy.exists()
+
+
+async def test_probe_with_a_malformed_key_is_invalid_key(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _seed_all(sql_store, OLD)
+
+    response = await _confirm(client, "not base64!!", probe=True)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_key"
+
+
+async def test_probe_is_refused_while_locked(
+    client: httpx.AsyncClient, sql_store: SqlChatStore
+) -> None:
+    _seed_all(sql_store, OLD)
+    panic.lock()
+
+    response = await _confirm(client, OLD, probe=True)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "orchestrator_locked"

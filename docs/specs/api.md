@@ -476,11 +476,14 @@ The Mac stays unlocked after a rotation, so no unlock follows it. The phone call
 POST /v1/rotate-key/confirm HTTP/1.1
 Content-Type: application/json
 
-{"key": "<base64 of 32 bytes>"}
+{"key": "<base64 of 32 bytes>", "probe": false}
 ```
+
+`probe` is optional and defaults to `false`. With `"probe": true` the route runs every check below but never deletes the copy and answers `200 {"status": "verified"}`. The phone uses it to learn whether the Mac holds a pending key before that key is backed up, so the copy survives until the backup is done (a real confirm) or the first unlock with the new key.
 
 | Answer | Meaning |
 | --- | --- |
+| `200 {"status": "verified"}` | Probe only: the key is the held key and opens the live canary. The copy is untouched. |
 | `200 {"status": "confirmed"}` | The key is the held key and opens the live canary, and no pre-rotation copy remains (also when there was none). |
 | `400 invalid_key` | The key is malformed. |
 | `409 key_mismatch` (`param` `key`) | Not the held key, or it does not open the live canary. The copy is untouched. |
