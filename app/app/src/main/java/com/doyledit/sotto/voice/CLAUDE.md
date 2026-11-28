@@ -73,10 +73,14 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   mutex and 2 s bound as the overlay handoff) before `dictation.start`. The overlay path is
   unchanged: while `overlayActive` the listener stays paused and the overlay loop skips
   `beforeCapture`.
-- **Known limit (stack policy, #441).** A shown surface always goes to the top, so an in-app surface
-  recreated by a configuration change while the overlay is up is pushed above the overlay and
-  cancels its capture; the overlay's question then falls to the card. Whether the overlay should
-  take precedence is undecided.
+- **A surface rebuilt by a configuration change joins below, not on top.** `show(surface, onTop =
+  false)` puts it at the bottom of the stack (the owner only when nothing else is shown) and leaves
+  a surface already in the stack where it is. `rememberOwnedDictation` passes it for the first bind
+  of an instance whose `rememberSaveable` flag was restored (its first show only; later starts go on
+  top; a restore after process death also counts, harmlessly, since no overlay survives it), so a
+  recreated in-app surface never takes the engine from a shown overlay, cancels its capture, or pulls its question to the card; it
+  reopens its mic when the overlay hides. A later toggle of `enabled` is the owner's own act and
+  goes on top as usual.
 - **`OwnedDictation.state` follows the engine inline** (an `Unconfined` collector, plus a republish
   after each `start`/`stop`/`cancel`). A mirror that trails by a dispatch made a confirmation's
   `listenOnce` read the pre-start state and settle as silence, denying every spoken confirmation.
@@ -122,10 +126,18 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   while a question is live) hands the request to the card (`ask` returns null); so does an interrupt
   watch that cannot register. `withdraw` bumps an epoch read when `ask` is entered (before it waits
   on the session lock), so a withdraw before publish is not lost.
-- **A configuration change mid-question (rotation, dark mode, font scale, locale) recreates the
-  activity, disposes in-app voice mode, and denies the question in flight.** It errs safe and is
-  deliberately not fixed with `android:configChanges`. Keeping the question across recreation (a
-  saveable `voiceMode` plus a session that outlives the composition) is open follow-up work.
+- **A configuration change mid-question (rotation, dark mode, font scale, locale) hands the question
+  to the card.** The activity is recreated and in-app voice mode is disposed. `endSurface` calls
+  `withdraw()` when `Activity.isChangingConfigurations`, so `ask` returns null and the still-pending
+  request stays on `ToolConfirmationCard` (Approve or Deny resolves it once). Any other exit
+  (back, leaving voice mode) calls `close()` and denies. `voiceMode` is `rememberSaveable`, so the
+  new surface reopens voice mode (building its TTS at once) and draws the one card; the question is
+  never re-asked aloud, since the new surface minted no turn id for it. A yes the recognizer had
+  already finished and classified before the teardown began can still approve (it is a clear yes to
+  the read-back, and the relaunch gives no recomposition to flip the gate first); an answer that
+  arrives after the withdraw cannot. A restored `voiceMode` is dropped when `RECORD_AUDIO` is no
+  longer granted (`restoredVoiceMode`), since a restore after process death skips the permission
+  gate. Deliberately not fixed with `android:configChanges`.
 - The read-back is built on the phone (`SpokenConfirmation.readBack`) from the resolved recipient and
   arguments, carried on `ConfirmationRequest.readBack`. It names the real contact, so it is never sent
   to the Mac. **Every question must end on "no"**, so every tail of it classifies as a no: a tail like

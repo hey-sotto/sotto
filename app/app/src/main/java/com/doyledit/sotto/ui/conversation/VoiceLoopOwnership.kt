@@ -5,8 +5,11 @@ package com.doyledit.sotto.ui.conversation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -39,8 +42,15 @@ internal fun rememberOwnedDictation(
     val scope = rememberCoroutineScope()
     val owned = remember(engine, ownership, surface, scope) { OwnedDictation(engine, ownership, surface, scope) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // True when a configuration change (or a restore) rebuilt this surface: the saved flag was set
+    // by an earlier instance. Only its first bind is quiet; a later toggle of [enabled] is the
+    // owner's own act and takes the engine as usual.
+    val saved = rememberSaveable { mutableStateOf(false) }
+    val recreated = remember { booleanArrayOf(saved.value) }
+    SideEffect { saved.value = true }
     DisposableEffect(ownership, surface, lifecycle, enabled) {
-        val unbind = lifecycle.bindDictationOwnership(ownership, surface, enabled)
+        val unbind = lifecycle.bindDictationOwnership(ownership, surface, enabled, recreated[0])
+        recreated[0] = false
         onDispose(unbind)
     }
     return owned
@@ -56,6 +66,9 @@ internal fun rememberOwnedDictation(
  *     ownership: The engine's arbiter.
  *     surface: The surface's identity token.
  *     enabled: Whether the surface is in use at all; a disabled one is never shown.
+ *     recreated: Whether a configuration change rebuilt the surface. Its first show then joins
+ *         below any surface already shown (an overlay) instead of on top, so it cannot cancel the overlay's
+ *         capture or spoken question (issue #441).
  *
  * Returns:
  *     A function that stops following the lifecycle and removes the surface from the stack.
@@ -64,11 +77,18 @@ internal fun Lifecycle.bindDictationOwnership(
     ownership: DictationOwnership,
     surface: Any,
     enabled: Boolean,
+    recreated: Boolean = false,
 ): () -> Unit {
+    // One-shot: only the first show after the rebuild joins quietly, later starts go on top.
+    var quiet = recreated
     val observer =
         LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> if (enabled) ownership.show(surface)
+                Lifecycle.Event.ON_START ->
+                    if (enabled) {
+                        ownership.show(surface, onTop = !quiet)
+                        quiet = false
+                    }
                 Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> ownership.hide(surface)
                 else -> Unit
             }
@@ -79,3 +99,17 @@ internal fun Lifecycle.bindDictationOwnership(
         ownership.hide(surface)
     }
 }
+
+/**
+ * Voice mode as it comes back from saved state: kept only while the microphone is still granted,
+ * since a restore does not pass the permission gate a fresh entry does (a revoked grant kills the
+ * process, and the restored screen would open a mic the OS refuses).
+ *
+ * Arguments:
+ *     restored: The saved value.
+ *     micGranted: Whether `RECORD_AUDIO` is granted now.
+ */
+internal fun restoredVoiceMode(
+    restored: Boolean,
+    micGranted: Boolean,
+): Boolean = restored && micGranted

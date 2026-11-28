@@ -70,6 +70,43 @@ class VoiceLoopOwnershipTest {
     }
 
     @Test
+    fun aRecreatedSurfaceStartsBelowAShownOverlay() {
+        val ownership = DictationOwnership(engine)
+        val overlay = Any()
+        val recreated = Any()
+        val overlayHost = VoiceOverlaySessionHost()
+        overlayHost.lifecycle.bindDictationOwnership(ownership, overlay, enabled = true)
+        overlayHost.toResumed()
+        val activity = VoiceOverlaySessionHost()
+
+        activity.lifecycle.bindDictationOwnership(ownership, recreated, enabled = true, recreated = true)
+        activity.toResumed()
+
+        assertSame("the overlay still owns", overlay, ownership.owner.value)
+        overlayHost.toHidden()
+        assertSame("the recreated surface takes over when it goes", recreated, ownership.owner.value)
+    }
+
+    @Test
+    fun theQuietJoinIsOneShotNotEveryLaterStart() {
+        val ownership = DictationOwnership(engine)
+        val overlay = Any()
+        val inApp = Any()
+        val activity = VoiceOverlaySessionHost()
+        activity.lifecycle.bindDictationOwnership(ownership, inApp, enabled = true, recreated = true)
+        activity.toResumed()
+        // Home, then the overlay over the launcher, then Sotto comes back while the overlay is up.
+        activity.toHidden()
+        val overlayHost = VoiceOverlaySessionHost()
+        overlayHost.lifecycle.bindDictationOwnership(ownership, overlay, enabled = true)
+        overlayHost.toResumed()
+
+        activity.toResumed()
+
+        assertSame("a later start is a real show and goes on top", inApp, ownership.owner.value)
+    }
+
+    @Test
     fun aDestroyedOverlayLeavesTheStack() {
         val ownership = DictationOwnership(engine)
         val overlay = Any()

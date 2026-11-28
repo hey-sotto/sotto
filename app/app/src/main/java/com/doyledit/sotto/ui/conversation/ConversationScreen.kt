@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.ui.conversation
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -45,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.chat.ChatMessage
@@ -204,8 +208,19 @@ private fun rememberVoiceSession(): VoiceSession {
     // and pre-warmed by the hotword service, so entering voice or dictation does not reload the
     // STT model. It is not closed here (it outlives any one screen); leaving just cancels capture.
     val dictation = remember { VoiceEngines.dictation(context) }
-    var tts by remember { mutableStateOf<OnDeviceTts?>(null) }
-    var voiceMode by remember { mutableStateOf(false) }
+    // Saveable: a configuration change reopens voice mode (issue #441); its question is on the card.
+    // A restore after process death (or a back-stack return) skips the permission gate, so a
+    // restored voice mode is dropped unless the microphone is still granted.
+    var voiceMode by rememberSaveable { mutableStateOf(false) }
+    remember {
+        val granted =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        voiceMode = restoredVoiceMode(voiceMode, granted)
+    }
+    // A restored voice mode needs its voice at once, since the voice screen (and the card it draws)
+    // waits for one.
+    var tts by remember { mutableStateOf(if (voiceMode) OnDeviceTts(context.applicationContext) else null) }
     // The composer reaches the shared engine as an owned view like every voice surface (issue
     // #440): shown only while voice mode is not up, so the overlay or voice mode covers it and it
     // then neither consumes their finals nor cancels their capture.

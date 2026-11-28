@@ -39,15 +39,30 @@ class DictationOwnership(
     val owner: StateFlow<Any?> = _owner.asStateFlow()
 
     /**
-     * Mark [surface] shown. It becomes the owner, ahead of any surface shown earlier.
+     * Mark [surface] shown. It becomes the owner, ahead of any surface shown earlier, unless
+     * [onTop] is false.
+     *
+     * A surface recreated by a configuration change (rotation, dark mode, font scale, locale) was
+     * not newly summoned by the owner, so it joins [onTop] = false: below every surface already
+     * shown, and the owner when none is. It then never takes the engine from a shown overlay or
+     * cancels the overlay's capture or spoken question, and it reopens its own mic when the
+     * overlay goes. A surface already in the stack keeps its place.
      *
      * Arguments:
      *     surface: The surface's identity token.
+     *     onTop: Whether it takes ownership from the surfaces shown before it.
      */
-    fun show(surface: Any) {
+    fun show(
+        surface: Any,
+        onTop: Boolean = true,
+    ) {
         synchronized(lock) {
-            stack.remove(surface)
-            stack.add(surface)
+            if (onTop) {
+                stack.remove(surface)
+                stack.add(surface)
+            } else if (surface !in stack) {
+                stack.add(0, surface)
+            }
             publish()
         }
     }

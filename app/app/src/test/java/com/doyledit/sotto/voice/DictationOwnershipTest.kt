@@ -90,6 +90,51 @@ class DictationOwnershipTest {
     }
 
     @Test
+    fun aRecreatedSurfaceDoesNotTakeTheEngineFromAShownOverlay() =
+        runTest {
+            val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val s = surfaces(scope)
+            s.ownership.show(s.inApp)
+            s.ownership.show(s.overlay)
+            // Rotation: the old in-app surface leaves, a new one joins without taking the top.
+            val recreated = Any()
+            s.ownership.hide(s.inApp)
+            val cancelsBefore = s.engine.cancels
+
+            s.ownership.show(recreated, onTop = false)
+
+            assertTrue("the overlay keeps the engine", s.ownership.owns(s.overlay))
+            assertEquals("and its capture is not cancelled", cancelsBefore, s.engine.cancels)
+            s.ownership.hide(s.overlay)
+            assertTrue("the recreated surface is next in line", s.ownership.owns(recreated))
+        }
+
+    @Test
+    fun aRecreatedSurfaceOwnsTheEngineWhenNothingElseIsShown() =
+        runTest {
+            val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val s = surfaces(scope)
+            val recreated = Any()
+
+            s.ownership.show(recreated, onTop = false)
+
+            assertTrue(s.ownership.owns(recreated))
+        }
+
+    @Test
+    fun aRecreatedSurfaceAlreadyInTheStackKeepsItsPlace() =
+        runTest {
+            val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val s = surfaces(scope)
+            s.ownership.show(s.inApp)
+            s.ownership.show(s.overlay)
+
+            s.ownership.show(s.inApp, onTop = false)
+
+            assertTrue(s.ownership.owns(s.overlay))
+        }
+
+    @Test
     fun aSurfaceThatDoesNotOwnTheEngineNeverSeesTheOverlaysSpokenAnswer() =
         runTest {
             val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
