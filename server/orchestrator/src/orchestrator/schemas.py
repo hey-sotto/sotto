@@ -498,6 +498,8 @@ class AuditInvocationOut(BaseModel):
         status: Terminal result status.
         error_code: Error code on a non-ok status, or null.
         peer_id: Verified iroh peer, or null.
+        reused: True when the result was reused from an earlier run of the same
+            turn and the tool was not dispatched again.
         created_at: Unix seconds when recorded.
     """
 
@@ -514,6 +516,7 @@ class AuditInvocationOut(BaseModel):
     status: str
     error_code: str | None
     peer_id: str | None
+    reused: bool = False
     created_at: float
 
 

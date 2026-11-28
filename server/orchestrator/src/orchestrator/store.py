@@ -18,6 +18,7 @@ project filter" apart from "only project-less chats".
 from __future__ import annotations
 
 import base64
+import copy
 import dataclasses
 import json
 import threading
@@ -102,6 +103,12 @@ class Message:
         id: Unique message identifier, assigned by the store on append.
         chat_id: Identifier of the owning chat, set by the store on append.
         created_at: Unix timestamp (seconds) when the message was recorded.
+        turn_id: The client's id for the turn a user message started
+            (``X-Sotto-Turn-Id``), or None. Unique per chat when set. It is a
+            retry key, never part of the REST message object.
+        finish_reason: Why an assistant reply ended (``stop`` or ``length``), or
+            None. Kept so a retried turn replays the same reason; never part of the
+            REST message object.
     """
 
     role: str
@@ -109,6 +116,46 @@ class Message:
     id: str = ""
     chat_id: ChatId = ""
     created_at: float = field(default_factory=time.time)
+    turn_id: str | None = None
+    finish_reason: str | None = None
+
+
+@dataclass(slots=True)
+class TurnReply:
+    """The assistant reply stored for a keyed turn (api.md 7.7).
+
+    Arguments:
+        text: The reply text.
+        finish_reason: Why it ended, or None for a reply stored without one.
+    """
+
+    text: str
+    finish_reason: str | None = None
+
+
+@dataclass(slots=True)
+class TurnToolCall:
+    """The recorded outcome of one tool call a turn ran (idempotent retry, #445).
+
+    Kept under ``(chat, turn id, call index)`` so a retried turn reuses the result
+    instead of dispatching the tool again. Everything here is sealed at rest.
+
+    Arguments:
+        tool_name: The tool the model called.
+        arguments: The arguments it passed; a rerun reuses the result only when
+            the call at that index has the same name and arguments.
+        status: The terminal status (``ok`` or ``denied``; no other is recorded).
+        output: The tool output on ``ok``, or None.
+        error: ``{"code": ..., "message": ...}`` on a non-ok status, or None.
+        decision: The confirmation decision (``approved`` or ``denied``), or None.
+    """
+
+    tool_name: str
+    arguments: dict[str, object]
+    status: str
+    output: dict[str, object] | None = None
+    error: dict[str, str] | None = None
+    decision: str | None = None
 
 
 @dataclass(slots=True)
@@ -853,6 +900,84 @@ class ChatStore(ABC):
 
         Returns:
             The stored message, with id and chat_id populated.
+
+        Raises:
+            KeyError: If the chat does not exist.
+        """
+
+    @abstractmethod
+    def append_turn_message(self, chat_id: ChatId, message: Message) -> tuple[Message, bool]:
+        """Append a user message keyed by its turn id, once per chat.
+
+        Like :meth:`append_message`, but ``message.turn_id`` must be set and a
+        message with the same ``(chat_id, turn_id)`` already stored is returned
+        instead of a second copy. Two callers racing on one key create exactly one
+        row; the loser gets the winner's.
+
+        Arguments:
+            chat_id: Identifier of the target chat.
+            message: The message to append, with ``turn_id`` set.
+
+        Returns:
+            The stored message and True when this call created it, or the earlier
+            message and False when the key was already stored.
+
+        Raises:
+            KeyError: If the chat does not exist.
+            ValueError: If ``message.turn_id`` is None.
+        """
+
+    @abstractmethod
+    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> TurnReply | None:
+        """Return the assistant reply stored for a keyed turn, if any.
+
+        Arguments:
+            chat_id: Identifier of the chat.
+            turn_id: The turn id of the user message.
+
+        Returns:
+            The text and finish reason of the assistant message that directly
+            follows the keyed user message, or None when there is no such message or
+            no reply yet. An unknown chat or turn id is None too.
+        """
+
+    @abstractmethod
+    def list_turn_tool_calls(self, chat_id: ChatId, turn_id: str) -> dict[int, TurnToolCall]:
+        """Return every tool call recorded for a keyed turn, by call index.
+
+        Arguments:
+            chat_id: Identifier of the chat.
+            turn_id: The client's turn id.
+
+        Returns:
+            The recorded outcomes keyed by index; empty when none, or for an
+            unknown chat.
+        """
+
+    @abstractmethod
+    def get_turn_tool_call(self, chat_id: ChatId, turn_id: str, index: int) -> TurnToolCall | None:
+        """Return the tool call recorded at a position in a turn, if any.
+
+        Arguments:
+            chat_id: Identifier of the chat.
+            turn_id: The client's turn id.
+            index: The call's position within the turn, counting from 0.
+
+        Returns:
+            The recorded outcome, or None.
+        """
+
+    @abstractmethod
+    def put_turn_tool_call(
+        self, chat_id: ChatId, turn_id: str, index: int, record: TurnToolCall
+    ) -> None:
+        """Record (or replace) the tool call at a position in a turn.
+
+        Arguments:
+            chat_id: Identifier of the chat.
+            turn_id: The client's turn id.
+            index: The call's position within the turn, counting from 0.
+            record: The call and its outcome.
 
         Raises:
             KeyError: If the chat does not exist.
@@ -1640,6 +1765,7 @@ class InMemoryChatStore(ChatStore):
         self._chats: dict[ChatId, Chat] = {}
         self._notes: dict[str, ProjectNote] = {}
         self._tool_policies: dict[tuple[str, str, str | None], ToolPolicy] = {}
+        self._turn_tool_calls: dict[tuple[ChatId, str, int], TurnToolCall] = {}
         self._lock = threading.RLock()
         self._canary: str | None = None
 
@@ -1903,6 +2029,8 @@ class InMemoryChatStore(ChatStore):
             del self._chats[chat_id]
             for key in [k for k in self._tool_policies if k[1] == "chat" and k[2] == chat_id]:
                 del self._tool_policies[key]
+            for call_key in [k for k in self._turn_tool_calls if k[0] == chat_id]:
+                del self._turn_tool_calls[call_key]
 
     def rename_chat(self, chat_id: ChatId, title: str | None) -> Chat:
         """Set a chat's title. See ChatStore.rename_chat."""
@@ -1933,6 +2061,58 @@ class InMemoryChatStore(ChatStore):
             message.chat_id = chat_id
             chat.messages.append(dataclasses.replace(message))
             return dataclasses.replace(message)
+
+    def append_turn_message(self, chat_id: ChatId, message: Message) -> tuple[Message, bool]:
+        """Append a keyed user message once. See ChatStore.append_turn_message."""
+        if message.turn_id is None:
+            raise ValueError("a turn message needs a turn_id")
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            for existing in chat.messages:
+                if existing.turn_id == message.turn_id:
+                    return dataclasses.replace(existing), False
+            return self.append_message(chat_id, message), True
+
+    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> TurnReply | None:
+        """Return the stored reply of a keyed turn. See ChatStore.get_turn_reply."""
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                return None
+            ordered = sorted(chat.messages, key=lambda m: (m.created_at, m.id))
+            for position, existing in enumerate(ordered):
+                if existing.turn_id == turn_id:
+                    after = ordered[position + 1 :]
+                    if after and after[0].role == "assistant":
+                        return TurnReply(after[0].content, after[0].finish_reason)
+                    return None
+            return None
+
+    def list_turn_tool_calls(self, chat_id: ChatId, turn_id: str) -> dict[int, TurnToolCall]:
+        """Return a keyed turn's recorded calls. See ChatStore.list_turn_tool_calls."""
+        with self._lock:
+            return {
+                key[2]: copy.deepcopy(record)
+                for key, record in self._turn_tool_calls.items()
+                if key[0] == chat_id and key[1] == turn_id
+            }
+
+    def get_turn_tool_call(self, chat_id: ChatId, turn_id: str, index: int) -> TurnToolCall | None:
+        """Return a recorded tool call. See ChatStore.get_turn_tool_call."""
+        with self._lock:
+            record = self._turn_tool_calls.get((chat_id, turn_id, index))
+            return None if record is None else copy.deepcopy(record)
+
+    def put_turn_tool_call(
+        self, chat_id: ChatId, turn_id: str, index: int, record: TurnToolCall
+    ) -> None:
+        """Record a tool call. See ChatStore.put_turn_tool_call."""
+        with self._lock:
+            if chat_id not in self._chats:
+                raise KeyError(f"unknown chat: {chat_id}")
+            self._turn_tool_calls[(chat_id, turn_id, index)] = copy.deepcopy(record)
 
     def list_messages(
         self,

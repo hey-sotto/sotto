@@ -27,11 +27,10 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
   previous model so two are never resident.
 - **The unload is deferred until the previous model is idle.** Every turn holds the tag it read
   through the `model_usage` registry for its whole run (tool-loop steps, voice reply, memory
-  capture). Without it a multi-step turn reloads the old model and, with `OLLAMA_KEEP_ALIVE=-1`,
+  capture); without it a multi-step turn reloads the old model and, with `OLLAMA_KEEP_ALIVE=-1`,
   leaves two resident. Take the hold in the same synchronous step as `selected_model()` (no `await`
-  between); a streamed turn's hold rides `_LeaseReleasingStreamingResponse` because the body runs
-  after the handler returns. Cleanup is bounded by `_CLEANUP_TIMEOUT_S` and skipped for a tag
-  sharing the new one's digest (Ollama keys runners by weights).
+  between); a streamed turn's hold rides `_LeaseReleasingStreamingResponse`. Cleanup is bounded by
+  `_CLEANUP_TIMEOUT_S` and skipped for a tag sharing the new one's digest (same weights).
 - **`pin` verifies residency.** A `200` from `/api/generate` proves nothing (an unpulled tag, or an
   `*-mlx` tag on an Ollama without MLX, answers without loading), so `pin` re-reads `/api/ps` and
   raises if the model is not resident. The compare is exact, not a prefix; a matching digest counts.
@@ -101,15 +100,19 @@ word. Rules (agent-loop.md 7.1, 7.3):
   and a sidecar socket are on; one `control.attach` always pending, 0.5 s to 30 s backoff). It holds
   the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
   and fails its waiting invocations. A `tool.invoke` goes to the turn's own phone (`peer_id`, from
-  `X-Sotto-Peer` via `TurnContext.peer_id`, `ToolDispatcher.dispatch`, `ToolChannel.invoke`): only that
-  peer's stream, waiting the attach budget, else `unavailable / phone_unreachable`, **never another
-  phone**. A turn with no peer id (the Mac app's own chats) uses the stream only when exactly one
-  phone is attached. Trap: a new `ToolDispatcher` or `ToolChannel` fake must accept `peer_id`.
+  `X-Sotto-Peer` via `TurnContext.peer_id`): only that peer's stream, waiting the attach budget, else
+  `unavailable / phone_unreachable`, **never another phone**. A turn with no peer id (the Mac app's
+  own chats) uses the stream only when exactly one phone is attached. Trap: a new `ToolDispatcher`
+  or `ToolChannel` fake must accept `peer_id`.
 - **Turn id scope.** The completion route binds `X-Sotto-Turn-Id` (api.md 7.7, `400
-  invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel` of that
-  turn, opened inside the streamed body via `iterate_in_turn_scope` (a scope opened in the handler
-  has exited by then). The phone's spoken confirmation answers only a `turn_id` it sent, so breaking
-  this silently sends voice confirmations to the card.
+  invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel`, opened
+  inside the streamed body via `iterate_in_turn_scope` (a handler scope has exited by then). Breaking
+  it silently sends the phone's spoken confirmations to the card.
+- **A keyed turn is idempotent** (api.md 7.7, `main._run_routed_turn`): a repeat of a stored `(chat,
+  turn id)` replays the stored reply before any tool or model work; same-key requests queue on
+  `turn_gate.TurnGate` (30 s, then `503 busy_retry`), released by the response close hook, so a new
+  exit path must release it. A rerun reuses a stored tool result (`turn_tool_calls`,
+  `main._StoreToolLedger`) only when name and arguments match, auditing `reused=True`.
 - **Caps gate** (tools.md 2.1, 4.3). `apply_turn_tools(..., caps_lookup=)` (main passes
   `main._caps_report`, over `SidecarControlChannel.caps_report(peer_id)`) reads the turn's phone
   report once at turn start. A policy-enabled phone tool whose capability is not granted moves to
@@ -133,15 +136,15 @@ word. Rules (agent-loop.md 7.1, 7.3):
   streamed, exactly one call to `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight` or
   `media_control`, a `low` spec with `requires_confirmation` false, an `ok` result after
   `_enforce_consent`, no project instructions, and the latest raw user message passes
-  `screen_request`. Anything else is the normal path; a missed template costs a model call, a wrong
-  one is a lie. `template_reply` returns None unless every field it reads from the tool's `ok`
-  output is present, typed, in range and agrees with the call; changing a phone executor's output
-  keys silently turns its template off. The vocabulary, veto list and screen rulings live only in
-  `fast_replies.py` and must match the phone matcher (#465, #466), which can only decline more. The
-  screen reads the raw `ctx.history`, never the assembler's noted copy, or it would veto everything.
+  `screen_request`. A missed template costs a model call, a wrong one is a lie. `template_reply`
+  returns None unless every field it reads from the tool's `ok` output is present, typed, in range
+  and agrees with the call; changing a phone executor's output keys silently turns its template off.
+  The vocabulary, veto list and screen rulings live only in `fast_replies.py` and must match the
+  phone matcher (#465, #466), which can only decline more. The screen reads the raw `ctx.history`,
+  never the assembler's noted copy, or it would veto everything.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
-  log is built at all. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (startup
-  log, `GET /v1/audit/status`). The trail is append-only: export and clear only.
+  log is built. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET
+  /v1/audit/status`). Append-only: export and clear only.
 
 ### Web search
 
@@ -181,14 +184,12 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   before any write) creates its chat hidden. Every stored user message calls `main.record_user_turn`
   (counts the turn, moves `last_activity_at`, promotes a hidden chat on a turn without the header
   or on its third, `PROMOTE_AFTER_USER_TURNS`). The fused `/v1/voice/turn` records an app turn.
-- `chats.notes_block` is a deferred column: only `get_chat` reads it, so a listing never opens
-  sealed blocks.
+- `chats.notes_block` is a deferred column: only `get_chat` reads it, so a listing opens no sealed block.
 - **Store lock order and SQLite.** A new store path must keep the SQL store's lock order (project
   row first; `sql_store` module docstring). On SQLite it must take the write lock before its first
   read (`sql_store._hold_sqlite_write_lock`), because pysqlite opens its transaction only at the
   first write, so a check read before it is unprotected and a racing move or unshare would be
-  overruled. The in-memory store runs every write, and every table-walking read, under one lock and
-  returns copies.
+  overruled. The in-memory store runs every write and table-walking read under one lock and returns copies.
 - Typed store refusals are translated app-wide in `errors.install_error_handlers`: `ChatNotInProject`
   `409`, `NotesWriteRefused` `409 notes_write_refused`, `InvalidChatOrigin` `400`, `StoreBusy` `503
   busy_retry` with `Retry-After: 1`.
@@ -228,21 +229,20 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 - **Pre-warm** (agent-loop.md 7.5): `POST /v1/chats/{id}/warm` and every REST write that changes a
   project's notes block queue a warm of the next turn's exact system message (`warm:` + SHA-256 via
   `prompt_anchor.warm_key`, or `warm-project:<id>`) from `main.warm_context`, which never freezes a
-  block. The hooks live in the REST layer, so **extraction must call `main.submit_project_warm` itself
-  after a write that changed notes.** A model switch requeues waiting `warm:` jobs.
+  block. The hooks live in the REST layer, so **extraction must call `main.submit_project_warm`
+  itself after a write that changed notes.** A model switch requeues waiting `warm:` jobs.
 - **Note extraction** (`note_extraction.py`, memory.md section 11): a lifespan scan queues
-  `extract:<chat id>` for each shared chat in a non-default project quiet for `EXTRACT_QUIET_S`
-  with a turn past its watermark; the job re-checks quiet when it runs. The chat is quoted as
-  escaped data the prompt calls untrusted. Calls are tool-free, temperature 0.2.
+  `extract:<chat id>` for each shared chat in a non-default project quiet for `EXTRACT_QUIET_S` with
+  a turn past its watermark; the job re-checks quiet when it runs. The chat is quoted as escaped
+  data the prompt calls untrusted. Calls are tool-free, temperature 0.2.
 - **`parse_extraction` is a defense in depth, not a guarantee.** `clean_note` keeps only short
   third-person facts (one line, 2 to 280 characters; a long note is dropped, not truncated) and
   rejects questions, headings, "you", injection phrases, rule or assistant-behavior words, directives
   aimed at Sotto or the model, links, emails and paths, after NFKC normalization and a Latin or CJK
   allowlist. Retires are limited to unedited notes from that chat and `min(adds, 3)` per pass.
-  `NotesWriteRefused` or `KeyError` mid-call is a debug log and no write. `enforce_cap` never touches
-  owner-edited notes.
+  `NotesWriteRefused` or `KeyError` mid-call is a debug log and no write. `enforce_cap` never touches owner-edited notes.
 - A job that sent the model any prompt queues the low-priority `reanchor` job (`main._run_reanchor`)
-  in its `finally`, since its prompt may have evicted the owner's snapshot.
+  in its `finally`, since the prompt may have evicted the owner's snapshot.
 
 ## Projects REST
 
@@ -272,12 +272,12 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   sotto/ctrl/1` and checks the echo for logging only (one error per `SidecarClient`).
 - The acceptor runs whenever `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`. It
   keeps one `control.attach` pending (0.5 s to 30 s backoff), runs the tool-policy backfill then
-  reconcile under the hub's ordering lock, and hands each stream a `SyncSession`. The process
+  reconcile under the hub's ordering lock, and hands each stream a `SyncSession`; the process
   `sync_hub` in `main.py` is lifespan-owned and shared.
 - **Hub ordering.** Store calls run on worker threads, so the hub holds one ordering lock from a
   write's apply until its live batch is queued (batches reach a phone in `seq` order). Never hold it
-  across a network write; an `on_applied` hook that calls `publish` raises. Pushes, publishes and hooks
-  run detached so a cancelled caller cannot strand a committed seq.
+  across a network write; an `on_applied` hook that calls `publish` raises. Pushes, publishes and
+  hooks run detached so a cancelled caller cannot strand a committed seq.
 - `SyncSession` (sync.md 5, 6): a pushed change must be stamped with the pusher's verified endpoint
   id (`updated_by` is the LWW tiebreak). A phone that stalls is aborted and left to re-drain. Only
   `ProtocolError` is answered `bad_request`, anything else is `internal`. Hello registers with the
@@ -304,7 +304,6 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   `hello` gets `error {code: internal, message: locked}`, the passes wait and retry, the projection
   hook stands down. A panic pauses the acceptor through a registered closer; `POST /v1/unlock`
   resumes it and reruns both passes.
-- Open (#285): the phone mirror is in-memory; only `tool_policy` writes go through the change log.
 
 ## Data at rest
 

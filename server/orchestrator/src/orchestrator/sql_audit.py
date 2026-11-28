@@ -80,6 +80,7 @@ class SqlAuditLog(AuditLog):
                     status=record.status,
                     error_code=record.error_code,
                     peer_id=record.peer_id,
+                    reused=record.reused,
                     created_at=record.created_at,
                 )
             )
@@ -178,6 +179,7 @@ def _to_invocation(row: ToolInvocationRow) -> ToolInvocation:
         turn_id=row.turn_id,
         invocation_id=row.invocation_id,
         peer_id=row.peer_id,
+        reused=row.reused,
         id=row.id,
         created_at=row.created_at,
     )

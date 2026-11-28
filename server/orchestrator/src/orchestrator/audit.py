@@ -83,6 +83,10 @@ class ToolInvocation:
         turn_id: The agent turn this invocation belonged to, or None.
         invocation_id: The model ``tool_calls[].id`` correlating the call, or None.
         peer_id: The verified iroh peer NodeId that drove the turn, or None.
+        reused: True when the call's result was reused from an earlier run of the
+            same turn (a retry, api.md 7.7) and the tool was not dispatched again.
+            The row records the call the model made, not a second execution, so
+            anything counting executions skips it.
         id: Unique record identifier, assigned by the store on record.
         created_at: Unix timestamp (seconds) when the invocation was recorded.
     """
@@ -99,6 +103,7 @@ class ToolInvocation:
     turn_id: str | None = None
     invocation_id: str | None = None
     peer_id: str | None = None
+    reused: bool = False
     id: str = ""
     created_at: float = field(default_factory=time.time)
 

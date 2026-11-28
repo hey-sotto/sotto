@@ -26,11 +26,12 @@ client-tool surfacing remain separate slices.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
@@ -60,6 +61,8 @@ from orchestrator.prompt_notes import NOTES_HEADING, NotesLookup, load_prompt_no
 from orchestrator.schemas import Usage
 from orchestrator.tools import requires_confirmation_spec
 from orchestrator.turn_notes import TurnNoteMemo, turn_note_key
+
+logger = logging.getLogger(__name__)
 
 # The runtime ``ToolSpec`` vocabulary (``server``/``client`` and ``low``/``med``/
 # ``high``) maps onto the audit record's documented vocabulary (``mac``/``phone``
@@ -479,6 +482,43 @@ def turn_notes_generation() -> int:
     return _DEFAULT_TURN_NOTES.generation
 
 
+#: The terminal statuses worth reusing on a retry. The call reached a definite
+#: outcome: it ran and answered, or the human refused it. Anything else (an error, a
+#: timeout, an unreachable phone) leaves the effect unknown or absent, so a rerun
+#: dispatches the call again.
+LEDGER_STATUSES = frozenset({"ok", "denied"})
+
+
+class ToolLedger(Protocol):
+    """The record of tool calls a keyed turn already ran (idempotent retry, #445).
+
+    A call is identified by its position in the turn (counting every call the model
+    emits, across steps) and must match the recorded name and arguments to count.
+    """
+
+    def recall(self, index: int, call: ToolCall) -> ToolResult | None:
+        """Return the recorded result for the call at ``index``, or None.
+
+        Arguments:
+            index: The call's position within the turn.
+            call: The call the model emitted at that position.
+
+        Returns:
+            The stored result when the same tool and arguments ran there, else None.
+        """
+        ...
+
+    def record(self, index: int, call: ToolCall, result: ToolResult) -> None:
+        """Record the result of the call at ``index``.
+
+        Arguments:
+            index: The call's position within the turn.
+            call: The call that was dispatched.
+            result: Its terminal result.
+        """
+        ...
+
+
 async def run_agent_turn(
     ctx: TurnContext,
     *,
@@ -487,6 +527,7 @@ async def run_agent_turn(
     assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
     dispatcher: ToolDispatcher | None = None,
     audit: AuditLog | None = None,
+    ledger: ToolLedger | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """Drive one assistant turn, streaming events to the caller.
 
@@ -527,6 +568,11 @@ async def run_agent_turn(
             seam and are not dispatched.
         audit: The append-only audit trail. When supplied, one record is written
             per dispatched tool call (tools.md sections 3 and 5).
+        ledger: The record of tool calls this keyed turn already ran. A call whose
+            result is recorded is not dispatched again: the model is given the
+            stored result and the audit row is marked reused. A dispatched call that
+            reached a definite outcome (``LEDGER_STATUSES``) is recorded. None for a
+            turn with no client turn id.
 
     Yields:
         ``AssistantTextDelta`` per streamed text run, then exactly one
@@ -560,6 +606,7 @@ async def run_agent_turn(
     specs_by_name = {spec.name: spec for spec in ctx.enabled_tools}
     messages = list(base_messages)
     usage = Usage()
+    next_index = 0
     for step in range(ctx.max_tool_iterations):
         request = ModelRequest(model=model, messages=messages, tools=tools)
         text_parts: list[str] = []
@@ -589,9 +636,14 @@ async def run_agent_turn(
         if not calls:
             yield TurnCompleted(finish_reason, usage)  # type: ignore[arg-type]
             return
-        dispatched = [
-            await _dispatch_call(call, specs_by_name, dispatcher, audit, ctx) for call in calls
-        ]
+        dispatched: list[_Dispatched] = []
+        for call in calls:
+            dispatched.append(
+                await _dispatch_call(
+                    call, specs_by_name, dispatcher, audit, ctx, ledger=ledger, index=next_index
+                )
+            )
+            next_index += 1
         messages.extend(item.message for item in dispatched)
         if step == 0 and not text_parts:
             reply = _template_turn_reply(ctx, calls, dispatched)
@@ -599,6 +651,8 @@ async def run_agent_turn(
                 # A plain success of one covered tool ends the turn here, with no
                 # second model pass (fast-path design section 3). The text enters only
                 # the assistant message the caller stores, never the system message.
+                # The call has already been dispatched (or reused) and recorded in the
+                # ledger above, so a template turn leaves the same rows as a model reply.
                 yield AssistantTextDelta(reply)
                 yield TurnCompleted("stop", usage)
                 return
@@ -738,6 +792,9 @@ async def _dispatch_call(
     dispatcher: ToolDispatcher,
     audit: AuditLog | None,
     ctx: TurnContext,
+    *,
+    ledger: ToolLedger | None = None,
+    index: int = 0,
 ) -> _Dispatched:
     """Dispatch one tool call, record the audit row, and build its result message.
 
@@ -760,11 +817,14 @@ async def _dispatch_call(
         audit: The append-only audit trail, or None to skip recording.
         ctx: The turn context, carrying the owning chat, the verified peer, and
             the per-scope confirm overrides.
+        ledger: The turn's record of calls it already ran, or None.
+        index: The call's position within the turn, the ledger key.
 
     Returns:
         The tool message to append to the model input, with the result it carries.
     """
     spec = specs_by_name.get(call.name)
+    reused = False
     if spec is None:
         requires_confirmation = False
         result = ToolResult(
@@ -793,13 +853,34 @@ async def _dispatch_call(
                 error={"code": "invalid_arguments", "message": f"invalid arguments: {invalid}"},
             )
         else:
-            result = await dispatcher.dispatch(
-                call,
-                spec,
-                requires_confirmation=requires_confirmation,
-                peer_id=ctx.peer_id,
-            )
-            result = _enforce_consent(result, requires_confirmation)
+            stored = ledger.recall(index, call) if ledger is not None else None
+            if stored is not None:
+                # The call already ran under this turn id: hand the model its
+                # recorded result and never dispatch it a second time.
+                result = stored
+                reused = True
+            else:
+                result = await dispatcher.dispatch(
+                    call,
+                    spec,
+                    requires_confirmation=requires_confirmation,
+                    peer_id=ctx.peer_id,
+                )
+                result = _enforce_consent(result, requires_confirmation)
+                if ledger is not None and result.status in LEDGER_STATUSES:
+                    # Best effort: the tool has already run, so a ledger failure (the
+                    # chat was deleted during a confirmation, the store is locked)
+                    # must neither skip this call's audit row nor end the turn. A
+                    # call that is not recorded just runs again on a retry, the
+                    # documented "no recorded outcome" case.
+                    try:
+                        ledger.record(index, call, result)
+                    except Exception:
+                        logger.warning(
+                            "could not record tool call %s for a retry; the turn goes on",
+                            call.name,
+                            exc_info=True,
+                        )
 
     if audit is not None:
         audit.record_invocation(
@@ -815,6 +896,7 @@ async def _dispatch_call(
                 chat_id=ctx.chat_id,
                 invocation_id=call.id,
                 peer_id=ctx.peer_id,
+                reused=reused,
             )
         )
 
@@ -853,6 +935,7 @@ async def run_agent_turn_buffered(
     assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
     dispatcher: ToolDispatcher | None = None,
     audit: AuditLog | None = None,
+    ledger: ToolLedger | None = None,
 ) -> BufferedTurn:
     """Collect one turn into text plus its terminal reason and usage.
 
@@ -869,6 +952,7 @@ async def run_agent_turn_buffered(
         dispatcher: The tool-dispatch port, forwarded to ``run_agent_turn``. When
             None, tool calls are not dispatched.
         audit: The append-only audit trail, forwarded to ``run_agent_turn``.
+        ledger: The turn's tool-call record, forwarded to ``run_agent_turn``.
 
     Returns:
         A ``BufferedTurn`` with the reply text (empty when the turn produced only
@@ -884,6 +968,7 @@ async def run_agent_turn_buffered(
         assembler=assembler,
         dispatcher=dispatcher,
         audit=audit,
+        ledger=ledger,
     ):
         if isinstance(event, AssistantTextDelta):
             parts.append(event.text)

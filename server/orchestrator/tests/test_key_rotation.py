@@ -32,7 +32,7 @@ from orchestrator import sql_store as sql_store_module
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import Memory, PermissionGrant, SyncRecord, ToolInvocation
 from orchestrator.sql_store import SqlChatStore, build_store
-from orchestrator.store import InMemoryChatStore, Message
+from orchestrator.store import InMemoryChatStore, Message, TurnToolCall
 
 OLD = bytes(range(32))
 NEW = bytes(reversed(range(32)))
@@ -86,13 +86,16 @@ def _clean_state() -> Iterator[None]:
 
 
 def _seed_all(store: SqlChatStore, key: bytes) -> None:
-    """Seal one row in each of the nine sealed columns under ``key``, hold it, add a canary."""
+    """Seal one row in each of the ten sealed columns under ``key``, hold it, add a canary."""
     crypto.configure(enabled=True)
     crypto.unlock(key)
     project = store.create_project("p", instructions="sealed instructions")
     chat = store.create_chat(project_id=project.id, title="sealed title")
     store.append_message(chat.id, Message(role="user", content="sealed body"))
     store.add_note(project.id, None, "sealed note")
+    store.put_turn_tool_call(
+        chat.id, "01JROTATE00000000000000001", 0, TurnToolCall("send_sms", {"to": "x"}, "ok")
+    )
     with store._session_factory() as session:
         session.get(ChatRow, chat.id).notes_block = "sealed block"  # type: ignore[union-attr]
         session.add(
@@ -208,7 +211,7 @@ async def test_rotation_reseals_every_column_and_the_canary(
     assert response.json() == {"status": "rotated"}
     after = _raw(sql_store)
     sealed = _envelopes(after)
-    assert len(sealed) == len(_envelopes(before)) == 10  # nine columns plus the canary
+    assert len(sealed) == len(_envelopes(before)) == 11  # ten columns plus the canary
     assert all(_opens(NEW, e) for e in sealed)
     assert not any(_opens(OLD, e) for e in sealed)
     assert {k: len(v) for k, v in after.items()} == {k: len(v) for k, v in before.items()}

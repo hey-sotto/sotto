@@ -50,7 +50,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -62,6 +62,7 @@ from orchestrator import crypto, key_rotation, models_rest, panic, unlock_check
 from orchestrator.__about__ import __version__
 from orchestrator.agent import (
     _DEFAULT_ASSEMBLER,
+    LEDGER_STATUSES,
     current_turn_now,
     forget_turn_notes,
     run_agent_turn,
@@ -126,10 +127,14 @@ from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.backends.ollama import OllamaModelClient
 from orchestrator.model.types import (
+    AssistantTextDelta,
     ModelClient,
     ModelEvent,
     ModelMessage,
     ModelRequest,
+    ToolCall,
+    ToolResult,
+    TurnCompleted,
     TurnContext,
 )
 from orchestrator.model_prefs import ModelPrefs, resolve_selected_model
@@ -163,13 +168,21 @@ from orchestrator.sql_audit import build_audit_log
 from orchestrator.sql_memory import build_memory_store
 from orchestrator.sql_store import build_store
 from orchestrator.sse import sse_chat_stream
-from orchestrator.store import ChatOrigin, ChatStore, Message, Project
+from orchestrator.store import (
+    ChatOrigin,
+    ChatStore,
+    Message,
+    Project,
+    StoreBusy,
+    TurnToolCall,
+)
 from orchestrator.sync import Change
 from orchestrator.sync_acceptor import SyncAcceptor
 from orchestrator.sync_engine import SyncHub
 from orchestrator.sync_store import SyncStore, build_sync_store
 from orchestrator.tool_dispatch import ServerToolFn, SidecarToolDispatcher
 from orchestrator.tools_channel import SidecarControlChannel, iterate_in_turn_scope, turn_scope
+from orchestrator.turn_gate import TurnGate
 from orchestrator.turn_tools import apply_turn_tools, normalize_peer
 from orchestrator.vector_index import build_vector_index
 from orchestrator.voice import router as voice_router
@@ -2802,7 +2815,11 @@ def _decode_session_key(key_b64: str) -> bytes:
 
 
 def _persist_user_message(
-    chat_id: str | None, history: list[ModelMessage], *, origin: ChatOrigin = "app"
+    chat_id: str | None,
+    history: list[ModelMessage],
+    *,
+    origin: ChatOrigin = "app",
+    turn_id: str | None = None,
 ) -> None:
     """Persist the incoming user turn to the resolved chat before generation.
 
@@ -2814,19 +2831,30 @@ def _persist_user_message(
     nothing to record.
 
     A recorded message is also counted as a turn on the chat (:func:`record_user_turn`).
+    With a ``turn_id`` the message is stored once per chat (api.md 7.7): a retry of a
+    turn whose message is already there stores nothing and counts nothing.
 
     Arguments:
         chat_id: The resolved chat the turn belongs to, or None for a stateless
             ``store: false`` turn, which records nothing (api.md 7.5).
         history: The chronological turn history, ending in the incoming user turn.
         origin: Where the turn came from (api.md 7.8).
+        turn_id: The client's id for the turn, or None for an unkeyed turn.
     """
     if chat_id is None:
         return
     latest_user = _latest_user_text(history)
-    if latest_user is not None:
+    if latest_user is None:
+        return
+    if turn_id is None:
         store.append_message(chat_id, Message(role="user", content=latest_user))
-        record_user_turn(chat_id, origin=origin)
+    else:
+        _, created = store.append_turn_message(
+            chat_id, Message(role="user", content=latest_user, turn_id=turn_id)
+        )
+        if not created:
+            return
+    record_user_turn(chat_id, origin=origin)
 
 
 def _wall_clock() -> float:
@@ -2919,7 +2947,9 @@ def _latest_user_text(history: list[ModelMessage]) -> str | None:
     return latest.content if latest is not None else None
 
 
-def _persist_assistant_message(chat_id: str | None, text: str) -> None:
+def _persist_assistant_message(
+    chat_id: str | None, text: str, finish_reason: str | None = None
+) -> None:
     """Persist a completed assistant reply to the resolved chat.
 
     Appends the assistant message to the chat resolved for this turn (api.md
@@ -2930,10 +2960,13 @@ def _persist_assistant_message(chat_id: str | None, text: str) -> None:
         chat_id: The resolved chat the reply belongs to, or None for a stateless
             ``store: false`` turn, which records nothing (api.md 7.5).
         text: The full assistant reply text.
+        finish_reason: Why the reply ended, kept so a retried turn replays it.
     """
     if chat_id is None:
         return
-    store.append_message(chat_id, Message(role="assistant", content=text))
+    store.append_message(
+        chat_id, Message(role="assistant", content=text, finish_reason=finish_reason)
+    )
 
 
 async def _recall_memories(ctx: TurnContext, overrides: MemoryOverrides) -> list[str]:
@@ -3422,6 +3455,79 @@ async def _complete_on_model(
         raise
 
 
+_turn_gate = TurnGate()
+"""Serializes requests that share a ``(chat, turn id)`` (api.md 7.7)."""
+
+_TURN_GATE_WAIT_S = 30.0
+"""How long a retry waits for the attempt still running under its turn id."""
+
+
+class _StoreToolLedger:
+    """The tool-call record of one keyed turn, kept in the chat store (#445).
+
+    Arguments:
+        chat_id: The chat the turn is recorded on.
+        turn_id: The client's turn id.
+    """
+
+    def __init__(self, chat_id: str, turn_id: str) -> None:
+        self._chat_id = chat_id
+        self._turn_id = turn_id
+        self._recorded: dict[int, TurnToolCall] | None = None
+        self._consumed: set[int] = set()
+
+    def _load(self) -> dict[int, TurnToolCall]:
+        """Read the turn's recorded calls once; the gate keeps other writers out."""
+        if self._recorded is None:
+            self._recorded = store.list_turn_tool_calls(self._chat_id, self._turn_id)
+        return self._recorded
+
+    def recall(self, index: int, call: ToolCall) -> ToolResult | None:
+        """Return a recorded result for the same tool and arguments, each used once per run.
+
+        The record at ``index`` is tried first, then any other unused one, so a
+        rerun that reorders its calls (or whose earlier calls shifted) still finds
+        each result by content and never reuses one twice.
+        """
+        recorded = self._load()
+        for position in [index, *sorted(p for p in recorded if p != index)]:
+            stored = recorded.get(position)
+            if position in self._consumed or stored is None:
+                continue
+            if stored.tool_name == call.name and stored.arguments == call.arguments:
+                self._consumed.add(position)
+                return ToolResult(
+                    status=stored.status,  # type: ignore[arg-type]
+                    output=stored.output,
+                    error=stored.error,
+                    decision=stored.decision,  # type: ignore[arg-type]
+                )
+        return None
+
+    def record(self, index: int, call: ToolCall, result: ToolResult) -> None:
+        """Record a result that reached a definite outcome; skip any other.
+
+        A record already at ``index`` (a different call from an earlier run) is
+        kept: the new call goes to the next free index, so a third run still finds
+        the first call's result.
+        """
+        if result.status not in LEDGER_STATUSES:
+            return
+        recorded = self._load()
+        slot = index if index not in recorded else max(recorded) + 1
+        record = TurnToolCall(
+            tool_name=call.name,
+            arguments=dict(call.arguments),
+            status=result.status,
+            output=result.output,
+            error=result.error,
+            decision=result.decision,
+        )
+        store.put_turn_tool_call(self._chat_id, self._turn_id, slot, record)
+        recorded[slot] = record
+        self._consumed.add(slot)
+
+
 async def _run_routed_turn(
     request: ChatCompletionRequest,
     response: Response,
@@ -3439,7 +3545,80 @@ async def _run_routed_turn(
     turn_id: str | None = None,
     origin: ChatOrigin = "app",
 ) -> ChatCompletionResponse | StreamingResponse:
+    """Run a routed turn, one at a time per ``(chat, turn id)``.
+
+    A keyed turn on a recorded chat waits for any attempt still running under the
+    same key, so a retry never runs beside the attempt it retries. An unkeyed turn,
+    and any ``store: false`` turn, runs at once. See :func:`_run_routed_turn_once`
+    for the arguments.
+
+    Raises:
+        StoreBusy: If the attempt running under the same key did not finish in time
+            (``503 busy_retry``); nothing was written.
+    """
+    kwargs: dict[str, Any] = {
+        "project": project,
+        "chat_id": chat_id,
+        "title_chat": title_chat,
+        "pending": pending,
+        "client": client,
+        "model": model,
+        "lease": lease,
+        "peer_id": peer_id,
+        "turn_id": turn_id,
+        "origin": origin,
+    }
+    if turn_id is None or chat_id is None or request.store is False:
+        return await _run_routed_turn_once(request, response, ctx, history, **kwargs)
+    try:
+        release = await _turn_gate.acquire((chat_id, turn_id), timeout=_TURN_GATE_WAIT_S)
+    except TimeoutError as exc:
+        raise StoreBusy(f"turn {turn_id} is still running on chat {chat_id}") from exc
+    try:
+        return await _run_routed_turn_once(
+            request, response, ctx, history, release=release, **kwargs
+        )
+    except BaseException:
+        release()
+        raise
+
+
+def _replay_events(
+    reply: str, finish_reason: str
+) -> AsyncIterator[AssistantTextDelta | TurnCompleted]:
+    """Yield a stored reply as the agent events of a finished turn."""
+
+    async def events() -> AsyncIterator[AssistantTextDelta | TurnCompleted]:
+        yield AssistantTextDelta(reply)
+        yield TurnCompleted(finish_reason, Usage())  # type: ignore[arg-type]
+
+    return events()
+
+
+async def _run_routed_turn_once(
+    request: ChatCompletionRequest,
+    response: Response,
+    ctx: TurnContext,
+    history: list[ModelMessage],
+    *,
+    project: Project,
+    chat_id: str | None,
+    title_chat: Callable[[str], Awaitable[None]] | None,
+    pending: PendingTitle | None,
+    client: ModelClient,
+    model: str,
+    lease: ModelLease,
+    peer_id: str | None = None,
+    turn_id: str | None = None,
+    origin: ChatOrigin = "app",
+    release: Callable[[], None] | None = None,
+) -> ChatCompletionResponse | StreamingResponse:
     """Run a turn whose project and chat are resolved. See :func:`_complete_on_model`.
+
+    With a ``turn_id`` on a recorded chat the turn is idempotent (api.md 7.7): a
+    stored assistant reply after the keyed user message is replayed with no model or
+    tool call, and otherwise the model reruns, reusing the result of every tool call
+    the turn already ran.
 
     Arguments:
         request: The chat completion request body.
@@ -3458,12 +3637,31 @@ async def _run_routed_turn(
             (tools.md 3.2), or None for a fresh id per call.
         origin: Where the turn came from (api.md 7.8), which decides whether
             recording it promotes a hidden chat.
+        release: Frees the turn's key in the gate once the response ends, or None
+            for a turn that holds none. Calling it twice is harmless.
 
     Returns:
         The aggregated completion, or the streamed SSE response.
     """
 
     project_id = project.id
+    record_chat_id = None if request.store is False else chat_id
+    if turn_id is not None and record_chat_id is not None:
+        replayed = store.get_turn_reply(record_chat_id, turn_id)
+        if replayed is not None:
+            return await _replay_turn(
+                request,
+                response,
+                history,
+                replayed.text,
+                finish_reason=replayed.finish_reason or "stop",
+                project_id=project_id,
+                chat_id=chat_id,
+                pending=pending,
+                model=model,
+                lease=lease,
+                release=release,
+            )
     ctx.project_id = project_id
     # None for a stateless turn: an audited tool invocation is then recorded as
     # chatless (tools.md section 7.1) rather than attributed to a chat id of "",
@@ -3501,12 +3699,21 @@ async def _run_routed_turn(
     # nothing even when it named an existing chat (api.md 7.5), so the write target
     # is None there while the echoed chat_id above still reports what resolved. The
     # recorded turn also counts on the chat, moving it up and maybe promoting it.
-    record_chat_id = None if request.store is False else chat_id
-    _persist_user_message(record_chat_id, history, origin=origin)
+    _persist_user_message(record_chat_id, history, origin=origin, turn_id=turn_id)
+    ledger = (
+        _StoreToolLedger(record_chat_id, turn_id)
+        if record_chat_id is not None and turn_id is not None
+        else None
+    )
 
     if request.stream:
         events = run_agent_turn(
-            ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
+            ctx,
+            client=client,
+            model=model,
+            dispatcher=_tool_dispatcher,
+            audit=_audit_log,
+            ledger=ledger,
         )
         include_usage = request.stream_options is not None and request.stream_options.include_usage
         body = sse_chat_stream(
@@ -3515,8 +3722,8 @@ async def _run_routed_turn(
             created=int(time.time()),
             model=model,
             include_usage=include_usage,
-            on_complete=lambda text, _reason, _usage: _persist_assistant_message(
-                record_chat_id, text
+            on_complete=lambda text, reason, _usage: _persist_assistant_message(
+                record_chat_id, text, reason
             ),
             on_capture=lambda text: _capture_proposals(
                 ctx, text, project.memory_overrides, client=client, model=model
@@ -3543,7 +3750,7 @@ async def _run_routed_turn(
             lease=lease,
             media_type="text/event-stream",
             headers=headers,
-            on_close=pending.end if pending is not None else None,
+            on_close=_close_hook(pending, release),
         )
 
     # The lease covers the reply and the new chat's title after it, which runs on
@@ -3551,7 +3758,12 @@ async def _run_routed_turn(
     try:
         with turn_scope(turn_id) if turn_id is not None else contextlib.nullcontext():
             turn = await run_agent_turn_buffered(
-                ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
+                ctx,
+                client=client,
+                model=model,
+                dispatcher=_tool_dispatcher,
+                audit=_audit_log,
+                ledger=ledger,
             )
         # A backend that failed mid-turn yields finish_reason "error". Surface it as
         # a 502 rather than a 200 with empty content, and return before persisting
@@ -3570,14 +3782,56 @@ async def _run_routed_turn(
         # completed turn is saved under its resolved chat regardless of response
         # form, so a client that reuses the returned chat_id finds the reply in its
         # history.
-        _persist_assistant_message(record_chat_id, reply)
+        _persist_assistant_message(record_chat_id, reply, turn.finish_reason)
         if title_chat is not None:
             await title_chat(reply)
     finally:
         if pending is not None:
             pending.end()
+        if release is not None:
+            release()
         lease.release()
 
+    return _buffered_completion(
+        response,
+        history,
+        reply,
+        finish_reason=turn.finish_reason,
+        model=model,
+        project_id=project_id,
+        chat_id=chat_id,
+    )
+
+
+def _close_hook(
+    pending: PendingTitle | None, release: Callable[[], None] | None
+) -> Callable[[], None] | None:
+    """Combine the end of a pending title and the release of a turn key into one hook."""
+    if pending is None and release is None:
+        return None
+
+    def close() -> None:
+        try:
+            if pending is not None:
+                pending.end()
+        finally:
+            if release is not None:
+                release()
+
+    return close
+
+
+def _buffered_completion(
+    response: Response,
+    history: list[ModelMessage],
+    reply: str,
+    *,
+    finish_reason: str,
+    model: str,
+    project_id: str,
+    chat_id: str | None,
+) -> ChatCompletionResponse:
+    """Build the non-streamed completion body and set its echoed id headers."""
     prompt_tokens = sum(len((m.content or "").split()) for m in history)
     completion_tokens = len(reply.split())
 
@@ -3592,7 +3846,7 @@ async def _run_routed_turn(
             ChatCompletionChoice(
                 index=0,
                 message=ChatMessage(role="assistant", content=reply),
-                finish_reason=turn.finish_reason,
+                finish_reason=finish_reason,  # type: ignore[arg-type]
             )
         ],
         usage=Usage(
@@ -3601,6 +3855,83 @@ async def _run_routed_turn(
             total_tokens=prompt_tokens + completion_tokens,
         ),
     )
+
+
+async def _replay_turn(
+    request: ChatCompletionRequest,
+    response: Response,
+    history: list[ModelMessage],
+    reply: str,
+    *,
+    finish_reason: str,
+    project_id: str,
+    chat_id: str | None,
+    pending: PendingTitle | None,
+    model: str,
+    lease: ModelLease,
+    release: Callable[[], None] | None,
+) -> ChatCompletionResponse | StreamingResponse:
+    """Answer a retried turn with the reply already stored for it (api.md 7.7).
+
+    The wire shape is the one a fresh turn gives (same SSE chunks, or the same JSON
+    body), but no model, tool or title call runs and nothing is stored or counted.
+
+    Arguments:
+        request: The chat completion request body.
+        response: The response object, for the echoed id headers.
+        history: The request's messages as model messages.
+        reply: The stored assistant text.
+        finish_reason: The finish reason stored with it (``stop`` when none was).
+        project_id: The resolved project id.
+        chat_id: The resolved chat id.
+        pending: The record of the chat's pending title, ended with the response.
+        model: The backend tag, echoed on the chunks.
+        lease: The turn's hold on ``model``, released with the response.
+        release: Frees the turn's key in the gate, or None.
+
+    Returns:
+        The streamed or aggregated reply.
+    """
+    if request.stream:
+        include_usage = request.stream_options is not None and request.stream_options.include_usage
+        body = sse_chat_stream(
+            _replay_events(reply, finish_reason),
+            completion_id=f"chatcmpl-{uuid.uuid4().hex}",
+            created=int(time.time()),
+            model=model,
+            include_usage=include_usage,
+        )
+        headers = {
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+            "X-Sotto-Project-Id": project_id,
+        }
+        if chat_id is not None:
+            headers["X-Sotto-Chat-Id"] = chat_id
+        return _LeaseReleasingStreamingResponse(
+            body,
+            lease=lease,
+            media_type="text/event-stream",
+            headers=headers,
+            on_close=_close_hook(pending, release),
+        )
+    try:
+        return _buffered_completion(
+            response,
+            history,
+            reply,
+            finish_reason=finish_reason,
+            model=model,
+            project_id=project_id,
+            chat_id=chat_id,
+        )
+    finally:
+        if pending is not None:
+            pending.end()
+        if release is not None:
+            release()
+        lease.release()
 
 
 def run() -> None:

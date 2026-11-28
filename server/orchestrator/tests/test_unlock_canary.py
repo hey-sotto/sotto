@@ -26,7 +26,7 @@ from orchestrator import sql_store as sql_store_module
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import PermissionGrant, SyncRecord, ToolInvocation
 from orchestrator.sql_store import SqlChatStore, build_store
-from orchestrator.store import Message
+from orchestrator.store import Message, TurnToolCall
 
 KEY_A = bytes(range(32))
 KEY_B = bytes(reversed(range(32)))
@@ -532,6 +532,13 @@ def _seed_tool_arguments(store: SqlChatStore) -> None:
         session.commit()
 
 
+def _seed_turn_tool_outcome(store: SqlChatStore) -> None:
+    chat = store.create_chat(title="plain")
+    store.put_turn_tool_call(
+        chat.id, "01JCANARY00000000000000001", 0, TurnToolCall("send_sms", {"to": "x"}, "ok")
+    )
+
+
 def _seed_sync_fields(store: SqlChatStore) -> None:
     with store._session_factory() as session:
         session.add(
@@ -556,6 +563,7 @@ _COLUMN_SEEDS = {
     "tool_invocations.arguments": _seed_tool_arguments,
     "permission_grants.granted": _seal_grant,
     "sync_records.fields": _seed_sync_fields,
+    "turn_tool_calls.outcome": _seed_turn_tool_outcome,
 }
 
 
@@ -609,6 +617,7 @@ def test_every_sealed_column_is_probed() -> None:
         "memory.content",
         "sync_records.fields",
         "permission_grants.granted",
+        "turn_tool_calls.outcome",
     }
 
 

@@ -245,16 +245,24 @@ The turn that stores a chat's first message titles it: a turn that creates its c
 
 Only the first turn titles a chat: a chat that has a title (given at creation or by a rename) or earlier messages is never retitled, and `store: false` titles nothing. Of two first turns racing on one empty chat, only the one whose stand-in write lands titles it.
 
-### 7.7 Voice turns: `X-Sotto-Voice` and `X-Sotto-Turn-Id`
+### 7.7 Voice turns and retries: `X-Sotto-Voice` and `X-Sotto-Turn-Id`
 
 Two optional request headers mark a turn the phone's voice mode sends. Neither grants anything: tool enablement, confirmation policy, and the peer check are the same with or without them.
 
 | Header | Meaning |
 | --- | --- |
 | `X-Sotto-Voice` | `1`, `true`, or `yes` when the reply will be spoken. The note on the turn's user message then says the reply will be spoken, so the model answers in plain, brief speech instead of Markdown; the system message is the same either way (agent-loop.md 7.1). |
-| `X-Sotto-Turn-Id` | The phone's own id for this turn. The phone sends it on every voice turn and never on a typed one. |
+| `X-Sotto-Turn-Id` | The phone's own id for this turn. The phone sends it on every turn, typed ones included, and a retry of a turn resends the same id (with the same `X-Sotto-Voice`). A client that sends none gets the behavior below for an unkeyed turn. |
 
 `X-Sotto-Turn-Id` must be 8 to 64 characters, each an ASCII letter, digit, or hyphen (a ULID or a hyphenated UUID fits). A blank or whitespace-only value is treated as absent, as for the routing headers in 7.3. Any other malformed value is a `400` `invalid_request_error` with `code` `invalid_turn_id` and `param` `X-Sotto-Turn-Id`, returned before any side effect: no chat is created and no message is written. A valid value becomes the `turn_id` of every `tool.invoke` the turn dispatches, and of any `turn.cancel` for it, streamed or buffered (tools.md section 3.2). The phone speaks a confirmation request only for a `turn_id` it sent by voice. When the header is absent, each `tool.invoke` gets a fresh `turn_id`, as before.
+
+**A retried turn is idempotent.** A turn that carries the header and is recorded (`store` not `false`, 7.5) is keyed by `(chat, turn id)`, remembered as long as the chat's message lives (no expiry, nothing lost on restart). The id is not part of the message JSON.
+
+- **The user message is stored once.** A turn whose `(chat, turn id)` already has a user message stores nothing and does not count a user turn (7.8). The same id in another chat is a different turn.
+- **A stored reply is replayed.** If an assistant message directly follows the keyed user message, the server answers with that text in the same shape a fresh turn uses (the same SSE chunks and `[DONE]`, or the same JSON body) and the finish reason the reply was stored with (`stop`, or `length` when the turn ran out of tool steps; `stop` for a reply stored without one), with no model call, no tool call, and no title call. Otherwise (the usual failed turn) it runs the model again and stores the new reply normally.
+- **A tool that ran does not run again.** Each call a keyed turn dispatches is recorded under `(chat, turn id, call index)`, the index counting every call the model emits in the turn, across steps. The recorded outcome is the tool, its arguments, and a terminal status of `ok` or `denied` with its result. On a rerun, a call with the same tool and arguments as a recorded one is not dispatched: the model is given the recorded result. The record at the call's own index is tried first, then any other unused record, so a rerun that reorders or shifts its calls still finds each result, and each record serves one call per run. A call with no recorded outcome (the Mac or the stream died before it finished, or it ended `error`, `timeout` or `unavailable`) is dispatched again, since the Mac cannot know whether it took effect, and a high-risk one asks for confirmation again. A call that matches no unused record is dispatched as a new call and recorded at the next free index, so it never replaces an earlier record. A failure to record a call that already ran is logged and the turn goes on (its audit row is still written); that call simply runs again on a retry.
+- **Two requests at once.** Requests with one `(chat, turn id)` run one at a time. The second waits (up to 30 s) for the first, then finds its stored reply and replays it. If the first does not finish in time the second is `503 busy_retry` and wrote nothing.
+- **Not keyed.** A turn with no header and a `store: false` turn behave as before and are never deduplicated. A turn that creates its chat is stored under its id like any other, but the chat is new, so it can never match an earlier attempt.
 
 ### 7.8 Wake-word turns: `X-Sotto-Origin`
 
@@ -425,7 +433,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 502 | `upstream_error` | `model_backend_unavailable` | LLM backend (Ollama or MLX) unreachable or errored. |
 | 503 | `service_unavailable` | `orchestrator_locked` | The orchestrator is locked: a panic lock, or encryption on with no key held (every path except the exempt ones is refused). A key switch that failed after a rotation committed also ends here until the phone delivers the new key. |
 | 503 | `service_unavailable` | `rotation_in_progress` | A store key rotation is running (9.3), or a write met its short window where sealing is refused. Every path except the health probes, `/v1/lock`, `/v1/unlock`, `/v1/rotate-key` and `/v1/rotate-key/confirm` is refused (the last two answer for themselves). Carries `Retry-After: 2`. Retry the same request. |
-| 503 | `service_unavailable` | `busy_retry` | Either the store gave up locking a chat that kept moving to other projects (`Retry-After: 1`), or `POST /v1/rotate-key` could not quiesce in time (`Retry-After: 2`, 9.3). Nothing was written. Retry. |
+| 503 | `service_unavailable` | `busy_retry` | The store gave up locking a chat that kept moving to other projects (`Retry-After: 1`), a retried turn waited 30 s for the attempt still running under its `X-Sotto-Turn-Id` (7.7; `Retry-After: 1`), or `POST /v1/rotate-key` could not quiesce in time (`Retry-After: 2`, 9.3). Nothing was written. Retry. |
 | 503 | `service_unavailable` | `sync_starting` | A tool switch (`PUT /v1/tools/policy`, a project's `tool_overrides`, a project delete) arrived with phone sync configured before the sidecar reported the Mac's endpoint id (waited 5 s); nothing was written. Retry. |
 
 > Note: FastAPI request-body validation defaults to `422` with its own shape. To honor this contract, the orchestrator MUST install an exception handler that re-wraps `RequestValidationError` and `HTTPException` into the envelope above. The chosen status for body-schema failures is `422` with `type` `invalid_request_error` and `code` `schema_validation`; the explicit empty-messages guard returns `400` `messages_empty`.

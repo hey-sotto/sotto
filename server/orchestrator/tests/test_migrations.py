@@ -425,6 +425,42 @@ def test_postgres_check_no_diff(monkeypatch: pytest.MonkeyPatch) -> None:
     command.check(config)
 
 
+def test_sqlite_idempotent_turn_migration_up_and_down(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn-id migration adds its column, index, table and flag, and removes them."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'turn.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "head")
+
+    def shape() -> tuple[set[str], set[str], set[str], set[str]]:
+        engine = make_engine(db_url)
+        try:
+            inspector = sa.inspect(engine)
+            return (
+                {c["name"] for c in inspector.get_columns("messages")},
+                {str(i["name"]) for i in inspector.get_indexes("messages") if i["unique"]},
+                set(inspector.get_table_names()),
+                {c["name"] for c in inspector.get_columns("tool_invocations")},
+            )
+        finally:
+            engine.dispose()
+
+    columns, unique_indexes, tables, audit_columns = shape()
+    assert {"turn_id", "finish_reason"} <= columns
+    assert "ix_messages_chat_id_turn_id" in unique_indexes
+    assert "turn_tool_calls" in tables
+    assert "reused" in audit_columns
+
+    command.downgrade(config, "a9b8c7d6e5f4")
+    columns, unique_indexes, tables, audit_columns = shape()
+    assert not {"turn_id", "finish_reason"} & columns
+    assert "ix_messages_chat_id_turn_id" not in unique_indexes
+    assert "turn_tool_calls" not in tables
+    assert "reused" not in audit_columns
+
+
 def _table_names(db_url: str) -> set[str]:
     from sqlalchemy import create_engine, inspect
 
@@ -457,5 +493,5 @@ def test_store_canary_table_comes_and_goes_with_its_migration(
     finally:
         engine.dispose()
 
-    command.downgrade(config, "-1")
+    command.downgrade(config, "d3e4f5a6b7c8")
     assert "store_canary" not in _table_names(db_url)

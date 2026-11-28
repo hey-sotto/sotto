@@ -78,6 +78,7 @@ from orchestrator.models import Project as ProjectRow
 from orchestrator.models import ProjectNote as ProjectNoteRow
 from orchestrator.models import StoreCanary as StoreCanaryRow
 from orchestrator.models import ToolPolicy as ToolPolicyRow
+from orchestrator.models import TurnToolCall as TurnToolCallRow
 from orchestrator.project_notes import render_notes_block
 from orchestrator.store import (
     UNSET,
@@ -98,6 +99,8 @@ from orchestrator.store import (
     StoreBusy,
     ToolPolicy,
     ToolScope,
+    TurnReply,
+    TurnToolCall,
     Unset,
     _check_note_chat,
     _check_notes_write,
@@ -343,6 +346,9 @@ class SqlChatStore(ChatStore):
             if chat_ids:
                 session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id.in_(chat_ids)))
                 session.execute(delete(MessageRow).where(MessageRow.chat_id.in_(chat_ids)))
+                session.execute(
+                    delete(TurnToolCallRow).where(TurnToolCallRow.chat_id.in_(chat_ids))
+                )
                 session.execute(
                     delete(ToolPolicyRow).where(
                         ToolPolicyRow.scope == "chat",
@@ -593,6 +599,7 @@ class SqlChatStore(ChatStore):
             else:
                 _delete_notes_of(session, chat_id, "all")
             session.execute(delete(MessageRow).where(MessageRow.chat_id == chat_id))
+            session.execute(delete(TurnToolCallRow).where(TurnToolCallRow.chat_id == chat_id))
             session.execute(
                 delete(ToolPolicyRow).where(
                     ToolPolicyRow.scope == "chat",
@@ -658,9 +665,110 @@ class SqlChatStore(ChatStore):
                     role=message.role,
                     content=message.content,
                     created_at=message.created_at,
+                    turn_id=message.turn_id,
+                    finish_reason=message.finish_reason,
                 )
             )
         return message
+
+    def append_turn_message(self, chat_id: ChatId, message: Message) -> tuple[Message, bool]:
+        """Append a keyed user message once. See ChatStore.append_turn_message.
+
+        On SQLite the write lock is taken before the existence read, so a second
+        writer waits and then finds the row. On Postgres the unique index decides:
+        the insert runs in a savepoint, and a loser's violation is caught and
+        answered with the winner's row.
+        """
+        turn_id = message.turn_id
+        if turn_id is None:
+            raise ValueError("a turn message needs a turn_id")
+        with self._session_factory.begin() as session:
+            _hold_sqlite_write_lock(session)
+            if session.get(ChatRow, chat_id) is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            existing = _keyed_message(session, chat_id, turn_id)
+            if existing is not None:
+                return _to_message(existing), False
+            if not message.id:
+                message.id = str(uuid.uuid4())
+            message.chat_id = chat_id
+            try:
+                with session.begin_nested():
+                    session.add(
+                        MessageRow(
+                            id=message.id,
+                            chat_id=chat_id,
+                            role=message.role,
+                            content=message.content,
+                            created_at=message.created_at,
+                            turn_id=turn_id,
+                            finish_reason=message.finish_reason,
+                        )
+                    )
+            except IntegrityError:
+                winner = _keyed_message(session, chat_id, turn_id)
+                if winner is None:
+                    raise
+                return _to_message(winner), False
+        return message, True
+
+    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> TurnReply | None:
+        """Return the stored reply of a keyed turn. See ChatStore.get_turn_reply."""
+        with self._session_factory() as session:
+            keyed = _keyed_message(session, chat_id, turn_id)
+            if keyed is None:
+                return None
+            following = session.execute(
+                select(MessageRow)
+                .where(
+                    MessageRow.chat_id == chat_id,
+                    tuple_(MessageRow.created_at, MessageRow.id) > (keyed.created_at, keyed.id),
+                )
+                .order_by(MessageRow.created_at.asc(), MessageRow.id.asc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if following is None or following.role != "assistant":
+                return None
+            return TurnReply(following.content, following.finish_reason)
+
+    def list_turn_tool_calls(self, chat_id: ChatId, turn_id: str) -> dict[int, TurnToolCall]:
+        """Return a keyed turn's recorded calls. See ChatStore.list_turn_tool_calls."""
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(TurnToolCallRow).where(
+                    TurnToolCallRow.chat_id == chat_id, TurnToolCallRow.turn_id == turn_id
+                )
+            ).scalars()
+            return {row.call_index: _to_turn_tool_call(row) for row in rows}
+
+    def get_turn_tool_call(self, chat_id: ChatId, turn_id: str, index: int) -> TurnToolCall | None:
+        """Return a recorded tool call. See ChatStore.get_turn_tool_call."""
+        with self._session_factory() as session:
+            row = session.get(TurnToolCallRow, (chat_id, turn_id, index))
+            return None if row is None else _to_turn_tool_call(row)
+
+    def put_turn_tool_call(
+        self, chat_id: ChatId, turn_id: str, index: int, record: TurnToolCall
+    ) -> None:
+        """Record a tool call. See ChatStore.put_turn_tool_call."""
+        outcome = _turn_tool_call_outcome(record)
+        with self._session_factory.begin() as session:
+            _hold_sqlite_write_lock(session)
+            if session.get(ChatRow, chat_id) is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            row = session.get(TurnToolCallRow, (chat_id, turn_id, index))
+            if row is None:
+                session.add(
+                    TurnToolCallRow(
+                        chat_id=chat_id,
+                        turn_id=turn_id,
+                        call_index=index,
+                        outcome=outcome,
+                        created_at=time.time(),
+                    )
+                )
+            else:
+                row.outcome = outcome
 
     def list_messages(
         self,
@@ -1696,6 +1804,38 @@ def _to_tool_policy(row: ToolPolicyRow) -> ToolPolicy:
     )
 
 
+def _keyed_message(session: Session, chat_id: ChatId, turn_id: str) -> MessageRow | None:
+    """Return the chat's message carrying ``turn_id``, or None."""
+    return session.execute(
+        select(MessageRow).where(MessageRow.chat_id == chat_id, MessageRow.turn_id == turn_id)
+    ).scalar_one_or_none()
+
+
+def _turn_tool_call_outcome(record: TurnToolCall) -> dict[str, object]:
+    """Serialize a recorded tool call into the sealed ``outcome`` payload."""
+    return {
+        "tool_name": record.tool_name,
+        "arguments": record.arguments,
+        "status": record.status,
+        "output": record.output,
+        "error": record.error,
+        "decision": record.decision,
+    }
+
+
+def _to_turn_tool_call(row: TurnToolCallRow) -> TurnToolCall:
+    """Map a ``turn_tool_calls`` row to its dataclass."""
+    outcome = row.outcome
+    return TurnToolCall(
+        tool_name=str(outcome["tool_name"]),
+        arguments=dict(outcome["arguments"]),  # type: ignore[arg-type]
+        status=str(outcome["status"]),
+        output=outcome.get("output"),  # type: ignore[arg-type]
+        error=outcome.get("error"),  # type: ignore[arg-type]
+        decision=outcome.get("decision"),  # type: ignore[arg-type]
+    )
+
+
 def _to_message(row: MessageRow) -> Message:
     """Map a message row to its dataclass."""
     return Message(
@@ -1704,6 +1844,8 @@ def _to_message(row: MessageRow) -> Message:
         id=row.id,
         chat_id=row.chat_id,
         created_at=row.created_at,
+        turn_id=row.turn_id,
+        finish_reason=row.finish_reason,
     )
 
 
