@@ -2552,7 +2552,9 @@ def _lock_after_failed_switch() -> None:
     The store is sealed under the new key. Holding the old one would seal fresh writes
     under it, so the Mac locks instead (``503 orchestrator_locked``, sync paused) and the
     phone's deliverer sends the new key, which opens the canary. A failing lock is logged;
-    the answer stays ``200``.
+    the answer stays ``200``. If dropping the key fails too, a guarded ``panic.lock()`` is
+    the backstop: it sets the panic flag before it touches the key, so the middleware still
+    answers ``503`` and the sync acceptor stays paused although the old key is still held.
     """
     try:
         crypto.lock()
@@ -2560,6 +2562,13 @@ def _lock_after_failed_switch() -> None:
         logger.error(
             "key rotation could not drop the held key after a failed switch", exc_info=True
         )
+        try:
+            panic.lock()
+        except Exception:
+            logger.error(
+                "key rotation could not run the panic lock backstop; the panic flag is set",
+                exc_info=True,
+            )
 
 
 async def _run_rotation(old_key: bytes, new_key: bytes) -> None:

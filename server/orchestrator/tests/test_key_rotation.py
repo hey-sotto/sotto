@@ -1968,6 +1968,41 @@ async def test_a_failed_key_switch_locks_the_mac_until_the_new_key_arrives(
     assert (await _confirm(client, NEW, probe=True)).json() == {"status": "verified"}
 
 
+async def test_a_failing_fallback_lock_still_sets_the_panic_lock(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """If the key switch AND crypto.lock fail, the panic flag still refuses and pauses."""
+    _seed_all(sql_store, OLD)
+    copy_resumes = probes["resume"]
+    monkeypatch.setattr(main, "_switch_key_after_commit", _boom)
+    monkeypatch.setattr(crypto, "lock", _boom)
+
+    with caplog.at_level("ERROR"):
+        response = await _rotate(client, OLD, NEW)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "rotated"}
+    assert panic.is_locked()  # the old key is still held, but the flag refuses
+    assert crypto.key_matches(OLD)
+    assert probes["resume"] == copy_resumes  # the sync acceptor stays paused
+    assert (await client.get("/v1/projects")).status_code == 503
+    probe = await _confirm(client, NEW, probe=True)
+    assert probe.status_code == 503
+    assert probe.json()["error"]["code"] == "orchestrator_locked"
+    assert _b64(NEW) not in caplog.text
+    assert "sotto:enc:v1:" not in caplog.text
+
+    monkeypatch.undo()
+    assert (await _unlock(client, NEW)).status_code == 200
+    assert not panic.is_locked()
+    assert crypto.key_matches(NEW)
+    assert (await client.get("/v1/projects")).status_code == 200
+
+
 async def test_a_failing_step_before_the_commit_is_not_masked_by_a_failing_release(
     client: httpx.AsyncClient,
     sql_store: SqlChatStore,
@@ -2101,6 +2136,24 @@ async def test_a_refused_seal_with_a_stale_pause_lifts_it_so_the_retry_succeeds(
     assert not crypto.sealing_paused()
 
     assert (await client.post("/v1/projects", json=body)).status_code in (200, 201)
+
+
+async def test_lifting_a_stale_pause_logs_one_line(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _seed_all(sql_store, OLD)
+    crypto.pause_sealing()  # a stale pause: no rotation is running
+    body = {"name": "q", "instructions": "sealed"}
+
+    with caplog.at_level("INFO"):
+        assert (await client.post("/v1/projects", json=body)).status_code == 503
+        assert (await client.post("/v1/projects", json=body)).status_code in (200, 201)
+
+    lifted = [r for r in caplog.records if "left over from a rotation" in r.getMessage()]
+    assert len(lifted) == 1
 
 
 async def test_probe_during_a_rotation_is_refused(
