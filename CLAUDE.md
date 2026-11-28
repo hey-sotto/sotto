@@ -28,6 +28,7 @@ file stays short; the detail lives there.
 |---|---|
 | `app/` (Android phone) | [`app/CLAUDE.md`](app/CLAUDE.md) |
 | Phone voice: `voice/`, `ui/voice/`, `assist/`, `WakeWordService.kt`, spoken confirmation | [`app/.../sotto/voice/CLAUDE.md`](app/app/src/main/java/com/doyledit/sotto/voice/CLAUDE.md), after `app/CLAUDE.md` |
+| Phone outbox: `outbox/`, reporting phone-handled exchanges to the Mac (`ConversationViewModel.reportToMac`) | [`app/.../sotto/outbox/CLAUDE.md`](app/app/src/main/java/com/doyledit/sotto/outbox/CLAUDE.md), after `app/CLAUDE.md` |
 | `server/orchestrator/` (Python brain) | [`server/orchestrator/CLAUDE.md`](server/orchestrator/CLAUDE.md) |
 | Model evaluation: `server/orchestrator/src/orchestrator/eval/`, `server/orchestrator/eval/`, `scripts/eval_*`, `scripts/prompt_notes_*`, `docs/evaluations*.html` | [`server/orchestrator/src/orchestrator/eval/CLAUDE.md`](server/orchestrator/src/orchestrator/eval/CLAUDE.md) |
 | `mac-app/` (SwiftUI app, packaging, release) | [`mac-app/CLAUDE.md`](mac-app/CLAUDE.md) |

@@ -67,12 +67,14 @@ internal class SidecarHttpExchange(
      * @param method the HTTP method (GET, POST, PATCH, DELETE).
      * @param path the request target, e.g. `/v1/chats`.
      * @param body the JSON request body, or null for a bodiless request.
+     * @param headers extra request headers, such as the routing ids.
      * @return the status and body.
      */
     suspend fun send(
         method: String,
         path: String,
         body: String?,
+        headers: Map<String, String> = emptyMap(),
     ): SidecarResponse {
         val response =
             try {
@@ -81,7 +83,7 @@ internal class SidecarHttpExchange(
                         val reader = connection.input.bufferedReader()
                         val output = connection.output
                         dataPlane.handshake(reader, output)
-                        output.write(SidecarDataPlane.request(method, path, body).toByteArray())
+                        output.write(SidecarDataPlane.request(method, path, body, headers).toByteArray())
                         output.flush()
                         readResponse(reader)
                     }

@@ -52,6 +52,33 @@ class FastPathCoordinatorTest {
         }
 
     @Test
+    fun a_reply_reports_the_tool_it_ran_for_the_mac_record() =
+        runTest {
+            val ok = coordinator.run(requireNotNull(coordinator.plan("set a timer for five minutes", idle)))
+            assertEquals(
+                FastPathToolRun("set_timer", "ok", JsonObject(mapOf("duration_seconds" to JsonPrimitive(300))), null),
+                ok.tool,
+            )
+
+            host.outcome = ToolOutcome.Failed("no_session", "No active media session.")
+            val failed = coordinator.run(requireNotNull(coordinator.plan("pause", idle)))
+            val pause = JsonObject(mapOf("action" to JsonPrimitive("pause")))
+            assertEquals(FastPathToolRun("media_control", "error", pause, "no_session"), failed.tool)
+
+            host.outcome = ToolOutcome.Unavailable("permission_missing")
+            val unavailable = coordinator.run(requireNotNull(coordinator.plan("turn on the flashlight", idle)))
+            assertEquals("unavailable", unavailable.tool?.status)
+            assertEquals("permission_missing", unavailable.tool?.errorCode)
+        }
+
+    @Test
+    fun the_time_reports_no_tool() =
+        runTest {
+            val reply = coordinator.run(requireNotNull(coordinator.plan("what time is it", idle)))
+            assertNull(reply.tool)
+        }
+
+    @Test
     fun the_time_needs_no_tool_and_skips_every_tool_check() =
         runTest {
             host.block = FastPathStep.TOOL_OFF

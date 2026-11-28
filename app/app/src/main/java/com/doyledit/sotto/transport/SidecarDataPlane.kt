@@ -183,17 +183,25 @@ class SidecarDataPlane(
          * @param method the HTTP method.
          * @param path the request path.
          * @param body the JSON body, or null for a bodiless request.
+         * @param headers extra request headers (routing ids); a control character in one drops it.
          * @return the full HTTP/1.1 request text.
          */
         fun request(
             method: String,
             path: String,
             body: String?,
+            headers: Map<String, String> = emptyMap(),
         ): String =
             buildString {
                 append("$method $path HTTP/1.1\r\n")
                 append("Host: sotto\r\n")
                 append("Accept: application/json\r\n")
+                // A name or value that could end the header block is never written.
+                headers.forEach { (name, value) ->
+                    if (name.none(Char::isISOControl) && value.none(Char::isISOControl) && ':' !in name) {
+                        append("$name: $value\r\n")
+                    }
+                }
                 if (body != null) {
                     append("Content-Type: application/json\r\n")
                     append("Content-Length: ${body.toByteArray().size}\r\n")

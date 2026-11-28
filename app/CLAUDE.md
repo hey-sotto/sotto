@@ -151,8 +151,8 @@ Voice, wake word, overlay and spoken confirmation: read
   assistant message (not `servedOnDevice`); a media success is `ChatMessage.silent` plus
   `VoiceEarcon.playDone`, and the loop never speaks a silent reply.
 - The reply effect waits for the voice (`awaitVoiceLoaded`, 3 s). `FastPathEvent` logs intent, outcome,
-  step name and duration only. Open gap: no Mac record or outbox (`POST /v1/local-turns`) yet, so a
-  phone-handled exchange is missing from its Mac chat.
+  step name and duration only.
+- Phone-handled exchanges reach their Mac chat through the outbox (`outbox/`): read `outbox/CLAUDE.md` first.
 
 ### Contacts resolution
 
@@ -207,7 +207,7 @@ Voice, wake word, overlay and spoken confirmation: read
 - Erase (`LocalDataEraser`) empties the live tool-policy and sync stores through their own APIs
   (deleting a DataStore file under a process singleton leaves every enabled tool callable), clears
   every file in `LocalDataEraser.PREFERENCE_FILES` (pinned by a test), deletes `voiceprint.enc`, the
-  store-key blob and `diagnostics.jsonl`, and keeps `tool_policy.preferences_pb` (the offs must
+  store-key blob, `local-turns.enc` and `diagnostics.jsonl`, and keeps `tool_policy.preferences_pb` (the offs must
   survive a process death). It spares `sidecar/node.key` and the model bundle.
 - Notifications (`notify/`: two channels, `AlertCenter`, `AndroidNotifier`). Rules before adding an
   alert source: nothing posts while the app is on screen; a standing alert (`SottoAlert.standing`)
