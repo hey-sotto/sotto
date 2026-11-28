@@ -391,6 +391,29 @@ def test_a_well_formed_canary_that_does_not_open_is_still_a_mismatch(
         _prove(sql_store, KEY_B)
 
 
+def test_a_corrupted_canary_body_does_not_refuse_a_key_that_opens_the_store(
+    sql_store: SqlChatStore,
+) -> None:
+    _seal_chat(sql_store, KEY_A)
+    good = crypto.encrypt_with_key(KEY_A, crypto.CANARY_PLAINTEXT)
+    prefix = crypto.ENVELOPE_PREFIX
+    blob = bytearray(base64.b64decode(good[len(prefix) :]))
+    blob[-1] ^= 0x01
+    corrupted = prefix + base64.b64encode(bytes(blob)).decode("ascii")
+    assert crypto.is_well_formed_envelope(corrupted)
+    sql_store.write_canary(corrupted)
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        _prove(sql_store, KEY_B)
+    assert sql_store.read_canary() == corrupted
+
+    _prove(sql_store, KEY_A)
+
+    repaired = sql_store.read_canary()
+    assert repaired is not None
+    assert crypto.decrypt_with_key(KEY_A, repaired) == crypto.CANARY_PLAINTEXT
+
+
 def test_racing_unlocks_on_a_damaged_canary_cannot_leave_a_refused_keys_canary(
     sql_store: SqlChatStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -433,13 +456,43 @@ def test_the_newest_samples_win_past_the_per_column_bound(sql_store: SqlChatStor
 
 
 def test_the_sample_read_is_bounded_per_column(sql_store: SqlChatStore) -> None:
-    for n in range(12):
+    for n in range(20):
         _seal_chat(sql_store, KEY_A, f"c{n}")
 
     samples = sql_store.sealed_samples()
 
-    # chats.title and messages.content each give 8, no more.
-    assert len(samples) == 16
+    # chats.title and messages.content each give the newest 8 and the oldest 4, no more.
+    assert len(samples) == 24
+
+
+def test_a_small_store_is_sampled_once_per_row(sql_store: SqlChatStore) -> None:
+    for n in range(3):
+        _seal_chat(sql_store, KEY_A, f"c{n}")
+
+    samples = sql_store.sealed_samples()
+
+    # The newest and oldest windows overlap on a small table: no row is listed twice.
+    assert len(samples) == 6
+    assert len(set(samples)) == 6
+
+
+def test_the_oldest_rows_are_sampled_beside_the_newest(sql_store: SqlChatStore) -> None:
+    _seal_chat(sql_store, KEY_A, "oldest")
+    for n in range(10):
+        _seal_chat(sql_store, KEY_B, f"new{n}")
+
+    samples = sql_store.sealed_samples()
+
+    assert any(_opens_under(KEY_A, sample) for sample in samples)
+    assert any(_opens_under(KEY_B, sample) for sample in samples)
+
+
+def _opens_under(key: bytes, envelope: str) -> bool:
+    try:
+        crypto.decrypt_with_key(key, envelope)
+    except crypto.DecryptError:
+        return False
+    return True
 
 
 def _seed_project_instructions(store: SqlChatStore) -> None:
@@ -567,3 +620,18 @@ def test_decrypt_with_key_does_not_hold_the_key() -> None:
 
     assert crypto.decrypt_with_key(KEY_A, token) == "x"
     assert not crypto.is_unlocked()
+
+
+def test_a_mixed_store_is_decided_by_its_canary_not_by_one_open_row(
+    sql_store: SqlChatStore,
+) -> None:
+    _seal_chat(sql_store, KEY_A, "retired")
+    _seal_chat(sql_store, KEY_B, "current")
+    canary = crypto.encrypt_with_key(KEY_B, crypto.CANARY_PLAINTEXT)
+    sql_store.write_canary(canary)
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        _prove(sql_store, KEY_A)
+    assert sql_store.read_canary() == canary
+
+    _prove(sql_store, KEY_B)

@@ -84,7 +84,7 @@ private fun RotationButtons(
     onBackUp: () -> Unit,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedButton(onClick = onRotate, enabled = !status.inFlight && !status.finishing && !keyMismatch) {
+        OutlinedButton(onClick = onRotate, enabled = status.rotateAllowed && !keyMismatch) {
             Text(
                 when {
                     status.inFlight -> "Rotating"
@@ -101,6 +101,15 @@ private fun RotationButtons(
 
 @Composable
 private fun RotationNotes(status: RotationStatus) {
+    val hold = holdTextRes(status)
+    val outcomeShowsIt = status.outcome == RotationOutcome.BackupOwed || status.outcome == RotationOutcome.ConfirmOwed
+    if (hold != null && !status.inFlight && !outcomeShowsIt) {
+        Text(
+            stringResource(hold),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
     if (backupLine(status) == BackupLine.BACK_UP_NOW && status.outcome != RotationOutcome.Rotated) {
         Text(
             backupText(BackupLine.BACK_UP_NOW),
@@ -203,6 +212,7 @@ internal const val UNREADABLE =
     "This phone's key store could not be read, so it is not known whether a rotation is " +
         "unsettled. Backing up the key is off until it can be read."
 
+@Composable
 private fun outcomeText(outcome: RotationOutcome): String =
     when (outcome) {
         RotationOutcome.Rotated -> ""
@@ -221,16 +231,20 @@ private fun outcomeText(outcome: RotationOutcome): String =
         RotationOutcome.VaultFailed -> "This phone's key store could not be read. Nothing was changed."
         RotationOutcome.PromoteFailed,
         RotationOutcome.OtherMacPending,
+        RotationOutcome.BackupOwed,
+        RotationOutcome.ConfirmOwed,
         RotationOutcome.NotPaired,
         -> pendingText(outcome)
     }
 
+@Composable
 private fun pendingText(outcome: RotationOutcome): String =
-    when (outcome) {
-        RotationOutcome.PromoteFailed ->
-            "Your Mac rotated its key, but this phone could not switch to the new one. The new key " +
-                "is kept and this phone tries again when you open Settings or your Mac unlocks. " +
-                "Erase, unpair and restore stay available."
-        RotationOutcome.NotPaired -> "Pair a Mac first."
-        else -> "An unfinished rotation belongs to a different Mac. Pair that Mac again to finish it."
-    }
+    holdOutcomeTextRes(outcome)?.let { stringResource(it) }
+        ?: when (outcome) {
+            RotationOutcome.PromoteFailed ->
+                "Your Mac rotated its key, but this phone could not switch to the new one. The new key " +
+                    "is kept and this phone tries again when you open Settings or your Mac unlocks. " +
+                    "Erase, unpair and restore stay available."
+            RotationOutcome.NotPaired -> "Pair a Mac first."
+            else -> "An unfinished rotation belongs to a different Mac. Pair that Mac again to finish it."
+        }

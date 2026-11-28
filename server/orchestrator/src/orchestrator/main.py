@@ -1064,6 +1064,14 @@ def _open_stores() -> None:
         if isinstance(handle, Lazy):
             handle.get()
     key_rotation.warn_if_copy_pending(store)
+    if crypto.encryption_enabled() and key_rotation.held_key_is_stale(store):
+        # A SOTTO_STORE_KEY from before a rotation: do not seal writes under it. The
+        # phone's delivery or an unlock brings the right key.
+        crypto.lock()
+        logger.warning(
+            "SOTTO_STORE_KEY does not open this store's canary; not holding it, "
+            "the store stays locked until the right key arrives"
+        )
 
 
 @contextlib.asynccontextmanager
@@ -2327,6 +2335,9 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
     if raw_key is not None and crypto.encryption_enabled():
         try:
             await run_in_threadpool(unlock_check.prove_offered_key, store, raw_key)
+        except key_rotation.RotationInProgressError as exc:
+            # A rotation began after the proof read the store: no canary repair lands in one.
+            raise _unlock_during_rotation_error() from exc
         except unlock_check.KeyMismatchError as exc:
             raise APIError(
                 status_code=409,
@@ -2393,6 +2404,16 @@ def _hold_key_unless_rotated(raw_key: bytes | None, switches: int) -> None:
     with key_rotation.key_switch_lock:
         if key_rotation.in_progress() or key_rotation.generation() != switches:
             raise key_rotation.RotationInProgressError
+        if (
+            raw_key is None
+            and crypto.encryption_enabled()
+            and key_rotation.held_key_is_stale(store)
+        ):
+            # A keyless unlock (the Mac app's empty field) must not lift the lock over a
+            # held key that no longer opens the store. Drop it; the unlock then answers
+            # key_required like any keyless unlock on a Mac holding no key.
+            logger.warning("unlock: the held store key does not open the canary; dropped it")
+            crypto.lock()
         panic.unlock(raw_key)
 
 
@@ -2674,12 +2695,19 @@ def _release_after_rotation() -> None:
         ("sealing resume", crypto.resume_sealing),
         ("rotation flag release", key_rotation.end),
         ("sync acceptor resume", _resume_sync_acceptor_unless_locked),
+        ("owed prompt anchor", _anchor_once_unless_locked),
     ]
     for name, step in steps:
         try:
             step()
         except Exception:
             logger.error("key rotation could not finish the %s", name, exc_info=True)
+
+
+def _anchor_once_unless_locked() -> None:
+    """Run the anchor a rotation parked, unless the store is still locked (an unlock runs it)."""
+    if not _store_locked():
+        _anchor_once_unlocked()
 
 
 def _resume_sync_acceptor_unless_locked() -> None:

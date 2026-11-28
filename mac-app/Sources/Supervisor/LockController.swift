@@ -96,6 +96,8 @@ public final class LockController: ObservableObject {
         case let LockControlError.http(status, code):
             if code == "key_mismatch" {
                 "The key does not match this Mac's data. Restore the key from the phone's backup."
+            } else if code == "key_required" {
+                "This Mac holds no usable key. Unlock from the paired phone."
             } else if let code {
                 "The orchestrator refused the request (\(code))."
             } else {

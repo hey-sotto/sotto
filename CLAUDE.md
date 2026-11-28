@@ -72,7 +72,8 @@ lists its own open gaps in detail; the headline ones:
   release feed is published yet (#244, #304).
 - Data at rest: the Mac refuses a wrong key at unlock (`409 key_mismatch`) and the phone shows a
   Restore or Retry message in Settings and on each chat turn. Rotation runs from the phone's
-  Settings (`POST /v1/rotate-key`). No `SOTTO_STORE_KEY` dev path (#311, #314).
+  Settings (`POST /v1/rotate-key`). A `SOTTO_STORE_KEY` held at startup is checked against the
+  canary (#311, #314).
 - Ops: the human half of mini durability (power, auto-login, first tested restore, #148).
 
 ## Architecture, the short version

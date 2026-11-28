@@ -198,9 +198,13 @@ def switch_key(new_key: bytes, *, hold: bool = True) -> None:
     """
     global _generation
     with key_switch_lock:
-        if hold:
-            crypto.unlock(new_key)
-        _generation += 1
+        try:
+            if hold:
+                crypto.unlock(new_key)
+        finally:
+            # Bumped even when holding fails: an unlock that proved the OLD key before the
+            # commit must not put it back over the new store.
+            _generation += 1
         crypto.resume_sealing()
 
 
@@ -383,6 +387,47 @@ def canary_opens(store: ChatStore, key: bytes) -> bool:
         return crypto.decrypt_with_key(key, canary) == crypto.CANARY_PLAINTEXT
     except crypto.DecryptError:
         return False
+
+
+def held_key_is_stale(store: ChatStore) -> bool:
+    """Return whether the held key is provably the wrong key for the store.
+
+    False when no key is held. A canary that opens under the held key vouches for it
+    (GCM authenticated, whatever it decrypts to, as in ``prove_offered_key``), so False.
+    Otherwise the sealed rows decide, by the same rule unlock uses. Past a well-formed
+    canary that fails, the key is stale when sampled rows exist and it does not open every
+    one (a retired key over a mixed store). With a missing or non-envelope canary the
+    adoption rule applies: the key is stale only when samples exist and it opens none. A
+    store with no sealed row has nothing to prove against, so the key is kept.
+
+    Arguments:
+        store: The chat store.
+    """
+    if not crypto.is_unlocked():
+        return False
+    canary = store.read_canary()
+    well_formed = canary is not None and crypto.is_well_formed_envelope(canary)
+    if canary is not None and well_formed:
+        try:
+            crypto.decrypt(canary)
+        except crypto.DecryptError:
+            pass
+        else:
+            return False
+    samples = store.sealed_samples()
+    if not samples:
+        return False
+    opens = [_held_key_opens(sample) for sample in samples]
+    return not all(opens) if well_formed else not any(opens)
+
+
+def _held_key_opens(sample: str) -> bool:
+    """Return whether the held key opens ``sample``."""
+    try:
+        crypto.decrypt(sample)
+    except crypto.DecryptError:
+        return False
+    return True
 
 
 def discard_copy_after_unlock(store: ChatStore, key: bytes | None = None) -> bool:

@@ -126,8 +126,10 @@ _SUPPORTED_SCHEMES = frozenset({"sqlite", "postgresql"})
 # The canary table's single row id.
 _CANARY_ID = 1
 
-# How many of the newest sealed values to read from each sealed column.
+# How many of the newest sealed values to read from each sealed column, and how many of the
+# oldest: a store that lived through a key change keeps its old-key rows at the old end.
 _SAMPLES_PER_COLUMN = 8
+_OLDEST_SAMPLES_PER_COLUMN = 4
 # How many rows one chunk of the rotation rewrite holds in Python at a time.
 _ROTATION_CHUNK = 500
 # Candidate order for "newest": the first of these a sealed table has.
@@ -1064,6 +1066,9 @@ class SqlChatStore(ChatStore):
     def sealed_samples(self) -> list[str]:
         """Return raw sealed values from every sealed column. See ChatStore.sealed_samples.
 
+        Per column: the newest ``_SAMPLES_PER_COLUMN`` and the oldest
+        ``_OLDEST_SAMPLES_PER_COLUMN`` (two bounded ordered queries), de-duplicated.
+
         The column is cast to ``Text`` so nothing is decrypted (or fails) on the way. The
         prefix filter is a ``substr`` compare, which is case-sensitive on SQLite and
         Postgres (``LIKE`` is not on SQLite); a JSON column stores the envelope as a
@@ -1077,16 +1082,22 @@ class SqlChatStore(ChatStore):
                 prefix = ('"' if is_json else "") + ENVELOPE_PREFIX
                 raw = cast(column, Text)
                 recency = _recency(column)
-                rows = session.execute(
-                    select(raw)
-                    .where(func.substr(raw, 1, len(prefix)) == prefix)
-                    .order_by(recency.desc())
-                    .limit(_SAMPLES_PER_COLUMN)
-                ).scalars()
-                for value in rows:
-                    envelope = _envelope_of(value, is_json=is_json)
-                    if envelope is not None:
-                        samples.append(envelope)
+                seen: set[str] = set()
+                for order, limit in (
+                    (recency.desc(), _SAMPLES_PER_COLUMN),
+                    (recency.asc(), _OLDEST_SAMPLES_PER_COLUMN),
+                ):
+                    rows = session.execute(
+                        select(raw)
+                        .where(func.substr(raw, 1, len(prefix)) == prefix)
+                        .order_by(order)
+                        .limit(limit)
+                    ).scalars()
+                    for value in rows:
+                        envelope = _envelope_of(value, is_json=is_json)
+                        if envelope is not None and envelope not in seen:
+                            seen.add(envelope)
+                            samples.append(envelope)
         return samples
 
     # --- Key rotation (issue #468) -----------------------------------------

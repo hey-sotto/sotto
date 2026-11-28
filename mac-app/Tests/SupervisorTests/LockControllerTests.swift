@@ -56,6 +56,19 @@ final class LockControllerTests: XCTestCase {
         )
     }
 
+    func testAKeylessUnlockOverAStaleKeyPointsAtThePhone() async {
+        let control = FakeLockControl()
+        control.unlockError = LockControlError.http(status: 400, code: "key_required")
+        let controller = LockController(control: control, initialState: .locked)
+
+        await controller.unlock(key: nil)
+
+        XCTAssertEqual(
+            controller.lastError,
+            "This Mac holds no usable key. Unlock from the paired phone."
+        )
+    }
+
     func testAnotherRefusalStillNamesItsCode() async {
         let control = FakeLockControl()
         control.unlockError = LockControlError.http(status: 400, code: "invalid_key")

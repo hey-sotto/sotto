@@ -316,6 +316,93 @@ class KeyRotationControllerTest {
         }
 
     @Test
+    fun aSecondRotationIsRefusedWhileTheNewKeyStillNeedsABackup() =
+        runTest {
+            val rig = Rig(this)
+            rig.controller.rotate()
+            assertTrue(rig.state.backupOwed)
+            val active = rig.vault.active!!.copyOf()
+
+            rig.controller.rotate()
+
+            assertEquals(RotationOutcome.BackupOwed, rig.controller.status.value.outcome)
+            assertEquals("no second request", 1, rig.rotation.rotateCalls.size)
+            assertNull("no key minted", rig.vault.pending)
+            assertArrayEquals("the only key is untouched", active, rig.vault.active)
+            assertFalse("the section's button is off", rig.controller.status.value.rotateAllowed)
+        }
+
+    @Test
+    fun aSecondRotationIsRefusedWhileOnlyTheConfirmIsOwed() =
+        runTest {
+            val rig = Rig(this)
+            rig.state.confirmOwed = true
+
+            rig.controller.rotate()
+
+            assertEquals(RotationOutcome.ConfirmOwed, rig.controller.status.value.outcome)
+            assertTrue(rig.rotation.rotateCalls.isEmpty())
+        }
+
+    @Test
+    fun aConfirmOwedToTheSamePairedMacRefusesEvenWhenOffline() =
+        runTest {
+            val rig = Rig(this, peer = "mac-a", readiness = Readiness.Unavailable)
+            rig.state.confirmOwed = true
+            rig.state.owedPeer = "mac-a"
+
+            rig.controller.rotate()
+
+            assertEquals(RotationOutcome.ConfirmOwed, rig.controller.status.value.outcome)
+            assertTrue(rig.rotation.rotateCalls.isEmpty())
+        }
+
+    @Test
+    fun aConfirmOwedToAnotherMacDoesNotRefuseARotation() =
+        runTest {
+            val rig = Rig(this, peer = "mac-b")
+            rig.state.confirmOwed = true
+            rig.state.owedPeer = "mac-a"
+
+            rig.controller.refresh()
+            assertTrue("the button is on", rig.controller.status.value.rotateAllowed)
+            rig.controller.rotate()
+
+            assertEquals(1, rig.rotation.rotateCalls.size)
+            assertEquals(RotationOutcome.Rotated, rig.controller.status.value.outcome)
+        }
+
+    @Test
+    fun aBackupOwedRefusesWhicheverMacIsPaired() =
+        runTest {
+            val rig = Rig(this, peer = "mac-b")
+            rig.state.backupOwed = true
+            rig.state.confirmOwed = true
+            rig.state.owedPeer = "mac-a"
+
+            rig.controller.rotate()
+
+            assertEquals(RotationOutcome.BackupOwed, rig.controller.status.value.outcome)
+            assertTrue(rig.rotation.rotateCalls.isEmpty())
+        }
+
+    @Test
+    fun aSecondRotationIsAllowedOnceTheBackupIsDoneAndTheConfirmSent() =
+        runTest {
+            val rig = Rig(this)
+            rig.controller.rotate()
+            backUp(rig)
+            assertFalse(rig.state.backupOwed || rig.state.confirmOwed)
+            assertEquals(1, rig.rotation.confirmCalls.size)
+            assertTrue(rig.controller.status.value.rotateAllowed)
+
+            rig.controller.rotate()
+
+            assertEquals(RotationOutcome.Rotated, rig.controller.status.value.outcome)
+            assertEquals(2, rig.rotation.rotateCalls.size)
+        }
+
+    @Test
     fun anOldPendingKeyTheMacHoldsIsPromotedInsteadOfRotatingAgain() =
         runTest {
             val rig = Rig(this, pending = ByteArray(32) { 55 }, probe = listOf(ProbeResult.Verified))
