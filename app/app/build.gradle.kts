@@ -68,6 +68,29 @@ android {
     }
 }
 
+// The fast-path data file (docs/specs/fast-path.json) is the one contract the phone matcher and
+// the Mac's reply path both read. The app ships it as an asset; the unit tests read it as a
+// resource, together with the held-out set when the lead adds one (never shipped in the app).
+val fastPathAssets =
+    tasks.register<Copy>("copyFastPathAssets") {
+        from(rootProject.file("../docs/specs/fast-path.json"))
+        into(layout.buildDirectory.dir("generated/fastpath/assets"))
+    }
+val fastPathTestResources =
+    tasks.register<Copy>("copyFastPathTestResources") {
+        from(rootProject.file("../docs/specs")) {
+            include("fast-path.json", "fast-path-heldout.json")
+        }
+        into(layout.buildDirectory.dir("generated/fastpath/testResources"))
+    }
+android.sourceSets {
+    getByName("main").assets.srcDir(fastPathAssets.map { it.destinationDir })
+    getByName("test").resources.srcDir(fastPathTestResources.map { it.destinationDir })
+}
+tasks.named("preBuild") {
+    dependsOn(fastPathAssets, fastPathTestResources)
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_17

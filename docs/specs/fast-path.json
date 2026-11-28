@@ -635,12 +635,23 @@
     },
     "time": "It's {time}.",
     "failure": "I couldn't {action}.",
+    "failure_actions": {
+      "alarm": "set that alarm",
+      "battery": "check the battery",
+      "flashlight": "change the flashlight",
+      "next": "skip that",
+      "pause": "pause that",
+      "play": "play that",
+      "previous": "go back",
+      "stop": "stop that",
+      "timer": "set that timer"
+    },
     "phone_only": [
       "time",
       "failure"
     ],
     "media_rule": "On the phone a media success is an earcon and no speech; the reply text is still recorded in the chat. The Mac's template path has no earcon and speaks the text. A failure gets the failure template.",
-    "failure_note": "The {action} phrases are not fixed here. The design's only example is 'I couldn't set that timer.' The phone work (#466) defines them.",
+    "failure_note": "failure_actions gives the {action} phrase for each intent that has a tool (the time intent never fails). The design's own example is 'I couldn't set that timer.' The phone speaks the failure reply when its executor reports an error, so a failed media or fast-path action is never silent.",
     "time_rule": "{time} in the alarm and time replies is 'H:MM AM' or 'H:MM PM': hour 1 to 12 with no leading zero, minute two digits, 00:00 is '12:00 AM', 12:00 is '12:00 PM'.",
     "duration_rule": "From whole seconds 1 to 86400: hours, minutes, seconds, each spelled as a number word (no hyphen) and a unit, plural unless one, zero parts left out. One part stands alone. Two parts join with ' and '. Three parts read 'A, B and C'.",
     "duration_vectors": [

@@ -109,12 +109,11 @@ Voice, wake word, overlay and spoken confirmation: read
   (via `MacPeerStore`), reconnects, pumps `tool.invoke` frames through one `ToolInvocationHandler`,
   sends the opening `caps.report`, and writes results back.
   It declares `foregroundServiceType="specialUse"` (manifest and `startForeground`, API 34+ guard)
-  with the `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` explanation, not `dataSync`: the app targets SDK 36, so
-  Android 15 caps `dataSync` at about 6 hours per 24. If the platform still calls `onTimeout` (both
-  signatures), `ToolLinkTimeout` cancels both loops, raises the standing `SottoAlert.LinkPaused`
-  (`AlertSlot.LINK_PAUSED`) once, and stops the service; `LinkLossWatcher` resolves it when the control
-  stream next opens. The only restart points are `MainActivity.onStart` (every visible start, not just a cold create) and pairing; the service also clears the notice on create. Do not move it back
-  to `dataSync`; `ToolLoopManifestTest` pins the types (`WakeWordService` stays `microphone`).
+  with the `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` explanation, never `dataSync` (Android 15 caps it at
+  about 6 hours per 24 at SDK 36). On a platform `onTimeout` (both signatures) `ToolLinkTimeout`
+  cancels both loops, raises `SottoAlert.LinkPaused` once and stops the service; `LinkLossWatcher`
+  resolves it when the control stream next opens. Restarts: `MainActivity.onStart` and pairing.
+  `ToolLoopManifestTest` pins the types (`WakeWordService` stays `microphone`).
 - The Tools screen renders the Mac's `GET /v1/tools` catalog (`ToolCatalogClient`,
   `ToolsListViewModel`) grouped by risk, cached in a DataStore (`ToolCatalogSource`) so it renders
   offline, and refetched once per drained sync session (`CatalogRefreshingListener`). The permission
@@ -127,16 +126,23 @@ Voice, wake word, overlay and spoken confirmation: read
   is the union of both sides ("on if on anywhere").
 - DataStore must stay at 1.3.0 or newer. In 1.1.x and 1.2.x a `data` collector could stay on a stale
   value for good when an edit landed during its first read, which froze `ToolPolicyStore.toggles` and
-  the synchronous `isEnabled` veto. `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot`
-  pins it (reliably red on 1.1.1), so a version revert fails the gate.
-- Erase records an explicit off for every stored toggle and cached catalog tool and keeps them until
-  they sync to the next paired Mac (it unpairs first), so that Mac's older "on" rows cannot re-enable
-  wiped tools.
+  the `isEnabled` veto. `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it.
+- Erase records an off for every stored toggle and cached catalog tool and keeps them until they sync
+  to the next paired Mac (it unpairs first), so that Mac's older "on" rows cannot re-enable tools.
 - Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still
   reports them granted, so an enabled one resolves `unavailable` at dispatch. The Mac's compose-time
   caps gate has no live caller yet (exposure is policy-only).
 - **No phone number reaches the Mac from the phone.** A resolved number lives only in the arguments
   the phone executes, the confirmation, and the card.
+
+### Fast path matcher (`fastpath/`)
+
+- Pure JVM: `FastPathMatcher.match(raw, contactWords, now)` runs the shared screen, the contact check
+  and a whole-sentence grammar; `FastPathReplies` renders the text. Both read `docs/specs/fast-path.json`
+  (Gradle copies it into assets and test resources), the file the Mac is locked to: change it, the
+  Python `fast_path_reference.py` and this port together. `FastPathCorpusTest` runs every vector and
+  one false match fails. A template word must not be a veto word. An alarm hour with no meridiem
+  resolves to the next occurrence after `now`. Not yet wired into the turn path.
 
 ### Contacts resolution
 
@@ -173,10 +179,9 @@ Voice, wake word, overlay and spoken confirmation: read
   reroutes that turn to Gemma 4 E4B on the phone via MediaPipe LLM Inference (`tasks-genai`, behind
   the one-method `OnDeviceLlm` seam). `GemmaPrompt` renders the turn template and trims context on
   the phone; the orchestrator does not serve this model and prompt notes never reach it.
-- **A turn that already streamed content is never rerouted** (it would splice two models' answers).
-  An unpaired phone gets the pairing prompt instead.
-- Open gaps: the `.task` bundle is sideloaded into `files/models/` (`EdgeModel`, #226); the fallback has
-  no tools or memory.
+- **A turn that already streamed content is never rerouted** (it would splice two models' answers);
+  an unpaired phone gets the pairing prompt.
+- Open gaps: the `.task` bundle is sideloaded into `files/models/` (#226); no tools or memory.
 
 ## Onboarding, settings, notifications
 
@@ -201,7 +206,7 @@ Voice, wake word, overlay and spoken confirmation: read
   per `AlertSlot`, so a reconnect ladder cannot buzz the phone; a source resolves its own alert when
   it stops being true. A finished reply notifies nothing, do not add it back.
 - Sources are decorators over existing seams: `AlertingChatCompletionsClient`, `AlertingToolExecutor`,
-  `ToolConfirmationController`, and `LinkLossWatcher` (five consecutive failed dials; an open dial also resolves `LINK_PAUSED`).
+  `ToolConfirmationController`, `LinkLossWatcher` (five failed dials; an open dial resolves `LINK_PAUSED`).
   `AlertCenter` holds its lock across the `Notifier` call on purpose: posting outside it let a resolve
   overtake the post it should follow and cancel a live alert.
 
@@ -222,21 +227,19 @@ Voice, wake word, overlay and spoken confirmation: read
   sidecar's fixed `error.code` (`SidecarErrorCode`), never a message. Unpaired dials are `NOT_PAIRED`;
   `SIDECAR_DOWN` means an internal fault or no code; a refused tunnel maps from its code
   (`dial_timeout` is `TIMEOUT`, `dial_failed` is `REFUSED`). A stream that opened then ended is
-  `DROPPED` with its lifetime, except an erase pause or a cancel. A rate-limited ok (CONTROL and SYNC
+  `DROPPED` with its lifetime, except an erase pause or a cancel. PROBE failures are only `TIMEOUT` or `OTHER`. A rate-limited ok (CONTROL and SYNC
   30 s, DATA 1 min) leaves a failure streak running, so an open-then-drop loop is one line. A 5xx is
   a failure, any other answer is ok. REST and SSE clients are built per call, so they share
   `LinkEventCollapser.dataPlane(context)`.
-- PROBE failures are `TIMEOUT` or `OTHER` ("not reachable"); CONTROL and SYNC carry the types.
 - Turn timing: one `TurnTimer` per `ConversationViewModel` (`viewModel.turnTimer`), one `TurnEvent` per
-  turn. `begin` is the owner's invocation (a typed send or retry in the ViewModel; the voice loop at
-  mic start or hold), `finish` is the reply end or failure (ViewModel: `Done`, `Failed`, a dead
-  stream). A cancelled stream still ends the turn: the chat or project switch and `onCleared` call
-  `abandon` (not ok, no failure class) before the cancel (never from the cancelled coroutine, which
-  unwinds after the next `begin`), so stamps never leak into the next turn and a dismissed overlay
-  still logs its turn (an unsent voice turn is left to `discardUnsent`, never logged as a failure). A
+  turn. `begin` is the owner's invocation (a typed send or retry; the voice loop at mic start or
+  hold), `finish` the reply end or failure. A cancelled stream still ends the turn: a chat or project
+  switch and `onCleared` call `abandon` (not ok, no failure class) before the cancel, never from the
+  cancelled coroutine (it unwinds after the next `begin`), so stamps never leak into the next turn
+  (an unsent voice turn is left to `discardUnsent`, never logged as a failure). A
   stream's marks and finish carry the turn `serial` it started under (`markFor`, `finishFor`), so a
-  reply streaming at a push-to-talk barge-in cannot write to the next turn. Stage stamps use the monotonic clock
-  (`SystemClock.elapsedRealtime`), the wall clock only stamps `atMillis`. A successful voice turn is
+  reply streaming at a push-to-talk barge-in cannot write to the next turn. Stage stamps use
+  `SystemClock.elapsedRealtime`; the wall clock only stamps `atMillis`. A successful voice turn is
   held after `finish` until first audio or `settle()`, because a short reply can finish streaming
   before it is spoken. `ON_DEVICE` only when `ServedLocally` arrived; failures come from
   `LinkFailureMapper.fromTurnFailure` (a fixed code lookup, never the message). The timer holds stamps
@@ -244,10 +247,9 @@ Voice, wake word, overlay and spoken confirmation: read
   non-suspending, so the audio callback may call them.
 - Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws;
   call it freely from the audio and dial paths. `clear` and the flush share one mutex, so a flush
-  cannot re-create an erased file. `clear` does its file work on `ioDispatcher` (default
-  `Dispatchers.IO`) because the screen and the eraser call it from the main thread (a test pins the
-  hop). The whole clear is non-cancellable (no suspension point between the file delete and
-  the memory wipe). It drops pending producer state by generation, never by timestamp (a clock step
+  cannot re-create an erased file. `clear` does its file work on `ioDispatcher` (the screen and the
+  eraser call it from the main thread; a test pins the hop) and is non-cancellable (no suspension
+  point between the file delete and the memory wipe). It drops pending producer state by generation, never by timestamp (a clock step
   must not black out recording): it discards its collapsers' streaks, and a producer holding an event
   across a clear (`TurnTimer`, the wake listener's held miss) reads `clears` when it starts and writes
   with `recordUnlessCleared`. A new producer that holds state must do the same.
@@ -259,12 +261,11 @@ Voice, wake word, overlay and spoken confirmation: read
   numbers), never "no numbers": events hold durations and scores.
 - Export: `CreateDocument("text/plain")`, `sotto-diagnostics.txt`, no permission. The ViewModel holds
   the text until the picker answers (never `rememberSaveable`: 5,000 lines overrun the saved-state
-  limit) and rebuilds it after process death. A backed-out picker reports nothing; `exporting`
-  ignores a second tap. The write runs on `Dispatchers.IO`.
-- Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics` (screen and TalkBack agree);
-  each row and the summary are one `readsAs` node; clear is confirmed.
-- Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in `PREFERENCE_FILES`
-  and the process log in the eraser's live stores (pinned by a test). A new file joins them.
+  limit) and rebuilds it after process death. A backed-out picker reports nothing; a second tap is
+  ignored. The write runs on `Dispatchers.IO`.
+- Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`; each row and the summary are
+  one `readsAs` node; clear is confirmed. Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`,
+  `diagnostics_prefs` in `PREFERENCE_FILES` and the log in the eraser's live stores (a test pins it).
 
 ## Accessibility
 
