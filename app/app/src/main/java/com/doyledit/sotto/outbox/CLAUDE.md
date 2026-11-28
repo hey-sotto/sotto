@@ -31,7 +31,12 @@ fast-path design, section 2. The Mac never sees a fast-path exchange unless this
   next Mac turn carries `X-Sotto-Chat-Id`. A bound conversation or another key ignores it. Without this
   the sequential online case makes two Mac chats.
 - Open race, accepted: a record still in flight while a completion creates the chat can file under a
-  second chat.
+  second chat. The adopted echo can also win over a completion's `Routed` chat (the conversation then
+  shows the echo's chat while that completion's reply lives in another).
+- Storage and Keystore faults are contained. `commit` saves first and sets the cache after, so a failed
+  save leaves memory and file at the previous queue. A failed `enqueue` drops that exchange (no retry,
+  no text logged); `reportToMac` catches it (cancellation rethrown) and the reply stays shown. A fault in
+  a drain leaves the head queued and the flusher alive for the next trigger.
 - `local-turns.enc` is sealed with the Keystore KEK `sotto_local_turns_kek`. Where the Keystore is
   unusable `usableWrapper` stores it unwrapped (as the voiceprint does), so the owner's words are then in
   the clear. A transient failure on the first try retries with `reset = true`, which deletes the KEK and

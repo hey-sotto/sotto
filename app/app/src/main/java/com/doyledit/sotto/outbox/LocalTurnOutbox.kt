@@ -79,7 +79,7 @@ class LocalTurnOutbox(
     val echoes: SharedFlow<LocalTurnEcho> = echoed.asSharedFlow()
 
     init {
-        scope.launch { triggers.consumeEach { drain() } }
+        scope.launch { triggers.consumeEach { drainContained() } }
     }
 
     /** A new conversation key. A conversation keeps its key until New chat, another chat or a delete. */
@@ -87,7 +87,9 @@ class LocalTurnOutbox(
 
     /**
      * Queue [turn] behind the others, stamped with the paired Mac when it names none (a turn made
-     * while unpaired is dropped). The oldest records go when the queue is over its cap.
+     * while unpaired is dropped). The oldest records go when the queue is over its cap. A failed
+     * save throws and drops this record (memory and file stay at the previous queue); the caller
+     * contains the fault.
      *
      * Arguments:
      *     turn: The exchange and the routing it is sent under.
@@ -141,6 +143,20 @@ class LocalTurnOutbox(
         lock.withLock {
             cache = OutboxSnapshot()
             withContext(io) { store.clear() }
+        }
+    }
+
+    /** One drain that a storage or Keystore fault cannot take the flusher down with: the next trigger retries. */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun drainContained() {
+        try {
+            drain()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (
+            @Suppress("SwallowedException") fault: Exception,
+        ) {
+            log.warn("outbox: a storage fault stopped this flush")
         }
     }
 
@@ -240,8 +256,9 @@ class LocalTurnOutbox(
     private suspend fun snapshot(): OutboxSnapshot = cache ?: withContext(io) { store.load() }.also { cache = it }
 
     private suspend fun commit(next: OutboxSnapshot) {
-        cache = next
+        // Memory follows the file: a failed save leaves both at the previous queue.
         withContext(io) { store.save(next) }
+        cache = next
     }
 
     private fun requestFor(turn: QueuedLocalTurn): LocalTurnRequest {

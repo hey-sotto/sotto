@@ -50,10 +50,12 @@ class ConversationOutboxViewModelTest {
 
     private class Memory : LocalTurnStore {
         var snapshot = OutboxSnapshot()
+        var failing = false
 
         override fun load() = snapshot
 
         override fun save(snapshot: OutboxSnapshot) {
+            check(!failing) { "disk full" }
             this.snapshot = snapshot
         }
 
@@ -106,9 +108,10 @@ class ConversationOutboxViewModelTest {
     private val host = FakeFastPathHost()
     private val client = RoutedClient()
     private val transport = DownTransport()
+    private val store = Memory()
     private val outbox =
         LocalTurnOutbox(
-            store = Memory(),
+            store = store,
             transport = transport,
             peerId = {
                 peerGate?.await()
@@ -294,6 +297,23 @@ class ConversationOutboxViewModelTest {
             peerGate?.complete(Unit)
             advanceUntilIdle()
             assertTrue(transport.posts >= 1)
+        }
+
+    @Test
+    fun aStorageFaultWhileQueueingKeepsTheReplyAndTheViewModelAlive() =
+        runTest(dispatcher) {
+            store.failing = true
+            val vm = viewModel()
+            vm.say("What time is it?", "what time is it")
+            advanceUntilIdle()
+
+            assertEquals(2, vm.state.value.messages.size)
+            assertTrue(outbox.pending().isEmpty())
+
+            store.failing = false
+            vm.say("What time is it?", "what time is it", turnId = "turn-0002")
+            advanceUntilIdle()
+            assertEquals("turn-0002", outbox.pending().single().record.turnId)
         }
 
     @Test

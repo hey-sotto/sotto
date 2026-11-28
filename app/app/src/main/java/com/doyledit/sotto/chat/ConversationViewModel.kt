@@ -5,6 +5,7 @@ package com.doyledit.sotto.chat
 
 import android.content.Context
 import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -329,6 +330,7 @@ class ConversationViewModel(
 
     // The exchange happened whatever the owner did meanwhile, so it is queued under the conversation
     // it was said in and survives this ViewModel being cleared (the wake overlay ending).
+    @Suppress("TooGenericExceptionCaught") // any storage or Keystore fault is contained here
     private suspend fun reportToMac(
         key: String?,
         binding: ChatBinding?,
@@ -338,21 +340,31 @@ class ConversationViewModel(
         saidAt: Long,
     ) {
         val queue = outbox ?: return
-        withContext(NonCancellable) {
-            val wake = origin == ChatOrigin.WAKE
-            val turn =
-                LocalTurns.forExchange(
-                    key ?: queue.newKey(),
-                    binding,
-                    wake,
-                    turnId,
-                    shown,
-                    reply,
-                    saidAt,
-                )
-            queue.enqueue(turn)
+        try {
+            withContext(NonCancellable) {
+                val wake = origin == ChatOrigin.WAKE
+                val turn =
+                    LocalTurns.forExchange(
+                        key ?: queue.newKey(),
+                        binding,
+                        wake,
+                        turnId,
+                        shown,
+                        reply,
+                        saidAt,
+                    )
+                queue.enqueue(turn)
+            }
+            queue.flush()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (
+            @Suppress("SwallowedException") fault: Exception,
+        ) {
+            // Storage full or a Keystore fault: the reply is already shown, so the exchange is lost
+            // quietly. The log names no text.
+            Log.w(TAG, "outbox: could not queue an exchange")
         }
-        queue.flush()
     }
 
     private fun sendToMac(
@@ -540,6 +552,7 @@ class ConversationViewModel(
     }
 
     companion object {
+        private const val TAG = "ConversationViewModel"
         private const val LOAD_FAILED = "Could not reach your Mac to load projects."
 
         /**

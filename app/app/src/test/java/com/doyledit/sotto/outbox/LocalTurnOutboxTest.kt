@@ -41,6 +41,23 @@ private class MemoryStore(var snapshot: OutboxSnapshot = OutboxSnapshot()) : Loc
     }
 }
 
+/** A store whose writes fail while [failing] is set, as a full disk or a Keystore fault does. */
+private class FlakyStore : LocalTurnStore {
+    var snapshot = OutboxSnapshot()
+    var failing = false
+
+    override fun load() = snapshot
+
+    override fun save(snapshot: OutboxSnapshot) {
+        check(!failing) { "disk full" }
+        this.snapshot = snapshot
+    }
+
+    override fun clear() {
+        snapshot = OutboxSnapshot()
+    }
+}
+
 private class Sent(val headers: Map<String, String>, val body: JsonObject, val peer: String?) {
     val turnId get() = body["turn_id"]!!.jsonPrimitive.content
 }
@@ -499,5 +516,38 @@ class LocalTurnOutboxTest {
         runTest {
             val rig = rig()
             assertTrue(rig.outbox.newKey() != rig.outbox.newKey())
+        }
+
+    @Test
+    fun aFailedSaveDropsTheRecordAndLeavesMemoryAndFileAlike() =
+        runTest {
+            val store = FlakyStore()
+            val rig = rig(store = store, answer = { error("link down") })
+            store.failing = true
+            val fault = runCatching { rig.outbox.enqueue(turn("1")) }.exceptionOrNull()
+            assertTrue(fault is IllegalStateException)
+            assertTrue(rig.outbox.pending().isEmpty())
+
+            store.failing = false
+            rig.outbox.enqueue(turn("2"))
+            assertEquals(listOf("turn-2"), rig.outbox.pending().map { it.record.turnId })
+            assertEquals(listOf("turn-2"), store.snapshot.turns.map { it.record.turnId })
+        }
+
+    @Test
+    fun aSaveFaultWhileSettlingDoesNotKillTheFlusher() =
+        runTest {
+            val store = FlakyStore()
+            val rig = rig(store = store)
+            rig.outbox.enqueue(turn("1"))
+            store.failing = true
+            rig.flushAll()
+            assertEquals(1, rig.transport.sent.size)
+            assertEquals(1, rig.outbox.pending().size)
+
+            store.failing = false
+            rig.flushAll()
+            assertEquals(2, rig.transport.sent.size)
+            assertTrue(rig.outbox.pending().isEmpty())
         }
 }
