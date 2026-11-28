@@ -49,8 +49,15 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   host drops to CREATED in `onHide` (`toHidden`), so ownership returns even if the session is kept
   warm. **In-app voice mode and composer dictation therefore stop capturing when the app leaves the
   screen** (Home, another app, screen off): the engine is cancelled at ON_STOP, a composer partial
-  is lost, and the voice loop reopens its mic on return. While voice mode is up and the app is
-  stopped, `WakeWordHandoff` keeps the wake listener paused.
+  is lost, and the voice loop reopens its mic on return.
+- **While Sotto is off screen the wake listener gets the mic back** (`AppMicPolicy`, driven by
+  `WakeWordHandoff` from lifecycle events, since the window recomposer is paused at ON_STOP): with
+  voice mode up and the app away, it awaits the voice recorder's release (`awaitReleased`, bounded
+  2 s) and then resumes the listener, only when the wake word is armed. Returning to the screen
+  pauses the listener, and the hands-free listen effect awaits its recorder (`beforeCapture`, same
+  mutex and 2 s bound as the overlay handoff) before `dictation.start`. The overlay path is
+  unchanged: while `overlayActive` the listener stays paused and the overlay loop skips
+  `beforeCapture`.
 - **Known limit (stack policy, #441).** A shown surface always goes to the top, so an in-app surface
   recreated by a configuration change while the overlay is up is pushed above the overlay and
   cancels its capture; the overlay's question then falls to the card. Whether the overlay should

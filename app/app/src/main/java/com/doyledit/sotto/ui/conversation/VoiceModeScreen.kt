@@ -62,6 +62,7 @@ import com.doyledit.sotto.voice.StreamingSpeechSegmenter
 import com.doyledit.sotto.voice.VoiceEarcon
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import com.doyledit.sotto.voice.WakeWord
 import kotlinx.coroutines.delay
 
 /** The stages of a voice turn. Idle is the resting state in push-to-talk (awaiting a hold). */
@@ -140,6 +141,7 @@ internal fun rememberVoiceLoop(
     val dictation = rememberOwnedDictation(sharedDictation)
     val owns by dictation.owning.collectAsStateWithLifecycle()
     val prefsStore = remember { VoicePreferencesStore.forContext(context) }
+    val wakeWord = remember(context) { WakeWord.getInstance(context) }
     val dictationState by dictation.state.collectAsStateWithLifecycle()
     val chatState by viewModel.state.collectAsStateWithLifecycle()
     val speaking by tts.isSpeaking.collectAsStateWithLifecycle()
@@ -210,7 +212,13 @@ internal fun rememberVoiceLoop(
         }
         if (!handsFree) return@LaunchedEffect
         if (mayListen(muted, showSettings, phase, chatLoading)) {
-            if (!dictationState.isListening) dictation.start(handsFree = true)
+            if (!dictationState.isListening) {
+                // Take the mic from the wake listener first and wait for its recorder to close
+                // (the overlay already did, for its own loop): returning to the screen reopens
+                // this mic right after the listener was given it.
+                wakeWord.appMic.beforeCapture(overlayActive = wakeWord.overlayActive.value)
+                dictation.start(handsFree = true)
+            }
         } else if (dictationState.isListening) {
             dictation.cancel()
         }
