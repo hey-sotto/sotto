@@ -70,6 +70,11 @@ class OnDeviceTts(
     // The open streaming session's chunk queue, if a reply is being spoken as it generates.
     private var streamQueue: Channel<String>? = null
 
+    private val _isLoaded = MutableStateFlow(false)
+
+    /** True once the Kokoro voice has loaded; a reply that arrives earlier waits for it ([awaitVoiceLoaded]). */
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
@@ -101,6 +106,7 @@ class OnDeviceTts(
                 runCatching { buildTts(appContext) }
                     .onFailure { Log.e(TAG, "voice load failed", it) }
                     .getOrNull()
+            _isLoaded.value = tts != null
             Log.i(TAG, "voice ready=${tts != null}")
         }
     }

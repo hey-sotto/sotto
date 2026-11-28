@@ -19,6 +19,9 @@ import com.doyledit.sotto.diagnostics.ServedBy
 import com.doyledit.sotto.diagnostics.TurnMode
 import com.doyledit.sotto.diagnostics.TurnStage
 import com.doyledit.sotto.diagnostics.TurnTimer
+import com.doyledit.sotto.fastpath.FastPathAssets
+import com.doyledit.sotto.fastpath.FastPathCoordinator
+import com.doyledit.sotto.fastpath.FastPathScene
 import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
 import com.doyledit.sotto.models.ServedModelSink
 import com.doyledit.sotto.models.ServedModels
@@ -100,6 +103,8 @@ import kotlinx.coroutines.launch
  * @property edgeReady whether the phone's own model can answer a turn without the Mac.
  * @property servedModels receives the model each Mac reply names ([StreamEvent.ServedBy]),
  *     which keeps the model badge on the model that actually answered.
+ * @property fastPath tries a spoken final transcript against the phone's strict matcher before the
+ *     client is called; a match is answered on the phone and the turn never reaches [client].
  * @property projectsRestClient the Mac's own project listing, which marks the default project:
  *     the drawer groups chats under it and a move to "No project" names the default's id.
  */
@@ -114,6 +119,8 @@ class ConversationViewModel(
     private val onLinkOnline: suspend () -> Unit = {},
     private val servedModels: ServedModelSink = ServedModels,
     private val projectsRestClient: ProjectsRestClient = StubProjectsRestClient,
+    /** The phone's quick commands (timers, flashlight, media, battery, the time); null leaves every turn to the Mac. */
+    private val fastPath: FastPathCoordinator? = null,
     /** Times each turn for the diagnostics log; the voice loop marks its own stages on it. */
     val turnTimer: TurnTimer = TurnTimer(DiagnosticsLog.None, System::currentTimeMillis, SystemClock::elapsedRealtime),
 ) : ViewModel() {
@@ -200,7 +207,7 @@ class ConversationViewModel(
     fun onIntent(intent: ConversationIntent) {
         when (intent) {
             is ConversationIntent.InputChanged -> _state.update { it.copy(input = intent.text) }
-            is ConversationIntent.Send -> send(intent.voice, intent.turnId)
+            is ConversationIntent.Send -> send(intent.voice, intent.turnId, intent.rawTranscript)
             ConversationIntent.Retry -> retry()
             ConversationIntent.Reconnect -> linkStatusSource.recheck()
             ConversationIntent.LoadWorkspace -> loadWorkspace()
@@ -216,6 +223,70 @@ class ConversationViewModel(
     }
 
     private fun send(
+        voice: Boolean,
+        turnId: String?,
+        rawTranscript: String?,
+    ) {
+        // Only a spoken turn carries its raw transcript, and the fast path runs before the
+        // offline gate: a timer needs neither the Mac nor a phone model.
+        if (fastPath != null && isSpokenCandidate(voice, rawTranscript)) {
+            viewModelScope.launch { if (!sendFastPath(fastPath, rawTranscript.orEmpty())) sendToMac(voice, turnId) }
+            return
+        }
+        sendToMac(voice, turnId)
+    }
+
+    /**
+     * Whether the fast path would take [rawTranscript] right now, without running anything or
+     * writing the log. The voice loop asks this before it refuses a send for being offline.
+     */
+    suspend fun fastPathApplies(rawTranscript: String?): Boolean =
+        fastPath != null &&
+            !rawTranscript.isNullOrBlank() &&
+            fastPath.plan(rawTranscript, fastPathScene(_state.value), record = false) != null
+
+    private fun isSpokenCandidate(
+        voice: Boolean,
+        rawTranscript: String?,
+    ): Boolean = voice && !rawTranscript.isNullOrBlank() && _state.value.input.isNotBlank()
+
+    private fun fastPathScene(state: ConversationUiState) =
+        FastPathScene(
+            streaming = state.isStreaming,
+            loadingChat = state.loadingChatId != null,
+            projectId = state.binding?.projectId,
+            defaultProjectId = state.drawerProjects.firstOrNull { it.isDefault }?.id,
+        )
+
+    /** Answers a matched request on the phone; false (nothing run) hands the turn to the Mac. */
+    private suspend fun sendFastPath(
+        coordinator: FastPathCoordinator,
+        rawTranscript: String,
+    ): Boolean {
+        val shown = _state.value.input.trim()
+        val serial = turnTimer.serial
+        val plan = coordinator.plan(rawTranscript, fastPathScene(_state.value)) ?: return false
+        val reply = coordinator.run(plan)
+        retryHistory = null
+        _state.update {
+            it.copy(
+                messages =
+                    it.messages +
+                        ChatMessage(Role.User, shown) +
+                        ChatMessage(Role.Assistant, reply.text, silent = !reply.speak),
+                input = "",
+                isStreaming = false,
+                error = null,
+                turnsStarted = it.turnsStarted + 1,
+            )
+        }
+        turnTimer.markFor(serial, TurnStage.FIRST_BYTE)
+        val failure = if (reply.ok) null else LinkFailure.OTHER
+        turnTimer.finishFor(serial, ServedBy.ON_DEVICE, ok = reply.ok, failure = failure)
+        return true
+    }
+
+    private fun sendToMac(
         voice: Boolean,
         turnId: String?,
     ) {
@@ -457,6 +528,9 @@ class ConversationViewModel(
                         // The drawer's project groups and the default project come from the
                         // Mac's REST listing, resolved against the pairing state per call.
                         projectsRestClient = PairingAwareProjectsRestClient(socketPath, store::load, dataLinkEvents),
+                        // The phone's quick commands. The matcher is built lazily from the shipped
+                        // data file; a missing asset leaves every turn to the Mac.
+                        fastPath = FastPathAssets.coordinator(context, DiagnosticsLog.get(context)),
                     )
                 }
             }

@@ -66,6 +66,7 @@ import com.doyledit.sotto.voice.VoiceEarcon
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.WakeWord
+import com.doyledit.sotto.voice.awaitVoiceLoaded
 import kotlinx.coroutines.delay
 
 /** The stages of a voice turn. Idle is the resting state in push-to-talk (awaiting a hold). */
@@ -304,12 +305,16 @@ internal fun rememberVoiceLoop(
         if (hearsIt && phase == VoicePhase.Listening && !text.isNullOrBlank()) {
             followUp = false
             val draft = viewModel.state.value.input
+            val raw = dictationState.rawFull
             viewModel.onIntent(ConversationIntent.InputChanged(text))
             // Ask before committing to Thinking: a send the conversation refuses (offline with
             // no phone model, or a chat that began loading a frame ago) starts no turn, and a
             // loop waiting for one would sit in Thinking for good. Say why, and leave the
             // owner's typed draft as it was.
-            refusedSpokenTurn(viewModel.state.value)?.let { line ->
+            // The phone's quick commands run before that refusal, so a timer works with no Mac and no
+            // phone model. A transcript the fast path will not take falls through unchanged.
+            val quick = viewModel.fastPathApplies(raw)
+            refusedSpokenTurn(viewModel.state.value).takeUnless { quick }?.let { line ->
                 Log.i(VOICE_TAG, "utterance refused: $line")
                 viewModel.onIntent(ConversationIntent.InputChanged(draft))
                 timer.discardUnsent()
@@ -324,13 +329,18 @@ internal fun rememberVoiceLoop(
             ttsTurnActive = true
             // A fresh id per spoken turn, recorded before the request goes out, so a confirmation
             // the Mac stamps with it is this surface's to ask out loud (tools.md section 3.4).
-            viewModel.onIntent(ConversationIntent.Send(voice = true, turnId = spoken.turns.begin()))
+            viewModel.onIntent(
+                ConversationIntent.Send(voice = true, turnId = spoken.turns.begin(), rawTranscript = raw),
+            )
         }
     }
 
     // Speak the reply sentence by sentence as it streams in, so the first words are audible
     // while the model is still generating (the design's core latency trick).
-    val assistantReply = chatState.messages.lastOrNull { it.role == Role.Assistant }?.content
+    val assistantMessage = chatState.messages.lastOrNull { it.role == Role.Assistant }
+    val assistantReply = assistantMessage?.content
+    // A phone-handled media key already played its earcon; its text is stored but never spoken.
+    val replyIsSilent = assistantMessage?.silent == true
     LaunchedEffect(
         ttsTurnActive,
         chatState.turnsStarted,
@@ -356,7 +366,16 @@ internal fun rememberVoiceLoop(
             return@LaunchedEffect
         }
         val reply = assistantReply ?: return@LaunchedEffect
+        if (replyIsSilent) {
+            ttsTurnActive = false
+            phase = restPhase
+            timer.settle()
+            return@LaunchedEffect
+        }
         if (!streamingTts) {
+            // A phone-handled reply is ready long before the Kokoro voice may be: wait for it
+            // (bounded) rather than let the silent start drop the reply.
+            awaitVoiceLoaded(tts.isLoaded)
             speakingReply = true
             tts.startStreaming(preferences.speakerId, preferences.speed)
             streamingTts = true

@@ -25,15 +25,22 @@ import kotlin.math.sin
  * transcribe it as speech.
  */
 object VoiceEarcon {
-    private val pcm: ShortArray by lazy { synthesize() }
-    private val durationMs: Long get() = (pcm.size * 1_000L / SAMPLE_RATE) + TAIL_MS
+    private val pcm: ShortArray by lazy { synthesize(NOTES) }
+    private val donePcm: ShortArray by lazy { synthesize(DONE_NOTES) }
+
+    private fun durationMs(clip: ShortArray): Long = (clip.size * 1_000L / SAMPLE_RATE) + TAIL_MS
 
     /** Play the listening chime once. Best-effort: a playback failure must never break a turn. */
-    fun playListening() {
+    fun playListening() = playAsync { play(pcm) }
+
+    /** A single soft note: a phone command that needs no spoken answer (a media key) worked. */
+    fun playDone() = playAsync { play(donePcm) }
+
+    private fun playAsync(clip: () -> Unit) {
         Thread {
             @Suppress("TooGenericExceptionCaught")
             try {
-                play()
+                clip()
             } catch (error: Exception) {
                 Log.w(TAG, "earcon failed", error)
             }
@@ -44,7 +51,7 @@ object VoiceEarcon {
         }
     }
 
-    private fun play() {
+    private fun play(pcm: ShortArray) {
         val track =
             AudioTrack.Builder()
                 .setAudioAttributes(
@@ -65,7 +72,7 @@ object VoiceEarcon {
         track.write(pcm, 0, pcm.size)
         track.play()
         // Hold the track for the whole clip; releasing (or GC'ing) it early cuts the sound off.
-        Thread.sleep(durationMs)
+        Thread.sleep(durationMs(pcm))
         track.runCatching {
             stop()
             release()
@@ -73,11 +80,11 @@ object VoiceEarcon {
     }
 
     /** Two ascending notes with a short attack and decay, clicks avoided by the envelope. */
-    private fun synthesize(): ShortArray {
+    private fun synthesize(notes: FloatArray): ShortArray {
         val samplesPerNote = SAMPLE_RATE * NOTE_MS / 1_000
-        val out = ShortArray(samplesPerNote * NOTES.size)
+        val out = ShortArray(samplesPerNote * notes.size)
         var i = 0
-        for (freq in NOTES) {
+        for (freq in notes) {
             for (n in 0 until samplesPerNote) {
                 val t = n.toFloat() / SAMPLE_RATE
                 val env = envelope(n, samplesPerNote)
@@ -109,5 +116,6 @@ object VoiceEarcon {
     // Two soft, low notes rising a gentle major third (C5 -> E5): warm and clearly present
     // without being piercing. Kept well below the old A5/E6 so it does not cut.
     private val NOTES = floatArrayOf(523.25f, 659.25f)
+    private val DONE_NOTES = floatArrayOf(783.99f)
     private const val AMPLITUDE = 0.22f
 }

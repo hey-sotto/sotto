@@ -66,6 +66,7 @@ data class VoicePreferences(
     /** How consistent the enrollment utterances were (mean cosine to the voiceprint), kept so the
      * wake-word status screen can redraw the distinctiveness chart without re-recording (#390). */
     val voiceMatchSelfConsistency: Float = 0f,
+    val quickCommands: Boolean = true,
 )
 
 /**
@@ -103,6 +104,7 @@ class VoicePreferencesStore(
         prefs.putBoolean(KEY_VOICE_MATCH, preferences.voiceMatchEnabled)
         prefs.putFloat(KEY_SPEAKER_THRESHOLD, preferences.speakerThreshold)
         prefs.putFloat(KEY_SELF_CONSISTENCY, preferences.voiceMatchSelfConsistency)
+        prefs.putBoolean(KEY_QUICK_COMMANDS, preferences.quickCommands)
     }
 
     /** Re-read the backing file, after the settings data reset cleared it underneath. */
@@ -122,6 +124,7 @@ class VoicePreferencesStore(
             voiceMatchEnabled = prefs.boolean(KEY_VOICE_MATCH, default.voiceMatchEnabled),
             speakerThreshold = prefs.float(KEY_SPEAKER_THRESHOLD, default.speakerThreshold),
             voiceMatchSelfConsistency = prefs.float(KEY_SELF_CONSISTENCY, default.voiceMatchSelfConsistency),
+            quickCommands = prefs.boolean(KEY_QUICK_COMMANDS, default.quickCommands),
         )
     }
 
@@ -137,6 +140,7 @@ class VoicePreferencesStore(
         private const val KEY_VOICE_MATCH = "voice_match"
         private const val KEY_SPEAKER_THRESHOLD = "speaker_threshold"
         private const val KEY_SELF_CONSISTENCY = "voice_match_self_consistency"
+        private const val KEY_QUICK_COMMANDS = "quick_commands"
 
         /** The store over this app's real voice preference file. */
         fun forContext(context: Context): VoicePreferencesStore {

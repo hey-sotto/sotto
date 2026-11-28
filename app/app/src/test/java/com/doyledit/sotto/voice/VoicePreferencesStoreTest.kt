@@ -6,6 +6,7 @@ package com.doyledit.sotto.voice
 import com.doyledit.sotto.settings.FakePreferenceBackend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -36,11 +37,22 @@ class VoicePreferencesStoreTest {
                 voiceMatchEnabled = true,
                 speakerThreshold = 0.6f,
                 voiceMatchSelfConsistency = 0.88f,
+                quickCommands = false,
             )
 
         VoicePreferencesStore(backend).update(chosen)
 
         assertEquals(chosen, VoicePreferencesStore(backend).state.value)
+    }
+
+    @Test
+    fun quickCommandsAreOnForAFreshInstallAndStayOffOnceTurnedOff() {
+        val backend = FakePreferenceBackend()
+        assertTrue(VoicePreferencesStore(backend).state.value.quickCommands)
+
+        VoicePreferencesStore(backend).update(VoicePreferences(quickCommands = false))
+
+        assertFalse(VoicePreferencesStore(backend).state.value.quickCommands)
     }
 
     @Test
