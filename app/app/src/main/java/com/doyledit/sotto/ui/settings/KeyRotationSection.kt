@@ -30,6 +30,7 @@ import com.doyledit.sotto.ui.a11y.decorative
  *
  * Arguments:
  *     status: The rotation's state.
+ *     keyMismatch: The Mac refused this phone's key (the #372 hold), so a rotation would only fail.
  *     onRotate: Opens the confirmation dialog.
  *     onBackUp: Starts the key backup, offered while the new key is not yet backed up.
  *     onDismissResult: Hides the last result.
@@ -37,6 +38,7 @@ import com.doyledit.sotto.ui.a11y.decorative
 @Composable
 internal fun KeyRotationRows(
     status: RotationStatus,
+    keyMismatch: Boolean,
     onRotate: () -> Unit,
     onBackUp: () -> Unit,
     onDismissResult: () -> Unit,
@@ -47,14 +49,7 @@ internal fun KeyRotationRows(
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedButton(onClick = onRotate, enabled = !status.inFlight) {
-            Text(if (status.inFlight) "Rotating" else "Rotate store key")
-        }
-        if (status.backupOwed && !status.inFlight) {
-            OutlinedButton(onClick = onBackUp) { Text("Back up new key") }
-        }
-    }
+    RotationButtons(status, keyMismatch, onRotate, onBackUp)
     if (status.inFlight) {
         val text = "Your Mac is re-encrypting its store. Chat is unavailable for a few seconds."
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth().decorative())
@@ -76,6 +71,34 @@ internal fun KeyRotationRows(
         )
         TextButton(onClick = onDismissResult) { Text("Dismiss") }
     }
+    RotationNotes(status)
+}
+
+@Composable
+private fun RotationButtons(
+    status: RotationStatus,
+    keyMismatch: Boolean,
+    onRotate: () -> Unit,
+    onBackUp: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedButton(onClick = onRotate, enabled = !status.inFlight && !status.finishing && !keyMismatch) {
+            Text(
+                when {
+                    status.inFlight -> "Rotating"
+                    status.finishing -> "Finishing"
+                    else -> "Rotate store key"
+                },
+            )
+        }
+        if (status.backupOwed && !status.inFlight && !status.unresolved) {
+            OutlinedButton(onClick = onBackUp) { Text("Back up new key") }
+        }
+    }
+}
+
+@Composable
+private fun RotationNotes(status: RotationStatus) {
     if (status.backupOwed && status.outcome != RotationOutcome.Rotated) {
         Text(
             BACK_UP_NOW,
@@ -139,8 +162,9 @@ internal fun KeyRotationDialog(
 
 private const val BACK_UP_NOW = "The key was rotated. Back up the new key now."
 private const val UNRESOLVED =
-    "A rotation did not finish cleanly. It is settled the next time your Mac unlocks, and " +
-        "nothing is lost."
+    "A rotation did not finish cleanly, so it is not known which key your Mac holds. This phone " +
+        "keeps both keys and checks again when you open Settings or your Mac unlocks. Backing up " +
+        "the key is off until then."
 
 private fun outcomeText(outcome: RotationOutcome): String =
     when (outcome) {
@@ -153,10 +177,23 @@ private fun outcomeText(outcome: RotationOutcome): String =
         RotationOutcome.TryAgain -> "Your Mac is busy. Try again in a moment."
         RotationOutcome.MacLocked -> "Your Mac is locked. Unlock it, then try again."
         RotationOutcome.MacUnreachable -> "Your Mac could not be reached. Nothing was changed."
-        RotationOutcome.NotPaired -> "Pair a Mac first."
         RotationOutcome.MismatchHeld -> "Your Mac refused this phone's key. Fix that before rotating."
         RotationOutcome.Unresolved ->
-            "Your Mac did not answer, so it is not known whether the rotation finished. It is " +
-                "settled the next time your Mac unlocks. Nothing is lost."
+            "Your Mac did not answer, so it is not known whether the rotation finished. This phone " +
+                "keeps both keys and checks again when you open Settings or your Mac unlocks."
         RotationOutcome.VaultFailed -> "This phone's key store could not be read. Nothing was changed."
+        RotationOutcome.PromoteFailed,
+        RotationOutcome.OtherMacPending,
+        RotationOutcome.NotPaired,
+        -> pendingText(outcome)
+    }
+
+private fun pendingText(outcome: RotationOutcome): String =
+    when (outcome) {
+        RotationOutcome.PromoteFailed ->
+            "Your Mac rotated its key, but this phone could not switch to the new one. The new key " +
+                "is kept and this phone tries again when you open Settings or your Mac unlocks. " +
+                "Do not erase or restore until it does."
+        RotationOutcome.NotPaired -> "Pair a Mac first."
+        else -> "An unfinished rotation belongs to a different Mac. Pair that Mac again to finish it."
     }

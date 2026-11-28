@@ -7,6 +7,7 @@ import com.doyledit.sotto.transport.DuplexStream
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -90,11 +91,34 @@ class TunnelingStoreRotationClientTest {
         assertEquals(RotateResult.Failed(msg), result)
     }
 
+    // The Mac can answer an error after it committed (a failure in its post-commit steps, a proxy in
+    // between), so only the pairs the contract calls "nothing changed" may discard the new key.
     @Test
-    fun a409WithoutAKnownCodeIsAGenericFailureNotAMismatch() {
-        assertEquals(RotateResult.Failed(null), rotate(http("409 Conflict", envelope("something_else"))))
-        assertEquals(RotateResult.Failed(null), rotate(http("409 Conflict", "not json")))
-        assertEquals(RotateResult.Failed(null), rotate(http("502 Bad Gateway", "")))
+    fun anyAnswerTheContractDoesNotCallNothingChangedIsUnknown() {
+        val unknown = RotateResult.Unknown
+        assertEquals(unknown, rotate(http("409 Conflict", envelope("something_else"))))
+        assertEquals(unknown, rotate(http("409 Conflict", "not json")))
+        assertEquals(unknown, rotate(http("502 Bad Gateway", "")))
+        assertEquals(unknown, rotate(http("500 Internal Server Error", envelope("internal_error"))))
+        assertEquals(unknown, rotate(http("500 Internal Server Error", "")))
+        assertEquals(unknown, rotate(http("503 Service Unavailable", envelope("rotation_in_progress"))))
+        assertEquals(unknown, rotate(http("404 Not Found", envelope("key_mismatch"))))
+        assertEquals(unknown, rotate(http("500 Internal Server Error", envelope("key_mismatch"))))
+    }
+
+    @Test
+    fun aTruncatedErrorBodyIsUnknown() {
+        val cut = """{"error":{"message":"rolled back","type":"server_error","para"""
+        val raw = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 400\r\n\r\n$cut"
+        assertEquals(RotateResult.Unknown, rotate(raw))
+    }
+
+    @Test
+    fun aSuccessWithoutTheDocumentedBodyIsUnknownNotRotated() {
+        assertEquals(RotateResult.Unknown, rotate(http("200 OK", "")))
+        assertEquals(RotateResult.Unknown, rotate(http("200 OK", """{"status":"confirmed"}""")))
+        assertEquals(RotateResult.Unknown, rotate(http("200 OK", "<html>proxy</html>")))
+        assertEquals(RotateResult.Unknown, rotate(http("204 No Content", "")))
     }
 
     @Test
@@ -120,8 +144,7 @@ class TunnelingStoreRotationClientTest {
     fun theBodyReadIsBoundedByTheDeclaredLengthAndTheCap() {
         val huge = "x".repeat(100_000)
         val raw = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100000\r\n\r\n$huge"
-        val result = rotate(raw) as RotateResult.Failed
-        assertTrue((result.detail?.length ?: 0) <= 4096)
+        assertEquals("an unparseable capped body is no proof the Mac rolled back", RotateResult.Unknown, rotate(raw))
     }
 
     @Test
@@ -141,6 +164,43 @@ class TunnelingStoreRotationClientTest {
         val connector = SidecarConnector { DuplexStream(hung, ByteArrayOutputStream()) { release.countDown() } }
         val c = TunnelingStoreRotationClient(connector, readTimeoutMs = 150) { MacPeer(ROT_MAC) }
         assertEquals(RotateResult.Unknown, runBlocking { c.rotate("a", "b") })
+    }
+
+    // A blocking read does not answer to cancellation, and the watchdog is a child of the cancelled
+    // scope, so without its own close the socket (and the delivery lock behind it) would stay held.
+    @Test
+    fun cancellingTheCallerClosesTheConnectionSoAHungReadCannotHoldTheLock() {
+        val release = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val reading = CountDownLatch(1)
+        val hung =
+            object : InputStream() {
+                private val head = ("$ROT_HELLO\n$ROT_TUNNEL\n").toByteArray()
+                private var i = 0
+
+                override fun read(): Int {
+                    if (i < head.size) return head[i++].toInt()
+                    reading.countDown()
+                    release.await()
+                    return -1
+                }
+            }
+        val connector =
+            SidecarConnector {
+                DuplexStream(hung, ByteArrayOutputStream()) {
+                    closed.countDown()
+                    release.countDown()
+                }
+            }
+        val c = TunnelingStoreRotationClient(connector, readTimeoutMs = 60_000) { MacPeer(ROT_MAC) }
+        // Its own scope, so a mutant that leaves the read hung fails here instead of hanging the run.
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val call = scope.launch { c.rotate("a", "b") }
+        assertTrue(reading.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        call.cancel()
+        val wasClosed = closed.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        release.countDown()
+        assertTrue("the connection is closed on cancel", wasClosed)
     }
 
     @Test
@@ -167,8 +227,10 @@ class TunnelingStoreRotationClientTest {
             ConfirmResult.CopyNotDeleted,
             confirm(http("500 Internal Server Error", envelope("copy_not_deleted"))),
         )
-        assertEquals(ConfirmResult.Failed, confirm(http("400 Bad Request", envelope("invalid_key"))))
-        assertEquals(ConfirmResult.Failed, confirm(http("409 Conflict", envelope("other"))))
+        assertEquals(ConfirmResult.InvalidKey, confirm(http("400 Bad Request", envelope("invalid_key"))))
+        assertEquals(ConfirmResult.Rejected, confirm(http("409 Conflict", envelope("other"))))
+        assertEquals(ConfirmResult.Failed, confirm(http("500 Internal Server Error", envelope("other"))))
+        assertEquals(ConfirmResult.Failed, confirm(http("502 Bad Gateway", "")))
         assertEquals(ConfirmResult.Failed, confirm(""))
     }
 }

@@ -30,7 +30,7 @@ class KeyBackupControllerTest {
     private val passphrase = "correct horse battery staple"
 
     private class FakeBackup(
-        private val exportResult: ExportResult = ExportResult.Ready(ENVELOPE),
+        private val exportResult: ExportResult = ExportResult.Ready(ENVELOPE, "digest"),
         private val restoreResult: RestoreResult = RestoreResult.Restored,
     ) : StoreKeyBackup {
         val exports = mutableListOf<Pair<String, String>>()

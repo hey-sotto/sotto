@@ -108,7 +108,7 @@ class SettingsViewModelTest {
             override suspend fun export(
                 passphrase: String,
                 confirmation: String,
-            ) = ExportResult.Ready("envelope")
+            ) = ExportResult.Ready("envelope", "digest")
 
             override suspend fun restore(
                 envelope: String,

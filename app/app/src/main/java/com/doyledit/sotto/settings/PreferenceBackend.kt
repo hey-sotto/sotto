@@ -62,6 +62,16 @@ interface PreferenceBackend {
         value: Boolean,
     )
 
+    /**
+     * Store [value] under [key] and wait until it is on disk, throwing when it could not be written.
+     * For a flag that must outlive a process kill right after (a low-memory kill does not flush an
+     * `apply()`); the default is the ordinary write, for the in-memory fakes.
+     */
+    fun putBooleanNow(
+        key: String,
+        value: Boolean,
+    ) = putBoolean(key, value)
+
     /** Drop every value in this preference file (the settings-screen data reset). */
     fun clear()
 
@@ -124,6 +134,13 @@ class SharedPreferenceBackend(
         value: Boolean,
     ) {
         prefs.edit().putBoolean(key, value).apply()
+    }
+
+    override fun putBooleanNow(
+        key: String,
+        value: Boolean,
+    ) {
+        check(prefs.edit().putBoolean(key, value).commit()) { "the preference could not be written" }
     }
 
     override fun clear() {

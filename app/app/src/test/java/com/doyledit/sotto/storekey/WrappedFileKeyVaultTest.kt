@@ -150,6 +150,31 @@ class WrappedFileKeyVaultTest {
         assertThrows(IllegalStateException::class.java) { chosen.unwrap(ByteArray(WRAPPED_BLOB_LEN.toInt())) }
     }
 
+    // A pending rotation key is sealed under the KEK too. With a bare legacy active blob, "nothing
+    // sealed" used to be true, so one Keystore hiccup reset the KEK and orphaned the pending key,
+    // which the Mac may already hold.
+    @Test
+    fun aWrappedPendingKeyKeepsTheKekEvenWhenTheActiveBlobIsBare() {
+        val resets = mutableListOf<Boolean>()
+
+        val chosen =
+            selectStoreKeyWrapper(blobLength = 32L, pendingLength = WRAPPED_BLOB_LEN) { reset ->
+                resets += reset
+                error("keystore unavailable")
+            }
+
+        assertEquals("the KEK is never reset", listOf(false), resets)
+        assertThrows(IllegalStateException::class.java) { chosen.unwrap(ByteArray(WRAPPED_BLOB_LEN.toInt())) }
+        assertThrows(IllegalStateException::class.java) { chosen.wrap(ByteArray(32)) }
+    }
+
+    @Test
+    fun aBarePendingKeyStillAllowsTheFallbackLikeABareActiveOne() {
+        val chosen = selectStoreKeyWrapper(blobLength = 32L, pendingLength = 32L) { error("keystore unavailable") }
+
+        assertSame(IdentityKeyWrapper, chosen)
+    }
+
     @Test
     fun aKeyStoredUnwrappedByTheOldFallbackStaysReadable() {
         // A phone whose Keystore was never usable kept its key as the bare 32 bytes. That blob

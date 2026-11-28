@@ -4,8 +4,12 @@
 package com.doyledit.sotto.storekey
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -45,15 +49,21 @@ class KeyRotationControllerTest {
 
     @Suppress("LongParameterList")
     private class Rig(
+        scope: CoroutineScope,
         pending: ByteArray? = null,
         readiness: Readiness = Readiness.Ready,
         paired: Boolean = true,
         unlockAnswers: List<UnlockResult> = emptyList(),
         rotate: List<RotateResult> = emptyList(),
         confirm: List<ConfirmResult> = emptyList(),
-        val state: FakeRotationState = FakeRotationState(),
+        state: FakeRotationState? = null,
+        peer: String? = null,
+        readinessGate: CompletableDeferred<Unit>? = null,
+        readinessTimeoutMs: Long = KeyRotationController.DEFAULT_READINESS_TIMEOUT_MS,
+        confirmBackoffMs: List<Long> = KeyRotationController.DEFAULT_BACKOFF_MS,
     ) {
         val events = mutableListOf<String>()
+        val state: FakeRotationState = state ?: FakeRotationState(events = events)
         val vault = RotatingFakeVault(pending = pending, events = events)
         val rotation = ScriptedRotation(rotate.toMutableList(), confirm.toMutableList(), events)
         val unlock = ScriptedUnlockClient(readiness, unlockAnswers.toMutableList())
@@ -63,38 +73,60 @@ class KeyRotationControllerTest {
             KeyRotationController(
                 vault = vault,
                 client = rotation,
-                readiness = { unlock.readiness() },
+                readiness = {
+                    readinessGate?.await()
+                    unlock.readiness()
+                },
                 deliverer = deliverer,
-                state = state,
+                state = this.state,
                 paired = { paired },
+                peerId = { peer },
+                scope = scope,
+                confirmBackoffMs = confirmBackoffMs,
+                readinessTimeoutMs = readinessTimeoutMs,
             )
     }
 
+    // The owner saved a backup of the key that is active now; the confirm it releases runs in scope.
+    private suspend fun TestScope.backUp(rig: Rig) {
+        rig.controller.backupDone(storeKeyDigest(rig.vault.active!!))
+        advanceUntilIdle()
+    }
+
     @Test
-    fun successPromotesThenConfirmsAndOwesTheBackup() =
+    fun successPromotesAndHoldsTheConfirmUntilTheBackupIsSaved() =
         runTest {
-            val rig = Rig()
+            val rig = Rig(this)
 
             rig.controller.rotate()
 
             val status = rig.controller.status.value
             assertEquals(RotationOutcome.Rotated, status.outcome)
             assertTrue("the owner must back the new key up", status.backupOwed && rig.state.backupOwed)
-            assertEquals(listOf("begin", "rotate", "promote", "confirm"), rig.events)
+            assertEquals(
+                "no confirm before the backup (the copy is the old backup's only data)",
+                listOf("begin", "rotate", "owe", "promote"),
+                rig.events,
+            )
+            assertTrue(rig.state.confirmOwed)
             val (old, new) = rig.rotation.rotateCalls.single()
             assertEquals(b64(rig.oldKey), old)
             assertEquals(b64(rig.vault.active!!), new)
-            assertEquals("confirm carries the new key", new, rig.rotation.confirmCalls.single())
-            assertFalse("confirmed, so nothing owed", rig.state.confirmOwed)
             assertNull(rig.vault.pending)
+
+            backUp(rig)
+
+            assertEquals("confirm carries the new key", new, rig.rotation.confirmCalls.single())
+            assertFalse("confirmed, so nothing owed", rig.state.confirmOwed || rig.state.backupOwed)
         }
 
     @Test
     fun theConfirmIsOwedBeforeTheFirstConfirmAttempt() =
         runTest {
-            val rig = Rig(confirm = List(4) { ConfirmResult.Failed })
+            val rig = Rig(this, confirm = List(4) { ConfirmResult.Failed })
 
             rig.controller.rotate()
+            backUp(rig)
 
             assertTrue("every retry failed, so it is still owed (persisted)", rig.state.confirmOwed)
             assertEquals(4, rig.rotation.confirmCalls.size)
@@ -104,9 +136,13 @@ class KeyRotationControllerTest {
     fun confirmRetriesOnTransportFailureAndInProgressWithBackoff() =
         runTest {
             val rig =
-                Rig(confirm = listOf(ConfirmResult.Failed, ConfirmResult.RotationInProgress, ConfirmResult.Confirmed))
+                Rig(
+                    this,
+                    confirm = listOf(ConfirmResult.Failed, ConfirmResult.RotationInProgress, ConfirmResult.Confirmed),
+                )
 
             rig.controller.rotate()
+            backUp(rig)
 
             assertEquals(3, rig.rotation.confirmCalls.size)
             assertFalse(rig.state.confirmOwed)
@@ -116,8 +152,8 @@ class KeyRotationControllerTest {
     @Test
     fun anOwedConfirmIsRetriedOnTheNextStart() =
         runTest {
-            val state = FakeRotationState(confirmOwed = true, backupOwed = true)
-            val rig = Rig(state = state)
+            val state = FakeRotationState(confirmOwed = true, backupOwed = false)
+            val rig = Rig(this, state = state)
 
             rig.controller.resumeOwedConfirm()
 
@@ -129,7 +165,7 @@ class KeyRotationControllerTest {
     @Test
     fun nothingOwedMeansNoConfirmOnStart() =
         runTest {
-            val rig = Rig()
+            val rig = Rig(this)
             rig.controller.resumeOwedConfirm()
             assertTrue(rig.rotation.confirmCalls.isEmpty())
         }
@@ -137,9 +173,18 @@ class KeyRotationControllerTest {
     @Test
     fun aLockedOrMismatchedOrCopyFailedConfirmStopsRetrying() =
         runTest {
-            for (answer in listOf(ConfirmResult.Locked, ConfirmResult.KeyMismatch, ConfirmResult.CopyNotDeleted)) {
-                val rig = Rig(confirm = listOf(answer))
+            val finals =
+                listOf(
+                    ConfirmResult.Locked,
+                    ConfirmResult.KeyMismatch,
+                    ConfirmResult.CopyNotDeleted,
+                    ConfirmResult.InvalidKey,
+                    ConfirmResult.Rejected,
+                )
+            for (answer in finals) {
+                val rig = Rig(this, confirm = listOf(answer))
                 rig.controller.rotate()
+                backUp(rig)
                 assertEquals("$answer", 1, rig.rotation.confirmCalls.size)
                 assertFalse("$answer is final", rig.state.confirmOwed)
                 assertEquals(answer == ConfirmResult.CopyNotDeleted, rig.controller.status.value.copyNotDeleted)
@@ -161,7 +206,7 @@ class KeyRotationControllerTest {
                     RotateResult.NotSent to RotationOutcome.MacUnreachable,
                 )
             for ((answer, expected) in cases) {
-                val rig = Rig(rotate = listOf(answer))
+                val rig = Rig(this, rotate = listOf(answer))
 
                 rig.controller.rotate()
 
@@ -176,7 +221,7 @@ class KeyRotationControllerTest {
     @Test
     fun aLostResponseKeepsPendingAndLeavesTheRotationUnresolved() =
         runTest {
-            val rig = Rig(rotate = listOf(RotateResult.Unknown))
+            val rig = Rig(this, rotate = listOf(RotateResult.Unknown))
 
             rig.controller.rotate()
 
@@ -190,19 +235,19 @@ class KeyRotationControllerTest {
     @Test
     fun refusesWhenUnpairedNotReadyOrTheMismatchHoldIsSet() =
         runTest {
-            val unpaired = Rig(paired = false)
+            val unpaired = Rig(this, paired = false)
             unpaired.controller.rotate()
             assertEquals(RotationOutcome.NotPaired, unpaired.controller.status.value.outcome)
 
-            val locked = Rig(readiness = Readiness.Locked)
+            val locked = Rig(this, readiness = Readiness.Locked)
             locked.controller.rotate()
             assertEquals(RotationOutcome.MacLocked, locked.controller.status.value.outcome)
 
-            val away = Rig(readiness = Readiness.Unavailable)
+            val away = Rig(this, readiness = Readiness.Unavailable)
             away.controller.rotate()
             assertEquals(RotationOutcome.MacUnreachable, away.controller.status.value.outcome)
 
-            val mismatched = Rig(readiness = Readiness.Locked, unlockAnswers = listOf(UnlockResult.KeyMismatch))
+            val mismatched = Rig(this, readiness = Readiness.Locked, unlockAnswers = listOf(UnlockResult.KeyMismatch))
             mismatched.deliverer.ensureUnlocked()
             assertTrue(mismatched.deliverer.keyMismatch.value)
             mismatched.controller.rotate()
@@ -217,7 +262,7 @@ class KeyRotationControllerTest {
     @Test
     fun aSecondRotateWhileOneIsRunningIsIgnored() =
         runTest {
-            val rig = Rig()
+            val rig = Rig(this)
             rig.rotation.gate = CompletableDeferred()
 
             val first = async { rig.controller.rotate() }
@@ -234,7 +279,7 @@ class KeyRotationControllerTest {
     @Test
     fun anOldPendingKeyTheMacHoldsIsPromotedInsteadOfRotatingAgain() =
         runTest {
-            val rig = Rig(pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.Confirmed))
+            val rig = Rig(this, pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.Confirmed))
 
             rig.controller.rotate()
 
@@ -250,6 +295,7 @@ class KeyRotationControllerTest {
         runTest {
             val rig =
                 Rig(
+                    this,
                     pending = ByteArray(32) { 55 },
                     confirm = listOf(ConfirmResult.KeyMismatch, ConfirmResult.Confirmed),
                 )
@@ -264,7 +310,7 @@ class KeyRotationControllerTest {
     @Test
     fun anOldPendingKeyThatCannotBeResolvedBlocksANewRotation() =
         runTest {
-            val rig = Rig(pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.Failed))
+            val rig = Rig(this, pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.Failed))
 
             rig.controller.rotate()
 
@@ -276,9 +322,9 @@ class KeyRotationControllerTest {
     @Test
     fun backupDoneClearsTheOwedBackup() =
         runTest {
-            val rig = Rig()
+            val rig = Rig(this)
             rig.controller.rotate()
-            rig.controller.backupDone()
+            backUp(rig)
             assertFalse(rig.state.backupOwed)
             assertFalse(rig.controller.status.value.backupOwed)
         }
@@ -286,7 +332,7 @@ class KeyRotationControllerTest {
     @Test
     fun resetClearsEveryFlagAndTheOutcome() =
         runTest {
-            val rig = Rig(rotate = listOf(RotateResult.Unknown))
+            val rig = Rig(this, rotate = listOf(RotateResult.Unknown))
             rig.state.confirmOwed = true
             rig.state.backupOwed = true
             rig.controller.rotate()
@@ -300,9 +346,193 @@ class KeyRotationControllerTest {
     @Test
     fun refreshReadsOwedFlagsAndAPendingKeyFromTheStores() =
         runTest {
-            val rig = Rig(pending = ByteArray(32) { 5 }, state = FakeRotationState(backupOwed = true))
+            val rig = Rig(this, pending = ByteArray(32) { 5 }, state = FakeRotationState(backupOwed = true))
             rig.controller.refresh()
             assertTrue(rig.controller.status.value.unresolved)
             assertTrue(rig.controller.status.value.backupOwed)
+        }
+
+    // --- Fix round 1: every crash, cancel and lost answer (issue #468 review) ---------------
+
+    @Test
+    fun theOwedFlagsAreWrittenBeforeTheRenameThatMakesTheNewKeyActive() =
+        runTest {
+            val rig = Rig(this)
+
+            rig.controller.rotate()
+
+            assertEquals(listOf("begin", "rotate", "owe", "promote"), rig.events)
+            assertTrue(rig.state.backupOwed && rig.state.confirmOwed)
+        }
+
+    @Test
+    fun aPromoteThatFailsAfterTheMacRotatedIsReportedHonestlyAndKeepsThePendingKey() =
+        runTest {
+            val rig = Rig(this)
+            rig.vault.promoteHook = { error("rename failed") }
+
+            rig.controller.rotate()
+
+            assertEquals(RotationOutcome.PromoteFailed, rig.controller.status.value.outcome)
+            assertTrue("still pending, so a probe can promote it later", rig.controller.status.value.unresolved)
+            assertEquals(32, rig.vault.pending!!.size)
+            assertArrayEquals("the old key is untouched", rig.oldKey, rig.vault.active)
+            assertTrue("the backup nag stays: a harmless cost", rig.state.backupOwed)
+        }
+
+    @Test
+    fun aCancelDuringThePromoteStillFinishesItAndRecordsTheOwedFlags() =
+        runTest {
+            val rig = Rig(this)
+            rig.vault.promoteHook = { delay(1_000) }
+
+            val call = launch { rig.controller.rotate() }
+            testScheduler.runCurrent()
+            testScheduler.advanceTimeBy(100)
+            testScheduler.runCurrent()
+            call.cancel()
+            advanceUntilIdle()
+
+            assertArrayEquals(ByteArray(32) { 101 }, rig.vault.active)
+            assertNull(rig.vault.pending)
+            assertTrue(rig.state.backupOwed)
+        }
+
+    @Test
+    fun startRotationRunsInTheControllersScopeAndNeedsNoCaller() =
+        runTest {
+            val rig = Rig(this)
+            rig.rotation.gate = CompletableDeferred()
+
+            rig.controller.startRotation()
+            assertTrue("busy at once, before any dispatch", rig.controller.status.value.inFlight)
+            rig.controller.startRotation()
+            advanceUntilIdle()
+            rig.rotation.gate!!.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(1, rig.rotation.rotateCalls.size)
+            assertEquals(RotationOutcome.Rotated, rig.controller.status.value.outcome)
+            assertArrayEquals(ByteArray(32) { 101 }, rig.vault.active)
+        }
+
+    @Test
+    fun aPendingKeyOnAMacThatStaysUnlockedIsSettledByAskingIt() =
+        runTest {
+            val rig = Rig(this, pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.Confirmed))
+
+            rig.controller.settlePending()
+
+            assertArrayEquals(ByteArray(32) { 55 }, rig.vault.active)
+            assertNull(rig.vault.pending)
+            assertEquals(RotationOutcome.Rotated, rig.controller.status.value.outcome)
+            assertTrue(rig.state.backupOwed)
+            assertFalse("the probe already dropped the copy", rig.state.confirmOwed)
+            assertFalse(rig.controller.status.value.unresolved)
+        }
+
+    @Test
+    fun settlingDiscardsAPendingKeyTheMacNeverHeldAndKeepsTheActiveOne() =
+        runTest {
+            val rig = Rig(this, pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.KeyMismatch))
+
+            rig.controller.settlePending()
+
+            assertNull(rig.vault.pending)
+            assertArrayEquals(rig.oldKey, rig.vault.active)
+            assertNull(rig.controller.status.value.outcome)
+        }
+
+    @Test
+    fun settlingAsksNothingOfALockedUnreachableOrUnpairedMacOrWithNoPendingKey() =
+        runTest {
+            val pending = ByteArray(32) { 55 }
+            for (
+            rig in
+            listOf(
+                Rig(this, pending = pending, readiness = Readiness.Locked),
+                Rig(this, pending = pending, readiness = Readiness.Unavailable),
+                Rig(this, pending = pending, paired = false),
+                Rig(this),
+            )
+            ) {
+                rig.controller.settlePending()
+                assertTrue(rig.rotation.confirmCalls.isEmpty())
+            }
+        }
+
+    @Test
+    fun aPendingKeyMadeForAnotherMacIsNeitherProvedNorDiscardedByThisOne() =
+        runTest {
+            val state = FakeRotationState(pendingPeer = "mac-a")
+            val rig = Rig(this, pending = ByteArray(32) { 55 }, state = state, peer = "mac-b")
+
+            rig.controller.rotate()
+
+            assertEquals(RotationOutcome.OtherMacPending, rig.controller.status.value.outcome)
+            assertTrue(rig.rotation.confirmCalls.isEmpty() && rig.rotation.rotateCalls.isEmpty())
+            assertEquals("kept", 32, rig.vault.pending!!.size)
+            rig.controller.settlePending()
+            assertEquals("kept", 32, rig.vault.pending!!.size)
+        }
+
+    @Test
+    fun theNewPendingKeyIsRecordedForThePairedMac() =
+        runTest {
+            val rig = Rig(this, peer = "mac-a", rotate = listOf(RotateResult.Unknown))
+
+            rig.controller.rotate()
+
+            assertEquals("mac-a", rig.state.pendingPeer)
+        }
+
+    @Test
+    fun aBackupOfAKeyThatIsNoLongerActiveDoesNotSettleTheOwedBackup() =
+        runTest {
+            val rig = Rig(this)
+            rig.controller.rotate()
+
+            rig.controller.backupDone(storeKeyDigest(rig.oldKey))
+            advanceUntilIdle()
+
+            assertTrue("a file of the old key is not a backup of the new one", rig.state.backupOwed)
+            assertTrue(rig.rotation.confirmCalls.isEmpty())
+        }
+
+    @Test
+    fun theStatusShowsFinishingDuringTheConfirmRetries() =
+        runTest {
+            val rig = Rig(this, confirm = listOf(ConfirmResult.Failed, ConfirmResult.Confirmed))
+            rig.controller.rotate()
+
+            rig.controller.backupDone(storeKeyDigest(rig.vault.active!!))
+            testScheduler.runCurrent()
+            assertTrue("button looks busy, not live", rig.controller.status.value.finishing)
+
+            advanceUntilIdle()
+            assertFalse(rig.controller.status.value.finishing)
+        }
+
+    @Test
+    fun aReadinessProbeThatNeverAnswersEndsAtItsDeadline() =
+        runTest {
+            val rig = Rig(this, readinessGate = CompletableDeferred(), readinessTimeoutMs = 5_000)
+
+            rig.controller.rotate()
+
+            assertEquals(RotationOutcome.MacUnreachable, rig.controller.status.value.outcome)
+            assertFalse(rig.controller.status.value.inFlight)
+            assertTrue(rig.rotation.rotateCalls.isEmpty())
+        }
+
+    @Test
+    fun anOwedConfirmWaitsWhileTheBackupIsOwed() =
+        runTest {
+            val rig = Rig(this, state = FakeRotationState(confirmOwed = true, backupOwed = true))
+
+            rig.controller.resumeOwedConfirm()
+
+            assertTrue(rig.rotation.confirmCalls.isEmpty())
+            assertTrue(rig.state.confirmOwed)
         }
 }

@@ -247,32 +247,45 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   slot (`store-key.enc.pending`, sealed like the active blob): `beginRotation` (refused with no
   active key or one already pending), `promotePending` (one same-directory rename, so a crash leaves
   old-active plus pending or new-active alone), `discardPending`. The active key is never rewritten
-  before the Mac answers 200 on `POST /v1/rotate-key`. Settings runs it under `StoreKeyDeliverer.exclusive`
-  and refuses unless paired, Ready and no #372 hold. A definite refusal (invalid key, encryption off,
-  key mismatch, locked, busy, `rotation_failed` with the Mac's message naming the column, or a
-  request that never left, `NotSent`) discards pending. A lost answer (`Unknown`) keeps it:
-  the Mac may have committed. The client reads for up to 65 s; a watchdog closes the socket because a
-  blocking read ignores coroutine cancel.
-- **Settling an unresolved rotation.** When the Mac answers the active key `key_mismatch` and a
-  pending key exists, the deliverer offers pending ONCE: accepted, promote, set `confirmOwed` and
-  `backupOwed` (`RotationStateStore`, preference file in `PREFERENCE_FILES`); refused, discard and
-  hold the ordinary mismatch. A rotate tap with a pending key first probes with `confirm(pending)`
-  (the Mac checks the key against its live one): 200 promotes, `key_mismatch` discards, else it stays
-  unresolved and no new rotation runs.
-- After promotion the Settings flow opens the backup export at once, and `POST /v1/rotate-key/confirm`
-  (new key) makes the Mac delete its old-key database copy: retried 2 s, 5 s, 15 s on transport
-  failure or `rotation_in_progress`, and again on link-online (`ConversationViewModel`) while
-  `confirmOwed`. `locked`, `key_mismatch` and `copy_not_deleted` end it. `backupOwed` clears only on a
-  written backup file. A chat turn answered `503 rotation_in_progress` shows `ROTATION_MESSAGE`.
-  Erase deletes the pending blob and the flags; unpair keeps the pending key (it may be the only
-  record of a key the Mac committed).
-- Open gaps: a recovery phrase instead of a file. The owed flags are written with `apply()`, so a
-  kill in the instant after promotion can lose one (the Mac then removes its copy at the next
-  unlock with the new key instead).
+  before the Mac answers `200 {"status":"rotated"}` on `POST /v1/rotate-key`. The controller runs it
+  in its own process-lifetime scope (`startRotation`; the ViewModel only observes, so leaving
+  Settings never drops the Mac's answer), under `StoreKeyDeliverer.exclusive`, and refuses unless
+  paired, Ready (15 s probe deadline) and no #372 hold. Pending is discarded ONLY on a (status, code)
+  pair the contract calls nothing-changed (`400 invalid_key`; `409 encryption_disabled`,
+  `key_mismatch`, `rotation_in_progress`; `503 orchestrator_locked`, `busy_retry`; `500
+  rotation_failed`) or a request that never left (`NotSent`). Everything else (unknown code, cut-off
+  or non-JSON body, 502, other 4xx or 5xx, a 2xx without the body) is `Unknown`: the Mac may have
+  committed, so pending is kept. The client reads for up to 65 s; its watchdog closes the socket on a
+  timeout AND on a cancel, because a blocking read ignores coroutine cancel and would hold the lock.
+- **Settling an unresolved rotation.** A pending key is settled by (a) the deliverer offering it ONCE
+  when the Mac answers the active key `key_mismatch` (accepted: promote; refused: discard, hold the
+  ordinary mismatch), and (b) `settlePending()` on Settings resume and link-online, which probes a
+  Mac that stayed Ready with `confirm(pending)` (the Mac checks the key against its live one): 200
+  promotes, `key_mismatch` discards, else it stays unresolved and no new rotation runs. The probe
+  itself makes the Mac delete its old-key copy. Pending is scoped to the Mac it was made for
+  (`RotationStateStore.pendingPeer`): another Mac neither gets it offered nor discards it.
+- **Promotion** (both sites) runs in `NonCancellable`, and writes both owed flags with a flushed
+  `commit()` (`PreferenceBackend.putBooleanNow`) BEFORE the rename: a kill then leaves at worst a
+  needless nag, never a lost backup obligation. A promote that fails after the Mac's 200 is
+  `PromoteFailed` (pending kept, honest text), never "nothing was changed".
+- **Backup and confirm.** After promotion the Settings flow opens the backup export. The Mac is told to
+  delete its old-key copy (`POST /v1/rotate-key/confirm`, new key) only once `backupOwed` is false
+  (`confirmMayBeSent`, one line): the copy is the only data the owner's existing backup can open.
+  Retried 2 s, 5 s, 15 s on transport failure or `rotation_in_progress` (the status shows
+  `finishing`), and again on link-online while `confirmOwed`. Any other answer ends it. `backupOwed`
+  clears only on a written backup file whose key digest equals the active key's (`backupDone`). While a
+  rotation is unsettled the export, Restore, Erase and Unpair are off, and Erase and Unpair run under
+  `exclusive`; the eraser deletes the blobs under the vault's file mutex. `selectStoreKeyWrapper`
+  counts a wrapped pending blob as sealed, so a KEK reset can never orphan it.
+- A chat turn answered `503 rotation_in_progress` shows `ROTATION_MESSAGE`. Erase deletes the pending
+  blob and the flags; unpair keeps the pending key (it may be the only record of a key the Mac
+  committed).
+- Open gap: a recovery phrase instead of a file. The probe cannot ask the Mac without deleting its
+  copy (no non-deleting probe route).
 
 ## Keeping this file current
 
 Edit this file in the same PR as the code it describes. Replace stale lines rather than appending
-new ones. Record current behavior and traps, not history, and keep the file under 300 lines. Put
+new ones. Record current behavior and traps, not history, and keep the file under 400 lines. Put
 interface detail in `docs/specs/` and link to it. Orchestrator, sidecar, and mac-app detail belongs
 in their own component guides.

@@ -11,7 +11,11 @@ import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -46,6 +50,7 @@ class LocalDataEraserTest {
     private fun eraser(
         paired: Boolean = true,
         revoker: TrustRevoker = TrustRevoker { revoked += it },
+        vaultLock: Mutex = Mutex(),
     ): LocalDataEraser {
         filesDir = tmp.newFolder("files")
         File(filesDir, "sidecar").mkdirs()
@@ -63,8 +68,30 @@ class LocalDataEraserTest {
             preferences = preferences,
             revoker = revoker,
             liveStores = listOf(ClearableStore { cleared += "tools" }, ClearableStore { cleared += "sync" }),
+            vaultLock = vaultLock,
         )
     }
+
+    // A promote of a pending rotation key renames under this lock. An erase deleting both blobs
+    // behind its back could leave the Mac holding a key that exists nowhere.
+    @Test
+    fun theKeyBlobsAreDeletedOnlyUnderTheVaultLock() =
+        runBlocking {
+            val lock = Mutex()
+            val subject = eraser(vaultLock = lock)
+            seed("store-key.enc.pending")
+            lock.lock()
+
+            val erasing = launch(Dispatchers.Default) { subject.eraseEverything() }
+            delay(200)
+            assertTrue("held back by the vault lock", File(filesDir, "store-key.enc.pending").exists())
+            assertTrue(File(filesDir, "store-key.enc").exists())
+
+            lock.unlock()
+            erasing.join()
+            assertFalse(File(filesDir, "store-key.enc.pending").exists())
+            assertFalse(File(filesDir, "store-key.enc").exists())
+        }
 
     private fun seed(
         path: String,

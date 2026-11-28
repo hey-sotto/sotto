@@ -8,6 +8,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+import java.util.Base64
 
 /** Why a backup file could not be produced. */
 enum class ExportFailure {
@@ -28,8 +30,10 @@ sealed interface ExportResult {
      *
      * Arguments:
      *     envelope: The one-line envelope, safe to hand to the Storage Access Framework.
+     *     keyDigest: A digest of the key the file holds ([storeKeyDigest]), so a saved file can be
+     *         checked against the key that is active when the save lands.
      */
-    data class Ready(val envelope: String) : ExportResult
+    data class Ready(val envelope: String, val keyDigest: String) : ExportResult
 
     /**
      * Nothing was sealed.
@@ -132,7 +136,7 @@ class VaultStoreKeyBackup(
             ExportResult.Failed(ExportFailure.KEY_UNAVAILABLE)
         } else {
             try {
-                ExportResult.Ready(withContext(dispatcher) { codec.seal(key, passphrase) })
+                ExportResult.Ready(withContext(dispatcher) { codec.seal(key, passphrase) }, storeKeyDigest(key))
             } finally {
                 key.fill(0)
             }
@@ -184,4 +188,10 @@ class VaultStoreKeyBackup(
          */
         const val MIN_PASSPHRASE_LEN = 12
     }
+}
+
+/** A SHA-256 digest of [key], base64. Identifies a key without keeping it; never logged. */
+internal fun storeKeyDigest(key: ByteArray): String {
+    val hash = MessageDigest.getInstance("SHA-256").digest(key)
+    return Base64.getEncoder().encodeToString(hash)
 }

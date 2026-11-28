@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.storekey
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -22,7 +24,7 @@ class StoreKeyDelivererPendingTest {
         val vault = RotatingFakeVault(active = oldKey.copyOf(), pending = pending?.copyOf())
         val client = ScriptedUnlockClient(Readiness.Locked, answers.toMutableList())
         val promoted = IntArray(1)
-        val deliverer = StoreKeyDeliverer(vault, client, onPendingPromoted = { promoted[0]++ })
+        val deliverer = StoreKeyDeliverer(vault, client, owePromotion = { promoted[0]++ })
         return Triple(deliverer, vault, client to promoted)
     }
 
@@ -85,5 +87,37 @@ class StoreKeyDelivererPendingTest {
         runBlocking {
             val (deliverer, _, _) = rig(emptyList())
             assertEquals(5, deliverer.exclusive { 5 })
+        }
+
+    @Test
+    fun theOwedFlagsAreRecordedBeforeThePromotionAndSurviveACancelDuringIt() =
+        runBlocking {
+            val events = mutableListOf<String>()
+            val vault = RotatingFakeVault(active = oldKey.copyOf(), pending = pendingKey.copyOf(), events = events)
+            vault.promoteHook = { delay(200) }
+            val answers = mutableListOf(UnlockResult.KeyMismatch, UnlockResult.Unlocked)
+            val client = ScriptedUnlockClient(Readiness.Locked, answers)
+            val deliverer = StoreKeyDeliverer(vault, client, owePromotion = { events += "owe" })
+
+            val call = launch { deliverer.ensureUnlocked() }
+            while (!events.contains("owe")) delay(5)
+            call.cancel()
+            call.join()
+
+            assertEquals(listOf("owe", "promote"), events)
+            assertArrayEquals(pendingKey, vault.active)
+        }
+
+    @Test
+    fun aPendingKeyMadeForAnotherMacIsNotOfferedToThisOne() =
+        runBlocking {
+            val vault = RotatingFakeVault(active = oldKey.copyOf(), pending = pendingKey.copyOf())
+            val client = ScriptedUnlockClient(Readiness.Locked, mutableListOf(UnlockResult.KeyMismatch))
+            val deliverer = StoreKeyDeliverer(vault, client, peerId = { "mac-b" }, pendingPeer = { "mac-a" })
+
+            assertEquals(Outcome.KeyMismatch, deliverer.ensureUnlocked())
+
+            assertEquals("only the active key was offered", listOf(b64(oldKey)), client.offered)
+            assertNotNull("not discarded by another Mac's refusal", vault.pending)
         }
 }

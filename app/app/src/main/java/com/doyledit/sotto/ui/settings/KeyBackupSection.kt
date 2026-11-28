@@ -135,12 +135,20 @@ internal fun KeyBackupSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = { onIntent(KeyBackupIntent.StartExport) }) { Text("Back up key") }
-            OutlinedButton(onClick = { onIntent(KeyBackupIntent.StartRestore) }) { Text("Restore key") }
+            // Not while a rotation is unsettled: the active key may no longer open the Mac's store.
+            OutlinedButton(
+                onClick = { onIntent(KeyBackupIntent.StartExport) },
+                enabled = !rotation.inFlight && !rotation.unresolved,
+            ) { Text("Back up key") }
+            OutlinedButton(
+                onClick = { onIntent(KeyBackupIntent.StartRestore) },
+                enabled = !rotation.inFlight,
+            ) { Text("Restore key") }
         }
         state.notice?.let { KeyBackupNoticeText(it) }
         KeyRotationRows(
             status = rotation,
+            keyMismatch = keyMismatch,
             onRotate = onRotate,
             onBackUp = { onIntent(KeyBackupIntent.StartExport) },
             onDismissResult = onDismissRotationResult,

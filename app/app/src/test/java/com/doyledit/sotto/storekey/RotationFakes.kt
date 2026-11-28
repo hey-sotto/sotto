@@ -8,6 +8,8 @@ internal class RotatingFakeVault(
     var active: ByteArray? = ByteArray(32) { 1 },
     var pending: ByteArray? = null,
     private val events: MutableList<String> = mutableListOf(),
+    /** Runs inside the promote, before the swap, so a test can cancel or fail it mid-way. */
+    var promoteHook: (suspend () -> Unit)? = null,
 ) : KeyVault {
     private var generated = 0
 
@@ -29,6 +31,7 @@ internal class RotatingFakeVault(
     }
 
     override suspend fun promotePending() {
+        promoteHook?.invoke()
         active = checkNotNull(pending)
         pending = null
         events += "promote"
@@ -43,7 +46,14 @@ internal class RotatingFakeVault(
 internal class FakeRotationState(
     override var confirmOwed: Boolean = false,
     override var backupOwed: Boolean = false,
-) : RotationStateStore
+    override var pendingPeer: String? = null,
+    private val events: MutableList<String>? = null,
+) : RotationStateStore {
+    override fun owePromotion(confirm: Boolean) {
+        events?.add("owe")
+        super.owePromotion(confirm)
+    }
+}
 
 /** A [StoreUnlockClient] answering from a script, recording each key offered. */
 internal class ScriptedUnlockClient(

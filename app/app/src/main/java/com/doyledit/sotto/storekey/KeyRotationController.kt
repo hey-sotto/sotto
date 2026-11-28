@@ -4,14 +4,19 @@
 package com.doyledit.sotto.storekey
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Base64
 
 /** How the last rotation attempt ended, for the Settings section to explain. */
@@ -56,6 +61,15 @@ sealed interface RotationOutcome {
 
     /** The phone's own key store failed, so nothing was sent. */
     data object VaultFailed : RotationOutcome
+
+    /**
+     * The Mac rotated, but this phone could not switch to the new key. The new key is still kept
+     * as the pending key, and the next unlock or Settings visit settles it.
+     */
+    data object PromoteFailed : RotationOutcome
+
+    /** An unfinished rotation was made for a different Mac than the paired one. */
+    data object OtherMacPending : RotationOutcome
 }
 
 /**
@@ -67,6 +81,7 @@ sealed interface RotationOutcome {
  *     unresolved: A pending key exists beside the active one.
  *     backupOwed: The new key is active but not yet backed up.
  *     copyNotDeleted: The Mac could not delete its old-key copy; the owner must remove it by hand.
+ *     finishing: A confirm (with its retries) or the settling of a pending key is running.
  */
 data class RotationStatus(
     val inFlight: Boolean = false,
@@ -74,18 +89,23 @@ data class RotationStatus(
     val unresolved: Boolean = false,
     val backupOwed: Boolean = false,
     val copyNotDeleted: Boolean = false,
+    val finishing: Boolean = false,
 )
 
 /**
  * Rotates the Mac's store key from the phone (issue #468).
  *
  * The active key is never overwritten before the Mac says it rotated. The new key is generated
- * as a pending key ([KeyVault.beginRotation]), the Mac re-encrypts under it, and only a 200 makes
- * it active ([KeyVault.promotePending]). Every definite refusal discards the pending key. A lost
- * response is unknown (the Mac may have committed), so the pending key is kept and the next
- * unlock settles it ([StoreKeyDeliverer]). Once promoted, the owner must back the new key up, and
- * the Mac is told to delete its old-key copy of the database ([StoreRotationClient.confirm]),
- * retried with backoff and again on the next start while the persisted flag says it is owed.
+ * as a pending key ([KeyVault.beginRotation]), the Mac re-encrypts under it, and only a 200 with
+ * the documented body makes it active ([KeyVault.promotePending]). Only the answers the contract
+ * calls "nothing changed" discard the pending key. Anything else is unknown (the Mac may have
+ * committed), so the pending key is kept and a probe settles it: the next unlock
+ * ([StoreKeyDeliverer]), or [settlePending] on a Mac that stays unlocked.
+ *
+ * The call runs in [scope], which outlives any screen, so leaving Settings can never drop the
+ * Mac's answer. Once promoted, the owner must back the new key up, and only then is the Mac told
+ * to delete its old-key copy of the database ([confirmMayBeSent]), retried with backoff and again
+ * on the next start while the persisted flag says it is owed.
  *
  * Arguments:
  *     vault: The phone's key holder, with its pending slot.
@@ -95,7 +115,10 @@ data class RotationStatus(
  *         delivery from reading the key mid-rotation.
  *     state: The owed confirm and backup, persisted.
  *     paired: Whether a Mac is paired.
+ *     peerId: The paired Mac's node id, or null; a pending key is scoped to the Mac it was made for.
+ *     scope: Where the rotation and its follow-ups run. Process lifetime in production.
  *     confirmBackoffMs: The waits between confirm attempts; one attempt follows each.
+ *     readinessTimeoutMs: The deadline for the readiness probe, so a half-open link cannot hang it.
  */
 @Suppress("LongParameterList", "TooManyFunctions") // seam-injection point; one entry per owner action
 class KeyRotationController(
@@ -105,32 +128,51 @@ class KeyRotationController(
     private val deliverer: StoreKeyDeliverer,
     private val state: RotationStateStore,
     private val paired: () -> Boolean,
+    private val peerId: () -> String? = { null },
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val confirmBackoffMs: List<Long> = DEFAULT_BACKOFF_MS,
+    private val readinessTimeoutMs: Long = DEFAULT_READINESS_TIMEOUT_MS,
 ) {
     private val _status = MutableStateFlow(RotationStatus(backupOwed = state.backupOwed))
 
     /** The section's state. */
     val status: StateFlow<RotationStatus> = _status.asStateFlow()
 
-    // One rotation or confirm at a time, from tap to the last confirm attempt.
+    // One rotation, settle or confirm at a time, from tap to the last confirm attempt.
     private val running = Mutex()
 
     /** Re-read the owed flags and the pending slot, after a delivery or a resume may have moved them. */
     suspend fun refresh() {
-        val unresolved = runCatching { vault.peekPendingKey()?.also { it.fill(0) } != null }.getOrDefault(false)
-        _status.update { it.copy(unresolved = unresolved, backupOwed = state.backupOwed) }
+        _status.update { it.copy(unresolved = hasPending(), backupOwed = state.backupOwed) }
     }
 
-    /** The owner saved a backup of the new key. */
-    fun backupDone() {
+    /**
+     * The owner saved a backup. It settles the owed backup only when the file holds the key that
+     * is active now: a file made from a key that a promotion has since replaced does not.
+     *
+     * Arguments:
+     *     exportedKeyDigest: The digest of the key the saved file holds ([storeKeyDigest]).
+     */
+    suspend fun backupDone(exportedKeyDigest: String) {
+        val active = runCatching { vault.peekStoreKey() }.onFailure { rethrowCancel(it) }.getOrNull() ?: return
+        val matches =
+            try {
+                storeKeyDigest(active) == exportedKeyDigest
+            } finally {
+                active.fill(0)
+            }
+        if (!matches) return
         state.backupOwed = false
         _status.update { it.copy(backupOwed = false) }
+        // The backup was the condition for telling the Mac to drop its old-key copy.
+        scope.launch { resumeOwedConfirm() }
     }
 
     /** Forget everything: an unpair or an erase. Pending-key and owed flags go with the data. */
     fun reset() {
         state.confirmOwed = false
         state.backupOwed = false
+        state.pendingPeer = null
         _status.value = RotationStatus()
     }
 
@@ -139,31 +181,40 @@ class KeyRotationController(
         _status.update { it.copy(outcome = null, copyNotDeleted = false) }
     }
 
-    /** Rotate the Mac's store key. A second call while one runs is ignored. */
+    /**
+     * Start a rotation in [scope] and return at once. A second call while one runs is ignored.
+     * The screen only observes [status]: it can leave and come back and the Mac's answer is still
+     * applied.
+     */
+    fun startRotation() {
+        if (!running.tryLock()) return
+        markStarted()
+        scope.launch {
+            try {
+                runRotation()
+            } finally {
+                running.unlock()
+            }
+        }
+    }
+
+    /** Rotate the Mac's store key and wait for it. A second call while one runs is ignored. */
     suspend fun rotate() {
         if (!running.tryLock()) return
         try {
-            _status.update { it.copy(inFlight = true, outcome = null, copyNotDeleted = false) }
-            val outcome = attemptRotation()
-            val unresolved = runCatching { vault.peekPendingKey()?.also { it.fill(0) } != null }.getOrDefault(false)
-            _status.update {
-                it.copy(
-                    inFlight = false,
-                    outcome = outcome,
-                    unresolved = unresolved,
-                    backupOwed = state.backupOwed,
-                )
-            }
-            if (state.confirmOwed) confirmWithRetries()
+            markStarted()
+            runRotation()
         } finally {
-            _status.update { it.copy(inFlight = false) }
             running.unlock()
         }
     }
 
-    /** On a start: tell the Mac to delete its old-key copy if an earlier attempt could not. */
+    /**
+     * On a start or a link coming up: tell the Mac to delete its old-key copy if an earlier attempt
+     * could not and the new key is backed up.
+     */
     suspend fun resumeOwedConfirm() {
-        if (!state.confirmOwed || !running.tryLock()) return
+        if (!state.confirmOwed || !confirmMayBeSent() || !running.tryLock()) return
         try {
             confirmWithRetries()
         } finally {
@@ -171,10 +222,70 @@ class KeyRotationController(
         }
     }
 
+    /**
+     * Settle a pending key against a Mac that is up and unlocked. An unlock settles it when the
+     * Mac was locked; a Mac that stays unlocked never sees one, so this asks it directly. A no-op
+     * with no pending key, no paired Mac, or a Mac that is not ready.
+     */
+    suspend fun settlePending() {
+        if (!running.tryLock()) return
+        try {
+            if (!hasPending() || !paired() || probeReadiness() != Readiness.Ready) return
+            _status.update { it.copy(finishing = true) }
+            val outcome = runCatchingVault { deliverer.exclusive { resolveOldPending() ?: RotationOutcome.Unresolved } }
+            val shown = outcome.takeIf { it == RotationOutcome.Rotated || it == RotationOutcome.PromoteFailed }
+            val unresolved = hasPending()
+            _status.update {
+                it.copy(
+                    finishing = false,
+                    outcome = shown ?: it.outcome,
+                    unresolved = unresolved,
+                    backupOwed = state.backupOwed,
+                )
+            }
+        } finally {
+            _status.update { it.copy(finishing = false) }
+            running.unlock()
+        }
+    }
+
+    private fun markStarted() {
+        _status.update { it.copy(inFlight = true, outcome = null, copyNotDeleted = false) }
+    }
+
+    private suspend fun runRotation() {
+        try {
+            val outcome = attemptRotation()
+            val unresolved = hasPending()
+            _status.update {
+                it.copy(inFlight = false, outcome = outcome, unresolved = unresolved, backupOwed = state.backupOwed)
+            }
+        } finally {
+            _status.update { it.copy(inFlight = false) }
+        }
+        if (state.confirmOwed && confirmMayBeSent()) confirmWithRetries()
+    }
+
+    // The one rule for when the Mac may delete its old-key copy: once the new key is backed up. The
+    // old copy is the only thing the owner's existing backup file can still open, so it stays until
+    // the new key has a backup of its own. (The Mac also deletes it on the first unlock with the new
+    // key.) A switch to "confirm at once" is this line.
+    private fun confirmMayBeSent(): Boolean = !state.backupOwed
+
+    private suspend fun hasPending(): Boolean =
+        runCatching { vault.peekPendingKey()?.also { it.fill(0) } != null }
+            .onFailure { rethrowCancel(it) }
+            .getOrDefault(false)
+
     private suspend fun attemptRotation(): RotationOutcome =
         refusal() ?: runCatchingVault {
             deliverer.exclusive { resolveOldPending() ?: rotateUnderLock() }
         }
+
+    private suspend fun probeReadiness(): Readiness {
+        val answer = withTimeoutOrNull(readinessTimeoutMs) { readiness() }
+        return answer ?: Readiness.Unavailable
+    }
 
     // Why a rotation cannot start, or null when it can. Nothing here touches the key.
     private suspend fun refusal(): RotationOutcome? =
@@ -182,7 +293,7 @@ class KeyRotationController(
             !paired() -> RotationOutcome.NotPaired
             deliverer.keyMismatch.value -> RotationOutcome.MismatchHeld
             else ->
-                when (readiness()) {
+                when (probeReadiness()) {
                     Readiness.Ready -> null
                     Readiness.Locked -> RotationOutcome.MacLocked
                     Readiness.Unavailable -> RotationOutcome.MacUnreachable
@@ -201,18 +312,18 @@ class KeyRotationController(
 
     // An earlier rotation left a pending key. Ask the Mac whether it holds it (a confirm is a
     // key-checked probe): yes, the earlier rotation did commit; no, it never did. Null means
-    // resolved by discarding, so a new rotation may go ahead.
+    // resolved by discarding, so a new rotation may go ahead. The probe itself makes the Mac drop
+    // its old-key copy, which the contract gives no way to ask without.
+    @Suppress("ReturnCount")
     private suspend fun resolveOldPending(): RotationOutcome? {
         val pending = vault.peekPendingKey() ?: return null
         val pendingB64 = encode(pending)
+        // A key made for another Mac is neither proved to this one nor discarded by it.
+        if (state.pendingPeer?.let { it != peerId() } == true) return RotationOutcome.OtherMacPending
         return when (client.confirm(pendingB64)) {
-            ConfirmResult.Confirmed -> {
-                vault.promotePending()
-                state.backupOwed = true
-                RotationOutcome.Rotated
-            }
+            ConfirmResult.Confirmed -> promote(confirm = false)
             ConfirmResult.KeyMismatch -> {
-                vault.discardPending()
+                withContext(NonCancellable) { vault.discardPending() }
                 null
             }
             else -> RotationOutcome.Unresolved
@@ -222,20 +333,12 @@ class KeyRotationController(
     private suspend fun rotateUnderLock(): RotationOutcome {
         val old = vault.peekStoreKey() ?: return RotationOutcome.VaultFailed
         val oldB64 = encode(old)
+        state.pendingPeer = peerId()
         val pending = vault.beginRotation()
         val newB64 = encode(pending)
         val result = client.rotate(oldB64, newB64)
         return when (result) {
-            RotateResult.Rotated -> {
-                // Promotion is the one step that must finish once the Mac has committed, so a
-                // cancel cannot strand a rotated Mac behind an unpromoted pending key.
-                withContext(NonCancellable) {
-                    vault.promotePending()
-                    state.confirmOwed = true
-                    state.backupOwed = true
-                }
-                RotationOutcome.Rotated
-            }
+            RotateResult.Rotated -> promote(confirm = true)
             RotateResult.Unknown -> RotationOutcome.Unresolved
             else -> {
                 withContext(NonCancellable) { vault.discardPending() }
@@ -243,6 +346,22 @@ class KeyRotationController(
             }
         }
     }
+
+    // The Mac holds the new key, so finishing the promotion cannot be abandoned: a cancel would
+    // strand a rotated Mac behind an unpromoted pending key. Both owed flags are written (and
+    // flushed) before the rename, so a kill after it leaves at worst a needless nag. A failure here
+    // is not "nothing changed": the Mac moved on, and the pending key stays for a probe to settle.
+    @Suppress("TooGenericExceptionCaught") // any vault or preference fault leaves the pending key in place
+    private suspend fun promote(confirm: Boolean): RotationOutcome =
+        withContext(NonCancellable) {
+            try {
+                state.owePromotion(confirm)
+                vault.promotePending()
+                RotationOutcome.Rotated
+            } catch (_: Exception) {
+                RotationOutcome.PromoteFailed
+            }
+        }
 
     private fun definite(result: RotateResult): RotationOutcome =
         when (result) {
@@ -256,15 +375,22 @@ class KeyRotationController(
             RotateResult.Rotated, RotateResult.Unknown -> error("not a refusal: $result")
         }
 
-    // The first attempt is immediate; each later one follows a backoff wait.
+    // The first attempt is immediate; each later one follows a backoff wait. The status shows the
+    // wait, so the button does not look live while a tap would be dropped.
     private suspend fun confirmWithRetries() {
-        for (wait in listOf(0L) + confirmBackoffMs) {
-            if (wait > 0) delay(wait)
-            if (!confirmOnce()) break
+        _status.update { it.copy(finishing = true) }
+        try {
+            for (wait in listOf(0L) + confirmBackoffMs) {
+                if (wait > 0) delay(wait)
+                if (!confirmOnce()) break
+            }
+        } finally {
+            _status.update { it.copy(finishing = false) }
         }
     }
 
-    // One confirm attempt. True means "try again": the Mac was busy or unreachable.
+    // One confirm attempt. True means "try again": the Mac was busy or unreachable. A refusal that
+    // repeating cannot change (the Mac cannot read the key, an unknown 4xx) ends the retries.
     @Suppress("TooGenericExceptionCaught") // any transport fault is a retry
     private suspend fun confirmOnce(): Boolean {
         val key = vault.peekStoreKey() ?: return false
@@ -282,6 +408,10 @@ class KeyRotationController(
         return retry
     }
 
+    private fun rethrowCancel(failure: Throwable) {
+        if (failure is CancellationException) throw failure
+    }
+
     // The base64 of a key, wiping the raw bytes the vault handed over.
     private fun encode(key: ByteArray): String =
         try {
@@ -293,5 +423,8 @@ class KeyRotationController(
     companion object {
         /** Waits before the second, third and fourth confirm attempt. */
         val DEFAULT_BACKOFF_MS = listOf(2_000L, 5_000L, 15_000L)
+
+        /** How long a readiness probe may take before the Mac counts as unreachable. */
+        const val DEFAULT_READINESS_TIMEOUT_MS = 15_000L
     }
 }

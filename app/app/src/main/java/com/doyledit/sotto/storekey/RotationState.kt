@@ -7,8 +7,8 @@ import android.content.Context
 import com.doyledit.sotto.settings.PreferenceBackend
 
 /**
- * What a finished rotation still owes, kept across a process death. Booleans only: no key or
- * Mac data is ever recorded here.
+ * What a finished rotation still owes, kept across a process death. Booleans, plus the node id (a
+ * public key) of the Mac a pending key was made for. No secret is ever recorded here.
  */
 interface RotationStateStore {
     /** The new key was promoted but the Mac was not yet told to delete its old-key copy. */
@@ -16,6 +16,22 @@ interface RotationStateStore {
 
     /** The new key was promoted but the owner has not yet saved a backup of it. */
     var backupOwed: Boolean
+
+    /**
+     * The Mac a pending key was made for (its node id), or null when none or unknown. A key made
+     * for one Mac is never offered to, or discarded by, another.
+     */
+    var pendingPeer: String?
+
+    /**
+     * Record, durably, that a promotion is about to happen: the backup is owed, and the confirm
+     * too when [confirm]. Called BEFORE the rename that makes the new key active, so a kill right
+     * after it can only leave a harmless nag, never a silent loss of the obligation.
+     */
+    fun owePromotion(confirm: Boolean) {
+        backupOwed = true
+        if (confirm) confirmOwed = true
+    }
 }
 
 /**
@@ -33,12 +49,22 @@ class PreferenceRotationStateStore(private val prefs: PreferenceBackend) : Rotat
         get() = prefs.boolean(BACKUP_OWED, false)
         set(value) = prefs.putBoolean(BACKUP_OWED, value)
 
+    override var pendingPeer: String?
+        get() = prefs.string(PENDING_PEER)
+        set(value) = prefs.putString(PENDING_PEER, value)
+
+    override fun owePromotion(confirm: Boolean) {
+        prefs.putBooleanNow(BACKUP_OWED, true)
+        if (confirm) prefs.putBooleanNow(CONFIRM_OWED, true)
+    }
+
     companion object {
         /** The preference file name; the data eraser clears it. */
         const val FILE: String = "key_rotation_state"
 
         private const val CONFIRM_OWED = "confirm_owed"
         private const val BACKUP_OWED = "backup_owed"
+        private const val PENDING_PEER = "pending_peer"
 
         /** The store over this app's `SharedPreferences`. */
         fun forContext(context: Context): RotationStateStore {

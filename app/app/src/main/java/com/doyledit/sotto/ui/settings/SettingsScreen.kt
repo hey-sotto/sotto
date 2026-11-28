@@ -119,7 +119,7 @@ fun SettingsScreen(
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
             StoreKeySection(state, viewModel)
             AboutSection(state)
-            DataSection(viewModel::ask)
+            DataSection(viewModel::ask, enabled = !state.rotation.inFlight)
         }
     }
     ConfirmDialog(state.confirming, viewModel::confirm, viewModel::dismiss)
@@ -217,7 +217,10 @@ private fun AboutSection(state: SettingsUiState) {
 }
 
 @Composable
-private fun DataSection(onAsk: (DestructiveAction) -> Unit) {
+private fun DataSection(
+    onAsk: (DestructiveAction) -> Unit,
+    enabled: Boolean,
+) {
     SectionCard("Data") {
         Text(
             "Unpairing forgets the Mac and its trust entry. Erasing also clears your tool " +
@@ -227,8 +230,8 @@ private fun DataSection(onAsk: (DestructiveAction) -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = { onAsk(DestructiveAction.UNPAIR) }) { Text("Unpair") }
-            OutlinedButton(onClick = { onAsk(DestructiveAction.ERASE) }) { Text("Erase local data") }
+            OutlinedButton(onClick = { onAsk(DestructiveAction.UNPAIR) }, enabled = enabled) { Text("Unpair") }
+            OutlinedButton(onClick = { onAsk(DestructiveAction.ERASE) }, enabled = enabled) { Text("Erase local data") }
         }
     }
 }

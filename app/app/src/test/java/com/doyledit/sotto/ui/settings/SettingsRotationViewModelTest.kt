@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.ui.settings
 
+import androidx.lifecycle.viewModelScope
 import com.doyledit.sotto.settings.AppPreferencesStore
 import com.doyledit.sotto.settings.FakePreferenceBackend
 import com.doyledit.sotto.settings.LocalDataEraser
@@ -19,17 +20,24 @@ import com.doyledit.sotto.storekey.ScriptedUnlockClient
 import com.doyledit.sotto.storekey.StoreKeyBackup
 import com.doyledit.sotto.storekey.StoreKeyDeliverer
 import com.doyledit.sotto.storekey.StoreRotationClient
+import com.doyledit.sotto.storekey.storeKeyDigest
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -86,7 +94,7 @@ class SettingsRotationViewModelTest {
             override suspend fun export(
                 passphrase: String,
                 confirmation: String,
-            ) = ExportResult.Ready("envelope")
+            ) = ExportResult.Ready("envelope", storeKeyDigest(vault.active!!))
 
             override suspend fun restore(
                 envelope: String,
@@ -108,6 +116,7 @@ class SettingsRotationViewModelTest {
                 deliverer = deliverer,
                 state = state,
                 paired = { MacPeerStore(peerFile).load() != null },
+                scope = CoroutineScope(SupervisorJob() + dispatcher),
             )
         return SettingsViewModel(
             preferences = AppPreferencesStore(appBackend, chatBackend),
@@ -124,6 +133,16 @@ class SettingsRotationViewModelTest {
             keyDelivery = deliverer,
             rotation = controller,
         )
+    }
+
+    // Submits the open export prompt and reports the file written, as the screen does.
+    private fun TestScope.saveBackup(subject: SettingsViewModel) {
+        subject.onKeyBackup(KeyBackupIntent.PassphraseChanged(PASS))
+        subject.onKeyBackup(KeyBackupIntent.ConfirmationChanged(PASS))
+        subject.onKeyBackup(KeyBackupIntent.Submit)
+        advanceUntilIdle()
+        subject.onKeyBackup(KeyBackupIntent.SaveResult(saved = true))
+        advanceUntilIdle()
     }
 
     @Test
@@ -206,8 +225,7 @@ class SettingsRotationViewModelTest {
             advanceUntilIdle()
             assertTrue(subject.state.value.rotation.backupOwed)
 
-            subject.onKeyBackup(KeyBackupIntent.SaveResult(saved = true))
-            advanceUntilIdle()
+            saveBackup(subject)
 
             assertFalse(subject.state.value.rotation.backupOwed)
             assertFalse(state.backupOwed)
@@ -220,6 +238,10 @@ class SettingsRotationViewModelTest {
             subject.rotateKey()
             advanceUntilIdle()
 
+            subject.onKeyBackup(KeyBackupIntent.PassphraseChanged(PASS))
+            subject.onKeyBackup(KeyBackupIntent.ConfirmationChanged(PASS))
+            subject.onKeyBackup(KeyBackupIntent.Submit)
+            advanceUntilIdle()
             subject.onKeyBackup(KeyBackupIntent.SaveResult(saved = false))
             advanceUntilIdle()
 
@@ -288,4 +310,80 @@ class SettingsRotationViewModelTest {
             assertNull("not nagged again this session", subject.state.value.keyBackup.prompt)
             assertTrue(subject.state.value.rotation.backupOwed)
         }
+
+    // --- Fix round 1 ----------------------------------------------------------------------
+
+    @Test
+    fun leavingSettingsMidRotationDoesNotDropTheMacsAnswer() =
+        runTest(dispatcher) {
+            client.gate = CompletableDeferred()
+            val subject = viewModel()
+            subject.rotateKey()
+            advanceUntilIdle()
+            assertTrue(subject.state.value.rotation.inFlight)
+
+            // The owner backs out: the ViewModel's scope is cancelled while the Mac still rewrites.
+            subject.viewModelScope.cancel()
+            client.gate!!.complete(Unit)
+            advanceUntilIdle()
+
+            assertArrayEquals("the new key was promoted anyway", ByteArray(32) { 101 }, vault.active)
+            assertTrue("the backup is still owed", state.backupOwed)
+        }
+
+    @Test
+    fun eraseAndRestoreAndUnpairAreRefusedWhileARotationRuns() =
+        runTest(dispatcher) {
+            client.gate = CompletableDeferred()
+            val subject = viewModel()
+            subject.rotateKey()
+            advanceUntilIdle()
+
+            subject.ask(DestructiveAction.ERASE)
+            subject.ask(DestructiveAction.UNPAIR)
+            val effects = mutableListOf<SettingsEffect>()
+            val watcher = launch { subject.effects.collect { effects += it } }
+            subject.onKeyBackup(KeyBackupIntent.StartRestore)
+            advanceUntilIdle()
+            watcher.cancel()
+
+            assertTrue("no file picker opened", effects.isEmpty())
+            assertNull(subject.state.value.confirming)
+            assertNull(subject.state.value.keyBackup.prompt)
+            client.gate!!.complete(Unit)
+            advanceUntilIdle()
+        }
+
+    @Test
+    fun theActiveKeyCannotBeBackedUpWhileARotationIsUnsettled() =
+        runTest(dispatcher) {
+            client.answer = RotateResult.Unknown
+            val subject = viewModel()
+            subject.rotateKey()
+            advanceUntilIdle()
+            assertTrue(subject.state.value.rotation.unresolved)
+
+            subject.onKeyBackup(KeyBackupIntent.StartExport)
+            advanceUntilIdle()
+
+            assertNull("the active key may no longer open the Mac's store", subject.state.value.keyBackup.prompt)
+        }
+
+    @Test
+    fun resumingSettingsSettlesAPendingKeyOnAMacThatStayedUnlocked() =
+        runTest(dispatcher) {
+            vault.pending = ByteArray(32) { 55 }
+            val subject = viewModel()
+
+            subject.refresh()
+            advanceUntilIdle()
+
+            assertArrayEquals(ByteArray(32) { 55 }, vault.active)
+            assertEquals(RotationOutcome.Rotated, subject.state.value.rotation.outcome)
+            assertEquals(KeyBackupMode.EXPORT, subject.state.value.keyBackup.prompt?.mode)
+        }
+
+    private companion object {
+        const val PASS = "correct horse battery staple"
+    }
 }

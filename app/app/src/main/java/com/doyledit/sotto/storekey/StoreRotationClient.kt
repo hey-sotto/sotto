@@ -8,6 +8,7 @@ import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** What `POST /v1/rotate-key` came back with (api.md 9.3). */
 sealed interface RotateResult {
@@ -43,11 +45,11 @@ sealed interface RotateResult {
     data object BusyRetry : RotateResult
 
     /**
-     * `500 rotation_failed`: the Mac rolled back and the old key still works.
+     * `500 rotation_failed`: the Mac rolled back and the old key still works. This is the only
+     * 5xx the Mac answers for "nothing changed"; every other 5xx is [Unknown].
      *
      * Arguments:
-     *     detail: The Mac's message, which names the failing column. Null for any other
-     *         unexpected answer (including a 409 with no known code).
+     *     detail: The Mac's message, which names the failing column. Null when it gave none.
      */
     data class Failed(val detail: String?) : RotateResult
 
@@ -55,8 +57,10 @@ sealed interface RotateResult {
     data object NotSent : RotateResult
 
     /**
-     * The request was written but no usable answer came back (a dropped link, a timeout). The
-     * Mac may or may not have committed, so neither key may be thrown away.
+     * The request was written but no usable answer came back (a dropped link, a timeout), or the
+     * answer was not one the contract calls "nothing changed" (an unknown code, a cut-off body, a
+     * 502, any other 4xx or 5xx, a 2xx without `{"status":"rotated"}`). The Mac may or may not
+     * have committed, so neither key may be thrown away.
      */
     data object Unknown : RotateResult
 }
@@ -78,7 +82,13 @@ enum class ConfirmResult {
     /** `500 copy_not_deleted`: the Mac could not remove `<store>.pre-rotation`; the owner must. */
     CopyNotDeleted,
 
-    /** Any other answer, or none (transport fault, unpaired, an unknown code). Retryable. */
+    /** `400 invalid_key`: the Mac cannot read the key, so repeating the request cannot help. */
+    InvalidKey,
+
+    /** The Mac answered with a 4xx this phone does not know; repeating it cannot help. */
+    Rejected,
+
+    /** No usable answer (transport fault, unpaired) or an unknown 5xx. Retryable. */
     Failed,
 }
 
@@ -194,10 +204,18 @@ class TunnelingStoreRotationClient(
                     throw NotSentException(e)
                 }
             coroutineScope {
+                // Closes the connection on a timeout and on a cancel alike: a blocking read does not
+                // answer to cancellation, and a read left open would hold the delivery lock.
+                val finished = AtomicBoolean(false)
                 val watchdog =
-                    launch {
-                        delay(readTimeoutMs)
-                        connection.close()
+                    // Undispatched, so the cleanup is armed before the read can start: a watchdog
+                    // cancelled before its first run would never close anything.
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            delay(readTimeoutMs)
+                        } finally {
+                            if (!finished.get()) connection.close()
+                        }
                     }
                 try {
                     connection.use {
@@ -216,6 +234,7 @@ class TunnelingStoreRotationClient(
                         Reply(head?.code, head?.let { readBoundedBody(reader, it.contentLength) }.orEmpty())
                     }
                 } finally {
+                    finished.set(true)
                     watchdog.cancel()
                 }
             }
@@ -229,43 +248,43 @@ class TunnelingStoreRotationClient(
             .getOrNull()
             ?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
 
+    @Suppress("ReturnCount")
     private fun mapRotate(reply: Reply): RotateResult {
-        val code = reply.code
-        return when {
-            code == null -> RotateResult.Unknown
-            code in HTTP_OK_MIN..HTTP_OK_MAX -> RotateResult.Rotated
-            else -> mapRotateError(code, reply.body)
+        val code = reply.code ?: return RotateResult.Unknown
+        // Only the documented body counts as a commit: promotion destroys the old key, and a
+        // probe settles anything else at no risk.
+        if (code in HTTP_OK_MIN..HTTP_OK_MAX) {
+            return if (statusField(reply.body) == "rotated") RotateResult.Rotated else RotateResult.Unknown
+        }
+        // Discard the pending key only on a (status, code) pair the contract calls "nothing
+        // changed". Anything else, a cut-off body or a 502 included, is Unknown: the Mac may have
+        // committed before it failed.
+        return when (code to errorField(reply.body, "code")) {
+            HTTP_BAD_REQUEST to "invalid_key" -> RotateResult.InvalidKey
+            HTTP_CONFLICT to "encryption_disabled" -> RotateResult.EncryptionDisabled
+            HTTP_CONFLICT to "key_mismatch" -> RotateResult.KeyMismatch
+            HTTP_CONFLICT to "rotation_in_progress" -> RotateResult.RotationInProgress
+            HTTP_UNAVAILABLE to "orchestrator_locked" -> RotateResult.Locked
+            HTTP_UNAVAILABLE to "busy_retry" -> RotateResult.BusyRetry
+            HTTP_SERVER_ERROR to "rotation_failed" -> RotateResult.Failed(errorField(reply.body, "message"))
+            else -> RotateResult.Unknown
         }
     }
 
-    private fun mapRotateError(
-        code: Int,
-        body: String,
-    ): RotateResult =
-        when (errorField(body, "code")) {
-            "invalid_key" -> if (code == HTTP_BAD_REQUEST) RotateResult.InvalidKey else RotateResult.Failed(null)
-            "encryption_disabled" -> RotateResult.EncryptionDisabled
-            "key_mismatch" -> if (code == HTTP_CONFLICT) RotateResult.KeyMismatch else RotateResult.Failed(null)
-            "rotation_in_progress" -> RotateResult.RotationInProgress
-            "orchestrator_locked" -> RotateResult.Locked
-            "busy_retry" -> RotateResult.BusyRetry
-            "rotation_failed" -> RotateResult.Failed(errorField(body, "message"))
-            else -> RotateResult.Failed(null)
-        }
+    private fun statusField(body: String): String? =
+        runCatching { json.parseToJsonElement(body).jsonObject["status"]?.jsonPrimitive?.contentOrNull }.getOrNull()
 
+    @Suppress("ReturnCount")
     private fun mapConfirm(reply: Reply): ConfirmResult {
-        val code = reply.code
-        return when {
-            code == null -> ConfirmResult.Failed
-            code in HTTP_OK_MIN..HTTP_OK_MAX -> ConfirmResult.Confirmed
-            else ->
-                when (errorField(reply.body, "code")) {
-                    "key_mismatch" -> ConfirmResult.KeyMismatch
-                    "rotation_in_progress" -> ConfirmResult.RotationInProgress
-                    "orchestrator_locked" -> ConfirmResult.Locked
-                    "copy_not_deleted" -> ConfirmResult.CopyNotDeleted
-                    else -> ConfirmResult.Failed
-                }
+        val code = reply.code ?: return ConfirmResult.Failed
+        if (code in HTTP_OK_MIN..HTTP_OK_MAX) return ConfirmResult.Confirmed
+        return when (code to errorField(reply.body, "code")) {
+            HTTP_CONFLICT to "key_mismatch" -> ConfirmResult.KeyMismatch
+            HTTP_CONFLICT to "rotation_in_progress" -> ConfirmResult.RotationInProgress
+            HTTP_UNAVAILABLE to "orchestrator_locked" -> ConfirmResult.Locked
+            HTTP_SERVER_ERROR to "copy_not_deleted" -> ConfirmResult.CopyNotDeleted
+            HTTP_BAD_REQUEST to "invalid_key" -> ConfirmResult.InvalidKey
+            else -> if (code in HTTP_CLIENT_MIN..HTTP_CLIENT_MAX) ConfirmResult.Rejected else ConfirmResult.Failed
         }
     }
 
@@ -278,6 +297,10 @@ class TunnelingStoreRotationClient(
         private const val HTTP_OK_MAX = 299
         private const val HTTP_BAD_REQUEST = 400
         private const val HTTP_CONFLICT = 409
+        private const val HTTP_UNAVAILABLE = 503
+        private const val HTTP_SERVER_ERROR = 500
+        private const val HTTP_CLIENT_MIN = 400
+        private const val HTTP_CLIENT_MAX = 499
     }
 }
 

@@ -195,6 +195,7 @@ interface KeyVault {
  * on one key. The wrapper is the platform Keystore in production (see [AndroidStoreKeyVault])
  * and a plain AES key in tests.
  */
+@Suppress("LongParameterList") // seams for the file, wrapper, rename and lock
 class WrappedFileKeyVault(
     private val file: File,
     private val wrapper: KeyWrapper,
@@ -205,9 +206,8 @@ class WrappedFileKeyVault(
     private val pendingFile: File = File(file.path + PENDING_SUFFIX),
     // The promote's one atomic step. A seam so a test can fail it.
     private val rename: (from: File, to: File) -> Boolean = { from, to -> from.renameTo(to) },
+    private val mutex: Mutex = Mutex(),
 ) : KeyVault {
-    private val mutex = Mutex()
-
     override suspend fun loadOrCreateStoreKey(): ByteArray =
         withContext(ioDispatcher) {
             mutex.withLock {
@@ -318,16 +318,21 @@ class WrappedFileKeyVault(
  *
  * Arguments:
  *     blobLength: The store-key blob's size in bytes, or null when there is none.
+ *     pendingLength: The pending (rotation) blob's size, or null. A pending blob that is not bare is
+ *         sealed under the KEK too, so it counts as something sealed: a KEK reset would destroy a
+ *         key the Mac may already hold, and the plaintext fallback could not read it.
  *     onFallback: Told why the Keystore was given up on, for the log.
  *     keystoreWrapper: Builds a proven Keystore wrapper, deleting the KEK first when `reset`.
  */
 internal fun selectStoreKeyWrapper(
     blobLength: Long?,
+    pendingLength: Long? = null,
     onFallback: (Throwable) -> Unit = {},
     keystoreWrapper: (reset: Boolean) -> KeyWrapper,
 ): KeyWrapper {
     val bareBlob = blobLength == STORE_KEY_LEN.toLong()
-    val nothingSealed = blobLength == null || bareBlob
+    val pendingSealed = pendingLength != null && pendingLength != STORE_KEY_LEN.toLong()
+    val nothingSealed = (blobLength == null || bareBlob) && !pendingSealed
     return runCatching { keystoreWrapper(false) }
         .recoverCatching { cause -> if (nothingSealed) keystoreWrapper(true) else throw cause }
         .map { keystore -> if (bareBlob) BareBlobReadingWrapper(keystore) else keystore }
@@ -446,6 +451,12 @@ object AndroidStoreKeyVault {
      */
     const val PENDING_BLOB_FILE = "$BLOB_FILE.pending"
 
+    /**
+     * The one lock every write to the blobs takes, shared by each vault built and by the erase, so
+     * an erase cannot interleave with a promote.
+     */
+    val fileMutex = Mutex()
+
     private const val TAG = "StoreKeyVault"
     private const val KEK_ALIAS = "sotto_store_key_kek"
 
@@ -488,9 +499,12 @@ object AndroidStoreKeyVault {
         val wrapper =
             selectStoreKeyWrapper(
                 blobLength = file.takeIf { it.exists() }?.length(),
+                pendingLength = pendingFile(file).takeIf { it.exists() }?.length(),
                 onFallback = { Log.w(TAG, "Keystore unavailable; storing the store key unwrapped", it) },
             ) { reset -> AndroidKeystoreKek.provenWrapper(KEK_ALIAS, reset) }
         refused = wrapper is RefusingKeyWrapper
-        return WrappedFileKeyVault(file, wrapper, pendingFile = File(file.parentFile, PENDING_BLOB_FILE))
+        return WrappedFileKeyVault(file, wrapper, pendingFile = pendingFile(file), mutex = fileMutex)
     }
+
+    private fun pendingFile(file: File): File = File(file.parentFile, PENDING_BLOB_FILE)
 }

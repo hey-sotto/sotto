@@ -391,6 +391,8 @@ class ConversationViewModel(
                         // locked is unlocked before the first turn (issue #363).
                         onLinkOnline = {
                             deliverer.ensureUnlocked()
+                            // A pending key on a Mac that stayed unlocked is settled by asking it.
+                            rotation.settlePending()
                             // A rotation whose confirm could not reach the Mac last time: tell it
                             // now, so its old-key copy of the database does not linger.
                             rotation.resumeOwedConfirm()

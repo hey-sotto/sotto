@@ -75,7 +75,7 @@ class OnboardingViewModelTest {
         override suspend fun export(
             passphrase: String,
             confirmation: String,
-        ): ExportResult = ExportResult.Ready(ENVELOPE)
+        ): ExportResult = ExportResult.Ready(ENVELOPE, "digest")
 
         override suspend fun restore(
             envelope: String,
