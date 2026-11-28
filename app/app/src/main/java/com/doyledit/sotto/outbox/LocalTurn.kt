@@ -90,3 +90,17 @@ internal val OutboxJson =
         encodeDefaults = true
         ignoreUnknownKeys = true
     }
+
+/**
+ * The chat the Mac filed a reported exchange under.
+ *
+ * Arguments:
+ *     key: The conversation key the exchange was said in.
+ *     chatId: The chat the Mac echoed.
+ *     projectId: The chat's project, when the Mac named one.
+ */
+data class LocalTurnEcho(
+    val key: String,
+    val chatId: String,
+    val projectId: String?,
+)

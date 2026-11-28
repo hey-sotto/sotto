@@ -7,7 +7,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.consumeEach
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,6 +65,14 @@ class LocalTurnOutbox(
     private val lock = Mutex()
     private var cache: OutboxSnapshot? = null
     private val triggers = Channel<Unit>(Channel.CONFLATED)
+    private val echoed = MutableSharedFlow<LocalTurnEcho>(extraBufferCapacity = ECHO_BUFFER, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * The chat the Mac named in each `200` or `201` it answered, by conversation key. A
+     * conversation still unbound on that key adopts it, so the next completion joins the chat the
+     * exchange was filed under instead of making a second one.
+     */
+    val echoes: SharedFlow<LocalTurnEcho> = echoed.asSharedFlow()
 
     init {
         scope.launch { triggers.consumeEach { drain() } }
@@ -178,8 +190,9 @@ class LocalTurnOutbox(
             when {
                 reply.status == HTTP_OK || reply.status == HTTP_CREATED -> {
                     commit(without)
-                    val echoed = echoedIds(reply.body)
-                    bindLocked(head.key, echoed.first, echoed.second)
+                    val ids = echoedIds(reply.body)
+                    bindLocked(head.key, ids.first, ids.second)
+                    ids.first?.let { echoed.tryEmit(LocalTurnEcho(head.key, it, ids.second)) }
                     true
                 }
                 reply.status == HTTP_NOT_FOUND && GONE.containsMatchIn(reply.body) -> {
@@ -246,6 +259,8 @@ class LocalTurnOutbox(
     companion object {
         /** The most records the outbox keeps. */
         const val MAX_TURNS = 200
+
+        private const val ECHO_BUFFER = 16
 
         private const val CHAT_HEADER = "X-Sotto-Chat-Id"
         private const val PROJECT_HEADER = "X-Sotto-Project-Id"

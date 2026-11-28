@@ -17,6 +17,7 @@ import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.tools.ToolOutcome
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.LinkStatusSource
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -65,14 +66,21 @@ class ConversationOutboxViewModelTest {
     private class DownTransport : LocalTurnTransport {
         var posts = 0
 
+        /** What the Mac answers; the default is a link that is down. */
+        var answer: (LocalTurnRequest) -> LocalTurnReply = { error("link down") }
+
         override suspend fun post(request: LocalTurnRequest): LocalTurnReply {
             posts++
-            error("link down")
+            return answer(request)
         }
     }
 
     private class RoutedClient : ChatCompletionsClient {
         var calls = 0
+        var lastBinding: ChatBinding? = null
+
+        /** The project the Mac files a new chat under; null keeps the conversation fast-path eligible. */
+        var project: String? = "proj-1"
 
         override fun stream(
             messages: List<ChatMessage>,
@@ -81,8 +89,9 @@ class ConversationOutboxViewModelTest {
             binding: ChatBinding?,
         ): Flow<StreamEvent> {
             calls++
+            lastBinding = binding
             return flow {
-                emit(StreamEvent.Routed("proj-1", "chat-1"))
+                emit(StreamEvent.Routed(project, "chat-1"))
                 emit(StreamEvent.Delta("Hi."))
                 emit(StreamEvent.Done)
             }
@@ -93,6 +102,7 @@ class ConversationOutboxViewModelTest {
         override fun status(): Flow<LinkStatus> = flowOf(status)
     }
 
+    private var peerGate: CompletableDeferred<Unit>? = null
     private val host = FakeFastPathHost()
     private val client = RoutedClient()
     private val transport = DownTransport()
@@ -100,7 +110,10 @@ class ConversationOutboxViewModelTest {
         LocalTurnOutbox(
             store = Memory(),
             transport = transport,
-            peerId = { "peer-a" },
+            peerId = {
+                peerGate?.await()
+                "peer-a"
+            },
             appVersion = 1,
             scope = CoroutineScope(SupervisorJob() + dispatcher),
             io = dispatcher,
@@ -241,16 +254,95 @@ class ConversationOutboxViewModelTest {
     @Test
     fun aRecordIsQueuedUnderTheConversationItWasSaidInEvenIfTheOwnerSwitchedAway() =
         runTest(dispatcher) {
+            client.project = null
             val vm = viewModel()
-            host.hold = kotlinx.coroutines.CompletableDeferred()
-            vm.say("Set a timer for five minutes.", "set a timer for five minutes")
+            // A Mac turn binds the conversation to chat-1 first.
+            vm.onIntent(ConversationIntent.InputChanged("tell me a joke"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            host.hold = CompletableDeferred()
+            vm.say("Set a timer for five minutes.", "set a timer for five minutes", turnId = "turn-0001")
             advanceUntilIdle()
 
             vm.onIntent(ConversationIntent.NewChat)
             host.hold?.complete(Unit)
             advanceUntilIdle()
+            host.hold = null
+            vm.say("What time is it?", "what time is it", turnId = "turn-0002")
+            advanceUntilIdle()
 
-            assertEquals(1, outbox.pending().size)
+            val (first, second) = outbox.pending()
+            assertEquals("turn-0001", first.record.turnId)
+            assertEquals("chat-1", first.chatId)
+            assertEquals("turn-0002", second.record.turnId)
+            assertNull(second.chatId)
+            assertTrue(first.key != second.key)
+        }
+
+    @Test
+    fun theReplyShowsBeforeTheExchangeIsQueued() =
+        runTest(dispatcher) {
+            peerGate = CompletableDeferred()
+            val vm = viewModel()
+            vm.say("What time is it?", "what time is it")
+            advanceUntilIdle()
+
+            assertEquals("What time is it?", vm.state.value.messages.first().content)
+            assertEquals(2, vm.state.value.messages.size)
+            assertEquals(0, transport.posts)
+
+            peerGate?.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(transport.posts >= 1)
+        }
+
+    @Test
+    fun theMacsEchoOfAnOnlineExchangeBindsTheConversationForTheNextTurn() =
+        runTest(dispatcher) {
+            transport.answer = { LocalTurnReply(201, """{"turn_id":"t","chat_id":"chat-x","project_id":"proj-x"}""") }
+            val vm = viewModel()
+            vm.say("What time is it?", "what time is it")
+            advanceUntilIdle()
+            assertTrue(outbox.pending().isEmpty())
+
+            vm.onIntent(ConversationIntent.InputChanged("tell me a joke"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals("chat-x", client.lastBinding?.chatId)
+            assertEquals("proj-x", client.lastBinding?.projectId)
+        }
+
+    @Test
+    fun anEchoDoesNotRebindAConversationThatIsAlreadyBound() =
+        runTest(dispatcher) {
+            client.project = null
+            val vm = viewModel()
+            vm.onIntent(ConversationIntent.InputChanged("tell me a joke"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            transport.answer = { LocalTurnReply(201, """{"turn_id":"t","chat_id":"chat-x","project_id":"proj-x"}""") }
+
+            vm.say("Set a timer for five minutes.", "set a timer for five minutes")
+            advanceUntilIdle()
+
+            assertEquals(1, host.executed.size)
+            assertEquals("chat-1", vm.state.value.binding?.chatId)
+        }
+
+    @Test
+    fun anEchoForAnotherConversationKeyIsIgnored() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+            host.hold = CompletableDeferred()
+            transport.answer = { LocalTurnReply(201, """{"turn_id":"t","chat_id":"chat-x","project_id":"proj-x"}""") }
+            vm.say("Set a timer for five minutes.", "set a timer for five minutes")
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.NewChat)
+            host.hold?.complete(Unit)
+            advanceUntilIdle()
+
+            assertNull(vm.state.value.binding)
         }
 
     @Test

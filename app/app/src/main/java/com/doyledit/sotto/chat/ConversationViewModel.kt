@@ -27,6 +27,7 @@ import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
 import com.doyledit.sotto.models.ServedModelSink
 import com.doyledit.sotto.models.ServedModels
 import com.doyledit.sotto.notify.Alerts
+import com.doyledit.sotto.outbox.LocalTurnEcho
 import com.doyledit.sotto.outbox.LocalTurnOutbox
 import com.doyledit.sotto.outbox.LocalTurnOutboxes
 import com.doyledit.sotto.outbox.LocalTurns
@@ -215,6 +216,7 @@ class ConversationViewModel(
                 previous = status
             }
         }
+        outbox?.let { queue -> viewModelScope.launch { queue.echoes.collect(::adoptEcho) } }
         viewModelScope.launch {
             _state
                 .map { SessionState(it.selectedProjectId, it.input) }
@@ -291,11 +293,12 @@ class ConversationViewModel(
         val shown = _state.value.input.trim()
         val binding = _state.value.binding
         val key = conversationKey
+        // When it was said, not when the action finished or the report was queued.
+        val saidAt = System.currentTimeMillis()
         val serial = turnTimer.serial
         val chat = chatKey(_state.value)
         val plan = coordinator.plan(rawTranscript, fastPathScene(_state.value)) ?: return false
         val reply = coordinator.run(plan)
-        reportToMac(key, binding, turnId, shown, reply)
         retryHistory = null
         // The action is done either way; the exchange belongs to the chat it was said in, so a
         // switch while it ran leaves the transcript now on screen alone.
@@ -318,6 +321,9 @@ class ConversationViewModel(
         turnTimer.markFor(serial, TurnStage.FIRST_BYTE)
         val failure = if (reply.ok) null else LinkFailure.OTHER
         turnTimer.finishFor(serial, ServedBy.ON_DEVICE, ok = reply.ok, failure = failure)
+        // After the reply is on screen: queueing touches the disk and the Keystore, and the report
+        // is sent after the reply is spoken, never before.
+        reportToMac(key, binding, turnId, shown, reply, saidAt)
         return true
     }
 
@@ -329,6 +335,7 @@ class ConversationViewModel(
         turnId: String?,
         shown: String,
         reply: FastPathReply,
+        saidAt: Long,
     ) {
         val queue = outbox ?: return
         withContext(NonCancellable) {
@@ -341,7 +348,7 @@ class ConversationViewModel(
                     turnId,
                     shown,
                     reply,
-                    System.currentTimeMillis(),
+                    saidAt,
                 )
             queue.enqueue(turn)
         }
@@ -455,6 +462,13 @@ class ConversationViewModel(
         val queue = outbox ?: return
         if (key == null || event !is StreamEvent.Routed) return
         withContext(NonCancellable) { queue.bind(key, event.chatId, event.projectId) }
+    }
+
+    // The Mac filed a phone-handled exchange under a chat: a conversation still on that key and
+    // still unbound joins it, as it would a completion's echo, so its next turn follows the chat.
+    private fun adoptEcho(echo: LocalTurnEcho) {
+        if (echo.key != conversationKey) return
+        _state.update { reduceStreamEvent(it, StreamEvent.Routed(echo.projectId, echo.chatId)) }
     }
 
     private fun flushOutbox(turnFinished: Boolean) {
