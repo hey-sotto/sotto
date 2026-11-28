@@ -6,6 +6,7 @@ package com.doyledit.sotto.chat
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
+import com.doyledit.sotto.transport.useConnection
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -67,7 +68,7 @@ internal class SidecarHttpExchange(
         body: String?,
     ): SidecarResponse =
         withContext(ioDispatcher) {
-            connector.open().use { connection ->
+            connector.useConnection { connection ->
                 val reader = connection.input.bufferedReader()
                 val output = connection.output
                 dataPlane.handshake(reader, output)

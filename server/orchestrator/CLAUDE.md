@@ -8,8 +8,7 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 
 ## Layout
 
-- Routes in `main.py` / `rest.py`, streaming `sse.py`, loop `agent.py`, persistence `store.py`
-  (in-memory) and `sql_store.py` (SQLite default, Postgres), migrations in `migrations/`.
+- Persistence: `store.py` (in-memory), `sql_store.py` (SQLite default, Postgres); migrations in `migrations/`.
 - REST fixtures (`client`, `isolated_store`, `isolated_memory_store`) are in `tests/conftest.py`, not
   autouse: a module opts in with `pytest.mark.usefixtures`. A test counting a fake model's calls must
   expect the extra title call (`is_title_request`).
@@ -89,31 +88,25 @@ word. Rules (agent-loop.md 7.1, 7.3):
 - A phone tool is enabled only by a global row; a narrower `True` is treated as inherit, so setting
   one `true` below global (policy `PUT` or project `tool_overrides`) is `422 invalid_tool_policy`.
   Override keys are checked against the registry (`422 unknown_tool`). Project overrides are
-  `tool_policy` rows (`scope='project'`); the `projects.tool_overrides` JSON column is unread and
-  unwritten, and `POST`/`PATCH /v1/projects` write rows as a replacement.
+  `tool_policy` rows (`scope='project'`; `POST`/`PATCH /v1/projects` write them as a replacement);
+  the `projects.tool_overrides` column is unread and unwritten.
 - **Dispatch needs `SOTTO_TOOLS_ENABLED`** (default off; every deployment sets it). With no
-  dispatcher every exposed tool goes into the catalog-only tier, so the model is never handed a
-  callable schema whose calls would be dropped. The `web_search` withholding rule is the single
-  `tools.is_withheld` predicate, shared by the turn resolver and the effective-policy route.
-- `knowledge_search` is declared `available=False`: `DECLARED_TOOLS` keeps it for spec parity, the
-  live `TOOL_REGISTRY` is the available subset, so it reaches no tier and the policy route rejects
-  it as `unknown_tool` (tools.md 6.3). The flag is Mac-only.
+  dispatcher every exposed tool goes into the catalog-only tier, so the model never gets a callable
+  schema whose calls would be dropped. `tools.is_withheld` is the single `web_search` withholding rule.
+- `knowledge_search` is `available=False`: in `DECLARED_TOOLS` only, so the policy route rejects it
+  as `unknown_tool`.
 - **`SidecarControlChannel` (`tools_channel.py`) attaches eagerly** (lifespan starts it when dispatch
   and a sidecar socket are on; one `control.attach` always pending, 0.5 s to 30 s backoff). It holds
   the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
-  and fails its waiting invocations, so a dead queued stream cannot shadow a live one. A `tool.invoke`
-  goes to the turn's own phone (`peer_id`, from `X-Sotto-Peer` via `TurnContext.peer_id`, through
-  `ToolDispatcher.dispatch` and `ToolChannel.invoke`): only that peer's stream, waiting the attach
-  budget, else `unavailable / phone_unreachable`. **It never falls back to another phone.** A turn with
-  no peer id (the Mac app's own chats) uses the stream only when exactly one phone is attached. Trap: a
-  new `ToolDispatcher` or `ToolChannel` fake must accept `peer_id`. An inbound frame only reaches
-  invocations sent on its own stream, so one peer cannot answer, approve or cancel another's call.
+  and fails its waiting invocations. A `tool.invoke` goes to the turn's own phone (`peer_id`, from
+  `X-Sotto-Peer` via `TurnContext.peer_id`): only that peer's stream, waiting the attach budget, else
+  `unavailable / phone_unreachable`, **never another phone**. A turn with no peer id (the Mac app's
+  own chats) uses the stream only when exactly one phone is attached. Trap: a new `ToolDispatcher`
+  or `ToolChannel` fake must accept `peer_id`.
 - **Turn id scope.** The completion route binds `X-Sotto-Turn-Id` (api.md 7.7, `400
-  invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel` of
-  that turn. The scope is opened inside the streamed body via `iterate_in_turn_scope`, because a
-  scope opened in the handler has exited by the time the body streams. The phone's spoken
-  confirmation answers only a `turn_id` it sent, so breaking this silently sends voice
-  confirmations to the card.
+  invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel`, opened
+  inside the streamed body via `iterate_in_turn_scope` (a handler scope has exited by then). Breaking
+  it silently sends the phone's spoken confirmations to the card.
 - **A keyed turn is idempotent** (api.md 7.7, `main._run_routed_turn`). `messages.turn_id` is unique
   per chat (never in message JSON); `store.append_turn_message` stores the user message once and
   `_persist_user_message` skips `record_user_turn` on a repeat. A stored assistant reply right after
@@ -127,34 +120,42 @@ word. Rules (agent-loop.md 7.1, 7.3):
   arguments (own index first, then any); a mismatch is recorded at the next free index. A ledger
   write failure after a tool ran is logged and skipped. Anything unmatched (no row, `error`,
   `timeout`, `unavailable`, different call) is dispatched again, and a high-risk call asks for
-  confirmation again. A reused call writes its audit row with `reused=True`. Rows go with
-  `delete_chat` and `delete_project` (Python-driven).
+  confirmation again. A reused call audits `reused=True`. Rows go with `delete_chat` and
+  `delete_project`.
 - **Caps gate** (tools.md 2.1, 4.3). `apply_turn_tools(..., caps_lookup=)` (main passes
   `main._caps_report`, over `SidecarControlChannel.caps_report(peer_id)`) reads the turn's phone
-  report once at turn start. With a report, a policy-enabled phone tool whose capability is not
-  granted moves to the catalog tier and into `TurnContext.permission_needed`; `agent.py` renders
-  those under `## Tools that need a permission on the phone`, never under the OFF heading.
-  **With no report for that peer, exposure stays policy-only** and the dispatch-time backstop in
-  `invoke` refuses an ungranted call. Dispatch off changes nothing. A mid-turn report does not change
-  the running turn. `GET /v1/tools/policy/effective` stays policy-only. `caps_report(None)` means the
-  only attached phone (None with zero or several). `granted_capabilities` is not used by the gate.
-- **A report lasts one connection.** `_on_stream_lost` drops the peer's report only when that stream
-  is still the peer's current one; a reconnect keeps the old report until the new stream reports. A
-  `caps.report` on a stream no longer current is ignored. A phone that dropped is policy-only until it
-  reports again, so a stale revoke cannot hide a tool it now allows.
+  report once at turn start. A policy-enabled phone tool whose capability is not granted moves to
+  the catalog tier and into `TurnContext.permission_needed`, rendered by `agent.py` under `## Tools
+  that need a permission on the phone`, never under the OFF heading. **With no report for that peer,
+  exposure stays policy-only** and the dispatch-time backstop in `invoke` refuses an ungranted call.
+  A mid-turn report does not change the running turn; `GET /v1/tools/policy/effective` stays
+  policy-only. `caps_report(None)` means the only attached phone (None with zero or several).
+- **A report lasts one connection.** `_on_stream_lost` drops it only when that stream is still
+  current; a reconnect keeps the old report until the new stream reports, and a `caps.report` on a
+  stale stream is ignored. A dropped phone is policy-only until it reports again.
 - **Trap: the tool block is part of the prompt.** The anchor and warm jobs call `apply_turn_tools`
-  with no peer, so they use the sole attached phone's report (none or several: policy-only) and match
-  a real turn from that phone. A grant change alters the tool block once (one cold prompt). The
-  channel's `on_gated_change` hook fires when `tools.gated_tools(caps_report(None))` changes (a report,
-  or an attach or drop that changes which phone is the sole one; never while closing). It calls
-  `main._reanchor_for_caps`, which only (re)starts a 5 s settle timer (`_CAPS_SETTLE_S`), so a flapping
-  link costs one anchor. The timer runs `_run_caps_reanchor`: `models_rest.schedule_anchor` on the last
-  anchored client and tag, or, with the store locked, `_anchor_once_unlocked` owes it. Module state
-  (`_last_anchor`, `_caps_reanchor_timer`, `_anchor_after_unlock`) is reset by `fresh_anchor_state`.
-  `tests/test_caps_gate.py` compares real text and voice routes to the anchored block.
+  with no peer, so they use the sole attached phone's report. A grant change alters the tool block
+  once (one cold prompt). `on_gated_change` fires when `tools.gated_tools(caps_report(None))`
+  changes (never while closing) and calls `main._reanchor_for_caps`, which only (re)starts a 5 s
+  settle timer (`_CAPS_SETTLE_S`), so a flapping link costs one anchor; `_run_caps_reanchor` then
+  anchors (`_anchor_once_unlocked` owes it while locked); `fresh_anchor_state` resets the module
+  state; `tests/test_caps_gate.py` compares real routes to the anchored block.
+- **Template replies** (`fast_replies.py`, fast-path design sections 3 and 4): the loop ends a turn
+  with one templated sentence, no second model pass, only when all hold: first model step, no text
+  streamed, exactly one call to `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight` or
+  `media_control`, a `low` spec with `requires_confirmation` false, an `ok` result after
+  `_enforce_consent`, no project instructions, and the latest raw user message passes
+  `screen_request`. A missed template costs a model call, a wrong one is a lie. `template_reply` returns None unless every field it reads from the tool's `ok`
+  output is present, typed, in range and agrees with the call; changing a phone executor's output
+  keys silently turns its template off. The vocabulary, veto list and screen rulings live only in
+  `fast_replies.py` and must match the phone matcher (#465, #466), which can only decline more. The
+  screen reads the raw `ctx.history`, never the assembler's noted copy, or it would veto everything.
+  The template exit sits after dispatch, so a template turn records ledger rows and finishes `stop`
+  like a model reply; a rerun that reuses a stored result may also take it, and a stored reply is
+  replayed before the loop runs (`tests/test_template_idempotent_turn.py`).
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default) gates whether the log is built.
-  Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (announced at startup and by
-  `GET /v1/audit/status`). Append-only: export and clear, no per-record delete.
+  Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET /v1/audit/status`).
+  Append-only: export and clear only.
 
 ### Web search
 
@@ -203,7 +204,7 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 - Typed store refusals are translated app-wide in `errors.install_error_handlers`: `ChatNotInProject`
   `409`, `NotesWriteRefused` `409 notes_write_refused`, `InvalidChatOrigin` `400`, `StoreBusy` `503
   busy_retry` with `Retry-After: 1`.
-- Open: a chat with no project is `404` on a completion. Recall in the turn note is unmeasured.
+- Open: a chat with no project is `404` on a completion.
 
 ### Project notes, sessions, extraction
 
@@ -232,8 +233,9 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   requeues it first); read `selected_model()` and take its `model_usage` lease when it runs, never
   at submit; make store calls through `background_work.store_call`, never a bare
   `asyncio.to_thread` or `run_in_threadpool` (a guard test covers `main.py` and `rest.py`): a cancel
-  cannot stop a store call already in its thread, and panic and rotation wait on them. Nothing
-  starts while locked, and a panic stops the running job first (`main._pause_background_work`).
+  cannot stop a store call already in its thread, and the panic pause and a rotation wait on them.
+  Nothing starts while the store is locked, and a panic stops the running job first
+  (`main._pause_background_work`).
 - **Pre-warm** (agent-loop.md 7.5): `POST /v1/chats/{id}/warm` and every REST write that changes a
   project's notes block queue a warm of the next turn's exact system message (`warm:` + SHA-256 via
   `prompt_anchor.warm_key`, or `warm-project:<id>`) from `main.warm_context`, which never freezes a
@@ -276,8 +278,8 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   for the process, so it never steals the tool channel's streams. `attach_control` sends `alpn:
   sotto/ctrl/1` and checks the echo for logging only (one error per `SidecarClient`).
 - The acceptor runs whenever `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`. It
-  keeps one `control.attach` pending (0.5 s to 30 s backoff), runs the tool-policy backfill then
-  reconcile under the hub's ordering lock, and hands each stream a `SyncSession`.
+  keeps one `control.attach` pending, runs the tool-policy backfill then reconcile under the hub's
+  ordering lock, and hands each stream a `SyncSession`.
 - **Hub ordering.** Store calls run on worker threads, so the hub holds one ordering lock from a
   write's apply until its live batch is queued (batches reach a phone in `seq` order). Never hold it
   across a network write; an `on_applied` hook that calls `publish` raises. Pushes, publishes and hooks
@@ -314,9 +316,8 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **Importing `orchestrator.main` opens nothing.** `store`, `memory_store`, `sync_store` and the
   audit log are `lazy.Lazy` holders (built by their `build_*` factory on first attribute access, once,
   under a lock), and the lifespan builds them at startup (`main._open_stores`) so a bad store config
-  or a `SOTTO_STORE_REQUIRE_EXISTING` refusal still fails startup. A holder's `close` does nothing if
-  it was never built. The memory closer goes through the shared `_memory_stack`
-  (`main._close_memory_stack`), not the `memory_store` holder, which nothing at startup builds.
+  or a `SOTTO_STORE_REQUIRE_EXISTING` refusal still fails startup. The memory closer goes through
+  the shared `_memory_stack` (`main._close_memory_stack`), not the `memory_store` holder.
   Never read a store attribute at module level in `main.py` (that builds it).
   `tests/test_import_opens_no_store.py` imports the app in a subprocess against an empty `HOME`.
 - `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (dropped on `lock()`) and seals
@@ -380,7 +381,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   bound with `column.type.impl`), verified before commit: per-column counts, a SHA-256 digest of every
   (row key, plaintext) before and after, and the canary. Failure is `500 rotation_failed` naming the
   column, and a rollback (an envelope under a third key never rotates: fix or delete that row). Legacy
-  plaintext is left alone. Engines set `hide_parameters=True`, so no driver error prints an envelope.
+  plaintext is left alone.
 - **`RotationGate` is pure ASGI** (`BaseHTTPMiddleware` returns at the headers, while a streamed turn
   still uses the store): it counts requests to the end of the body and answers `503
   rotation_in_progress`; a request the peer check will refuse passes uncounted and gets its 403.
@@ -393,8 +394,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   the transaction, replaced by a later rotation, removed on failure. It must not outlive a proven
   rotation: `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not lock-exempt; the held key AND
   the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens
-  the canary deletes it. `{"probe": true}` (strict bool; the body forbids extra fields) runs the same checks, never deletes, answers `verified`. A restart changes nothing and every start warns while it exists. Never a
-  symlink. Postgres: no copy. Any unlock with the new key (restart, lock) deletes the copy before
+  the canary deletes it. `{"probe": true}` (strict bool; the body forbids extra fields) runs the same checks, never deletes, answers `verified`. Postgres: no copy. Any unlock with the new key (restart, lock) deletes the copy before
   the backup if the phone has not confirmed: until the new key is backed up the phone's Keystore
   holds the only key. A second phone keeps the old key and fails closed with `key_mismatch` until
   it restores from phone A's backup (config-and-secrets.md 8.2).

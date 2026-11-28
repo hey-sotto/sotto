@@ -153,6 +153,8 @@ class LinkLossWatcher(
         if (opened) {
             consecutiveFailures = 0
             alerts.resolve(AlertSlot.LINK_LOST)
+            // The control stream is open, so a link the platform paused is back too.
+            alerts.resolve(AlertSlot.LINK_PAUSED)
             return
         }
         consecutiveFailures++

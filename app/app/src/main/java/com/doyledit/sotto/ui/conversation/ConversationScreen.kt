@@ -72,6 +72,7 @@ import com.doyledit.sotto.ui.models.ModelPickerBadge
 import com.doyledit.sotto.ui.tools.ToolConfirmationHost
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
+import com.doyledit.sotto.voice.OwnedDictation
 import com.doyledit.sotto.voice.VoiceEngines
 import com.doyledit.sotto.voice.WakeWord
 import kotlinx.coroutines.launch
@@ -114,7 +115,7 @@ fun ConversationScreen(
     val session = rememberVoiceSession()
     val overlayActive = rememberOverlayActive()
     val voice =
-        rememberVoiceControls(viewModel, session.dictation, active = session.active && !overlayActive)
+        rememberVoiceControls(viewModel, session.composerDictation, active = session.active && !overlayActive)
     val enterVoiceMode = rememberMicPermissionGate(session.start)
     WakeWordHandoff(session.dictation, voiceModeActive = !session.active, onWake = enterVoiceMode)
     AssistHandoff(voiceModeActive = !session.active, onVoiceAssist = enterVoiceMode)
@@ -183,6 +184,7 @@ private fun ConversationTopBar(
 /** The shared on-device voice engines and voice-mode state (see [rememberVoiceSession]). */
 private class VoiceSession(
     val dictation: OnDeviceDictation,
+    val composerDictation: OwnedDictation,
     val tts: OnDeviceTts?,
     val active: Boolean,
     val start: () -> Unit,
@@ -204,14 +206,19 @@ private fun rememberVoiceSession(): VoiceSession {
     val dictation = remember { VoiceEngines.dictation(context) }
     var tts by remember { mutableStateOf<OnDeviceTts?>(null) }
     var voiceMode by remember { mutableStateOf(false) }
+    // The composer reaches the shared engine as an owned view like every voice surface (issue
+    // #440): shown only while voice mode is not up, so the overlay or voice mode covers it and it
+    // then neither consumes their finals nor cancels their capture.
+    val composerDictation = rememberOwnedDictation(dictation, enabled = !voiceMode)
     DisposableEffect(Unit) {
         onDispose {
-            dictation.cancel()
+            composerDictation.cancel()
             tts?.close()
         }
     }
     return VoiceSession(
         dictation = dictation,
+        composerDictation = composerDictation,
         tts = tts,
         active = !voiceMode,
         start = {
@@ -219,7 +226,6 @@ private fun rememberVoiceSession(): VoiceSession {
             voiceMode = true
         },
         exit = {
-            dictation.cancel()
             voiceMode = false
         },
     )

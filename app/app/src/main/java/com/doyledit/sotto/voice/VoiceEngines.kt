@@ -25,6 +25,9 @@ object VoiceEngines {
     @Volatile
     private var dictation: OnDeviceDictation? = null
 
+    @Volatile
+    private var ownership: DictationOwnership? = null
+
     /** The shared warm recognizer, built on first use against the application context. */
     fun dictation(context: Context): OnDeviceDictation {
         dictation?.let { return it }
@@ -35,6 +38,16 @@ object VoiceEngines {
                     ContactSpeechBiasSource.forContext(context),
                 ).also { dictation = it }
         }
+    }
+
+    /**
+     * The arbiter that gives one voice surface at a time the shared recognizer (issue #440). Every
+     * surface that runs a voice loop reaches [dictation] through it.
+     */
+    fun ownership(context: Context): DictationOwnership {
+        ownership?.let { return it }
+        val engine = dictation(context)
+        return synchronized(this) { ownership ?: DictationOwnership(engine).also { ownership = it } }
     }
 
     /**

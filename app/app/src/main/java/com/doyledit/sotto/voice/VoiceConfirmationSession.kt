@@ -115,6 +115,9 @@ interface DictationEngine {
         contactBias: Boolean = true,
     )
 
+    /** Finish the capture and publish its transcript; a no-op for an engine with no manual stop. */
+    fun stop() {}
+
     /** Signal the capture to stop and drop its transcript; the recorder closes later. */
     fun cancel()
 

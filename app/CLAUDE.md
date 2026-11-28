@@ -14,6 +14,16 @@ actions. The root `CLAUDE.md` still applies. Code lives under
 - A client that speaks the data plane reuses `transport/SidecarDataPlane` (`hello` + `tunnel.open`
   handshake, request framing). REST clients go through `chat/SidecarHttpExchange`;
   `TunnelingChatCompletionsClient` still carries its own copy for the SSE path.
+- **Every blocking tunnel read closes its socket on cancellation.** A socket read ignores coroutine
+  cancellation, so a `withTimeout` (the 15 s chat load, the link probe) bounds nothing unless the
+  socket is closed. Open connections with `SidecarConnector.useConnection { }` and wrap any other
+  read of a `DuplexStream` in `closeOnCancel { }` (`transport/SidecarConnector.kt`). A new client
+  that calls `connector.open().use` directly reintroduces the hang. `DuplexStream.close` is
+  idempotent. The production close shuts down the socket's input and output first
+  (`closeWakingReaders`), because a bare close of a Unix socket fd does not wake a blocked reader.
+  Framed sync and control `receive()` close the stream when cancelled (a half-read frame is
+  unusable); a receive that finishes leaves it open. `TunnelingStoreRotationClient` is the one
+  deliberate exception: its own watchdog closes the socket on timeout and on cancel.
 - REST clients throw `RestHttpException` (status plus error envelope) for a refusal and a plain
   `IllegalStateException` for a transport fault or a reply with no status line. Tell them apart by
   type, never by message.
@@ -21,7 +31,8 @@ actions. The root `CLAUDE.md` still applies. Code lives under
   forward every argument, binding and turn id included. `stream(messages, voice, turnId, binding)`
   is the one abstract method so no implementation can drop the ids.
 - Gate: `./gradlew ktlintCheck detekt test`. JVM tests pass on software Keystore keys and fake
-  audio, so several traps below only show on a device.
+  audio, so several traps below only show on a device. Gradle's build cache replays a passed test
+  task, so loop a flaky test with `--no-build-cache` (and `cleanTestDebugUnitTest`) or it proves nothing.
 
 ## Voice
 
@@ -97,6 +108,13 @@ Voice, wake word, overlay and spoken confirmation: read
 - `ToolLoopService` (foreground) runs `ToolLoopController`: opens `sotto/ctrl/1` to the paired Mac
   (via `MacPeerStore`), reconnects, pumps `tool.invoke` frames through one `ToolInvocationHandler`,
   sends the opening `caps.report`, and writes results back.
+  It declares `foregroundServiceType="specialUse"` (manifest and `startForeground`, API 34+ guard)
+  with the `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` explanation, not `dataSync`: the app targets SDK 36, so
+  Android 15 caps `dataSync` at about 6 hours per 24. If the platform still calls `onTimeout` (both
+  signatures), `ToolLinkTimeout` cancels both loops, raises the standing `SottoAlert.LinkPaused`
+  (`AlertSlot.LINK_PAUSED`) once, and stops the service; `LinkLossWatcher` resolves it when the control
+  stream next opens. The only restart points are `MainActivity.onStart` (every visible start, not just a cold create) and pairing; the service also clears the notice on create. Do not move it back
+  to `dataSync`; `ToolLoopManifestTest` pins the types (`WakeWordService` stays `microphone`).
 - The Tools screen renders the Mac's `GET /v1/tools` catalog (`ToolCatalogClient`,
   `ToolsListViewModel`) grouped by risk, cached in a DataStore (`ToolCatalogSource`) so it renders
   offline, and refetched once per drained sync session (`CatalogRefreshingListener`). The permission
@@ -107,6 +125,10 @@ Voice, wake word, overlay and spoken confirmation: read
   `tool:global:*` record and applies a mirror record that beats the store. Every reconcile runs under
   the store's policy lock with a compare-and-set, so a tap is never undone by a sync. The first sync
   is the union of both sides ("on if on anywhere").
+- DataStore must stay at 1.3.0 or newer. In 1.1.x and 1.2.x a `data` collector could stay on a stale
+  value for good when an edit landed during its first read, which froze `ToolPolicyStore.toggles` and
+  the synchronous `isEnabled` veto. `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot`
+  pins it (reliably red on 1.1.1), so a version revert fails the gate.
 - Erase records an explicit off for every stored toggle and cached catalog tool and keeps them until
   they sync to the next paired Mac (it unpairs first), so that Mac's older "on" rows cannot re-enable
   wiped tools.
@@ -136,6 +158,9 @@ Voice, wake word, overlay and spoken confirmation: read
   dirty tracking, dead letters, buffered full-resync swap), `SyncSession` (hello, drain, push, live),
   and the `SyncEngine` reconnect loop run by `ToolLoopService`. `SyncProjectsClient` and
   `SyncToolPolicyWriteThrough` read and write the mirror.
+- `SyncProjectsClient.history` is always empty: a transcript belongs to one chat and comes from
+  `ChatManager.select`, never from a merge of a bucket's chats. A launch is unbound and shows an
+  empty conversation. Do not rebuild a bucket transcript from mirror messages.
 - Push rules: chunks of at most 500 changes, the next chunk only after the previous `push_ack`, accept
   only the ack for the push in flight, and a `stale` winner moves the cursor only when its seq is
   `cursor + 1` (sync.md 5.6), so it never jumps past a live change in flight.
@@ -176,7 +201,7 @@ Voice, wake word, overlay and spoken confirmation: read
   per `AlertSlot`, so a reconnect ladder cannot buzz the phone; a source resolves its own alert when
   it stops being true. A finished reply notifies nothing, do not add it back.
 - Sources are decorators over existing seams: `AlertingChatCompletionsClient`, `AlertingToolExecutor`,
-  `ToolConfirmationController`, and `LinkLossWatcher` (five consecutive failed dials).
+  `ToolConfirmationController`, and `LinkLossWatcher` (five consecutive failed dials; an open dial also resolves `LINK_PAUSED`).
   `AlertCenter` holds its lock across the `Notifier` call on purpose: posting outside it let a resolve
   overtake the post it should follow and cancel a live alert.
 

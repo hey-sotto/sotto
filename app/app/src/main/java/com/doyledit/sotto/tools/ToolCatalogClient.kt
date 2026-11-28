@@ -8,6 +8,7 @@ import com.doyledit.sotto.transport.DuplexStream
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
+import com.doyledit.sotto.transport.closeOnCancel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -124,7 +125,7 @@ class TunnelingToolCatalogClient(
                     runCatching { connection.close() }
                 }
             try {
-                withContext(ioDispatcher) { read(connection) }
+                withContext(ioDispatcher) { connection.closeOnCancel { read(connection) } }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {

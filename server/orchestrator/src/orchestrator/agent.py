@@ -37,6 +37,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
 from orchestrator.audit import AuditLog, ToolInvocation
+from orchestrator.fast_replies import screen_request, template_reply
 from orchestrator.model.types import (
     AgentEvent,
     AssistantTextDelta,
@@ -606,7 +607,7 @@ async def run_agent_turn(
     messages = list(base_messages)
     usage = Usage()
     next_index = 0
-    for _ in range(ctx.max_tool_iterations):
+    for step in range(ctx.max_tool_iterations):
         request = ModelRequest(model=model, messages=messages, tools=tools)
         text_parts: list[str] = []
         calls: list[ToolCall] = []
@@ -635,16 +636,59 @@ async def run_agent_turn(
         if not calls:
             yield TurnCompleted(finish_reason, usage)  # type: ignore[arg-type]
             return
+        dispatched: list[_Dispatched] = []
         for call in calls:
-            messages.append(
+            dispatched.append(
                 await _dispatch_call(
                     call, specs_by_name, dispatcher, audit, ctx, ledger=ledger, index=next_index
                 )
             )
             next_index += 1
+        messages.extend(item.message for item in dispatched)
+        if step == 0 and not text_parts:
+            reply = _template_turn_reply(ctx, calls, dispatched)
+            if reply is not None:
+                # A plain success of one covered tool ends the turn here, with no
+                # second model pass (fast-path design section 3). The text enters only
+                # the assistant message the caller stores, never the system message.
+                # The call has already been dispatched (or reused) and recorded in the
+                # ledger above, so a template turn leaves the same rows as a model reply.
+                yield AssistantTextDelta(reply)
+                yield TurnCompleted("stop", usage)
+                return
 
     # The model kept calling tools past the iteration budget; end the turn.
     yield TurnCompleted("length", usage)
+
+
+def _template_turn_reply(
+    ctx: TurnContext, calls: list[ToolCall], dispatched: list[_Dispatched]
+) -> str | None:
+    """Return the template reply that may end the turn after its first step, if any.
+
+    The caller has already checked that this is the first model step and that it
+    streamed no text. Everything else the design requires is checked here, and any
+    doubt returns None so the turn takes its normal second model pass.
+
+    Arguments:
+        ctx: The turn context, whose history holds the raw user messages.
+        calls: The calls the first step emitted.
+        dispatched: Their dispatch outcomes, in the same order.
+
+    Returns:
+        The reply sentence, or None.
+    """
+    if len(calls) != 1 or ctx.project_instructions:
+        # Project instructions can shape every reply (a language, a tone), and a
+        # template would bypass them, so such a project always gets the model.
+        return None
+    (outcome,) = dispatched
+    if outcome.spec is None or outcome.spec.risk != "low" or outcome.requires_confirmation:
+        return None
+    latest = next((m.content for m in reversed(ctx.history) if m.role == "user"), None)
+    if not latest or not screen_request(latest):
+        return None
+    return template_reply(calls[0], outcome.result)
 
 
 def _add_usage(a: Usage, b: Usage) -> Usage:
@@ -725,6 +769,23 @@ def _result_content(result: ToolResult) -> str:
     return json.dumps({"status": result.status, "message": message})
 
 
+@dataclass(frozen=True, slots=True)
+class _Dispatched:
+    """The outcome of one dispatched call, kept so the loop can inspect it.
+
+    Arguments:
+        message: The ``role="tool"`` message to append to the model input.
+        result: The terminal result after the consent check.
+        spec: The callable spec the call resolved to, or None for an unknown tool.
+        requires_confirmation: Whether the call needed human confirmation.
+    """
+
+    message: ModelMessage
+    result: ToolResult
+    spec: ToolSpec | None
+    requires_confirmation: bool
+
+
 async def _dispatch_call(
     call: ToolCall,
     specs_by_name: dict[str, ToolSpec],
@@ -734,7 +795,7 @@ async def _dispatch_call(
     *,
     ledger: ToolLedger | None = None,
     index: int = 0,
-) -> ModelMessage:
+) -> _Dispatched:
     """Dispatch one tool call, record the audit row, and build its result message.
 
     A call to a tool that is not currently callable (absent from the turn's
@@ -760,7 +821,7 @@ async def _dispatch_call(
         index: The call's position within the turn, the ledger key.
 
     Returns:
-        The ``role="tool"`` message to append to the model input.
+        The tool message to append to the model input, with the result it carries.
     """
     spec = specs_by_name.get(call.name)
     reused = False
@@ -839,12 +900,13 @@ async def _dispatch_call(
             )
         )
 
-    return ModelMessage(
+    message = ModelMessage(
         role="tool",
         content=_result_content(result),
         tool_call_id=call.id,
         name=call.name,
     )
+    return _Dispatched(message, result, spec, requires_confirmation)
 
 
 @dataclass(slots=True)

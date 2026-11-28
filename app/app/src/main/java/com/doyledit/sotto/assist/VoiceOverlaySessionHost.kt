@@ -52,6 +52,11 @@ internal class VoiceOverlaySessionHost :
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
     }
 
+    /** The window is gone but the session may be kept warm: stop being a shown surface at once. */
+    fun toHidden() {
+        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+    }
+
     /** The session is finished: tear down the composition and clear the view-model store. */
     fun toDestroyed() {
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED

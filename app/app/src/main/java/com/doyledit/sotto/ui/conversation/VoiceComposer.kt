@@ -46,7 +46,7 @@ import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.a11y.decorative
-import com.doyledit.sotto.voice.OnDeviceDictation
+import com.doyledit.sotto.voice.DictationEngine
 import kotlinx.coroutines.delay
 
 /**
@@ -58,7 +58,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun rememberVoiceControls(
     chat: ConversationViewModel,
-    dictation: OnDeviceDictation,
+    dictation: DictationEngine,
     active: Boolean,
 ): VoiceControls {
     val context = LocalContext.current
