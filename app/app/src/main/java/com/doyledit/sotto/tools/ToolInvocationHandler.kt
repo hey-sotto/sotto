@@ -11,7 +11,6 @@ import com.doyledit.sotto.tools.control.ResultStatus
 import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.tools.control.ToolError
 import com.doyledit.sotto.voice.SpokenConfirmation
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -60,6 +59,10 @@ class ToolInvocationHandler(
     private val config: HandlerConfig = HandlerConfig(),
 ) {
     private val registry = TurnRegistry()
+
+    // The precheck and the guarded prepare and execute are shared with the phone's own fast path
+    // (LocalToolRunner), so a local run and a Mac tool.invoke cannot drift apart.
+    private val guard = GuardedToolExecution(availability, executor, elevated)
 
     // The last snapshot put on the wire, so a change signal that moved no grant is not re-reported.
     // Written by the opening report before the change collector starts, then only by that single
@@ -162,7 +165,7 @@ class ToolInvocationHandler(
     }
 
     private suspend fun evaluate(invoke: ControlMessage.ToolInvoke): Evaluated {
-        val block = precheck(invoke)
+        val block = guard.precheck(invoke.tool)
         if (block != null) return block
         val needsConfirmation =
             invoke.requiresConfirmation ||
@@ -170,7 +173,7 @@ class ToolInvocationHandler(
                 invoke.tool in LOCALLY_HIGH_RISK_TOOLS
         // Resolve before asking: a contact that is ambiguous or unknown is refused with no card, and
         // the card that does appear names who the message or call will really reach.
-        return when (val preparation = executor.prepareGuarded(invoke)) {
+        return when (val preparation = guard.prepare(invoke.tool, invoke.arguments)) {
             is ToolPreparation.Rejected -> preparation.failure.toEvaluated()
             is ToolPreparation.Unavailable -> ToolOutcome.Unavailable(preparation.code).toEvaluated()
             is ToolPreparation.Ready -> {
@@ -178,20 +181,11 @@ class ToolInvocationHandler(
                 if (needsConfirmation) {
                     confirmedPath(ready, preparation.recipient)
                 } else {
-                    executeGuarded(ready).toEvaluated()
+                    guard.execute(ready.tool, ready.invocationId, ready.arguments).toEvaluated()
                 }
             }
         }
     }
-
-    private fun precheck(invoke: ControlMessage.ToolInvoke): Evaluated? =
-        when {
-            !availability.isEnabled(invoke.tool) ->
-                Evaluated.unavailable("not_enabled", "The tool is not enabled on this device.")
-            !availability.snapshot().available(invoke.tool) ->
-                Evaluated.unavailable("permission_missing", "The required permission is not granted.")
-            else -> null
-        }
 
     private suspend fun confirmedPath(
         invoke: ControlMessage.ToolInvoke,
@@ -235,24 +229,8 @@ class ToolInvocationHandler(
                 decision = decision,
             )
         } else {
-            executeGuarded(invoke).toEvaluated(decision)
+            guard.execute(invoke.tool, invoke.invocationId, invoke.arguments).toEvaluated(decision)
         }
-
-    private suspend fun executeGuarded(invoke: ControlMessage.ToolInvoke): ToolOutcome {
-        if (invoke.tool in ElevatedActionGate.SHIZUKU_BACKED_TOOLS) {
-            val decision = elevated.authorize(invoke.tool, invoke.invocationId)
-            if (decision is ElevatedActionDecision.Block) return decision.reason.toUnavailable()
-        }
-        return runCatching { executor.execute(invoke.tool, invoke.arguments) }
-            .getOrElse { failure ->
-                if (failure is CancellationException) throw failure
-                // A non-Exception Throwable (an Error, e.g. OOM) is unrecoverable; propagate it
-                // rather than masking it as a Failed tool result. Only genuine Exceptions map to a
-                // terminal error result the Mac can act on.
-                if (failure !is Exception) throw failure
-                ToolOutcome.Failed("execution_failed", failure.message ?: "The tool action failed.")
-            }
-    }
 }
 
 /**
@@ -308,19 +286,6 @@ internal fun ToolOutcome.toEvaluated(decision: Decision? = null): Evaluated =
                 decision = decision,
             )
     }
-
-/**
- * Run [DeviceToolExecutor.prepare] for [invoke], turning a thrown exception into the same
- * `execution_failed` result [ToolInvocationHandler] gives a throwing [DeviceToolExecutor.execute].
- */
-private suspend fun DeviceToolExecutor.prepareGuarded(invoke: ControlMessage.ToolInvoke): ToolPreparation =
-    runCatching { prepare(invoke.tool, invoke.arguments) }
-        .getOrElse { failure ->
-            if (failure is CancellationException || failure !is Exception) throw failure
-            ToolPreparation.Rejected(
-                ToolOutcome.Failed("execution_failed", failure.message ?: "The tool action failed."),
-            )
-        }
 
 /**
  * Derive the confirmation request from a prepared invocation: the prompt is the Mac's summary,
