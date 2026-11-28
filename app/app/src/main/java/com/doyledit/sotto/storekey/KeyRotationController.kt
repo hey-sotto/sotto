@@ -77,6 +77,12 @@ sealed interface RotationOutcome {
      * backup can still open. Nothing was sent.
      */
     data object BackupOwed : RotationOutcome
+
+    /**
+     * The last rotation's new key is backed up, but the Mac that rotated has not yet been told to
+     * drop its old-key copy. Nothing was sent.
+     */
+    data object ConfirmOwed : RotationOutcome
 }
 
 /**
@@ -196,7 +202,7 @@ class KeyRotationController(
             }
         if (!matches) return
         state.backupOwed = false
-        _status.update { it.copy(backupOwed = false, confirmOwed = state.confirmOwed) }
+        _status.update { it.copy(backupOwed = false, confirmOwed = confirmHolds()) }
         // The backup was the condition for telling the Mac to drop its old-key copy.
         scope.launch { resumeOwedConfirm() }
     }
@@ -276,7 +282,7 @@ class KeyRotationController(
                     finishing = false,
                     outcome = shown ?: it.outcome,
                     backupOwed = state.backupOwed,
-                    confirmOwed = state.confirmOwed,
+                    confirmOwed = confirmHolds(),
                 )
             }
         } finally {
@@ -310,6 +316,12 @@ class KeyRotationController(
     // the obligation (a 409 clears the flag) while the first Mac keeps its copy.
     private fun confirmMayBeSent(): Boolean = !state.backupOwed && state.owedPeer?.let { it == peerId() } != false
 
+    // An owed confirm holds a new rotation only while it is owed to the paired Mac. Owed to a Mac
+    // this phone no longer talks to (an unpair, another Mac, or the same Mac re-paired with a new
+    // node id), its old-key copy lives where this phone cannot reach, and holding forever would leave
+    // Erase as the only exit. A merely offline paired Mac still holds.
+    private fun confirmHolds(): Boolean = state.confirmOwed && state.owedPeer?.let { it == peerId() } != false
+
     // A vault fault is not "no pending key": the slot may hold one, so it fails safe as unresolved.
     private suspend fun readPending(): PendingSlot =
         runCatching {
@@ -321,7 +333,7 @@ class KeyRotationController(
     private fun RotationStatus.withPending(slot: PendingSlot) =
         copy(unresolved = slot != PendingSlot.Empty, keyStoreUnreadable = slot == PendingSlot.Unreadable)
 
-    private fun RotationStatus.withOwed() = copy(backupOwed = state.backupOwed, confirmOwed = state.confirmOwed)
+    private fun RotationStatus.withOwed() = copy(backupOwed = state.backupOwed, confirmOwed = confirmHolds())
 
     private enum class PendingSlot { Empty, Present, Unreadable }
 
@@ -342,7 +354,8 @@ class KeyRotationController(
             deliverer.keyMismatch.value -> RotationOutcome.MismatchHeld
             // A later rotation makes the Mac replace its old-key copy with the one it holds now. That
             // copy is the only data the owner's backup can still open until the new key has its own.
-            state.backupOwed || state.confirmOwed -> RotationOutcome.BackupOwed
+            state.backupOwed -> RotationOutcome.BackupOwed
+            confirmHolds() -> RotationOutcome.ConfirmOwed
             else ->
                 when (probeReadiness()) {
                     Readiness.Ready -> null

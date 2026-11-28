@@ -101,10 +101,11 @@ private fun RotationButtons(
 
 @Composable
 private fun RotationNotes(status: RotationStatus) {
-    val waitingOnBackup = status.backupOwed || status.confirmOwed
-    if (waitingOnBackup && !status.inFlight && status.outcome != RotationOutcome.BackupOwed) {
+    val hold = holdTextRes(status)
+    val outcomeShowsIt = status.outcome == RotationOutcome.BackupOwed || status.outcome == RotationOutcome.ConfirmOwed
+    if (hold != null && !status.inFlight && !outcomeShowsIt) {
         Text(
-            stringResource(R.string.rotation_back_up_first),
+            stringResource(hold),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -193,6 +194,14 @@ private fun backupText(line: BackupLine): String =
         BackupLine.NONE -> ""
     }
 
+/** The note for a held rotation: the backup when it is owed, else the Mac's old copy; null when not held. */
+internal fun holdTextRes(status: RotationStatus): Int? =
+    when {
+        status.backupOwed -> R.string.rotation_back_up_first
+        status.confirmOwed -> R.string.rotation_confirm_first
+        else -> null
+    }
+
 /** What explains an unsettled rotation, or null when there is nothing to explain. */
 internal fun unresolvedNote(status: RotationStatus): String? =
     when {
@@ -231,6 +240,7 @@ private fun outcomeText(outcome: RotationOutcome): String =
         RotationOutcome.PromoteFailed,
         RotationOutcome.OtherMacPending,
         RotationOutcome.BackupOwed,
+        RotationOutcome.ConfirmOwed,
         RotationOutcome.NotPaired,
         -> pendingText(outcome)
     }
@@ -244,5 +254,6 @@ private fun pendingText(outcome: RotationOutcome): String =
                 "Erase, unpair and restore stay available."
         RotationOutcome.NotPaired -> "Pair a Mac first."
         RotationOutcome.BackupOwed -> stringResource(R.string.rotation_back_up_first)
+        RotationOutcome.ConfirmOwed -> stringResource(R.string.rotation_confirm_first)
         else -> "An unfinished rotation belongs to a different Mac. Pair that Mac again to finish it."
     }

@@ -4,6 +4,7 @@
 package com.doyledit.sotto.ui.settings
 
 import androidx.lifecycle.viewModelScope
+import com.doyledit.sotto.R
 import com.doyledit.sotto.settings.AppPreferencesStore
 import com.doyledit.sotto.settings.FakePreferenceBackend
 import com.doyledit.sotto.settings.LocalDataEraser
@@ -499,6 +500,17 @@ class SettingsRotationViewModelTest {
             assertNull(state.owedPeer)
             assertFalse(state.backupOwed || state.confirmOwed)
         }
+
+    @Test
+    fun theHoldTextSaysBackUpOnlyWhenTheBackupIsOwed() {
+        assertEquals(R.string.rotation_back_up_first, holdTextRes(RotationStatus(backupOwed = true)))
+        assertEquals(
+            R.string.rotation_back_up_first,
+            holdTextRes(RotationStatus(backupOwed = true, confirmOwed = true)),
+        )
+        assertEquals(R.string.rotation_confirm_first, holdTextRes(RotationStatus(confirmOwed = true)))
+        assertNull(holdTextRes(RotationStatus()))
+    }
 
     @Test
     fun theRotatedLineAsksForTheBackupOnlyWhileOneIsOwedAndTheKeyIsSettled() {

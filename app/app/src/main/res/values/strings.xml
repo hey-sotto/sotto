@@ -16,4 +16,5 @@
     <string name="rotation_back_up_now">The key was rotated. Back up the new key now.</string>
     <string name="rotation_backed_up">The key was rotated and the new key is backed up.</string>
     <string name="rotation_back_up_first">Back up the new key before you rotate again. Your Mac keeps its copy of the old data until then.</string>
+    <string name="rotation_confirm_first">Your Mac has not dropped its copy of the old data yet. Rotate again once it has.</string>
 </resources>

@@ -295,9 +295,12 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
 - A chat turn answered `503 rotation_in_progress` shows `ROTATION_MESSAGE`. Erase deletes the pending
   blob and every owed flag and peer; unpair keeps the pending key (it may be the only record of a key
   the Mac committed).
-- A new rotation is refused (`RotationOutcome.BackupOwed`, button off via `RotationStatus.rotateAllowed`)
-  while `backupOwed` or `confirmOwed`: the Mac replaces its old-key copy on the next rotate, and that
-  copy is the only data the owner's backup can still open. Multi-phone: a second phone keeps the old
+- A new rotation is refused (button off via `RotationStatus.rotateAllowed`) while `backupOwed`
+  (`RotationOutcome.BackupOwed`, "back up the new key") or `confirmOwed` (`RotationOutcome.ConfirmOwed`,
+  "your Mac has not dropped its copy yet"): the Mac replaces its old-key copy on the next rotate, and
+  that copy is the only data the owner's backup can still open. A `confirmOwed` owed to a Mac that is
+  no longer the paired one (`owedPeer != peerId()`) does not refuse (`confirmHolds()`), so a re-pair
+  never traps the owner; `backupOwed` refuses whichever Mac is paired. Multi-phone: a second phone keeps the old
   key after the first rotates and fails closed with `key_mismatch` until it restores from the first
   phone's backup.
 - Open gap: a recovery phrase instead of a file.
