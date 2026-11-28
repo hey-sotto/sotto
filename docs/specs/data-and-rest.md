@@ -113,7 +113,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | `pinned` | boolean | Whether the owner pinned the chat. A pinned chat in a project shows in both places. |
 | `shared` | boolean | Whether the chat feeds its project's notes. Off for every new chat. Only a chat in a project other than the default one can be shared. |
 | `last_activity_at` | number | Unix seconds of the chat's newest turn, or its `created_at` before the first. Chat lists sort on it. |
-| `user_turns` | integer | How many user turns the chat has recorded. |
+| `user_turns` | integer | How many user turns the chat has recorded. A phone-reported exchange (`POST /v1/local-turns`, `api.md` 7.9) is not counted, and moves `last_activity_at` only up to its own time. |
 
 The chat object **does not embed its messages**. Messages are fetched through the messages endpoint (Section 4.7) so chat list and chat get stay bounded in size.
 
@@ -308,6 +308,7 @@ Response `200 OK` with the Chat object (metadata only, no messages), or `404`.
 Lists the messages of a chat in **chronological order** (`created_at` ascending, `id` ascending tie-break), so a client paging forward reads the conversation top to bottom. Supports `limit` and `cursor`.
 
 - `404` if the chat does not exist (detail `unknown chat: <id>`).
+- A message's `created_at` is its creation time, except for a phone-reported exchange (`api.md` 7.9): `ChatStore.append_message` takes an optional caller-supplied `created_at`, and such a record's two messages are stored at the phone's `occurred_at` (clamped, the reply 1 ms later), so a late record sorts among Mac turns by when it happened.
 
 Response `200 OK`, a `Page` of Message objects.
 

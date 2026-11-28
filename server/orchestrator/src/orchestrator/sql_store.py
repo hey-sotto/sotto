@@ -73,6 +73,7 @@ from orchestrator.encrypted_types import EncryptedJSON, EncryptedText
 from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.models import Base
 from orchestrator.models import Chat as ChatRow
+from orchestrator.models import LocalTurn as LocalTurnRow
 from orchestrator.models import Message as MessageRow
 from orchestrator.models import Project as ProjectRow
 from orchestrator.models import ProjectNote as ProjectNoteRow
@@ -81,6 +82,7 @@ from orchestrator.models import ToolPolicy as ToolPolicyRow
 from orchestrator.models import TurnToolCall as TurnToolCallRow
 from orchestrator.project_notes import render_notes_block
 from orchestrator.store import (
+    LOCAL_TURN_REPLY_OFFSET_S,
     UNSET,
     Chat,
     ChatId,
@@ -349,6 +351,7 @@ class SqlChatStore(ChatStore):
                 session.execute(
                     delete(TurnToolCallRow).where(TurnToolCallRow.chat_id.in_(chat_ids))
                 )
+                session.execute(delete(LocalTurnRow).where(LocalTurnRow.chat_id.in_(chat_ids)))
                 session.execute(
                     delete(ToolPolicyRow).where(
                         ToolPolicyRow.scope == "chat",
@@ -600,6 +603,7 @@ class SqlChatStore(ChatStore):
                 _delete_notes_of(session, chat_id, "all")
             session.execute(delete(MessageRow).where(MessageRow.chat_id == chat_id))
             session.execute(delete(TurnToolCallRow).where(TurnToolCallRow.chat_id == chat_id))
+            session.execute(delete(LocalTurnRow).where(LocalTurnRow.chat_id == chat_id))
             session.execute(
                 delete(ToolPolicyRow).where(
                     ToolPolicyRow.scope == "chat",
@@ -650,7 +654,9 @@ class SqlChatStore(ChatStore):
 
     # --- Messages ----------------------------------------------------------
 
-    def append_message(self, chat_id: ChatId, message: Message) -> Message:
+    def append_message(
+        self, chat_id: ChatId, message: Message, *, created_at: float | None = None
+    ) -> Message:
         """Append a message to a chat. See ChatStore.append_message."""
         with self._session_factory.begin() as session:
             if session.get(ChatRow, chat_id) is None:
@@ -658,6 +664,8 @@ class SqlChatStore(ChatStore):
             if not message.id:
                 message.id = str(uuid.uuid4())
             message.chat_id = chat_id
+            if created_at is not None:
+                message.created_at = created_at
             session.add(
                 MessageRow(
                     id=message.id,
@@ -711,6 +719,75 @@ class SqlChatStore(ChatStore):
                     raise
                 return _to_message(winner), False
         return message, True
+
+    def record_local_turn(
+        self,
+        chat_id: ChatId,
+        peer_id: str,
+        turn_id: str,
+        user_text: str,
+        assistant_text: str,
+        *,
+        occurred_at: float,
+    ) -> bool:
+        """Store a phone-reported exchange once. See ChatStore.record_local_turn.
+
+        On SQLite the write lock is taken before the ledger read, so a second writer
+        waits and then finds the row. On Postgres the primary key decides: the ledger
+        insert runs in a savepoint and a loser's violation answers False, with no
+        message written (the claim comes first, in the same transaction).
+        """
+        with self._session_factory.begin() as session:
+            _hold_sqlite_write_lock(session)
+            if session.get(ChatRow, chat_id) is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            if session.get(LocalTurnRow, (peer_id, turn_id)) is not None:
+                return False
+            try:
+                with session.begin_nested():
+                    session.add(
+                        LocalTurnRow(
+                            peer_id=peer_id,
+                            turn_id=turn_id,
+                            chat_id=chat_id,
+                            created_at=time.time(),
+                        )
+                    )
+            except IntegrityError as exc:
+                if session.get(LocalTurnRow, (peer_id, turn_id)) is None:
+                    # No ledger row won, so the key failed: the chat was deleted after
+                    # the check above (Postgres holds no write lock to prevent it).
+                    chat_gone = session.scalar(select(ChatRow.id).where(ChatRow.id == chat_id))
+                    if chat_gone is None:
+                        raise KeyError(f"unknown chat: {chat_id}") from exc
+                    raise
+                return False
+            for role, content, at in (
+                ("user", user_text, occurred_at),
+                ("assistant", assistant_text, occurred_at + LOCAL_TURN_REPLY_OFFSET_S),
+            ):
+                session.add(
+                    MessageRow(
+                        id=str(uuid.uuid4()),
+                        chat_id=chat_id,
+                        role=role,
+                        content=content,
+                        created_at=at,
+                    )
+                )
+            session.execute(
+                update(ChatRow)
+                .where(ChatRow.id == chat_id, ChatRow.last_activity_at < occurred_at)
+                .values(last_activity_at=occurred_at)
+                .execution_options(synchronize_session=False)
+            )
+            return True
+
+    def get_local_turn_chat(self, peer_id: str, turn_id: str) -> ChatId | None:
+        """Return the chat a phone-reported turn landed in. See ChatStore."""
+        with self._session_factory() as session:
+            row = session.get(LocalTurnRow, (peer_id, turn_id))
+            return None if row is None else row.chat_id
 
     def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> TurnReply | None:
         """Return the stored reply of a keyed turn. See ChatStore.get_turn_reply."""

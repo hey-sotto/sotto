@@ -286,6 +286,50 @@ Most "Hey Sotto" requests are one-off commands ("set a timer"), and listing each
 
 Reading a hidden chat (its listing or its messages) never promotes it. The count and the promotion are one store write (`ChatStore.record_turn`), so two turns recorded at once both count.
 
+### 7.9 Phone-handled turns: `POST /v1/local-turns`
+
+The phone answers a few simple commands itself (a timer, an alarm, the battery, the flashlight, a media key) without a round trip. It reports each exchange afterwards so the chat on the Mac, the drawer and the audit trail hold it (fast-path design, section 2). A completion carries no such record.
+
+`POST /v1/local-turns` carries one record. It is peer-authenticated like a completion, and a locked Mac answers `503` `orchestrator_locked` (the phone keeps the record and retries).
+
+```json
+{
+  "turn_id": "0b6e3f9c-2c5a-4d61-9a7e-3b1f5e2d8c40",
+  "occurred_at": 1762450123.4,
+  "user": "Set a timer for five minutes.",
+  "assistant": "Timer set for five minutes.",
+  "tool": {"name": "set_timer", "status": "ok", "arguments": {"duration_seconds": 300}, "error_code": null}
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `turn_id` | 8 to 64 ASCII letters, digits or hyphens, as in 7.7. With the verified peer it is the idempotency key. |
+| `occurred_at` | A finite JSON number (not a string or boolean), Unix seconds on the phone's clock. |
+| `user`, `assistant` | Non-blank, at most 2000 characters each. |
+| `tool` | `null`, or an object. `name` is one of `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight`, `media_control`. `status` is one of `ok`, `denied`, `error`, `unavailable`, `timeout`. `arguments` is an object valid against the tool's schema (tools.md 6). `error_code` is `null` or at most 64 characters. |
+
+**Routing.** The chat is resolved by the rules of 7.1 to 7.4 and 7.8: the `X-Sotto-Chat-Id`, `X-Sotto-Project-Id` and `X-Sotto-Origin` headers, with no body ids. No chat header creates a chat (hidden when `X-Sotto-Origin: wake`), titled with the stand-in of 7.6 and never by a model. A named chat that has no title and no messages takes the stand-in too. The ids are echoed in the `X-Sotto-Chat-Id` and `X-Sotto-Project-Id` response headers and in the body, `{"turn_id", "chat_id", "project_id"}`, where the project is the chat's project now.
+
+| Answer | Meaning |
+| --- | --- |
+| `201` | The record was stored. |
+| `200` | The record was already held (a retry after a lost answer, or the loser of two sends of one record at once). Nothing was written, and the ids are those of the stored chat, whatever headers the retry carried. |
+| `400` `invalid_origin` | As 7.8. Nothing was written. |
+| `404` `chat_not_found` / `project_not_found` | As for a completion. |
+| `422` `schema_validation` | The body failed the rules above. Nothing was written, and the record can never succeed. |
+| `403` `peer_header_required` | The peer header the Mac requires is missing. Nothing was written. |
+| `503` `orchestrator_locked` | The Mac is locked. |
+| `503` `rotation_in_progress` | A key rotation is running. Nothing was written, and the phone keeps the record and retries. |
+
+**Idempotency.** A record is unique on `(verified peer, turn_id)`, remembered while its chat lives (deleting the chat or its project forgets it). The same `turn_id` from another peer is a different record. The claim and both messages are one transaction.
+
+**Time.** The user message is stored at `occurred_at` and the assistant message 1 ms later, with `occurred_at` first clamped to no later than receipt and no earlier than 7 days before it. The chat's `last_activity_at` becomes the later of its value and that time. Messages list in `created_at` order (data-and-rest.md 4.7), so a record flushed late sorts among Mac turns by when it happened. A record back-dated before a shared chat's note-extraction watermark is not seen by that extraction (memory.md section 11), so do not rely on extraction reading every record.
+
+**Not a turn.** A record is not counted in `user_turns` and never promotes a hidden chat (7.8), so a wake session of "pause", "next", "next" leaves one hidden chat. A Mac turn in the same chat counts and promotes as usual. No model call is made.
+
+**Audit.** A record with a `tool` writes one `tool_invocations` row when a trail is kept, with `source` `phone` (tools.md 7.1). If the Mac's own tool policy for that chat has the tool off, the record is still stored (the action happened) and a warning is logged.
+
 ## 8. Streaming versus non-streaming
 
 The single field `stream` selects the response form. Everything else about the request is identical.
