@@ -4,6 +4,8 @@
 package com.doyledit.sotto.voice
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -107,5 +109,34 @@ class AppMicPolicyTest {
             policy().settle(inputs(listening = true), voiceRecorderCloses)
 
             assertEquals(listOf("pause", "wake recorder closed"), events)
+        }
+
+    @Test
+    fun leavingTheScreenDuringAComposerCaptureAwaitsItsRecorderBeforeTheListenerResumes() =
+        runTest {
+            policy().settle(inputs(listening = true, onScreen = false), voiceRecorderCloses)
+
+            assertEquals(listOf("voice recorder closed", "resume"), events)
+        }
+
+    @Test
+    fun aFastReturnCannotBeOverrunByAnInFlightLeaveSettle() =
+        runTest {
+            val policy = policy()
+            val leave =
+                launch {
+                    policy.settle(inputs(voiceMode = true, onScreen = false)) {
+                        delay(100)
+                        events += "voice recorder closed"
+                    }
+                }
+            runCurrent()
+            policy.beforeCapture(overlayActive = false)
+            leave.join()
+
+            assertEquals(
+                listOf("voice recorder closed", "resume", "pause", "wake recorder closed"),
+                events,
+            )
         }
 }

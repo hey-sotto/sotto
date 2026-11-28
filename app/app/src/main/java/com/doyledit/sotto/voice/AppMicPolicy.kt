@@ -71,6 +71,12 @@ internal class AppMicPolicy(
                         resume()
                     }
                 }
+                !inputs.onScreen -> {
+                    // A composer capture was cancelled by the same ON_STOP; its recorder closes
+                    // later, so wait for it before the listener reopens the mic.
+                    withTimeoutOrNull(timeoutMs) { awaitVoiceRecorderClosed() }
+                    resume()
+                }
                 else -> resume()
             }
         }

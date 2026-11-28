@@ -52,8 +52,9 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   is lost, and the voice loop reopens its mic on return.
 - **While Sotto is off screen the wake listener gets the mic back** (`AppMicPolicy`, driven by
   `WakeWordHandoff` from lifecycle events, since the window recomposer is paused at ON_STOP): with
-  voice mode up and the app away, it awaits the voice recorder's release (`awaitReleased`, bounded
-  2 s) and then resumes the listener, only when the wake word is armed. Returning to the screen
+  the app away (voice mode up or a composer capture just cancelled), it awaits the recorder's
+  release (`awaitReleased`, bounded 2 s) and then resumes the listener; with voice mode up it
+  resumes only when the wake word is armed. Returning to the screen
   pauses the listener, and the hands-free listen effect awaits its recorder (`beforeCapture`, same
   mutex and 2 s bound as the overlay handoff) before `dictation.start`. The overlay path is
   unchanged: while `overlayActive` the listener stays paused and the overlay loop skips
