@@ -8,7 +8,8 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 
 ## Layout
 
-- Persistence: `store.py` (in-memory), `sql_store.py` (SQLite default, Postgres); migrations in `migrations/`.
+- Routes in `main.py` / `rest.py`, streaming in `sse.py`, loop in `agent.py`, persistence in
+  `store.py` (in-memory) and `sql_store.py` (SQLite default, Postgres), migrations in `migrations/`.
 - REST fixtures (`client`, `isolated_store`, `isolated_memory_store`) are in `tests/conftest.py`, not
   autouse: a module opts in with `pytest.mark.usefixtures`. A test counting a fake model's calls must
   expect the extra title call (`is_title_request`).
@@ -16,8 +17,9 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 ## Models and the model client
 
 - Sotto runs one server model. `main.selected_model()` resolves it every turn: the prefs-file pick
-  (`SOTTO_MODEL_PREFS_FILE`), else `SOTTO_MODEL`, else the packaged recommendation (`comparison.json`).
-  Never hardcode a tag in the loop or name the recommended model in code except `verdict.DEFAULT_RECOMMENDED`. A completion must send `"model": "sotto"`.
+  (`SOTTO_MODEL_PREFS_FILE`), else `SOTTO_MODEL`, else the recommended model in the packaged
+  `eval/comparison/v1/comparison.json`. Never hardcode a tag in the loop or name the recommended
+  model in code except `verdict.DEFAULT_RECOMMENDED`. A completion must send `"model": "sotto"`.
 - The prefs file defaults to `model_prefs.json` in `db.default_data_dir`, never the working directory
   (launchd starts in `/`), and a configured path must be absolute. `ModelPrefs` writes the file before
   updating its cache, so an unsaved pick is never served. `GET /v1/models` lists only chat models.
@@ -25,14 +27,13 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
   previous model so two are never resident.
 - **The unload is deferred until the previous model is idle.** Every turn holds the tag it read
   through the `model_usage` registry for its whole run (tool-loop steps, voice reply, memory
-  capture). Without it a multi-step turn reloads the old model and, with `OLLAMA_KEEP_ALIVE=-1`,
+  capture); without it a multi-step turn reloads the old model and, with `OLLAMA_KEEP_ALIVE=-1`,
   leaves two resident. Take the hold in the same synchronous step as `selected_model()` (no `await`
-  between); a streamed turn's hold rides `_LeaseReleasingStreamingResponse` because the body runs
-  after the handler returns. Cleanup is bounded by `_CLEANUP_TIMEOUT_S` and skipped for a tag
-  sharing the new one's digest (Ollama keys runners by weights).
-- **`pin` verifies residency.** A `200` from `/api/generate` proves nothing (an unpulled or unsupported
-  `*-mlx` tag answers without loading), so `pin` re-reads `/api/ps` and raises if the model is not
-  resident (exact compare; a matching digest counts).
+  between); a streamed turn's hold rides `_LeaseReleasingStreamingResponse`. Cleanup is bounded by
+  `_CLEANUP_TIMEOUT_S` and skipped for a tag sharing the new one's digest (same weights).
+- **`pin` verifies residency.** A `200` from `/api/generate` proves nothing (an unpulled tag, or an
+  `*-mlx` tag on an Ollama without MLX, answers without loading), so `pin` re-reads `/api/ps` and
+  raises if the model is not resident. The compare is exact, not a prefix; a matching digest counts.
 - The selected model is pinned at startup in the background, bounded by `_PIN_TIMEOUT_S` (502 on
   expiry). `/health` answers at once; `/health/ready` reports the model as `loading`, `loaded` or
   `failed` with a fixed `code` (`timeout`, `not_pulled`, `not_resident`, `unreachable`, `error`),
@@ -93,8 +94,8 @@ word. Rules (agent-loop.md 7.1, 7.3):
 - **Dispatch needs `SOTTO_TOOLS_ENABLED`** (default off; every deployment sets it). With no
   dispatcher every exposed tool goes into the catalog-only tier, so the model never gets a callable
   schema whose calls would be dropped. `tools.is_withheld` is the single `web_search` withholding rule.
-- `knowledge_search` is `available=False`: in `DECLARED_TOOLS` only, so the policy route rejects it
-  as `unknown_tool`.
+- `knowledge_search` is declared `available=False`: `DECLARED_TOOLS` keeps it for spec parity, the
+  live `TOOL_REGISTRY` is the available subset, and the policy route rejects it as `unknown_tool`.
 - **`SidecarControlChannel` (`tools_channel.py`) attaches eagerly** (lifespan starts it when dispatch
   and a sidecar socket are on; one `control.attach` always pending, 0.5 s to 30 s backoff). It holds
   the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
@@ -107,21 +108,11 @@ word. Rules (agent-loop.md 7.1, 7.3):
   invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel`, opened
   inside the streamed body via `iterate_in_turn_scope` (a handler scope has exited by then). Breaking
   it silently sends the phone's spoken confirmations to the card.
-- **A keyed turn is idempotent** (api.md 7.7, `main._run_routed_turn`). `messages.turn_id` is unique
-  per chat (never in message JSON); `store.append_turn_message` stores the user message once and
-  `_persist_user_message` skips `record_user_turn` on a repeat. A stored assistant reply right after
-  the keyed message is replayed (`_replay_turn`, stored `finish_reason`) before any tool, memory or
-  model work. `store: false` and no-header turns are never keyed. Requests with one `(chat, turn id)`
-  queue on `turn_gate.TurnGate` (in-process, 30 s, then `503 busy_retry`); the response's close hook
-  releases the gate, so a new exit path from the turn must still release it.
-- **Tool ledger.** `agent.run_agent_turn(ledger=)` numbers every emitted call across steps and, via
-  `main._StoreToolLedger`, records `ok` and `denied` outcomes in `turn_tool_calls` (sealed `outcome`
-  JSON). A rerun reuses a result only when a stored, unused record has the new call's name and
-  arguments (own index first, then any); a mismatch is recorded at the next free index. A ledger
-  write failure after a tool ran is logged and skipped. Anything unmatched (no row, `error`,
-  `timeout`, `unavailable`, different call) is dispatched again, and a high-risk call asks for
-  confirmation again. A reused call audits `reused=True`. Rows go with `delete_chat` and
-  `delete_project`.
+- **A keyed turn is idempotent** (api.md 7.7, `main._run_routed_turn`): a repeat of a stored `(chat,
+  turn id)` replays the stored reply before any tool or model work; same-key requests queue on
+  `turn_gate.TurnGate` (30 s, then `503 busy_retry`), released by the response close hook, so a new
+  exit path must release it. A rerun reuses a stored tool result (`turn_tool_calls`,
+  `main._StoreToolLedger`) only when name and arguments match, auditing `reused=True`.
 - **Caps gate** (tools.md 2.1, 4.3). `apply_turn_tools(..., caps_lookup=)` (main passes
   `main._caps_report`, over `SidecarControlChannel.caps_report(peer_id)`) reads the turn's phone
   report once at turn start. A policy-enabled phone tool whose capability is not granted moves to
@@ -138,24 +129,22 @@ word. Rules (agent-loop.md 7.1, 7.3):
   once (one cold prompt). `on_gated_change` fires when `tools.gated_tools(caps_report(None))`
   changes (never while closing) and calls `main._reanchor_for_caps`, which only (re)starts a 5 s
   settle timer (`_CAPS_SETTLE_S`), so a flapping link costs one anchor; `_run_caps_reanchor` then
-  anchors (`_anchor_once_unlocked` owes it while locked); `fresh_anchor_state` resets the module
-  state; `tests/test_caps_gate.py` compares real routes to the anchored block.
+  anchors (`_anchor_once_unlocked` owes it while the store is locked). `fresh_anchor_state` resets
+  the module state; `tests/test_caps_gate.py` compares real routes to the anchored block.
 - **Template replies** (`fast_replies.py`, fast-path design sections 3 and 4): the loop ends a turn
   with one templated sentence, no second model pass, only when all hold: first model step, no text
   streamed, exactly one call to `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight` or
   `media_control`, a `low` spec with `requires_confirmation` false, an `ok` result after
   `_enforce_consent`, no project instructions, and the latest raw user message passes
-  `screen_request`. A missed template costs a model call, a wrong one is a lie. `template_reply` returns None unless every field it reads from the tool's `ok`
-  output is present, typed, in range and agrees with the call; changing a phone executor's output
-  keys silently turns its template off. The vocabulary, veto list and screen rulings live only in
-  `fast_replies.py` and must match the phone matcher (#465, #466), which can only decline more. The
-  screen reads the raw `ctx.history`, never the assembler's noted copy, or it would veto everything.
-  The template exit sits after dispatch, so a template turn records ledger rows and finishes `stop`
-  like a model reply; a rerun that reuses a stored result may also take it, and a stored reply is
-  replayed before the loop runs (`tests/test_template_idempotent_turn.py`).
-- Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default) gates whether the log is built.
-  Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET /v1/audit/status`).
-  Append-only: export and clear only.
+  `screen_request`. A missed template costs a model call, a wrong one is a lie. `template_reply`
+  returns None unless every field it reads from the tool's `ok` output is present, typed, in range
+  and agrees with the call; changing a phone executor's output keys silently turns its template off.
+  The vocabulary, veto list and screen rulings live only in `fast_replies.py` and must match the
+  phone matcher (#465, #466), which can only decline more. The screen reads the raw `ctx.history`,
+  never the assembler's noted copy, or it would veto everything.
+- Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
+  log is built. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET
+  /v1/audit/status`). Append-only: export and clear only.
 
 ### Web search
 
@@ -166,7 +155,7 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 ## Chats
 
 - Chat API is data-and-rest.md 4.8 to 4.16 (delete cascades to messages and chat-scoped
-  `tool_policy` rows, Python-driven). A turn with no `chat_id` creates
+  `tool_policy` rows, Python-driven so SQLite and Postgres match). A turn with no `chat_id` creates
   a chat and echoes its id (api.md 7.3); `store: false` (api.md 7.5) creates nothing, reports
   `"chat_id": null`, and is never sent by Sotto's own clients.
 - A turn naming an existing chat runs in the chat's current project and echoes that id whatever
@@ -180,11 +169,11 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   it ends) is marked renamed by the `PATCH` route under the lock the title write checks.
 - The title call runs before `[DONE]` (the SSE `after_reply` hook; Ollama serializes requests) under
   the turn's `model_usage` lease, bounded by `_TITLE_TIMEOUT_SECONDS`; failure keeps the stand-in.
-  Only the first turn titles (not `/v1/voice/turn`).
+  Only the first turn titles; the fused `/v1/voice/turn` does not.
 - **`PATCH /v1/chats/{id}` keys on presence** (pin, keep with `"hidden": false` only, share, move,
   title). An empty body is a no-op; a clear is an explicit `"title": null`. Naming the default
   project (or `null`) moves a chat into the default project, never into no project (a project-less
-  chat cannot take a turn).
+  chat cannot take a turn). A move on an unknown chat 404s before it can create the default project.
 - **Sharing outside a real project is `409 chat_not_in_project`,** checked by the store on the
   locked row (`update_chat(..., default_project_id=)` raises `ChatNotInProject`). The argument
   defaults to `UNSET` and `shared=True` without it raises `TypeError` (a guessed None would let a
@@ -195,16 +184,17 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   before any write) creates its chat hidden. Every stored user message calls `main.record_user_turn`
   (counts the turn, moves `last_activity_at`, promotes a hidden chat on a turn without the header
   or on its third, `PROMOTE_AFTER_USER_TURNS`). The fused `/v1/voice/turn` records an app turn.
+- `chats.notes_block` is a deferred column: only `get_chat` reads it, so a listing opens no sealed block.
 - **Store lock order and SQLite.** A new store path must keep the SQL store's lock order (project
   row first; `sql_store` module docstring). On SQLite it must take the write lock before its first
   read (`sql_store._hold_sqlite_write_lock`), because pysqlite opens its transaction only at the
   first write, so a check read before it is unprotected and a racing move or unshare would be
-  overruled. The in-memory store runs every write, and every table-walking read, under one lock and
-  returns copies.
+  overruled. The in-memory store runs every write and table-walking read under one lock and returns copies.
 - Typed store refusals are translated app-wide in `errors.install_error_handlers`: `ChatNotInProject`
   `409`, `NotesWriteRefused` `409 notes_write_refused`, `InvalidChatOrigin` `400`, `StoreBusy` `503
   busy_retry` with `Retry-After: 1`.
-- Open: a chat with no project is `404` on a completion.
+- Open: a chat with no project (old eager New chat) is `404` on a completion. Memory recall in the
+  turn note is unmeasured (no eval); needed before recall goes on.
 
 ### Project notes, sessions, extraction
 
@@ -226,9 +216,9 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   default-project anchor still matches a real turn). Tests patch `main._wall_clock`.
 - **Background work queue** (`background_work.background_work`, agent-loop.md 7.5): keyed, one
   worker, runs a job only while no live turn uses the model and after `IDLE_GRACE_S` with none.
-  Live turns mark themselves (text at its model lease via `turn_started()` and
-  `on_release=background_work.turn_finished`; voice from stream start; a model switch; the pin;
-  every anchor; `POST /v1/eval/run`). A job must not call `turn_started`.
+  Live turns mark themselves (a text turn at its model lease via `turn_started()` and
+  `on_release=background_work.turn_finished`; a voice turn from the start of its stream; a model
+  switch; the startup pin; every anchor; `POST /v1/eval/run`). A job must not call `turn_started`.
 - **Rules for a job:** safe to cancel at any `await` and to run again (a live turn cancels it and
   requeues it first); read `selected_model()` and take its `model_usage` lease when it runs, never
   at submit; make store calls through `background_work.store_call`, never a bare
@@ -239,19 +229,20 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 - **Pre-warm** (agent-loop.md 7.5): `POST /v1/chats/{id}/warm` and every REST write that changes a
   project's notes block queue a warm of the next turn's exact system message (`warm:` + SHA-256 via
   `prompt_anchor.warm_key`, or `warm-project:<id>`) from `main.warm_context`, which never freezes a
-  block. The hooks live in the REST layer, so **extraction must call `main.submit_project_warm` itself
-  after a write that changed notes.** A model switch requeues waiting `warm:` jobs.
+  block. The hooks live in the REST layer, so **extraction must call `main.submit_project_warm`
+  itself after a write that changed notes.** A model switch requeues waiting `warm:` jobs.
 - **Note extraction** (`note_extraction.py`, memory.md section 11): a lifespan scan queues
-  `extract:<chat id>` for each shared chat in a non-default project quiet for `EXTRACT_QUIET_S`
-  with a turn past its watermark; the job re-checks quiet when it runs. The chat is quoted as
-  escaped data the prompt calls untrusted. Calls are tool-free, temperature 0.2.
-- **`parse_extraction` is defense in depth.** `clean_note` keeps only short
+  `extract:<chat id>` for each shared chat in a non-default project quiet for `EXTRACT_QUIET_S` with
+  a turn past its watermark; the job re-checks quiet when it runs. The chat is quoted as escaped
+  data the prompt calls untrusted. Calls are tool-free, temperature 0.2.
+- **`parse_extraction` is a defense in depth, not a guarantee.** `clean_note` keeps only short
   third-person facts (one line, 2 to 280 characters; a long note is dropped, not truncated) and
   rejects questions, headings, "you", injection phrases, rule or assistant-behavior words, directives
   aimed at Sotto or the model, links, emails and paths, after NFKC normalization and a Latin or CJK
   allowlist. Retires are limited to unedited notes from that chat and `min(adds, 3)` per pass.
-  `enforce_cap` never touches owner-edited notes.
-- A job that sent the model a prompt queues the low-priority `reanchor` job in its `finally`.
+  `NotesWriteRefused` or `KeyError` mid-call is a debug log and no write. `enforce_cap` never touches owner-edited notes.
+- A job that sent the model any prompt queues the low-priority `reanchor` job (`main._run_reanchor`)
+  in its `finally`, since the prompt may have evicted the owner's snapshot.
 
 ## Projects REST
 
@@ -263,6 +254,8 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   composed at the route (a separate store, not atomic). Order: check exists, tombstone every live
   toggle record, delete, sweep memories; tombstones first so a later 500 leaves no live switch, and
   a retry finishes the delete.
+- The orchestrator reuses the oldest `default` project and leaves duplicates; clients show a `default`
+  project with no instructions and `is_default` false as "No project".
 
 ## Sync (`sotto/sync/1`)
 
@@ -278,12 +271,13 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   for the process, so it never steals the tool channel's streams. `attach_control` sends `alpn:
   sotto/ctrl/1` and checks the echo for logging only (one error per `SidecarClient`).
 - The acceptor runs whenever `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`. It
-  keeps one `control.attach` pending, runs the tool-policy backfill then reconcile under the hub's
-  ordering lock, and hands each stream a `SyncSession`.
+  keeps one `control.attach` pending (0.5 s to 30 s backoff), runs the tool-policy backfill then
+  reconcile under the hub's ordering lock, and hands each stream a `SyncSession`; the process
+  `sync_hub` in `main.py` is lifespan-owned and shared.
 - **Hub ordering.** Store calls run on worker threads, so the hub holds one ordering lock from a
   write's apply until its live batch is queued (batches reach a phone in `seq` order). Never hold it
-  across a network write; an `on_applied` hook that calls `publish` raises. Pushes, publishes and hooks
-  run detached so a cancelled caller cannot strand a committed seq.
+  across a network write; an `on_applied` hook that calls `publish` raises. Pushes, publishes and
+  hooks run detached so a cancelled caller cannot strand a committed seq.
 - `SyncSession` (sync.md 5, 6): a pushed change must be stamped with the pusher's verified endpoint
   id (`updated_by` is the LWW tiebreak). A phone that stalls is aborted and left to re-drain. Only
   `ProtocolError` is answered `bad_request`, anything else is `internal`. Hello registers with the
@@ -316,14 +310,18 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **Importing `orchestrator.main` opens nothing.** `store`, `memory_store`, `sync_store` and the
   audit log are `lazy.Lazy` holders (built by their `build_*` factory on first attribute access, once,
   under a lock), and the lifespan builds them at startup (`main._open_stores`) so a bad store config
-  or a `SOTTO_STORE_REQUIRE_EXISTING` refusal still fails startup. The memory closer goes through
-  the shared `_memory_stack` (`main._close_memory_stack`), not the `memory_store` holder.
-  Never read a store attribute at module level in `main.py` (that builds it).
+  or a `SOTTO_STORE_REQUIRE_EXISTING` refusal still fails startup. A holder's `close` does nothing if
+  it was never built. The memory closer goes through the shared `_memory_stack`
+  (`main._close_memory_stack`), not the `memory_store` holder, which nothing at startup builds.
+  Never read an attribute of a store at module level in `main.py` (that builds it); register a
+  lambda instead. A test may assign a ready object over any of these names.
   `tests/test_import_opens_no_store.py` imports the app in a subprocess against an empty `HOME`.
 - `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (dropped on `lock()`) and seals
-  values into a versioned `sotto:enc:v1:` envelope; `encrypted_types.py` adds `EncryptedText` /
-  `EncryptedJSON`. Off by default (`SOTTO_STORE_ENCRYPTION`); legacy plaintext reads, identical DDL.
-- **Recall is forced off under encryption** (`crypto.assert_recall_safe` fails startup loud).
+  values into a versioned `sotto:enc:v1:` envelope. `encrypted_types.py` adds `EncryptedText` /
+  `EncryptedJSON` on the sensitive columns. Off by default (`SOTTO_STORE_ENCRYPTION`), backward
+  compatible (legacy plaintext reads, identical DDL so Alembic autogenerate stays diff-free).
+- **Recall is forced off under encryption** (`crypto.assert_recall_safe` fails startup loud): the
+  `memory_vec` embeddings are plaintext-derived.
 - `sync_records.fields` is sealed too. **Decryption happens when the column is loaded, not when the
   attribute is read,** so the payload is a `deferred=True` column that only `changes_since` and
   `get` undefer; every other path (LWW, cascade, GC) works with no key held, so a locked or
@@ -381,7 +379,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   bound with `column.type.impl`), verified before commit: per-column counts, a SHA-256 digest of every
   (row key, plaintext) before and after, and the canary. Failure is `500 rotation_failed` naming the
   column, and a rollback (an envelope under a third key never rotates: fix or delete that row). Legacy
-  plaintext is left alone.
+  plaintext is left alone. Engines set `hide_parameters=True`, so no driver error prints an envelope.
 - **`RotationGate` is pure ASGI** (`BaseHTTPMiddleware` returns at the headers, while a streamed turn
   still uses the store): it counts requests to the end of the body and answers `503
   rotation_in_progress`; a request the peer check will refuse passes uncounted and gets its 403.
@@ -394,7 +392,8 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   the transaction, replaced by a later rotation, removed on failure. It must not outlive a proven
   rotation: `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not lock-exempt; the held key AND
   the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens
-  the canary deletes it. `{"probe": true}` (strict bool; the body forbids extra fields) runs the same checks, never deletes, answers `verified`. Postgres: no copy. Any unlock with the new key (restart, lock) deletes the copy before
+  the canary deletes it. `{"probe": true}` (strict bool; the body forbids extra fields) runs the same checks, never deletes, answers `verified`. A restart changes nothing and every start warns while it exists. Never a
+  symlink. Postgres: no copy. Any unlock with the new key (restart, lock) deletes the copy before
   the backup if the phone has not confirmed: until the new key is backed up the phone's Keystore
   holds the only key. A second phone keeps the old key and fails closed with `key_mismatch` until
   it restores from phone A's backup (config-and-secrets.md 8.2).
