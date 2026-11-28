@@ -103,6 +103,36 @@ class KeyRotationControllerTest {
     }
 
     @Test
+    fun aVaultFaultReadingThePendingSlotFailsSafeAsUnresolvedAndUnreadable() =
+        runTest {
+            val rig = Rig(this)
+            rig.vault.peekPendingFault = java.io.IOException("keystore not ready")
+
+            rig.controller.refresh()
+
+            val status = rig.controller.status.value
+            assertTrue("export stays off", status.unresolved)
+            assertTrue(status.keyStoreUnreadable)
+
+            rig.vault.peekPendingFault = null
+            rig.controller.refresh()
+            assertFalse(rig.controller.status.value.unresolved)
+            assertFalse(rig.controller.status.value.keyStoreUnreadable)
+        }
+
+    @Test
+    fun aVaultFaultNeverSendsAProbeOrARotation() =
+        runTest {
+            val rig = Rig(this)
+            rig.vault.peekPendingFault = java.io.IOException("keystore not ready")
+
+            rig.controller.settlePending()
+
+            assertTrue(rig.rotation.probeCalls.isEmpty() && rig.rotation.rotateCalls.isEmpty())
+            assertTrue(rig.controller.status.value.unresolved)
+        }
+
+    @Test
     fun successPromotesAndHoldsTheConfirmUntilTheBackupIsSaved() =
         runTest {
             val rig = Rig(this)

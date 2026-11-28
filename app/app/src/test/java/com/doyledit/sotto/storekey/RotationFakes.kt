@@ -10,6 +10,8 @@ internal class RotatingFakeVault(
     private val events: MutableList<String> = mutableListOf(),
     /** Runs inside the promote, before the swap, so a test can cancel or fail it mid-way. */
     var promoteHook: (suspend () -> Unit)? = null,
+    /** Thrown by [peekPendingKey], as a Keystore that is not ready would. */
+    var peekPendingFault: Throwable? = null,
 ) : KeyVault {
     private var generated = 0
 
@@ -19,7 +21,10 @@ internal class RotatingFakeVault(
 
     override suspend fun install(key: ByteArray) = error("not used")
 
-    override suspend fun peekPendingKey(): ByteArray? = pending?.copyOf()
+    override suspend fun peekPendingKey(): ByteArray? {
+        peekPendingFault?.let { throw it }
+        return pending?.copyOf()
+    }
 
     override suspend fun beginRotation(): ByteArray {
         check(pending == null)

@@ -488,6 +488,79 @@ class SettingsRotationViewModelTest {
         assertEquals(BackupLine.NONE, backupLine(RotationStatus()))
     }
 
+    // --- Fix round 4 ----------------------------------------------------------------------
+
+    @Test
+    fun theAutoOfferedBackupIsNotOpenedWhileARotationRunsInAnotherVisit() =
+        runTest(dispatcher) {
+            state.backupOwed = true
+            // Held before the Mac is asked, so no pending key exists yet: only inFlight guards it.
+            readinessGate = CompletableDeferred()
+            val first = viewModel()
+            first.rotateKey()
+            runCurrent()
+            assertTrue(first.state.value.rotation.inFlight)
+
+            val reopened = viewModel()
+            reopened.refresh()
+            advanceUntilIdle()
+
+            assertNull("no export of the old key mid-rotation", reopened.state.value.keyBackup.prompt)
+            readinessGate!!.complete(Unit)
+            advanceUntilIdle()
+        }
+
+    @Test
+    fun eraseEmptiesThePendingSlotOnDisk() =
+        runTest(dispatcher) {
+            client.answer = RotateResult.Unknown
+            val subject = viewModel()
+            subject.rotateKey()
+            advanceUntilIdle()
+            val pendingBlob = File(peerFile.parentFile, "store-key.enc.pending").also { it.writeText("sealed") }
+
+            subject.ask(DestructiveAction.ERASE)
+            subject.confirm()
+            advanceUntilIdle()
+
+            assertFalse("the pending blob is gone", pendingBlob.exists())
+        }
+
+    @Test
+    fun theEraseDialogNamesTheLostNewKeyOnlyWhileARotationIsUnsettled() {
+        assertFalse(eraseConfirmBody(pendingKey = false).contains(PENDING_KEY_DROPPED))
+        val body = eraseConfirmBody(pendingKey = true)
+        assertTrue(body.contains(PENDING_KEY_DROPPED))
+        assertTrue(PENDING_KEY_DROPPED.contains("new key that is lost"))
+        assertFalse(body.contains('\u2014'))
+    }
+
+    @Test
+    fun theRestoreDialogWarnsAboutTheOnlyCopyOfTheNewKeyWhileABackupIsOwed() {
+        val plain = restoreConfirmBody(backupOwed = false)
+        val owed = restoreConfirmBody(backupOwed = true)
+        assertFalse(plain.contains(RESTORE_OWED_WARNING))
+        assertTrue(owed.startsWith(plain))
+        assertTrue(owed.contains("only copy of the new key"))
+        assertTrue(owed.contains("refuse"))
+        assertFalse(owed.contains('\u2014'))
+    }
+
+    @Test
+    fun theUnresolvedNoteIsTrueWhileUnpairedAndSaysEraseClearsIt() {
+        val note = unresolvedNote(RotationStatus(unresolved = true))!!
+        assertTrue(note.contains("same Mac"))
+        assertTrue(note.contains("Erase"))
+        assertFalse(note.contains("opens Settings"))
+        assertNull(unresolvedNote(RotationStatus()))
+    }
+
+    @Test
+    fun anUnreadableKeyStoreIsSaidSoInsteadOfBeingCalledAnUnfinishedRotation() {
+        val note = unresolvedNote(RotationStatus(unresolved = true, keyStoreUnreadable = true))!!
+        assertTrue(note.contains("could not be read"))
+    }
+
     private companion object {
         const val PASS = "correct horse battery staple"
     }

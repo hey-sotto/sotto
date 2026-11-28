@@ -78,7 +78,9 @@ sealed interface RotationOutcome {
  * Arguments:
  *     inFlight: A rotation or its confirm is running.
  *     outcome: How the last attempt ended, or null before one.
- *     unresolved: A pending key exists beside the active one.
+ *     unresolved: A pending key exists beside the active one, or the slot could not be read (then
+ *         [keyStoreUnreadable] is set too, and nothing is probed or sent).
+ *     keyStoreUnreadable: The phone's key store faulted when the pending slot was read.
  *     backupOwed: The new key is active but not yet backed up.
  *     copyNotDeleted: The Mac could not delete its old-key copy; the owner must remove it by hand.
  *     finishing: A confirm (with its retries) or the settling of a pending key is running.
@@ -87,6 +89,7 @@ data class RotationStatus(
     val inFlight: Boolean = false,
     val outcome: RotationOutcome? = null,
     val unresolved: Boolean = false,
+    val keyStoreUnreadable: Boolean = false,
     val backupOwed: Boolean = false,
     val copyNotDeleted: Boolean = false,
     val finishing: Boolean = false,
@@ -156,7 +159,8 @@ class KeyRotationController(
 
     /** Re-read the owed flags and the pending slot, after a delivery or a resume may have moved them. */
     suspend fun refresh() {
-        _status.update { it.copy(unresolved = hasPending(), backupOwed = state.backupOwed) }
+        val pending = readPending()
+        _status.update { it.withPending(pending).copy(backupOwed = state.backupOwed) }
     }
 
     /**
@@ -244,16 +248,17 @@ class KeyRotationController(
     suspend fun settlePending() {
         if (!running.tryLock()) return
         try {
-            if (!hasPending() || !paired() || probeReadiness() != Readiness.Ready) return
+            val slot = readPending()
+            if (slot == PendingSlot.Unreadable) _status.update { it.withPending(slot) }
+            if (slot != PendingSlot.Present || !paired() || probeReadiness() != Readiness.Ready) return
             _status.update { it.copy(finishing = true) }
             val outcome = runCatchingVault { deliverer.exclusive { resolveOldPending() ?: RotationOutcome.Unresolved } }
             val shown = outcome.takeIf { it == RotationOutcome.Rotated || it == RotationOutcome.PromoteFailed }
-            val unresolved = hasPending()
+            val pending = readPending()
             _status.update {
-                it.copy(
+                it.withPending(pending).copy(
                     finishing = false,
                     outcome = shown ?: it.outcome,
-                    unresolved = unresolved,
                     backupOwed = state.backupOwed,
                 )
             }
@@ -270,9 +275,9 @@ class KeyRotationController(
     private suspend fun runRotation() {
         try {
             val outcome = attemptRotation()
-            val unresolved = hasPending()
+            val pending = readPending()
             _status.update {
-                it.copy(inFlight = false, outcome = outcome, unresolved = unresolved, backupOwed = state.backupOwed)
+                it.withPending(pending).copy(inFlight = false, outcome = outcome, backupOwed = state.backupOwed)
             }
         } finally {
             _status.update { it.copy(inFlight = false) }
@@ -288,10 +293,18 @@ class KeyRotationController(
     // the obligation (a 409 clears the flag) while the first Mac keeps its copy.
     private fun confirmMayBeSent(): Boolean = !state.backupOwed && state.owedPeer?.let { it == peerId() } != false
 
-    private suspend fun hasPending(): Boolean =
-        runCatching { vault.peekPendingKey()?.also { it.fill(0) } != null }
+    // A vault fault is not "no pending key": the slot may hold one, so it fails safe as unresolved.
+    private suspend fun readPending(): PendingSlot =
+        runCatching {
+            if (vault.peekPendingKey()?.also { it.fill(0) } != null) PendingSlot.Present else PendingSlot.Empty
+        }
             .onFailure { rethrowCancel(it) }
-            .getOrDefault(false)
+            .getOrDefault(PendingSlot.Unreadable)
+
+    private fun RotationStatus.withPending(slot: PendingSlot) =
+        copy(unresolved = slot != PendingSlot.Empty, keyStoreUnreadable = slot == PendingSlot.Unreadable)
+
+    private enum class PendingSlot { Empty, Present, Unreadable }
 
     private suspend fun attemptRotation(): RotationOutcome =
         refusal() ?: runCatchingVault {

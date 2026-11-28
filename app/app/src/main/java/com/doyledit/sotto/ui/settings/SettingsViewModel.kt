@@ -202,7 +202,8 @@ class SettingsViewModel(
     // The active key is the OLD one until a rotation settles, and no longer opens the Mac's store
     // once the Mac committed, so a file made now could be the wrong key. Refused until it is settled.
     private fun startExport() {
-        val rotating = _state.value.rotation
+        // The controller's own status, not the folded state: that flow may not have caught up yet.
+        val rotating = rotation.status.value
         if (rotating.inFlight || rotating.unresolved) return
         keyBackup.handle(KeyBackupIntent.StartExport)
     }
@@ -309,8 +310,8 @@ class SettingsViewModel(
             val owed = rotation.status.value.backupOwed
             if (owed && !owedBackupOffered && _state.value.keyBackup.prompt == null) {
                 owedBackupOffered = true
-                // The state flow below may not have caught up with the refresh yet.
-                if (!rotation.status.value.unresolved) keyBackup.handle(KeyBackupIntent.StartExport)
+                // The same guards as the Export button: not mid-rotation, not while unsettled.
+                startExport()
             }
         }
     }

@@ -282,11 +282,13 @@ internal fun rememberKeyBackupFiles(onIntent: (KeyBackupIntent) -> Unit): KeyBac
  * Arguments:
  *     prompt: The open prompt, or null to show nothing.
  *     onIntent: Sends a user action to the owning ViewModel.
+ *     backupOwed: The new key of a rotation is not backed up yet; a restore says what that risks.
  */
 @Composable
 internal fun KeyBackupDialog(
     prompt: KeyBackupPrompt?,
     onIntent: (KeyBackupIntent) -> Unit,
+    backupOwed: Boolean = false,
 ) {
     if (prompt == null) return
     val exporting = prompt.mode == KeyBackupMode.EXPORT
@@ -301,9 +303,7 @@ internal fun KeyBackupDialog(
                         "Choose a passphrase of at least ${VaultStoreKeyBackup.MIN_PASSPHRASE_LEN} " +
                             "characters. It is the only way to open the file, and it cannot be reset."
                     } else {
-                        "Enter the passphrase this backup was sealed with. Restoring replaces the " +
-                            "key on this phone, so anything your Mac sealed with a different key " +
-                            "stays unreadable."
+                        restoreConfirmBody(backupOwed)
                     },
                     style = MaterialTheme.typography.bodyMedium,
                 )

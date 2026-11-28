@@ -123,7 +123,7 @@ fun SettingsScreen(
         }
     }
     ConfirmDialog(state.confirming, state.rotation.unresolved, viewModel::confirm, viewModel::dismiss)
-    KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup)
+    KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup, state.rotation.backupOwed)
     KeyRotationDialog(state.confirmingRotation, onRotate = viewModel::rotateKey, onCancel = viewModel::dismissRotateKey)
 }
 

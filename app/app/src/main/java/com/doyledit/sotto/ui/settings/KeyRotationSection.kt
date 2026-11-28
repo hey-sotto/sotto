@@ -116,9 +116,9 @@ private fun RotationNotes(status: RotationStatus) {
             color = MaterialTheme.colorScheme.error,
         )
     }
-    if (status.unresolved && status.outcome != RotationOutcome.Unresolved) {
+    unresolvedNote(status)?.let { note ->
         Text(
-            UNRESOLVED,
+            note,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -185,10 +185,23 @@ private fun backupText(line: BackupLine): String =
         BackupLine.NONE -> ""
     }
 
-private const val UNRESOLVED =
+/** What explains an unsettled rotation, or null when there is nothing to explain. */
+internal fun unresolvedNote(status: RotationStatus): String? =
+    when {
+        status.keyStoreUnreadable -> UNREADABLE
+        status.unresolved && status.outcome != RotationOutcome.Unresolved -> UNRESOLVED
+        else -> null
+    }
+
+// True paired or not: unpairing keeps the pending key, and the check waits for the same Mac.
+internal const val UNRESOLVED =
     "A rotation did not finish cleanly, so it is not known which key your Mac holds. This phone " +
-        "keeps both keys and checks again when you open Settings or your Mac unlocks. Backing up " +
-        "the key is off until then."
+        "keeps both keys and checks again once it is paired with the same Mac and that Mac is " +
+        "unlocked. Backing up the key is off until then. Erase also clears it."
+
+internal const val UNREADABLE =
+    "This phone's key store could not be read, so it is not known whether a rotation is " +
+        "unsettled. Backing up the key is off until it can be read."
 
 private fun outcomeText(outcome: RotationOutcome): String =
     when (outcome) {
