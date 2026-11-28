@@ -278,7 +278,12 @@ class _Dispatcher:
         self.seen: list[ToolCall] = []
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         self.seen.append(call)
         return self._result
@@ -463,7 +468,12 @@ async def test_two_calls_in_one_step_take_the_second_model_pass() -> None:
 
     class _Both:
         async def dispatch(
-            self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+            self,
+            call: ToolCall,
+            spec: ToolSpec,
+            *,
+            requires_confirmation: bool,
+            peer_id: str | None = None,
         ) -> ToolResult:
             return _TIMER_OK if call.name == "set_timer" else _ok({"on": True})
 
@@ -489,7 +499,12 @@ async def test_second_step_call_after_an_uncovered_first_step_uses_the_model() -
 
     class _Either:
         async def dispatch(
-            self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+            self,
+            call: ToolCall,
+            spec: ToolSpec,
+            *,
+            requires_confirmation: bool,
+            peer_id: str | None = None,
         ) -> ToolResult:
             return _TIMER_OK if call.name == "set_timer" else _ok({"events": []})
 
