@@ -33,6 +33,8 @@ class TunnelingLocalTurnTransport(
 ) : LocalTurnTransport {
     override suspend fun post(request: LocalTurnRequest): LocalTurnReply {
         val peer = checkNotNull(macPeer()) { "no paired Mac to report to" }
+        // The pairing can change between the outbox reading it and this send; a record never goes to another Mac.
+        check(request.peer == null || request.peer == peer.nodeId) { "the paired Mac changed; the record stays queued" }
         val response =
             SidecarHttpExchange(connector, peer, ioDispatcher, Json, linkEvents)
                 .send("POST", PATH, request.body, request.headers)

@@ -70,8 +70,8 @@ class LocalTurnOutbox(
     fun newKey(): String = UUID.randomUUID().toString()
 
     /**
-     * Queue [turn] behind the others, stamped with the paired Mac when it names none. The oldest
-     * records go when the queue is over its cap.
+     * Queue [turn] behind the others, stamped with the paired Mac when it names none (a turn made
+     * while unpaired is dropped). The oldest records go when the queue is over its cap.
      *
      * Arguments:
      *     turn: The exchange and the routing it is sent under.
@@ -80,8 +80,14 @@ class LocalTurnOutbox(
         lock.withLock {
             val current = snapshot()
             if (current.turns.any { it.record.turnId == turn.record.turnId }) return
-            // Stamped with the Mac paired now, so the record can never reach another one.
-            val all = current.turns + turn.copy(peer = turn.peer ?: peerId())
+            // Stamped with the Mac paired now, so the record can never reach another one. Unpaired
+            // (unpair or erase while the action ran), there is no Mac it may go to: it is dropped.
+            val peer = turn.peer ?: withContext(io) { peerId() }
+            if (peer == null) {
+                log.warn("outbox: dropped a record made while unpaired")
+                return
+            }
+            val all = current.turns + turn.copy(peer = peer)
             val over = (all.size - cap).coerceAtLeast(0)
             if (over > 0) log.warn("outbox full: dropped the $over oldest record(s)")
             commit(current.copy(turns = all.drop(over)))
@@ -124,7 +130,7 @@ class LocalTurnOutbox(
 
     @Suppress("ReturnCount") // one exit per reason the flusher stops
     private suspend fun drain() {
-        val peer = peerId() ?: return
+        val peer = withContext(io) { peerId() } ?: return
         val stamp = "$peer|$appVersion"
         while (true) {
             val head =
@@ -132,7 +138,7 @@ class LocalTurnOutbox(
                     val current = snapshot()
                     if (current.halted == stamp) return
                     val first = current.turns.firstOrNull() ?: return
-                    if (first.peer != null && first.peer != peer) {
+                    if (first.peer != peer) {
                         log.warn("outbox: dropped a record made under another pairing")
                         commit(current.copy(turns = current.turns.drop(1)))
                         null
@@ -226,7 +232,7 @@ class LocalTurnOutbox(
         turn.chatId?.takeIf(ROUTING_ID::matches)?.let { headers[CHAT_HEADER] = it }
         turn.projectId?.takeIf(ROUTING_ID::matches)?.let { headers[PROJECT_HEADER] = it }
         if (turn.wake) headers[ORIGIN_HEADER] = WAKE
-        return LocalTurnRequest(headers, OutboxJson.encodeToString(LocalTurnRecord.serializer(), turn.record))
+        return LocalTurnRequest(headers, OutboxJson.encodeToString(LocalTurnRecord.serializer(), turn.record), turn.peer)
     }
 
     private fun echoedIds(body: String): Pair<String?, String?> {

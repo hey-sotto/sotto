@@ -74,6 +74,22 @@ class TunnelingLocalTurnTransportTest {
     }
 
     @Test(timeout = TEST_TIMEOUT_MS)
+    fun aRecordForAnotherMacIsNotSentAndDialsNothing() {
+        val connection = BlockingDuplex()
+        val forOther = LocalTurnRequest(request.headers, request.body, peer = "another-mac")
+        assertThrows(IllegalStateException::class.java) { runBlocking { transport(connection).post(forOther) } }
+        assertEquals(0, connection.closeCalls.get())
+    }
+
+    @Test(timeout = TEST_TIMEOUT_MS)
+    fun aRecordForThePairedMacIsSent() {
+        val connection =
+            BlockingDuplex(script("HTTP/1.1 201 Created\r\nConnection: close\r\n\r\n{}"), eofAfterScript = true)
+        val forMac = LocalTurnRequest(request.headers, request.body, peer = MAC)
+        assertEquals(201, runBlocking { transport(connection).post(forMac) }.status)
+    }
+
+    @Test(timeout = TEST_TIMEOUT_MS)
     fun aReplyWithNoStatusLineIsAFailureNotAnAnswer() {
         val connection = BlockingDuplex(script(""), eofAfterScript = true)
         assertThrows(IllegalStateException::class.java) { runBlocking { transport(connection).post(request) } }

@@ -41,7 +41,7 @@ private class MemoryStore(var snapshot: OutboxSnapshot = OutboxSnapshot()) : Loc
     }
 }
 
-private class Sent(val headers: Map<String, String>, val body: JsonObject) {
+private class Sent(val headers: Map<String, String>, val body: JsonObject, val peer: String?) {
     val turnId get() = body["turn_id"]!!.jsonPrimitive.content
 }
 
@@ -51,7 +51,7 @@ private class FakeTransport(var answer: suspend (Sent) -> LocalTurnReply) : Loca
     var maxInFlight = 0
 
     override suspend fun post(request: LocalTurnRequest): LocalTurnReply {
-        val call = Sent(request.headers, OutboxJson.parseToJsonElement(request.body).jsonObject)
+        val call = Sent(request.headers, OutboxJson.parseToJsonElement(request.body).jsonObject, request.peer)
         sent += call
         inFlight++
         maxInFlight = maxOf(maxInFlight, inFlight)
@@ -421,6 +421,39 @@ class LocalTurnOutboxTest {
         }
 
     @Test
+    fun aRecordMadeWhileUnpairedIsDroppedNotKeptForTheNextMac() =
+        runTest {
+            val rig = rig()
+            rig.peer = null
+            rig.outbox.enqueue(turn("1", peer = null))
+            assertTrue(rig.outbox.pending().isEmpty())
+
+            rig.peer = "peer-b"
+            rig.flushAll()
+            assertTrue(rig.transport.sent.isEmpty())
+        }
+
+    @Test
+    fun aStoredRecordWithNoPeerIsDroppedAtDrainNotSent() =
+        runTest {
+            val store = MemoryStore(OutboxSnapshot(turns = listOf(turn("1", peer = null), turn("2"))))
+            val rig = rig(store = store)
+            rig.flushAll()
+
+            assertEquals(listOf("turn-2"), rig.transport.sent.map { it.turnId })
+            assertTrue(rig.outbox.pending().isEmpty())
+        }
+
+    @Test
+    fun eachSendNamesTheMacTheRecordWasMadeFor() =
+        runTest {
+            val rig = rig()
+            rig.outbox.enqueue(turn("1"))
+            rig.flushAll()
+            assertEquals(PEER, rig.transport.sent.single().peer)
+        }
+
+    @Test
     fun clearEmptiesTheQueueTheStoreAndTheStopState() =
         runTest {
             val store = MemoryStore()
@@ -440,11 +473,16 @@ class LocalTurnOutboxTest {
     fun aRecordInFlightWhenTheQueueIsClearedDoesNotComeBack() =
         runTest {
             val gate = CompletableDeferred<Unit>()
+            // A 405 would halt the flusher if the answer were applied to the cleared queue.
+            val store = MemoryStore()
             val rig =
-                rig(answer = { call ->
-                    gate.await()
-                    error(500, "x").also { check(call.turnId.isNotEmpty()) }
-                })
+                rig(
+                    store = store,
+                    answer = { call ->
+                        gate.await()
+                        reply(405).also { check(call.turnId.isNotEmpty()) }
+                    },
+                )
             rig.outbox.enqueue(turn("1"))
             rig.outbox.flush()
             runCurrent()
@@ -453,6 +491,7 @@ class LocalTurnOutboxTest {
             advanceUntilIdle()
 
             assertTrue(rig.outbox.pending().isEmpty())
+            assertNull(store.snapshot.halted)
         }
 
     @Test

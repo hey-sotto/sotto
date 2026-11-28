@@ -9,10 +9,12 @@ package com.doyledit.sotto.outbox
  * Arguments:
  *     headers: The routing headers (`X-Sotto-Chat-Id`, `X-Sotto-Project-Id`, `X-Sotto-Origin`).
  *     body: The JSON record.
+ *     peer: The NodeId of the Mac the record was made for. A transport refuses to send it to any other.
  */
 class LocalTurnRequest(
     val headers: Map<String, String>,
     val body: String,
+    val peer: String? = null,
 )
 
 /**
