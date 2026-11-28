@@ -2849,6 +2849,32 @@ def test_local_turn_needs_a_known_chat_and_leaves_no_ledger_row(store: ChatStore
     assert store.get_local_turn_chat(_PEER, _TURN) is None
 
 
+def test_a_chat_deleted_after_the_check_is_a_key_error_not_an_integrity_error(
+    factory: _Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A foreign key violation with no ledger row means the chat vanished: KeyError."""
+    if not factory.durable:
+        pytest.skip("only the SQL store can pass the existence check and then fail the key")
+    from sqlalchemy.orm import Session
+
+    from orchestrator.sql_store import ChatRow
+
+    store = factory.open()
+    real_get = Session.get
+
+    def lying_get(self: Session, entity: type, ident: object, *a: object, **k: object) -> object:
+        if entity is ChatRow:
+            return object()  # the chat "exists" at the check, then is gone at the insert
+        return real_get(self, entity, ident, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Session, "get", lying_get)
+
+    with pytest.raises(KeyError):
+        store.record_local_turn("ghost", _PEER, _TURN, "a", "b", occurred_at=100.0)
+    monkeypatch.undo()
+    assert store.get_local_turn_chat(_PEER, _TURN) is None
+
+
 def test_local_turn_race_creates_exactly_one(store: ChatStore) -> None:
     """Two or more sends of one record racing store one exchange."""
     chat = store.create_chat(store.create_project("P").id)

@@ -305,7 +305,7 @@ The phone answers a few simple commands itself (a timer, an alarm, the battery, 
 | Field | Rule |
 | --- | --- |
 | `turn_id` | 8 to 64 ASCII letters, digits or hyphens, as in 7.7. With the verified peer it is the idempotency key. |
-| `occurred_at` | A finite number, Unix seconds on the phone's clock. |
+| `occurred_at` | A finite JSON number (not a string or boolean), Unix seconds on the phone's clock. |
 | `user`, `assistant` | Non-blank, at most 2000 characters each. |
 | `tool` | `null`, or an object. `name` is one of `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight`, `media_control`. `status` is one of `ok`, `denied`, `error`, `unavailable`, `timeout`. `arguments` is an object valid against the tool's schema (tools.md 6). `error_code` is `null` or at most 64 characters. |
 
@@ -318,11 +318,13 @@ The phone answers a few simple commands itself (a timer, an alarm, the battery, 
 | `400` `invalid_origin` | As 7.8. Nothing was written. |
 | `404` `chat_not_found` / `project_not_found` | As for a completion. |
 | `422` `schema_validation` | The body failed the rules above. Nothing was written, and the record can never succeed. |
+| `403` `peer_header_required` | The peer header the Mac requires is missing. Nothing was written. |
 | `503` `orchestrator_locked` | The Mac is locked. |
+| `503` `rotation_in_progress` | A key rotation is running. Nothing was written, and the phone keeps the record and retries. |
 
 **Idempotency.** A record is unique on `(verified peer, turn_id)`, remembered while its chat lives (deleting the chat or its project forgets it). The same `turn_id` from another peer is a different record. The claim and both messages are one transaction.
 
-**Time.** The user message is stored at `occurred_at` and the assistant message 1 ms later, with `occurred_at` first clamped to no later than receipt and no earlier than 7 days before it. The chat's `last_activity_at` becomes the later of its value and that time. Messages list in `created_at` order (data-and-rest.md 4.7), so a record flushed late sorts among Mac turns by when it happened.
+**Time.** The user message is stored at `occurred_at` and the assistant message 1 ms later, with `occurred_at` first clamped to no later than receipt and no earlier than 7 days before it. The chat's `last_activity_at` becomes the later of its value and that time. Messages list in `created_at` order (data-and-rest.md 4.7), so a record flushed late sorts among Mac turns by when it happened. A record back-dated before a shared chat's note-extraction watermark is not seen by that extraction (memory.md section 11), so do not rely on extraction reading every record.
 
 **Not a turn.** A record is not counted in `user_turns` and never promotes a hidden chat (7.8), so a wake session of "pause", "next", "next" leaves one hidden chat. A Mac turn in the same chat counts and promotes as usual. No model call is made.
 

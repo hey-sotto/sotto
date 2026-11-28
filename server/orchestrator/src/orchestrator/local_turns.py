@@ -89,7 +89,7 @@ class LocalTurnRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     turn_id: str
-    occurred_at: float
+    occurred_at: float = Field(strict=True)
     user: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     assistant: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     tool: LocalTurnTool | None = None

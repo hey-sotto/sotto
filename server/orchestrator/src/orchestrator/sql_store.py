@@ -753,8 +753,13 @@ class SqlChatStore(ChatStore):
                             created_at=time.time(),
                         )
                     )
-            except IntegrityError:
+            except IntegrityError as exc:
                 if session.get(LocalTurnRow, (peer_id, turn_id)) is None:
+                    # No ledger row won, so the key failed: the chat was deleted after
+                    # the check above (Postgres holds no write lock to prevent it).
+                    chat_gone = session.scalar(select(ChatRow.id).where(ChatRow.id == chat_id))
+                    if chat_gone is None:
+                        raise KeyError(f"unknown chat: {chat_id}") from exc
                     raise
                 return False
             for role, content, at in (

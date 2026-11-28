@@ -328,6 +328,8 @@ def _tool(**overrides: object) -> dict[str, object]:
         {"turn_id": ""},
         {"occurred_at": "yesterday"},
         {"occurred_at": None},
+        {"occurred_at": True},
+        {"occurred_at": "1762450123.4"},
     ],
     ids=lambda o: str(sorted(o))[:40] + str(list(o.values()))[:40],
 )
@@ -339,6 +341,28 @@ async def test_an_invalid_record_is_422_and_writes_nothing(
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "schema_validation"
     assert isolated_store.list_chats().items == []
+    assert isolated_store.get_local_turn_chat(_PEER, _TURN) is None
+
+
+async def test_a_chat_deleted_mid_write_is_404_and_leaves_no_ledger_row(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chat vanishing between its resolution and the write answers 404."""
+    chat = isolated_store.create_chat(isolated_store.create_project("P").id, title="C")
+    real = isolated_store.record_local_turn
+
+    def delete_first(chat_id: str, *args: object, **kwargs: object) -> bool:
+        isolated_store.delete_chat(chat_id)
+        return real(chat_id, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(isolated_store, "record_local_turn", delete_first)
+
+    response = await _post(client, chat_id=chat.id)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "chat_not_found"
     assert isolated_store.get_local_turn_chat(_PEER, _TURN) is None
 
 
