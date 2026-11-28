@@ -124,7 +124,9 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   Otherwise the card and its tray alert (which needs an unlock).
 - **Turn id.** Every spoken send mints a fresh lowercase UUID (`VoiceTurnTracker.begin`, recorded in
   the gate through `VoiceTurnRecorder` before the request goes out) and sends it as `X-Sotto-Turn-Id`
-  (only `^[0-9A-Za-z-]{8,64}$`). Typed sends carry none. The id is dropped when the turn ends or the
+  (only `^[0-9A-Za-z-]{8,64}$`). `ConversationViewModel` mints a UUID for a typed send too (never
+  recorded in the gate, so it never speaks a confirmation), and Retry resends the failed turn's id and
+  voice flag so the Mac stores the message once. The id is dropped when the turn ends or the
   surface goes away. A Mac that ignores the header stamps ids that never match, so those go to the
   card. Each request is offered to every registered surface, so in-app voice and the overlay each
   speak only their own turn's request. Registration is a stack (most recent
