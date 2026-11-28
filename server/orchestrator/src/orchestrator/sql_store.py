@@ -37,15 +37,21 @@ takes the database's write lock before anything is read.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from pathlib import Path
 
 from sqlalchemy import (
+    Column,
     Float,
     Select,
     Text,
+    bindparam,
     case,
+    cast,
     delete,
     false,
     func,
@@ -60,12 +66,17 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker, undefer
 
+from orchestrator import crypto, key_rotation
+from orchestrator.crypto import ENVELOPE_PREFIX
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
+from orchestrator.encrypted_types import EncryptedJSON, EncryptedText
 from orchestrator.memory_policy import MemoryOverrides
+from orchestrator.models import Base
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import Message as MessageRow
 from orchestrator.models import Project as ProjectRow
 from orchestrator.models import ProjectNote as ProjectNoteRow
+from orchestrator.models import StoreCanary as StoreCanaryRow
 from orchestrator.models import ToolPolicy as ToolPolicyRow
 from orchestrator.project_notes import render_notes_block
 from orchestrator.store import (
@@ -111,6 +122,76 @@ from orchestrator.store import (
 # selects the native store, ``postgresql`` the container store, and anything else
 # is a startup error rather than a late connection failure.
 _SUPPORTED_SCHEMES = frozenset({"sqlite", "postgresql"})
+
+# The canary table's single row id.
+_CANARY_ID = 1
+
+# How many of the newest sealed values to read from each sealed column, and how many of the
+# oldest: a store that lived through a key change keeps its old-key rows at the old end.
+_SAMPLES_PER_COLUMN = 8
+_OLDEST_SAMPLES_PER_COLUMN = 4
+# How many rows one chunk of the rotation rewrite holds in Python at a time.
+_ROTATION_CHUNK = 500
+# Candidate order for "newest": the first of these a sealed table has.
+_RECENCY_COLUMNS = ("created_at", "seq", "updated_at")
+
+
+def sealed_columns() -> list[Column]:
+    """Return every column typed ``EncryptedText`` or ``EncryptedJSON``.
+
+    Derived from the model metadata, so a sealed column added later is probed by the
+    unlock proof without anyone remembering to list it (issue #372).
+
+    Returns:
+        The sealed columns, ordered by table then column.
+    """
+    return [
+        column
+        for table in Base.metadata.sorted_tables
+        for column in table.columns
+        if isinstance(column.type, EncryptedText | EncryptedJSON)
+    ]
+
+
+def _digest_value(digest: hashlib._Hash, key: tuple[object, ...], plaintext: str) -> None:
+    """Fold one row's primary key and plaintext into a rotation digest."""
+    body = plaintext.encode("utf-8")
+    digest.update(repr(key).encode("utf-8") + b"\x00" + str(len(body)).encode() + b":" + body)
+
+
+def _column_name(column: Column) -> str:
+    """Return ``table.column``, the key rotation reports a sealed column under."""
+    return f"{column.table.name}.{column.name}"
+
+
+def _recency(column: Column) -> Column:
+    """Return the column that orders a sealed column's table newest first."""
+    table = column.table
+    for name in _RECENCY_COLUMNS:
+        if name in table.columns:
+            return table.columns[name]
+    return next(iter(table.primary_key.columns))
+
+
+def _envelope_of(raw: str, *, is_json: bool) -> str | None:
+    """Unwrap a raw stored value to a well-formed envelope, or None.
+
+    Arguments:
+        raw: The stored text (a JSON column holds the envelope as a quoted string).
+        is_json: Whether the column is an ``EncryptedJSON`` one.
+
+    Returns:
+        The envelope when the value is one, else None.
+    """
+    value: object = raw
+    if is_json:
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return None
+    if isinstance(value, str) and crypto.is_well_formed_envelope(value):
+        return value
+    return None
 
 
 class SqlChatStore(ChatStore):
@@ -933,6 +1014,280 @@ class SqlChatStore(ChatStore):
             stmt = select(ToolPolicyRow).where(or_(*clauses))
             rows = session.execute(stmt).scalars().all()
         return project_id, [_to_tool_policy(r) for r in rows]
+
+    # --- Store key canary (issue #372) -------------------------------------
+
+    def read_canary(self) -> str | None:
+        """Read the canary envelope. See ChatStore.read_canary."""
+        with self._session_factory() as session:
+            return session.execute(
+                select(StoreCanaryRow.envelope).where(StoreCanaryRow.id == _CANARY_ID)
+            ).scalar_one_or_none()
+
+    def write_canary(self, envelope: str) -> bool:
+        """Insert the canary if absent. See ChatStore.write_canary."""
+        with self._session_factory() as session:
+            try:
+                session.add(
+                    StoreCanaryRow(id=_CANARY_ID, envelope=envelope, created_at=time.time())
+                )
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                return False
+            return True
+
+    def replace_canary(self, envelope: str) -> None:
+        """Overwrite the canary. See ChatStore.replace_canary."""
+        with self._session_factory() as session, session.begin():
+            row = session.get(StoreCanaryRow, _CANARY_ID)
+            if row is None:
+                session.add(
+                    StoreCanaryRow(id=_CANARY_ID, envelope=envelope, created_at=time.time())
+                )
+            else:
+                row.envelope = envelope
+                row.created_at = time.time()
+
+    def replace_canary_if(self, expected: str, envelope: str) -> bool:
+        """Swap the canary if it still matches. See ChatStore.replace_canary_if.
+
+        One ``UPDATE ... WHERE id = 1 AND envelope = :expected``, so the database
+        decides the race on both dialects; the rowcount says whether this call won.
+        """
+        with self._session_factory() as session, session.begin():
+            result = session.execute(
+                update(StoreCanaryRow)
+                .where(StoreCanaryRow.id == _CANARY_ID, StoreCanaryRow.envelope == expected)
+                .values(envelope=envelope, created_at=time.time())
+            )
+            return result.rowcount == 1
+
+    def sealed_samples(self) -> list[str]:
+        """Return raw sealed values from every sealed column. See ChatStore.sealed_samples.
+
+        Per column: the newest ``_SAMPLES_PER_COLUMN`` and the oldest
+        ``_OLDEST_SAMPLES_PER_COLUMN`` (two bounded ordered queries), de-duplicated.
+
+        The column is cast to ``Text`` so nothing is decrypted (or fails) on the way. The
+        prefix filter is a ``substr`` compare, which is case-sensitive on SQLite and
+        Postgres (``LIKE`` is not on SQLite); a JSON column stores the envelope as a
+        quoted string, so its prefix starts with a double quote. The candidates are then
+        checked in Python, so a lookalike row is dropped.
+        """
+        samples: list[str] = []
+        with self._session_factory() as session:
+            for column in sealed_columns():
+                is_json = isinstance(column.type, EncryptedJSON)
+                prefix = ('"' if is_json else "") + ENVELOPE_PREFIX
+                raw = cast(column, Text)
+                recency = _recency(column)
+                seen: set[str] = set()
+                for order, limit in (
+                    (recency.desc(), _SAMPLES_PER_COLUMN),
+                    (recency.asc(), _OLDEST_SAMPLES_PER_COLUMN),
+                ):
+                    rows = session.execute(
+                        select(raw)
+                        .where(func.substr(raw, 1, len(prefix)) == prefix)
+                        .order_by(order)
+                        .limit(limit)
+                    ).scalars()
+                    for value in rows:
+                        envelope = _envelope_of(value, is_json=is_json)
+                        if envelope is not None and envelope not in seen:
+                            seen.add(envelope)
+                            samples.append(envelope)
+        return samples
+
+    # --- Key rotation (issue #468) -----------------------------------------
+
+    def database_file(self) -> Path | None:
+        """Return the SQLite file path, or None for another dialect or an in-memory file."""
+        if self._engine.dialect.name != "sqlite":
+            return None
+        database = self._engine.url.database
+        if not database or database == ":memory:":
+            return None
+        return Path(database)
+
+    def snapshot_to(self, dest: Path) -> None:
+        """Write a consistent copy with ``VACUUM INTO``. See ChatStore.snapshot_to."""
+        if self._engine.dialect.name != "sqlite":
+            raise NotImplementedError("only SQLite stores have a file to copy")
+        # VACUUM cannot run inside a transaction, so take a connection with none.
+        with self._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("VACUUM INTO ?", (str(dest),))
+
+    def _count_sealed(self, session: Session, column: Column) -> int:
+        """Count the non-null values of a sealed column (rotation's before/after check)."""
+        return session.execute(
+            select(func.count()).select_from(column.table).where(column.is_not(None))
+        ).scalar_one()
+
+    def rotate_sealed(
+        self,
+        old_key: bytes,
+        new_key: bytes,
+        *,
+        before_commit: Callable[[], None] | None = None,
+    ) -> dict[str, int]:
+        """Re-encrypt every sealed column in one transaction. See ChatStore.rotate_sealed.
+
+        Reads and writes the stored text directly (``cast`` to ``Text`` and an explicit
+        bind type), so the column types never decrypt or encrypt a second time and the
+        process key is not involved. The write lock is taken before the first read on
+        SQLite. Counts are taken first, each column is rewritten in keyset chunks, then
+        every rewritten value is opened under ``new_key`` and the counts and the canary
+        are checked before ``before_commit`` runs and the transaction commits.
+        """
+        columns = sealed_columns()
+        names = [_column_name(column) for column in columns]
+        pairs = list(zip(names, columns, strict=True))
+        with self._session_factory() as session, session.begin():
+            _hold_sqlite_write_lock(session)
+            before = {name: self._count_sealed(session, column) for name, column in pairs}
+            results = {
+                name: self._rewrite_column(session, column, old_key, new_key)
+                for name, column in pairs
+            }
+            rewritten = {name: count for name, (count, _digest) in results.items()}
+            canary = key_rotation.reseal_canary(self._canary_in(session), old_key, new_key)
+            if session.get(StoreCanaryRow, _CANARY_ID) is None:
+                session.add(StoreCanaryRow(id=_CANARY_ID, envelope=canary, created_at=time.time()))
+            else:
+                session.execute(
+                    update(StoreCanaryRow)
+                    .where(StoreCanaryRow.id == _CANARY_ID)
+                    .values(envelope=canary, created_at=time.time())
+                    .execution_options(synchronize_session=False)
+                )
+            session.flush()
+            for name, column in pairs:
+                opened, digest = self._plaintext_digest(session, column, new_key)
+                if opened != rewritten[name]:
+                    raise key_rotation.RotationFailedError(
+                        f"{name}: {opened} values open under the new key, "
+                        f"expected {rewritten[name]}"
+                    )
+                if digest != results[name][1]:
+                    raise key_rotation.RotationFailedError(
+                        f"{name}: the plaintexts differ from before the rewrite"
+                    )
+                if self._count_sealed(session, column) != before[name]:
+                    raise key_rotation.RotationFailedError(f"{name}: the row count changed")
+            key_rotation.check_canary(self._canary_in(session), new_key)
+            if before_commit is not None:
+                before_commit()
+        return rewritten
+
+    @staticmethod
+    def _canary_in(session: Session) -> str | None:
+        """Read the canary text inside an open rotation session."""
+        return session.execute(
+            select(StoreCanaryRow.envelope).where(StoreCanaryRow.id == _CANARY_ID)
+        ).scalar_one_or_none()
+
+    def _iter_sealed(
+        self, session: Session, column: Column
+    ) -> Iterator[tuple[tuple[object, ...], str]]:
+        """Yield ``(primary key, envelope)`` for each well-formed envelope in a column.
+
+        Keyset-paged by primary key, ``_ROTATION_CHUNK`` rows at a time, so a large table
+        never sits in one Python list.
+
+        Arguments:
+            session: The open rotation session.
+            column: The sealed column.
+        """
+        is_json = isinstance(column.type, EncryptedJSON)
+        prefix = ('"' if is_json else "") + ENVELOPE_PREFIX
+        pk = list(column.table.primary_key.columns)
+        raw = cast(column, Text)
+        last: tuple[object, ...] | None = None
+        while True:
+            stmt = (
+                select(*pk, raw)
+                .where(func.substr(raw, 1, len(prefix)) == prefix)
+                .order_by(*pk)
+                .limit(_ROTATION_CHUNK)
+            )
+            if last is not None:
+                stmt = stmt.where(tuple_(*pk) > tuple_(*last))
+            rows = session.execute(stmt).all()
+            for row in rows:
+                envelope = _envelope_of(row[-1], is_json=is_json)
+                if envelope is None:
+                    continue
+                yield tuple(row[:-1]), envelope
+            if len(rows) < _ROTATION_CHUNK:
+                return
+            last = tuple(rows[-1][:-1])
+
+    def _rewrite_column(
+        self, session: Session, column: Column, old_key: bytes, new_key: bytes
+    ) -> tuple[int, str]:
+        """Reseal one column's envelopes chunk by chunk; return how many and a digest.
+
+        The digest covers every plaintext with its primary key, in key order, so the
+        verification can prove the same plaintext sits under the same row afterwards.
+
+        The update binds the sealed text with the column's underlying type
+        (``column.type.impl``), so a JSON column stores the quoted envelope exactly as a
+        normal write does and the encrypting column type never runs over it.
+
+        Raises:
+            RotationFailedError: When an envelope does not open under ``old_key`` (it was
+                sealed under a third key, which a rotation cannot carry over).
+        """
+        pk = list(column.table.primary_key.columns)
+        stmt = (
+            update(column.table)
+            .where(*(c == bindparam(f"pk_{c.key}") for c in pk))
+            .values({column.key: bindparam("sealed", type_=column.type.impl)})
+            .execution_options(synchronize_session=False)
+        )
+        total = 0
+        digest = hashlib.sha256()
+        batch: list[dict[str, object]] = []
+        for key, envelope in self._iter_sealed(session, column):
+            try:
+                plaintext = crypto.decrypt_with_key(old_key, envelope)
+            except crypto.DecryptError as exc:
+                raise key_rotation.RotationFailedError(
+                    f"{_column_name(column)}: a value does not open under the old key"
+                ) from exc
+            _digest_value(digest, key, plaintext)
+            sealed = crypto.encrypt_with_key(new_key, plaintext)
+            batch.append(
+                {**{f"pk_{c.key}": v for c, v in zip(pk, key, strict=True)}, "sealed": sealed}
+            )
+            total += 1
+            if len(batch) >= _ROTATION_CHUNK:
+                session.execute(stmt, batch)
+                batch = []
+        if batch:
+            session.execute(stmt, batch)
+        return total, digest.hexdigest()
+
+    def _plaintext_digest(self, session: Session, column: Column, key: bytes) -> tuple[int, str]:
+        """Open every envelope of a column under ``key``; return the count and digest.
+
+        Raises:
+            RotationFailedError: When a value does not open under ``key``.
+        """
+        total = 0
+        digest = hashlib.sha256()
+        for row_key, envelope in self._iter_sealed(session, column):
+            try:
+                plaintext = crypto.decrypt_with_key(key, envelope)
+            except crypto.DecryptError as exc:
+                raise key_rotation.RotationFailedError(
+                    f"{_column_name(column)}: a value does not open under the new key"
+                ) from exc
+            _digest_value(digest, row_key, plaintext)
+            total += 1
+        return total, digest.hexdigest()
 
 
 def _replace_project_overrides(

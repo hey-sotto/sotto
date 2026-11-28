@@ -6,6 +6,8 @@ package com.doyledit.sotto.storekey
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -30,6 +32,19 @@ class WrappedFileKeyVaultTest {
 
             assertEquals(32, key.size)
             assertTrue("blob is persisted", file.exists() && file.length() > 0)
+        }
+
+    @Test
+    fun peekReadsTheKeyButNeverCreatesOne() =
+        runBlocking {
+            val file = tmp.newFile("store-key.enc").also { it.delete() }
+            val vault = WrappedFileKeyVault(file, wrapper())
+
+            assertNull(vault.peekStoreKey())
+            assertFalse("a read wrote nothing", file.exists())
+
+            val key = vault.loadOrCreateStoreKey()
+            assertArrayEquals(key, vault.peekStoreKey())
         }
 
     @Test
@@ -133,6 +148,31 @@ class WrappedFileKeyVaultTest {
         assertEquals(listOf(false), resets)
         assertThrows(IllegalStateException::class.java) { chosen.wrap(ByteArray(32)) }
         assertThrows(IllegalStateException::class.java) { chosen.unwrap(ByteArray(WRAPPED_BLOB_LEN.toInt())) }
+    }
+
+    // A pending rotation key is sealed under the KEK too. With a bare legacy active blob, "nothing
+    // sealed" used to be true, so one Keystore hiccup reset the KEK and orphaned the pending key,
+    // which the Mac may already hold.
+    @Test
+    fun aWrappedPendingKeyKeepsTheKekEvenWhenTheActiveBlobIsBare() {
+        val resets = mutableListOf<Boolean>()
+
+        val chosen =
+            selectStoreKeyWrapper(blobLength = 32L, pendingLength = WRAPPED_BLOB_LEN) { reset ->
+                resets += reset
+                error("keystore unavailable")
+            }
+
+        assertEquals("the KEK is never reset", listOf(false), resets)
+        assertThrows(IllegalStateException::class.java) { chosen.unwrap(ByteArray(WRAPPED_BLOB_LEN.toInt())) }
+        assertThrows(IllegalStateException::class.java) { chosen.wrap(ByteArray(32)) }
+    }
+
+    @Test
+    fun aBarePendingKeyStillAllowsTheFallbackLikeABareActiveOne() {
+        val chosen = selectStoreKeyWrapper(blobLength = 32L, pendingLength = 32L) { error("keystore unavailable") }
+
+        assertSame(IdentityKeyWrapper, chosen)
     }
 
     @Test

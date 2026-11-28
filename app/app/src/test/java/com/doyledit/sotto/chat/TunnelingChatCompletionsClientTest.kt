@@ -475,4 +475,26 @@ class TunnelingChatCompletionsClientTest {
     fun anyOtherNotFoundStaysAPlainHttpError() {
         assertEquals(TunnelingChatCompletionsClient.MAC_HTTP_ERROR, failureFor404("model_not_found").code)
     }
+
+    @Test
+    fun aTurnDuringAKeyRotationSaysSoInsteadOfAnOpaqueHttp503() {
+        val envelope =
+            """{"error":{"message":"rotating","type":"service_unavailable","param":null,""" +
+                """"code":"rotation_in_progress"}}"""
+        val http =
+            "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${envelope.length}\r\nConnection: close\r\n\r\n$envelope"
+        val connector = FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", http))
+
+        val failed =
+            runBlocking {
+                TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                    .stream(listOf(ChatMessage(Role.User, "hi")))
+                    .toList()
+                    .single() as StreamEvent.Failed
+            }
+
+        assertEquals("The Mac is rotating its key, try again in a moment.", failed.message)
+        assertEquals(TunnelingChatCompletionsClient.ROTATION_IN_PROGRESS, failed.code)
+    }
 }

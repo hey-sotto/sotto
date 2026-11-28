@@ -5,6 +5,7 @@ package com.doyledit.sotto.ui.settings
 
 import com.doyledit.sotto.settings.AppPreferences
 import com.doyledit.sotto.settings.TextSizeOption
+import com.doyledit.sotto.storekey.RotationStatus
 import com.doyledit.sotto.voice.VoicePreferences
 
 /**
@@ -55,6 +56,10 @@ enum class DestructiveAction {
  *     confirming: The destructive action awaiting confirmation, or null.
  *     about: The installed build's identity.
  *     keyBackup: The store-key backup section: its passphrase prompt and last outcome.
+ *     keyMismatch: True when the Mac refused this phone's key as not matching its data.
+ *     keyRetry: How the last Retry went, or null before one.
+ *     rotation: The store-key rotation section: progress, last result, what it still owes.
+ *     confirmingRotation: The rotate-key confirmation dialog is open.
  */
 data class SettingsUiState(
     val paired: Boolean = false,
@@ -69,9 +74,34 @@ data class SettingsUiState(
     val confirming: DestructiveAction? = null,
     val about: AboutInfo = AboutInfo(),
     val keyBackup: KeyBackupUiState = KeyBackupUiState(),
+    val keyMismatch: Boolean = false,
+    val keyRetry: KeyRetryStatus? = null,
+    val rotation: RotationStatus = RotationStatus(),
+    val confirmingRotation: Boolean = false,
 ) {
     /** The offered text size the stored scale reads as, for the chips. */
     val textSize: TextSizeOption get() = preferences.textSize
+}
+
+/** How the last Retry of key delivery went, shown beside the key-mismatch message. */
+enum class KeyRetryStatus {
+    /** The key is being offered to the Mac. */
+    SENDING,
+
+    /** The Mac accepted the key and is unlocked. */
+    UNLOCKED,
+
+    /** The Mac was already unlocked, so nothing was sent. */
+    ALREADY_UNLOCKED,
+
+    /** The Mac could not be reached, so nothing was checked. */
+    NOT_REACHABLE,
+
+    /** The key could not be sent for another reason. */
+    FAILED,
+
+    /** The Mac refused the key again. */
+    STILL_MISMATCHED,
 }
 
 /** The one-shot effects settings hands to the screen (CLAUDE.md: effects, not state). */

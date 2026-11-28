@@ -3,8 +3,8 @@
 
 """Shared pytest configuration for the orchestrator test suite.
 
-Importing ``orchestrator.main`` builds the process-wide store from
-``DATABASE_URL`` and applies migrations. To keep the suite hermetic, point that
+The process-wide stores are built from ``DATABASE_URL`` on first use (never at
+import) and apply migrations. To keep the suite hermetic, point that
 default at a throwaway SQLite file in a temp directory unless the environment
 already selects a backend (for example a CI Postgres URL). Tests that need their
 own database still override ``DATABASE_URL`` per-test via ``monkeypatch``.
@@ -105,6 +105,23 @@ def fresh_turn_notes() -> Iterator[None]:
     agent.forget_turn_notes()
     yield
     agent.forget_turn_notes()
+
+
+@pytest.fixture(autouse=True)
+def fresh_anchor_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Start and end every test with no remembered anchor, owed anchor, or settle timer.
+
+    ``anchor_prompt_cache`` records the client it anchored on and a gating ``caps.report``
+    arms a settle timer, both in module state, so without this a test could schedule a
+    real anchor on a client an earlier test left behind.
+    """
+    from orchestrator import main
+
+    monkeypatch.setattr(main, "_last_anchor", None)
+    monkeypatch.setattr(main, "_anchor_after_unlock", None)
+    monkeypatch.setattr(main, "_caps_reanchor_timer", None)
+    yield
+    main.cancel_caps_reanchor()
 
 
 @pytest.fixture(autouse=True)

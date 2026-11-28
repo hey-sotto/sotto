@@ -43,7 +43,12 @@ class ToolChannel(Protocol):
     """
 
     async def invoke(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Round-trip one client tool call to the phone and return its result.
 
@@ -52,6 +57,8 @@ class ToolChannel(Protocol):
             spec: The resolved spec (executor and risk tier).
             requires_confirmation: Whether the phone must gate the call on a
                 recorded human approval before it runs.
+            peer_id: The verified peer id of the phone that drove the turn. The call
+                runs on that phone only; None means the turn named no phone.
 
         Returns:
             The terminal :class:`ToolResult` the phone reported.
@@ -84,7 +91,12 @@ class SidecarToolDispatcher:
         return self._channel
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Dispatch one tool call to its executor and return the terminal result.
 
@@ -93,6 +105,8 @@ class SidecarToolDispatcher:
             spec: The resolved spec for the called tool (executor and risk tier).
             requires_confirmation: Whether the call must obtain a recorded human
                 approval before it runs, as resolved by the orchestrator.
+            peer_id: The verified peer id of the phone that drove the turn, passed to
+                the channel so a client tool runs on that phone.
 
         Returns:
             The terminal :class:`ToolResult`, ``unavailable`` when the tool has no
@@ -118,4 +132,6 @@ class SidecarToolDispatcher:
                     "message": "no phone control channel is connected for a client tool",
                 },
             )
-        return await self._channel.invoke(call, spec, requires_confirmation=requires_confirmation)
+        return await self._channel.invoke(
+            call, spec, requires_confirmation=requires_confirmation, peer_id=peer_id
+        )

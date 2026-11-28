@@ -483,7 +483,12 @@ class _NullDispatcher:
     """A dispatcher stand-in: its presence turns tool exposure on, no call is made."""
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         return ToolResult(status="ok", output={})
 

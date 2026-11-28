@@ -33,6 +33,7 @@ local/dev bring-up path (``SOTTO_STORE_ENCRYPTION`` and an optional base64
 from __future__ import annotations
 
 import base64
+import hmac
 import os
 import secrets
 
@@ -47,12 +48,17 @@ ENVELOPE_PREFIX = "sotto:enc:v1:"
 # AES-256 key length and GCM nonce length, in bytes.
 _KEY_LEN = 32
 _NONCE_LEN = 12
+_TAG_LEN = 16
 
 # Environment names for the local bring-up path. The canonical key source is the
 # phone over the transport; these exist so a developer can run the encrypted store
 # without the phone in the loop. ``SOTTO_STORE_KEY`` is base64 of 32 raw bytes.
 ENCRYPTION_ENABLED_ENV = "SOTTO_STORE_ENCRYPTION"
 STORE_KEY_ENV = "SOTTO_STORE_KEY"
+
+# The fixed plaintext sealed into the store canary (issue #372). It is not a secret: the
+# canary proves a key, it does not hide anything.
+CANARY_PLAINTEXT = "sotto-store-canary-v1"
 
 _TRUE_FLAGS = frozenset({"1", "true", "yes", "on"})
 
@@ -63,6 +69,15 @@ class SessionKeyUnavailableError(RuntimeError):
     This is the fail-loud posture: rather than silently persisting plaintext or
     returning ciphertext it cannot open, the store surfaces that the key has not
     been supplied for this session yet, or was dropped by a lock.
+    """
+
+
+class SealingPausedError(RuntimeError):
+    """Raised by :func:`encrypt` while a key rotation rewrites the store (issue #468).
+
+    A writer that seals during the rewrite would use the old key and could commit after
+    the key switch, leaving a value nothing opens. Refusing the seal makes that writer
+    fail loudly and retryably instead. The message carries no key or value.
     """
 
 
@@ -90,6 +105,7 @@ class DecryptError(RuntimeError):
 # through, exactly as the peer-header and memory switches are read globally.
 _enabled: bool = False
 _key: bytes | None = None
+_sealing_paused: bool = False
 
 
 def configure(*, enabled: bool) -> None:
@@ -189,6 +205,39 @@ def is_unlocked() -> bool:
     return _key is not None
 
 
+def key_matches(candidate: bytes) -> bool:
+    """Return whether ``candidate`` equals the held session key, in constant time.
+
+    The held key has no accessor on purpose; rotation (issue #468) needs to know that
+    the caller really holds it, and nothing more.
+
+    Arguments:
+        candidate: The key a caller offered.
+
+    Returns:
+        True only when a key is held and ``candidate`` is byte-for-byte equal to it.
+    """
+    key = _key
+    return key is not None and hmac.compare_digest(key, candidate)
+
+
+def pause_sealing() -> None:
+    """Make :func:`encrypt` refuse until :func:`resume_sealing` (a key rotation, #468)."""
+    global _sealing_paused
+    _sealing_paused = True
+
+
+def resume_sealing() -> None:
+    """Let :func:`encrypt` seal again. Idempotent."""
+    global _sealing_paused
+    _sealing_paused = False
+
+
+def sealing_paused() -> bool:
+    """Return whether :func:`encrypt` is refusing because a key rotation is rewriting."""
+    return _sealing_paused
+
+
 def _require_key() -> bytes:
     """Return the held key or fail loud when locked.
 
@@ -217,9 +266,24 @@ def encrypt(plaintext: str) -> str:
         ``sotto:enc:v1:`` + base64(nonce || ciphertext || tag).
 
     Raises:
+        SealingPausedError: While a key rotation is rewriting the store.
         SessionKeyUnavailableError: When encryption is enabled but locked.
     """
-    key = _require_key()
+    if _sealing_paused:
+        raise SealingPausedError("the store key is being rotated; retry shortly")
+    return encrypt_with_key(_require_key(), plaintext)
+
+
+def encrypt_with_key(key: bytes, plaintext: str) -> str:
+    """Encrypt a UTF-8 string under an explicit key, without holding it.
+
+    Arguments:
+        key: The 32-byte AES-256 key to seal with.
+        plaintext: The value to protect.
+
+    Returns:
+        ``sotto:enc:v1:`` + base64(nonce || ciphertext || tag).
+    """
     nonce = secrets.token_bytes(_NONCE_LEN)
     sealed = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), None)
     return ENVELOPE_PREFIX + base64.b64encode(nonce + sealed).decode("ascii")
@@ -237,6 +301,28 @@ def is_envelope(value: str) -> bool:
     return value.startswith(ENVELOPE_PREFIX)
 
 
+def is_well_formed_envelope(value: str) -> bool:
+    """Return whether a string is a structurally valid envelope (case-sensitive prefix).
+
+    Checks the marker, strict base64, and at least a nonce plus a GCM tag of bytes. It
+    says nothing about the key: a stray plaintext that merely starts with the marker
+    fails here, so it is never taken as evidence about a key (issue #372).
+
+    Arguments:
+        value: A stored string.
+
+    Returns:
+        True when the value could be an envelope this module produced.
+    """
+    if not value.startswith(ENVELOPE_PREFIX):
+        return False
+    try:
+        blob = base64.b64decode(value[len(ENVELOPE_PREFIX) :], validate=True)
+    except ValueError:
+        return False
+    return len(blob) >= _NONCE_LEN + _TAG_LEN
+
+
 def decrypt(token: str) -> str:
     """Decrypt a versioned envelope produced by :func:`encrypt`.
 
@@ -250,7 +336,24 @@ def decrypt(token: str) -> str:
         SessionKeyUnavailableError: When encryption is enabled but locked.
         DecryptError: When the key is wrong or the envelope is tampered or malformed.
     """
-    key = _require_key()
+    return decrypt_with_key(_require_key(), token)
+
+
+def decrypt_with_key(key: bytes, token: str) -> str:
+    """Decrypt an envelope under an explicit key, without holding it.
+
+    Lets unlock prove an offered key before the process-global key is set (issue #372).
+
+    Arguments:
+        key: The 32-byte AES-256 key to try.
+        token: The ``sotto:enc:v1:`` envelope string.
+
+    Returns:
+        The original UTF-8 plaintext.
+
+    Raises:
+        DecryptError: When the key is wrong or the envelope is tampered or malformed.
+    """
     body = token[len(ENVELOPE_PREFIX) :]
     try:
         blob = base64.b64decode(body, validate=True)
@@ -287,6 +390,7 @@ def reset_for_test() -> None:
     Test-only helper so a test that toggles encryption or unlocks a key does not
     leak that state into the next test.
     """
-    global _enabled, _key
+    global _enabled, _key, _sealing_paused
     _enabled = False
     _key = None
+    _sealing_paused = False

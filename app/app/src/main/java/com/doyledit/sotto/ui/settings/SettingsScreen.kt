@@ -117,13 +117,14 @@ fun SettingsScreen(
             }
             AssistantRoleCard(modifier = Modifier.fillMaxWidth())
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
-            KeyBackupSection(state.keyBackup, viewModel::onKeyBackup)
+            StoreKeySection(state, viewModel)
             AboutSection(state)
-            DataSection(viewModel::ask)
+            DataSection(viewModel::ask, enabled = !state.rotation.destructiveBlocked)
         }
     }
-    ConfirmDialog(state.confirming, viewModel::confirm, viewModel::dismiss)
-    KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup)
+    ConfirmDialog(state.confirming, state.rotation.unresolved, viewModel::confirm, viewModel::dismiss)
+    KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup, state.rotation.backupOwed)
+    KeyRotationDialog(state.confirmingRotation, onRotate = viewModel::rotateKey, onCancel = viewModel::dismissRotateKey)
 }
 
 @Composable
@@ -216,7 +217,10 @@ private fun AboutSection(state: SettingsUiState) {
 }
 
 @Composable
-private fun DataSection(onAsk: (DestructiveAction) -> Unit) {
+private fun DataSection(
+    onAsk: (DestructiveAction) -> Unit,
+    enabled: Boolean,
+) {
     SectionCard("Data") {
         Text(
             "Unpairing forgets the Mac and its trust entry. Erasing also clears your tool " +
@@ -226,8 +230,25 @@ private fun DataSection(onAsk: (DestructiveAction) -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = { onAsk(DestructiveAction.UNPAIR) }) { Text("Unpair") }
-            OutlinedButton(onClick = { onAsk(DestructiveAction.ERASE) }) { Text("Erase local data") }
+            OutlinedButton(onClick = { onAsk(DestructiveAction.UNPAIR) }, enabled = enabled) { Text("Unpair") }
+            OutlinedButton(onClick = { onAsk(DestructiveAction.ERASE) }, enabled = enabled) { Text("Erase local data") }
         }
     }
+}
+
+@Composable
+private fun StoreKeySection(
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+) {
+    KeyBackupSection(
+        state = state.keyBackup,
+        onIntent = viewModel::onKeyBackup,
+        keyMismatch = state.keyMismatch,
+        keyRetry = state.keyRetry,
+        onRetryKeyDelivery = viewModel::retryKeyDelivery,
+        rotation = state.rotation,
+        onRotate = viewModel::askRotateKey,
+        onDismissRotationResult = viewModel::dismissRotationResult,
+    )
 }

@@ -199,6 +199,13 @@ class TunnelingChatCompletionsClient(
         const val ORCHESTRATOR_LOCKED = "orchestrator_locked"
 
         /**
+         * The failure code for a turn the Mac refused because it is rotating its store key
+         * (503 `rotation_in_progress`, issue #468). It lasts seconds, and the same turn works
+         * afterward, so the conversation shows a short message rather than an HTTP error.
+         */
+        const val ROTATION_IN_PROGRESS = "rotation_in_progress"
+
+        /**
          * The failure code for a turn whose bound chat the Mac no longer has: a `404` with
          * `chat_not_found` or `project_not_found` (api.md 7.3 rule 4), because the chat was
          * deleted on the Mac, its project was, or the phone now talks to another Mac (issue

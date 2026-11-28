@@ -26,8 +26,10 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal, get_args
 
+from orchestrator import key_rotation
 from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.project_notes import one_line, render_notes_block
 
@@ -1166,6 +1168,119 @@ class ChatStore(ABC):
             The enablement and confirmation maps for each scope.
         """
 
+    @abstractmethod
+    def read_canary(self) -> str | None:
+        """Read the store key canary envelope (issue #372).
+
+        The canary is a known plaintext sealed with the session key through
+        :func:`orchestrator.crypto.encrypt_with_key`. It is stored as plain text, not
+        through a sealed column type, so it reads while the process is locked. It has
+        no REST route and never enters the sync log.
+
+        Returns:
+            The ``sotto:enc:v1:`` envelope, or None when none was ever written.
+        """
+
+    @abstractmethod
+    def write_canary(self, envelope: str) -> bool:
+        """Store the canary only if none exists yet (insert-if-absent).
+
+        Arguments:
+            envelope: The sealed canary envelope.
+
+        Returns:
+            True when this call wrote it, False when a canary was already there (a
+            racing unlock won) and nothing changed.
+        """
+
+    @abstractmethod
+    def replace_canary(self, envelope: str) -> None:
+        """Overwrite the canary, creating it when absent (key rotation, #468).
+
+        Arguments:
+            envelope: The sealed canary envelope under the new key.
+        """
+
+    @abstractmethod
+    def replace_canary_if(self, expected: str, envelope: str) -> bool:
+        """Overwrite the canary only while it still holds ``expected`` (compare-and-swap).
+
+        Unlock repairs a damaged canary through this, so two racing unlocks cannot both
+        win: the loser sees False and is held to whatever the winner wrote.
+
+        Arguments:
+            expected: The envelope text that was read and found damaged.
+            envelope: The sealed canary envelope to store in its place.
+
+        Returns:
+            True when the row held ``expected`` and now holds ``envelope``; False when
+            it was absent or already changed, in which case nothing was written.
+        """
+
+    @abstractmethod
+    def rotate_sealed(
+        self,
+        old_key: bytes,
+        new_key: bytes,
+        *,
+        before_commit: Callable[[], None] | None = None,
+    ) -> dict[str, int]:
+        """Re-encrypt every sealed value and the canary from ``old_key`` to ``new_key``.
+
+        One transaction. Every column from the model metadata is rewritten (so a future
+        sealed column is rotated without anyone listing it), values that are not
+        well-formed envelopes are left alone, and before the commit every rewritten value
+        is re-read and opened under ``new_key``, per-column counts are compared with the
+        counts before, and the canary is opened under ``new_key``. Any failure rolls the
+        whole transaction back and leaves the store untouched (issue #468).
+
+        Arguments:
+            old_key: The key the store is sealed under.
+            new_key: The key to seal it under.
+            before_commit: Called after verification, inside the transaction; raising
+                aborts it.
+
+        Returns:
+            The number of values rewritten, keyed ``table.column`` (empty for a store
+            that holds nothing sealed).
+
+        Raises:
+            RotationFailedError: When the rewrite or its verification failed.
+        """
+
+    def database_file(self) -> Path | None:
+        """Return the SQLite file backing this store, or None (in-memory, Postgres)."""
+        return None
+
+    def snapshot_to(self, dest: Path) -> None:
+        """Write a consistent copy of the database file to ``dest`` (SQLite only).
+
+        Arguments:
+            dest: An existing empty file to fill.
+
+        Raises:
+            NotImplementedError: For a backend with no database file.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def sealed_samples(self) -> list[str]:
+        """Return real sealed values from every sealed column, raw and undecrypted.
+
+        Used to prove an offered key on a store that has no canary (issue #372). A few
+        of the newest and of the oldest values per sealed column (a bounded number, so a
+        store mixing two keys shows both), across every
+        column typed ``EncryptedText`` or ``EncryptedJSON``, so a store holding only audit
+        or grant rows still has evidence. Only well-formed ``sotto:enc:v1:`` envelopes are
+        returned (case-sensitive prefix, valid base64, at least nonce plus tag), so a
+        stray plaintext row is never evidence. Reads the stored text directly, so it
+        works while locked and a wrong key cannot error inside a column type.
+
+        Returns:
+            The envelopes, the newest first then the oldest within each column; empty
+            when the store holds no sealed value (including every in-memory store).
+        """
+
 
 # What a chat's notes lose: everything it wrote (a move), or its live notes only,
 # keeping the tombstones so a deleted note stays deleted (made private).
@@ -1526,6 +1641,7 @@ class InMemoryChatStore(ChatStore):
         self._notes: dict[str, ProjectNote] = {}
         self._tool_policies: dict[tuple[str, str, str | None], ToolPolicy] = {}
         self._lock = threading.RLock()
+        self._canary: str | None = None
 
     def create_project(
         self,
@@ -2084,6 +2200,51 @@ class InMemoryChatStore(ChatStore):
                 project_id = chat.project_id if chat is not None else None
             policies = list(self._tool_policies.values())
         return split_policies(policies, project_id=project_id, chat_id=chat_id)
+
+    def read_canary(self) -> str | None:
+        """Read the canary envelope. See ChatStore.read_canary."""
+        with self._lock:
+            return self._canary
+
+    def write_canary(self, envelope: str) -> bool:
+        """Insert the canary if absent. See ChatStore.write_canary."""
+        with self._lock:
+            if self._canary is not None:
+                return False
+            self._canary = envelope
+            return True
+
+    def replace_canary(self, envelope: str) -> None:
+        """Overwrite the canary. See ChatStore.replace_canary."""
+        with self._lock:
+            self._canary = envelope
+
+    def replace_canary_if(self, expected: str, envelope: str) -> bool:
+        """Swap the canary if it still matches. See ChatStore.replace_canary_if."""
+        with self._lock:
+            if self._canary != expected:
+                return False
+            self._canary = envelope
+            return True
+
+    def rotate_sealed(
+        self,
+        old_key: bytes,
+        new_key: bytes,
+        *,
+        before_commit: Callable[[], None] | None = None,
+    ) -> dict[str, int]:
+        """Reseal the canary; nothing else is sealed here. See ChatStore.rotate_sealed."""
+        with self._lock:
+            replacement = key_rotation.reseal_canary(self._canary, old_key, new_key)
+            if before_commit is not None:
+                before_commit()
+            self._canary = replacement
+        return {}
+
+    def sealed_samples(self) -> list[str]:
+        """Hold nothing sealed: this backend keeps plaintext. See ChatStore.sealed_samples."""
+        return []
 
 
 def _chat_copy(chat: Chat) -> Chat:
