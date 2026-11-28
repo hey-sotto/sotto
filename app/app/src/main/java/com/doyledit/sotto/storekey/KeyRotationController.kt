@@ -90,7 +90,10 @@ data class RotationStatus(
     val backupOwed: Boolean = false,
     val copyNotDeleted: Boolean = false,
     val finishing: Boolean = false,
-)
+) {
+    /** Whether the key itself is being changed or settled, so erase, unpair and restore wait. */
+    val keyBusy: Boolean get() = inFlight || unresolved || finishing
+}
 
 /**
  * Rotates the Mac's store key from the phone (issue #468).
@@ -141,6 +144,12 @@ class KeyRotationController(
     // One rotation, settle or confirm at a time, from tap to the last confirm attempt.
     private val running = Mutex()
 
+    init {
+        // The pending slot is read as soon as the controller exists, so `unresolved` is right
+        // before the first Settings visit ever asks.
+        scope.launch { refresh() }
+    }
+
     /** Re-read the owed flags and the pending slot, after a delivery or a resume may have moved them. */
     suspend fun refresh() {
         _status.update { it.copy(unresolved = hasPending(), backupOwed = state.backupOwed) }
@@ -173,6 +182,7 @@ class KeyRotationController(
         state.confirmOwed = false
         state.backupOwed = false
         state.pendingPeer = null
+        state.owedPeer = null
         _status.value = RotationStatus()
     }
 
@@ -270,7 +280,9 @@ class KeyRotationController(
     // old copy is the only thing the owner's existing backup file can still open, so it stays until
     // the new key has a backup of its own. (The Mac also deletes it on the first unlock with the new
     // key.) A switch to "confirm at once" is this line.
-    private fun confirmMayBeSent(): Boolean = !state.backupOwed
+    // And only to the Mac that rotated: another Mac cannot hold this key, and asking it would end
+    // the obligation (a 409 clears the flag) while the first Mac keeps its copy.
+    private fun confirmMayBeSent(): Boolean = !state.backupOwed && state.owedPeer?.let { it == peerId() } != false
 
     private suspend fun hasPending(): Boolean =
         runCatching { vault.peekPendingKey()?.also { it.fill(0) } != null }

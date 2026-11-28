@@ -47,6 +47,7 @@ internal class FakeRotationState(
     override var confirmOwed: Boolean = false,
     override var backupOwed: Boolean = false,
     override var pendingPeer: String? = null,
+    override var owedPeer: String? = null,
     private val events: MutableList<String>? = null,
 ) : RotationStateStore {
     override fun owePromotion(confirm: Boolean) {

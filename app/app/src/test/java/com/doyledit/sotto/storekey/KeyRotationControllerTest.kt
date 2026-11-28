@@ -561,4 +561,61 @@ class KeyRotationControllerTest {
             assertTrue(rig.rotation.confirmCalls.isEmpty())
             assertTrue(rig.state.confirmOwed)
         }
+
+    // --- Fix round 2 ---------------------------------------------------------------------------
+
+    @Test
+    fun aPendingKeyReadsAsUnresolvedBeforeAnyRefresh() =
+        runTest {
+            val rig = Rig(this, pending = ByteArray(32) { 5 })
+
+            advanceUntilIdle()
+
+            assertTrue("no refresh was called", rig.controller.status.value.unresolved)
+        }
+
+    @Test
+    fun theKeyIsBusyWhileRotatingSettlingOrUnsettled() {
+        assertFalse(RotationStatus().keyBusy)
+        assertTrue(RotationStatus(inFlight = true).keyBusy)
+        assertTrue(RotationStatus(unresolved = true).keyBusy)
+        assertTrue(RotationStatus(finishing = true).keyBusy)
+        assertFalse(RotationStatus(backupOwed = true).keyBusy)
+    }
+
+    @Test
+    fun aPromotionRecordsTheMacThatRotatedWithTheOwedFlags() =
+        runTest {
+            val rig = Rig(this, peer = "mac-a")
+
+            rig.controller.rotate()
+
+            assertEquals("mac-a", rig.state.owedPeer)
+        }
+
+    @Test
+    fun anOwedConfirmIsNotSentToAnotherMacAndStaysOwed() =
+        runTest {
+            val state = FakeRotationState(confirmOwed = true, backupOwed = false, owedPeer = "mac-a")
+            val other = Rig(this, state = state, peer = "mac-b")
+
+            other.controller.resumeOwedConfirm()
+
+            assertTrue(other.rotation.confirmCalls.isEmpty())
+            assertTrue("the obligation survives the other pairing", state.confirmOwed)
+            val same = Rig(this, state = state, peer = "mac-a")
+            same.controller.resumeOwedConfirm()
+            assertEquals(1, same.rotation.confirmCalls.size)
+            assertFalse(state.confirmOwed)
+        }
+
+    @Test
+    fun resetForgetsTheOwedMacToo() =
+        runTest {
+            val rig = Rig(this, state = FakeRotationState(owedPeer = "mac-a"))
+
+            rig.controller.reset()
+
+            assertNull(rig.state.owedPeer)
+        }
 }

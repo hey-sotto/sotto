@@ -24,11 +24,18 @@ interface RotationStateStore {
     var pendingPeer: String?
 
     /**
+     * The Mac whose rotation the owed confirm and backup belong to (its node id), or null when
+     * unknown. Recorded by [owePromotion]; the confirm is sent only to that Mac.
+     */
+    var owedPeer: String?
+
+    /**
      * Record, durably, that a promotion is about to happen: the backup is owed, and the confirm
      * too when [confirm]. Called BEFORE the rename that makes the new key active, so a kill right
      * after it can only leave a harmless nag, never a silent loss of the obligation.
      */
     fun owePromotion(confirm: Boolean) {
+        owedPeer = pendingPeer
         backupOwed = true
         if (confirm) confirmOwed = true
     }
@@ -53,7 +60,12 @@ class PreferenceRotationStateStore(private val prefs: PreferenceBackend) : Rotat
         get() = prefs.string(PENDING_PEER)
         set(value) = prefs.putString(PENDING_PEER, value)
 
+    override var owedPeer: String?
+        get() = prefs.string(OWED_PEER)
+        set(value) = prefs.putString(OWED_PEER, value)
+
     override fun owePromotion(confirm: Boolean) {
+        prefs.putString(OWED_PEER, pendingPeer)
         prefs.putBooleanNow(BACKUP_OWED, true)
         if (confirm) prefs.putBooleanNow(CONFIRM_OWED, true)
     }
@@ -65,6 +77,7 @@ class PreferenceRotationStateStore(private val prefs: PreferenceBackend) : Rotat
         private const val CONFIRM_OWED = "confirm_owed"
         private const val BACKUP_OWED = "backup_owed"
         private const val PENDING_PEER = "pending_peer"
+        private const val OWED_PEER = "owed_peer"
 
         /** The store over this app's `SharedPreferences`. */
         fun forContext(context: Context): RotationStateStore {

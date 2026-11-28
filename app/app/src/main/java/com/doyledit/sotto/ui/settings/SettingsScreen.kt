@@ -119,7 +119,7 @@ fun SettingsScreen(
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
             StoreKeySection(state, viewModel)
             AboutSection(state)
-            DataSection(viewModel::ask, enabled = !state.rotation.inFlight)
+            DataSection(viewModel::ask, enabled = !state.rotation.keyBusy)
         }
     }
     ConfirmDialog(state.confirming, viewModel::confirm, viewModel::dismiss)

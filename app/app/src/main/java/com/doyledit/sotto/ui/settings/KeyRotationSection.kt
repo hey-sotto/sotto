@@ -15,7 +15,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.doyledit.sotto.R
 import com.doyledit.sotto.storekey.KEY_MISMATCH_MESSAGE
 import com.doyledit.sotto.storekey.RotationOutcome
 import com.doyledit.sotto.storekey.RotationStatus
@@ -61,7 +63,7 @@ internal fun KeyRotationRows(
         )
     }
     status.outcome?.let { outcome ->
-        val text = outcomeText(outcome)
+        val text = if (outcome == RotationOutcome.Rotated) backupText(backupLine(status)) else outcomeText(outcome)
         val good = outcome == RotationOutcome.Rotated
         Text(
             text,
@@ -99,9 +101,9 @@ private fun RotationButtons(
 
 @Composable
 private fun RotationNotes(status: RotationStatus) {
-    if (status.backupOwed && status.outcome != RotationOutcome.Rotated) {
+    if (backupLine(status) == BackupLine.BACK_UP_NOW && status.outcome != RotationOutcome.Rotated) {
         Text(
-            BACK_UP_NOW,
+            backupText(BackupLine.BACK_UP_NOW),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
@@ -160,7 +162,29 @@ internal fun KeyRotationDialog(
     )
 }
 
-private const val BACK_UP_NOW = "The key was rotated. Back up the new key now."
+/** What the line under a finished rotation says about the backup of the new key. */
+internal enum class BackupLine { NONE, BACK_UP_NOW, BACKED_UP }
+
+/**
+ * The backup line for the status: ask for the backup only while one is owed and the key is
+ * settled, say it is done once it is, and say nothing while the key is still being settled.
+ */
+internal fun backupLine(status: RotationStatus): BackupLine =
+    when {
+        status.unresolved -> BackupLine.NONE
+        status.backupOwed -> BackupLine.BACK_UP_NOW
+        status.outcome == RotationOutcome.Rotated -> BackupLine.BACKED_UP
+        else -> BackupLine.NONE
+    }
+
+@Composable
+private fun backupText(line: BackupLine): String =
+    when (line) {
+        BackupLine.BACK_UP_NOW -> stringResource(R.string.rotation_back_up_now)
+        BackupLine.BACKED_UP -> stringResource(R.string.rotation_backed_up)
+        BackupLine.NONE -> ""
+    }
+
 private const val UNRESOLVED =
     "A rotation did not finish cleanly, so it is not known which key your Mac holds. This phone " +
         "keeps both keys and checks again when you open Settings or your Mac unlocks. Backing up " +
@@ -168,7 +192,7 @@ private const val UNRESOLVED =
 
 private fun outcomeText(outcome: RotationOutcome): String =
     when (outcome) {
-        RotationOutcome.Rotated -> BACK_UP_NOW
+        RotationOutcome.Rotated -> ""
         is RotationOutcome.RolledBack ->
             "The rotation failed and was rolled back. Your old key still works." +
                 (outcome.detail?.let { " Your Mac said: $it" } ?: "")
@@ -193,7 +217,7 @@ private fun pendingText(outcome: RotationOutcome): String =
         RotationOutcome.PromoteFailed ->
             "Your Mac rotated its key, but this phone could not switch to the new one. The new key " +
                 "is kept and this phone tries again when you open Settings or your Mac unlocks. " +
-                "Do not erase or restore until it does."
+                "Erase, unpair and restore stay off until it does."
         RotationOutcome.NotPaired -> "Pair a Mac first."
         else -> "An unfinished rotation belongs to a different Mac. Pair that Mac again to finish it."
     }

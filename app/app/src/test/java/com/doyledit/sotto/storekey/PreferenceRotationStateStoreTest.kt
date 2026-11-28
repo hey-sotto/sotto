@@ -36,6 +36,16 @@ class PreferenceRotationStateStoreTest {
     }
 
     @Test
+    fun owingAPromotionRecordsTheMacThatRotated() {
+        val store = PreferenceRotationStateStore(FakePreferenceBackend())
+        store.pendingPeer = "mac-a"
+
+        store.owePromotion(confirm = true)
+
+        assertEquals("mac-a", store.owedPeer)
+    }
+
+    @Test
     fun thePendingMacIsKeptAndCleared() {
         val store = PreferenceRotationStateStore(FakePreferenceBackend())
 

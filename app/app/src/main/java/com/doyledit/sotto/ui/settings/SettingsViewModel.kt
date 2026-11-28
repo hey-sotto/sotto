@@ -170,7 +170,9 @@ class SettingsViewModel(
                 _state.value = _state.value.copy(rotation = current)
                 val outcome = current.outcome
                 // The new key is the phone's only lasting copy: back it up straight away.
-                if (outcome == RotationOutcome.Rotated && lastRotationOutcome != RotationOutcome.Rotated) {
+                if (outcome == RotationOutcome.Rotated && lastRotationOutcome != RotationOutcome.Rotated &&
+                    current.backupOwed
+                ) {
                     owedBackupOffered = true
                     startExport()
                 }
@@ -192,7 +194,7 @@ class SettingsViewModel(
         when (intent) {
             KeyBackupIntent.StartExport -> startExport()
             // A restore replaces the key a promotion is about to replace: never both at once.
-            KeyBackupIntent.StartRestore -> if (!_state.value.rotation.inFlight) keyBackup.handle(intent)
+            KeyBackupIntent.StartRestore -> if (!_state.value.rotation.keyBusy) keyBackup.handle(intent)
             else -> keyBackup.handle(intent)
         }
     }
@@ -298,10 +300,12 @@ class SettingsViewModel(
             if (keyDelivery.revalidate()) dropRetryResult()
         }
         viewModelScope.launch {
+            // Read the pending slot first: the settle below can wait 15 s on a half-open link,
+            // and until then the export must already know a rotation is unsettled.
+            rotation.refresh()
             // A pending key on a Mac that stayed unlocked is settled by asking it directly; an
             // unlock settles one on a Mac that was locked, and refresh reads either result.
             rotation.settlePending()
-            rotation.refresh()
             val owed = rotation.status.value.backupOwed
             if (owed && !owedBackupOffered && _state.value.keyBackup.prompt == null) {
                 owedBackupOffered = true
@@ -355,8 +359,9 @@ class SettingsViewModel(
 
     /** Ask before running a destructive action; nothing happens until [confirm]. */
     fun ask(action: DestructiveAction) {
-        // The Mac may be about to hold a key that only the vault's pending slot has.
-        if (_state.value.rotation.inFlight) return
+        // The Mac may hold a key that only the vault's pending slot has, and a promotion or a
+        // settle may be about to move it.
+        if (_state.value.rotation.keyBusy) return
         _state.value = _state.value.copy(confirming = action)
     }
 

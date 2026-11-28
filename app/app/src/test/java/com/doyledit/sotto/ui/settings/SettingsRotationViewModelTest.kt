@@ -17,6 +17,7 @@ import com.doyledit.sotto.storekey.RestoreResult
 import com.doyledit.sotto.storekey.RotateResult
 import com.doyledit.sotto.storekey.RotatingFakeVault
 import com.doyledit.sotto.storekey.RotationOutcome
+import com.doyledit.sotto.storekey.RotationStatus
 import com.doyledit.sotto.storekey.ScriptedUnlockClient
 import com.doyledit.sotto.storekey.StoreKeyBackup
 import com.doyledit.sotto.storekey.StoreKeyDeliverer
@@ -35,6 +36,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -86,6 +88,8 @@ class SettingsRotationViewModelTest {
     private val state = FakeRotationState()
     private val vault = RotatingFakeVault()
     private var readiness = Readiness.Ready
+    private var readinessGate: CompletableDeferred<Unit>? = null
+    private var controller: KeyRotationController? = null
     private val appBackend = FakePreferenceBackend()
     private val chatBackend = FakePreferenceBackend()
     private val voiceBackend = FakePreferenceBackend()
@@ -112,15 +116,18 @@ class SettingsRotationViewModelTest {
         val unlock = ScriptedUnlockClient(Readiness.Ready)
         val deliverer = StoreKeyDeliverer(vault, unlock)
         val controller =
-            KeyRotationController(
+            controller ?: KeyRotationController(
                 vault = vault,
                 client = client,
-                readiness = { readiness },
+                readiness = {
+                    readinessGate?.await()
+                    readiness
+                },
                 deliverer = deliverer,
                 state = state,
                 paired = { MacPeerStore(peerFile).load() != null },
                 scope = CoroutineScope(SupervisorJob() + dispatcher),
-            )
+            ).also { this.controller = it }
         return SettingsViewModel(
             preferences = AppPreferencesStore(appBackend, chatBackend),
             voice = VoicePreferencesStore(voiceBackend),
@@ -385,6 +392,72 @@ class SettingsRotationViewModelTest {
             assertEquals(RotationOutcome.Rotated, subject.state.value.rotation.outcome)
             assertEquals(KeyBackupMode.EXPORT, subject.state.value.keyBackup.prompt?.mode)
         }
+
+    // --- Fix round 2 ----------------------------------------------------------------------
+
+    @Test
+    fun aPendingKeyBlocksTheExportFromTheFirstRefreshEvenWhileTheProbeNeverAnswers() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            runCurrent()
+            vault.pending = ByteArray(32) { 55 }
+            readinessGate = CompletableDeferred()
+
+            subject.refresh()
+            runCurrent()
+
+            assertTrue("the probe is still waiting", readinessGate?.isCompleted == false)
+            assertTrue(subject.state.value.rotation.unresolved)
+            subject.onKeyBackup(KeyBackupIntent.StartExport)
+            runCurrent()
+            assertNull(subject.state.value.keyBackup.prompt)
+            readinessGate!!.complete(Unit)
+            advanceUntilIdle()
+        }
+
+    @Test
+    fun aFinishedBackupIsNotOfferedAgainWhenSettingsIsReopened() =
+        runTest(dispatcher) {
+            val first = viewModel()
+            first.rotateKey()
+            advanceUntilIdle()
+            saveBackup(first)
+            assertFalse(state.backupOwed)
+            assertEquals(RotationOutcome.Rotated, first.state.value.rotation.outcome)
+
+            val reopened = viewModel()
+            advanceUntilIdle()
+
+            assertNull("the backup is done: no prompt", reopened.state.value.keyBackup.prompt)
+        }
+
+    @Test
+    fun eraseUnpairAndRestoreAreRefusedWhileARotationIsUnsettled() =
+        runTest(dispatcher) {
+            client.answer = RotateResult.Unknown
+            val subject = viewModel()
+            subject.rotateKey()
+            advanceUntilIdle()
+            assertTrue(subject.state.value.rotation.unresolved)
+
+            subject.ask(DestructiveAction.ERASE)
+            subject.ask(DestructiveAction.UNPAIR)
+            subject.onKeyBackup(KeyBackupIntent.StartRestore)
+            advanceUntilIdle()
+
+            assertNull(subject.state.value.confirming)
+            assertNull(subject.state.value.keyBackup.prompt)
+        }
+
+    @Test
+    fun theRotatedLineAsksForTheBackupOnlyWhileOneIsOwedAndTheKeyIsSettled() {
+        val owed = RotationStatus(backupOwed = true, outcome = RotationOutcome.Rotated)
+        assertEquals(BackupLine.BACK_UP_NOW, backupLine(owed))
+        assertEquals(BackupLine.BACKED_UP, backupLine(owed.copy(backupOwed = false)))
+        assertEquals(BackupLine.NONE, backupLine(owed.copy(unresolved = true)))
+        assertEquals(BackupLine.BACK_UP_NOW, backupLine(owed.copy(outcome = null)))
+        assertEquals(BackupLine.NONE, backupLine(RotationStatus()))
+    }
 
     private companion object {
         const val PASS = "correct horse battery staple"

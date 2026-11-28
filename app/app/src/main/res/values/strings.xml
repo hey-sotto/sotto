@@ -13,4 +13,6 @@
     <string name="model_download_channel_name">Model downloads</string>
     <string name="model_download_complete_title">Model ready</string>
     <string name="model_download_complete_text">%s finished downloading</string>
+    <string name="rotation_back_up_now">The key was rotated. Back up the new key now.</string>
+    <string name="rotation_backed_up">The key was rotated and the new key is backed up.</string>
 </resources>

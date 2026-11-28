@@ -142,7 +142,7 @@ internal fun KeyBackupSection(
             ) { Text("Back up key") }
             OutlinedButton(
                 onClick = { onIntent(KeyBackupIntent.StartRestore) },
-                enabled = !rotation.inFlight,
+                enabled = !rotation.keyBusy,
             ) { Text("Restore key") }
         }
         state.notice?.let { KeyBackupNoticeText(it) }
