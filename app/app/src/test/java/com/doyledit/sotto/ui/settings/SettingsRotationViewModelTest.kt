@@ -11,6 +11,7 @@ import com.doyledit.sotto.storekey.ConfirmResult
 import com.doyledit.sotto.storekey.ExportResult
 import com.doyledit.sotto.storekey.FakeRotationState
 import com.doyledit.sotto.storekey.KeyRotationController
+import com.doyledit.sotto.storekey.ProbeResult
 import com.doyledit.sotto.storekey.Readiness
 import com.doyledit.sotto.storekey.RestoreResult
 import com.doyledit.sotto.storekey.RotateResult
@@ -77,6 +78,8 @@ class SettingsRotationViewModelTest {
         }
 
         override suspend fun confirm(keyB64: String) = ConfirmResult.Confirmed
+
+        override suspend fun probe(keyB64: String) = ProbeResult.Verified
     }
 
     private val client = Client()

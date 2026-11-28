@@ -24,10 +24,12 @@ class KeyRotationControllerTest {
     private class ScriptedRotation(
         val rotateAnswers: MutableList<RotateResult> = mutableListOf(),
         val confirmAnswers: MutableList<ConfirmResult> = mutableListOf(),
+        val probeAnswers: MutableList<ProbeResult> = mutableListOf(),
         private val events: MutableList<String>,
     ) : StoreRotationClient {
         val rotateCalls = mutableListOf<Pair<String, String>>()
         val confirmCalls = mutableListOf<String>()
+        val probeCalls = mutableListOf<String>()
         var gate: CompletableDeferred<Unit>? = null
 
         override suspend fun rotate(
@@ -45,6 +47,12 @@ class KeyRotationControllerTest {
             confirmCalls += keyB64
             return confirmAnswers.removeFirstOrNull() ?: ConfirmResult.Confirmed
         }
+
+        override suspend fun probe(keyB64: String): ProbeResult {
+            events += "probe"
+            probeCalls += keyB64
+            return probeAnswers.removeFirstOrNull() ?: ProbeResult.Verified
+        }
     }
 
     @Suppress("LongParameterList")
@@ -56,6 +64,7 @@ class KeyRotationControllerTest {
         unlockAnswers: List<UnlockResult> = emptyList(),
         rotate: List<RotateResult> = emptyList(),
         confirm: List<ConfirmResult> = emptyList(),
+        probe: List<ProbeResult> = emptyList(),
         state: FakeRotationState? = null,
         peer: String? = null,
         readinessGate: CompletableDeferred<Unit>? = null,
@@ -65,7 +74,7 @@ class KeyRotationControllerTest {
         val events = mutableListOf<String>()
         val state: FakeRotationState = state ?: FakeRotationState(events = events)
         val vault = RotatingFakeVault(pending = pending, events = events)
-        val rotation = ScriptedRotation(rotate.toMutableList(), confirm.toMutableList(), events)
+        val rotation = ScriptedRotation(rotate.toMutableList(), confirm.toMutableList(), probe.toMutableList(), events)
         val unlock = ScriptedUnlockClient(readiness, unlockAnswers.toMutableList())
         val deliverer = StoreKeyDeliverer(vault, unlock)
         val oldKey = vault.active!!.copyOf()
@@ -279,12 +288,14 @@ class KeyRotationControllerTest {
     @Test
     fun anOldPendingKeyTheMacHoldsIsPromotedInsteadOfRotatingAgain() =
         runTest {
-            val rig = Rig(this, pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.Confirmed))
+            val rig = Rig(this, pending = ByteArray(32) { 55 }, probe = listOf(ProbeResult.Verified))
 
             rig.controller.rotate()
 
             assertEquals(RotationOutcome.Rotated, rig.controller.status.value.outcome)
             assertTrue(rig.state.backupOwed)
+            assertTrue("the Mac keeps its copy until the backup", rig.rotation.confirmCalls.isEmpty())
+            assertTrue("the confirm is owed", rig.state.confirmOwed)
             assertTrue("no new rotation", rig.rotation.rotateCalls.isEmpty())
             assertArrayEquals(ByteArray(32) { 55 }, rig.vault.active)
             assertNull(rig.vault.pending)
@@ -297,12 +308,14 @@ class KeyRotationControllerTest {
                 Rig(
                     this,
                     pending = ByteArray(32) { 55 },
-                    confirm = listOf(ConfirmResult.KeyMismatch, ConfirmResult.Confirmed),
+                    probe = listOf(ProbeResult.KeyMismatch),
                 )
 
             rig.controller.rotate()
 
             assertEquals(RotationOutcome.Rotated, rig.controller.status.value.outcome)
+            assertEquals(1, rig.rotation.probeCalls.size)
+            assertTrue("a probe never deletes", rig.rotation.confirmCalls.isEmpty())
             assertEquals(1, rig.rotation.rotateCalls.size)
             assertEquals(b64(rig.oldKey), rig.rotation.rotateCalls.single().first)
         }
@@ -310,7 +323,7 @@ class KeyRotationControllerTest {
     @Test
     fun anOldPendingKeyThatCannotBeResolvedBlocksANewRotation() =
         runTest {
-            val rig = Rig(this, pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.Failed))
+            val rig = Rig(this, pending = ByteArray(32) { 55 }, probe = listOf(ProbeResult.Unknown))
 
             rig.controller.rotate()
 
@@ -419,7 +432,7 @@ class KeyRotationControllerTest {
     @Test
     fun aPendingKeyOnAMacThatStaysUnlockedIsSettledByAskingIt() =
         runTest {
-            val rig = Rig(this, pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.Confirmed))
+            val rig = Rig(this, pending = ByteArray(32) { 55 }, probe = listOf(ProbeResult.Verified))
 
             rig.controller.settlePending()
 
@@ -427,17 +440,29 @@ class KeyRotationControllerTest {
             assertNull(rig.vault.pending)
             assertEquals(RotationOutcome.Rotated, rig.controller.status.value.outcome)
             assertTrue(rig.state.backupOwed)
-            assertFalse("the probe already dropped the copy", rig.state.confirmOwed)
+            assertEquals(
+                "only a probe, which deletes nothing",
+                listOf("probe"),
+                rig.events.filter { it == "probe" || it == "confirm" },
+            )
+            assertTrue("the confirm is owed until the backup", rig.state.confirmOwed)
             assertFalse(rig.controller.status.value.unresolved)
+
+            backUp(rig)
+
+            assertEquals("the real confirm follows the backup", 1, rig.rotation.confirmCalls.size)
+            assertEquals(b64(rig.vault.active!!), rig.rotation.confirmCalls.single())
+            assertFalse(rig.state.confirmOwed)
         }
 
     @Test
     fun settlingDiscardsAPendingKeyTheMacNeverHeldAndKeepsTheActiveOne() =
         runTest {
-            val rig = Rig(this, pending = ByteArray(32) { 55 }, confirm = listOf(ConfirmResult.KeyMismatch))
+            val rig = Rig(this, pending = ByteArray(32) { 55 }, probe = listOf(ProbeResult.KeyMismatch))
 
             rig.controller.settlePending()
 
+            assertTrue(rig.rotation.confirmCalls.isEmpty())
             assertNull(rig.vault.pending)
             assertArrayEquals(rig.oldKey, rig.vault.active)
             assertNull(rig.controller.status.value.outcome)
@@ -457,7 +482,7 @@ class KeyRotationControllerTest {
             )
             ) {
                 rig.controller.settlePending()
-                assertTrue(rig.rotation.confirmCalls.isEmpty())
+                assertTrue(rig.rotation.confirmCalls.isEmpty() && rig.rotation.probeCalls.isEmpty())
             }
         }
 
@@ -470,7 +495,8 @@ class KeyRotationControllerTest {
             rig.controller.rotate()
 
             assertEquals(RotationOutcome.OtherMacPending, rig.controller.status.value.outcome)
-            assertTrue(rig.rotation.confirmCalls.isEmpty() && rig.rotation.rotateCalls.isEmpty())
+            assertTrue(rig.rotation.confirmCalls.isEmpty() && rig.rotation.probeCalls.isEmpty())
+            assertTrue(rig.rotation.rotateCalls.isEmpty())
             assertEquals("kept", 32, rig.vault.pending!!.size)
             rig.controller.settlePending()
             assertEquals("kept", 32, rig.vault.pending!!.size)

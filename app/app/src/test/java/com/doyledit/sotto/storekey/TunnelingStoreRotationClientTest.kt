@@ -56,6 +56,8 @@ class TunnelingStoreRotationClientTest {
 
     private fun rotate(response: String) = runBlocking { client(response).first.rotate("T0xE", "TkVX") }
 
+    private fun probe(response: String) = runBlocking { client(response).first.probe("TkVX") }
+
     private fun confirm(response: String) = runBlocking { client(response).first.confirm("TkVX") }
 
     @Test
@@ -232,5 +234,24 @@ class TunnelingStoreRotationClientTest {
         assertEquals(ConfirmResult.Failed, confirm(http("500 Internal Server Error", envelope("other"))))
         assertEquals(ConfirmResult.Failed, confirm(http("502 Bad Gateway", "")))
         assertEquals(ConfirmResult.Failed, confirm(""))
+    }
+
+    @Test
+    fun probePostsTheProbeFlagAndOnlyAVerifiedBodyIsVerified() {
+        val (c, connector) = client(http("200 OK", """{"status":"verified"}"""))
+        assertEquals(ProbeResult.Verified, runBlocking { c.probe("TkVX") })
+        val sent = connector.sent.toByteArray().decodeToString()
+        assertTrue(sent.contains("POST /v1/rotate-key/confirm "))
+        assertTrue(sent.contains("\"key\":\"TkVX\"") && sent.contains("\"probe\":true"))
+
+        assertEquals(ProbeResult.KeyMismatch, probe(http("409 Conflict", envelope("key_mismatch"))))
+        // A Mac that ignores the flag answers "confirmed" (and has deleted its copy): not verified.
+        assertEquals(ProbeResult.Unknown, probe(http("200 OK", """{"status":"confirmed"}""")))
+        assertEquals(ProbeResult.Unknown, probe(http("204 No Content", "")))
+        assertEquals(ProbeResult.Unknown, probe(http("200 OK", "not json")))
+        assertEquals(ProbeResult.Unknown, probe(http("409 Conflict", envelope("rotation_in_progress"))))
+        assertEquals(ProbeResult.Unknown, probe(http("503 Service Unavailable", envelope("orchestrator_locked"))))
+        assertEquals(ProbeResult.Unknown, probe(http("500 Internal Server Error", envelope("other"))))
+        assertEquals(ProbeResult.Unknown, probe(""))
     }
 }

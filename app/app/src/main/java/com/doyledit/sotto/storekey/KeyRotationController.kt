@@ -310,23 +310,25 @@ class KeyRotationController(
             RotationOutcome.VaultFailed
         }
 
-    // An earlier rotation left a pending key. Ask the Mac whether it holds it (a confirm is a
-    // key-checked probe): yes, the earlier rotation did commit; no, it never did. Null means
-    // resolved by discarding, so a new rotation may go ahead. The probe itself makes the Mac drop
-    // its old-key copy, which the contract gives no way to ask without.
+    // An earlier rotation left a pending key. Ask the Mac whether it holds it with a probe, which
+    // checks the key and deletes nothing: yes, the earlier rotation did commit; no, it never did.
+    // The Mac's old-key copy must outlive this (it is the only thing the owner's existing backup can
+    // still open), so a verified key is promoted with the confirm owed, and the real confirm goes
+    // out only once the new key is backed up. Null means resolved by discarding, so a new rotation
+    // may go ahead.
     @Suppress("ReturnCount")
     private suspend fun resolveOldPending(): RotationOutcome? {
         val pending = vault.peekPendingKey() ?: return null
         val pendingB64 = encode(pending)
         // A key made for another Mac is neither proved to this one nor discarded by it.
         if (state.pendingPeer?.let { it != peerId() } == true) return RotationOutcome.OtherMacPending
-        return when (client.confirm(pendingB64)) {
-            ConfirmResult.Confirmed -> promote(confirm = false)
-            ConfirmResult.KeyMismatch -> {
+        return when (client.probe(pendingB64)) {
+            ProbeResult.Verified -> promote(confirm = true)
+            ProbeResult.KeyMismatch -> {
                 withContext(NonCancellable) { vault.discardPending() }
                 null
             }
-            else -> RotationOutcome.Unresolved
+            ProbeResult.Unknown -> RotationOutcome.Unresolved
         }
     }
 

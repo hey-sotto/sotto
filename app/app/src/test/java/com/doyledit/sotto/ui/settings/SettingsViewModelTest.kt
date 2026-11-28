@@ -14,6 +14,7 @@ import com.doyledit.sotto.storekey.ExportResult
 import com.doyledit.sotto.storekey.FakeRotationState
 import com.doyledit.sotto.storekey.IdentityKeyWrapper
 import com.doyledit.sotto.storekey.KeyRotationController
+import com.doyledit.sotto.storekey.ProbeResult
 import com.doyledit.sotto.storekey.Readiness
 import com.doyledit.sotto.storekey.RestoreResult
 import com.doyledit.sotto.storekey.RotateResult
@@ -153,6 +154,8 @@ class SettingsViewModelTest {
                             ) = RotateResult.NotSent
 
                             override suspend fun confirm(keyB64: String) = ConfirmResult.Failed
+
+                            override suspend fun probe(keyB64: String) = ProbeResult.Unknown
                         },
                     readiness = { Readiness.Unavailable },
                     deliverer = deliverer,

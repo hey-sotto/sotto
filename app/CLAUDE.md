@@ -260,9 +260,10 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
 - **Settling an unresolved rotation.** A pending key is settled by (a) the deliverer offering it ONCE
   when the Mac answers the active key `key_mismatch` (accepted: promote; refused: discard, hold the
   ordinary mismatch), and (b) `settlePending()` on Settings resume and link-online, which probes a
-  Mac that stayed Ready with `confirm(pending)` (the Mac checks the key against its live one): 200
-  promotes, `key_mismatch` discards, else it stays unresolved and no new rotation runs. The probe
-  itself makes the Mac delete its old-key copy. Pending is scoped to the Mac it was made for
+  Mac that stayed Ready with `client.probe(pending)` (`confirm` with `probe: true`; the Mac checks the
+  key against its live one and deletes nothing): `verified` promotes with the confirm owed (sent only
+  after the backup, below), `key_mismatch` discards, else it stays unresolved and no new rotation
+  runs. Settling never sends the deleting confirm. Pending is scoped to the Mac it was made for
   (`RotationStateStore.pendingPeer`): another Mac neither gets it offered nor discards it.
 - **Promotion** (both sites) runs in `NonCancellable`, and writes both owed flags with a flushed
   `commit()` (`PreferenceBackend.putBooleanNow`) BEFORE the rename: a kill then leaves at worst a
@@ -280,8 +281,7 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
 - A chat turn answered `503 rotation_in_progress` shows `ROTATION_MESSAGE`. Erase deletes the pending
   blob and the flags; unpair keeps the pending key (it may be the only record of a key the Mac
   committed).
-- Open gap: a recovery phrase instead of a file. The probe cannot ask the Mac without deleting its
-  copy (no non-deleting probe route).
+- Open gap: a recovery phrase instead of a file.
 
 ## Keeping this file current
 

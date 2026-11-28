@@ -92,6 +92,22 @@ enum class ConfirmResult {
     Failed,
 }
 
+/** What a non-deleting probe (`POST /v1/rotate-key/confirm` with `probe: true`) came back with. */
+enum class ProbeResult {
+    /** A 200 `{"status":"verified"}`: the Mac holds this key and opens its canary. Nothing was deleted. */
+    Verified,
+
+    /** `409 key_mismatch`: the Mac does not hold this key. */
+    KeyMismatch,
+
+    /**
+     * Anything else: no answer, a busy or locked Mac, or a 2xx that is not `verified` (a Mac that
+     * ignores the flag answers `confirmed` and has already deleted its copy, which proves nothing
+     * this phone may act on).
+     */
+    Unknown,
+}
+
 /** Rotates the Mac's store key over the iroh tunnel. */
 interface StoreRotationClient {
     /**
@@ -114,6 +130,15 @@ interface StoreRotationClient {
      *     keyB64: The new key, standard-alphabet base64.
      */
     suspend fun confirm(keyB64: String): ConfirmResult
+
+    /**
+     * The same request with `probe: true`: asks whether the Mac holds this key, and never makes it
+     * delete its old-key copy. Used to settle a pending key before the new key is backed up.
+     *
+     * Arguments:
+     *     keyB64: The pending key, standard-alphabet base64.
+     */
+    suspend fun probe(keyB64: String): ProbeResult
 }
 
 /**
@@ -167,6 +192,14 @@ class TunnelingStoreRotationClient(
         return when (val attempt = attempt(CONFIRM_PATH, body)) {
             is Attempt.Answered -> mapConfirm(attempt.reply)
             Attempt.NotSent, Attempt.Lost -> ConfirmResult.Failed
+        }
+    }
+
+    override suspend fun probe(keyB64: String): ProbeResult {
+        val body = json.encodeToString(ConfirmBody.serializer(), ConfirmBody(keyB64, probe = true))
+        return when (val attempt = attempt(CONFIRM_PATH, body)) {
+            is Attempt.Answered -> mapProbe(attempt.reply)
+            Attempt.NotSent, Attempt.Lost -> ProbeResult.Unknown
         }
     }
 
@@ -288,6 +321,19 @@ class TunnelingStoreRotationClient(
         }
     }
 
+    @Suppress("ReturnCount")
+    private fun mapProbe(reply: Reply): ProbeResult {
+        val code = reply.code ?: return ProbeResult.Unknown
+        if (code in HTTP_OK_MIN..HTTP_OK_MAX) {
+            return if (statusField(reply.body) == "verified") ProbeResult.Verified else ProbeResult.Unknown
+        }
+        return if (code == HTTP_CONFLICT && errorField(reply.body, "code") == "key_mismatch") {
+            ProbeResult.KeyMismatch
+        } else {
+            ProbeResult.Unknown
+        }
+    }
+
     companion object {
         /** The Mac drains for up to 30 s before it rewrites, so the read waits a little over twice that. */
         const val DEFAULT_READ_TIMEOUT_MS = 65_000L
@@ -314,6 +360,6 @@ private data class RotateBody(
 }
 
 @Serializable
-private data class ConfirmBody(val key: String) {
+private data class ConfirmBody(val key: String, val probe: Boolean = false) {
     override fun toString(): String = "ConfirmBody(<redacted>)"
 }
