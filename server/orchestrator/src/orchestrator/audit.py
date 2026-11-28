@@ -87,6 +87,10 @@ class ToolInvocation:
             same turn (a retry, api.md 7.7) and the tool was not dispatched again.
             The row records the call the model made, not a second execution, so
             anything counting executions skips it.
+        source: Who dispatched the call: ``mac`` for the orchestrator (the default),
+            ``phone`` for an invocation the phone ran itself and reported through
+            ``POST /v1/local-turns``. The trail's promise that the orchestrator is
+            the one place that dispatches holds for ``mac`` rows only.
         id: Unique record identifier, assigned by the store on record.
         created_at: Unix timestamp (seconds) when the invocation was recorded.
     """
@@ -104,6 +108,7 @@ class ToolInvocation:
     invocation_id: str | None = None
     peer_id: str | None = None
     reused: bool = False
+    source: str = "mac"
     id: str = ""
     created_at: float = field(default_factory=time.time)
 
