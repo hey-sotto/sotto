@@ -98,7 +98,22 @@ object DiagnosticsWords {
             is LinkEvent -> describeLink(event, spoken)
             is WakeEvent -> describeWake(event, spoken)
             is TurnEvent -> describeTurn(event, spoken)
+            is FastPathEvent -> describeFastPath(event, spoken)
         }
+
+    private fun describeFastPath(
+        event: FastPathEvent,
+        spoken: Boolean,
+    ): String {
+        val what = event.intent.name.lowercase()
+        val took = time(event.durationMillis, spoken)
+        return when (event.outcome) {
+            FastPathOutcome.HANDLED -> "Quick command $what handled on this phone in $took."
+            FastPathOutcome.FAILED -> "Quick command $what failed on this phone after $took."
+            FastPathOutcome.DECLINED ->
+                "Quick command $what went to your Mac (${event.step.toString().lowercase().replace('_', ' ')})."
+        }
+    }
 
     private fun describeLink(
         event: LinkEvent,

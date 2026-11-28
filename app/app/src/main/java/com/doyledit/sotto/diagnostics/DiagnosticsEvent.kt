@@ -89,3 +89,37 @@ data class TurnEvent(
     val transcriptToFirstByteMillis: Long?,
     val firstByteToFirstAudioMillis: Long?,
 ) : DiagnosticsEvent
+
+/** The phone-handled request a [FastPathEvent] is about. Never the words the owner said. */
+enum class FastPathIntent { TIMER, ALARM, FLASHLIGHT, BATTERY, PLAY, PAUSE, STOP, NEXT, PREVIOUS, TIME }
+
+/** How a matched request ended: answered here, attempted and failed here, or sent on to the Mac. */
+enum class FastPathOutcome { HANDLED, FAILED, DECLINED }
+
+/** The precondition that sent a matched request to the Mac, by name only. */
+enum class FastPathStep {
+    PAIRED,
+    BUSY,
+    PROJECT,
+    TOOL_OFF,
+    CONFIRM_ALWAYS,
+    CAPABILITY,
+    HIGH_RISK,
+    SYNCED_TOGGLE,
+    NOT_READY,
+}
+
+/**
+ * One matched spoken request and what the phone did with it. A request the matcher did not
+ * recognise writes nothing. [step] is set only for a declined request; [durationMillis] runs from
+ * the match to the decision or the reply.
+ */
+@Serializable
+@SerialName("fastpath")
+data class FastPathEvent(
+    override val atMillis: Long,
+    val intent: FastPathIntent,
+    val outcome: FastPathOutcome,
+    val step: FastPathStep?,
+    val durationMillis: Long,
+) : DiagnosticsEvent

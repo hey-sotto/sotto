@@ -37,13 +37,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
-/** Live dictation state: the growing partial text, mic level for the waveform, outcome. */
+/**
+ * Live dictation state: the growing partial text, mic level for the waveform, outcome.
+ *
+ * [rawFull] is the final transcript after `SpeechBias.correct` and before punctuation and
+ * truecasing, published beside [finalText]. Only the phone's fast-path matcher reads it (the
+ * zipformer writes numbers as words, which the grammar expects); everything else reads [finalText].
+ */
 data class DictationState(
     val isListening: Boolean = false,
     val capturing: Boolean = false,
     val partialText: String = "",
     val level: Float = 0f,
     val finalText: String? = null,
+    val rawFull: String? = null,
     val error: String? = null,
 )
 
@@ -344,6 +351,7 @@ class OnDeviceDictation(
                         partialText = full,
                         level = 0f,
                         finalText = full.ifBlank { null },
+                        rawFull = rawFull.trim().ifBlank { null },
                     )
                 }
             }

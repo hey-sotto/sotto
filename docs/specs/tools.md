@@ -1036,6 +1036,18 @@ Currently `available: false`:
 
 ---
 
+### 6.4 Phone fast path preconditions
+
+A spoken request in the fast-path grammar (`docs/specs/fast-path.json`, design `docs/superpowers/specs/2026-11-06-fast-path-design.md`) is run on the phone without a Mac turn only when every check below holds, in this order. Any failure declines silently and the utterance goes to the Mac as an ordinary turn, so the model's usual "turn it on in the Sotto app" answer still applies.
+
+1. The Settings toggle "Quick commands on this phone" (Voice defaults, on by default) is on, the phone is paired, no turn is streaming and no opened chat is loading.
+2. The conversation's binding names no project or the default project. A binding to any other project declines, with or without a chat.
+3. The tool is enabled in `ToolPolicyStore`, its stored `confirm` is not `always`, its capability is granted in the live `CapabilityProbe` snapshot, and it is not in `ToolInvocationHandler.LOCALLY_HIGH_RISK_TOOLS`.
+4. No `tool_toggle` row in the phone's sync mirror, at global scope or at the scope of the resolved project (the default project's own rows included), is off or has `confirm: always`.
+5. The executor's `prepare` answers `Ready`.
+
+The run goes through `LocalToolRunner`, which shares the handler's precheck and execute guard (`GuardedToolExecution`) over the same executors as a Mac `tool.invoke`. Once the action has been attempted the utterance never also goes to the Mac: a failed or unavailable result is answered from the failure template. The time intent has no tool and skips checks 3 to 5. Typed turns and the composer's dictation never use the fast path.
+
 ## 7. The audit trail
 
 The epic's definition of done (issue #7) requires that "every invocation is

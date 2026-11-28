@@ -135,9 +135,9 @@ word. Rules (agent-loop.md 7.1, 7.3):
   `screen_request`. A missed template costs a model call, a wrong one is a lie. `template_reply`
   returns None unless every field it reads from the tool's `ok` output is present, typed, in range
   and agrees with the call; changing a phone executor's output keys silently turns its template off.
-  The vocabulary, veto list and screen rulings live only in `fast_replies.py` and must match the
-  phone matcher (#465, #466), which can only decline more. The screen reads the raw `ctx.history`,
-  never the assembler's noted copy, or it would veto everything.
+  The veto list, screen rulings and reply vocabulary are locked to `docs/specs/fast-path.json` by
+  `test_fast_path_contract.py`: edit both together, and the phone (#465, #466) copies them. The
+  screen reads the raw `ctx.history`, never the assembler's noted copy, or it would veto everything.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
   log is built. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET
   /v1/audit/status`). Append-only: export and clear only. `ToolInvocation.source` is `mac` or `phone`.
