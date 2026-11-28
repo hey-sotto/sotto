@@ -55,7 +55,7 @@ from typing import cast
 from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.types import Receive, Scope, Send
 
 from orchestrator import crypto, key_rotation, models_rest, panic, unlock_check
@@ -2546,6 +2546,22 @@ def _switch_key_after_commit(new_key: bytes) -> None:
         crypto.lock()
 
 
+def _lock_after_failed_switch() -> None:
+    """Drop the held key after a committed rotation could not switch to the new one.
+
+    The store is sealed under the new key. Holding the old one would seal fresh writes
+    under it, so the Mac locks instead (``503 orchestrator_locked``, sync paused) and the
+    phone's deliverer sends the new key, which opens the canary. A failing lock is logged;
+    the answer stays ``200``.
+    """
+    try:
+        crypto.lock()
+    except Exception:
+        logger.error(
+            "key rotation could not drop the held key after a failed switch", exc_info=True
+        )
+
+
 async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
     """Quiesce, rotate, switch the held key, bump the epoch, then reopen (issue #468).
 
@@ -2615,9 +2631,10 @@ async def _run_rotation(old_key: bytes, new_key: bytes) -> None:
         except Exception:
             logger.error(
                 "key rotation committed but the held key could not be switched; "
-                "unlock with the NEW key",
+                "the Mac locked itself until the phone delivers the NEW key",
                 exc_info=True,
             )
+            _lock_after_failed_switch()
         try:
             if panic.is_locked():
                 # A panic landed after the commit: it already bumped the epoch and disposed
@@ -2670,8 +2687,10 @@ class ConfirmRotationRequest(BaseModel):
         probe: When true, only check the key; never delete the pre-rotation copy.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     key: str
-    probe: bool = False
+    probe: StrictBool = False
 
 
 @app.post("/v1/rotate-key/confirm")

@@ -106,6 +106,25 @@ def end() -> None:
         _active = False
 
 
+def lift_stale_sealing_pause() -> bool:
+    """Lift a sealing pause that no running rotation owns.
+
+    The rotation pauses sealing after it claimed the flag and resumes it in its release,
+    so a pause with the flag down is left over from a resume that failed. The check and
+    the lift run under the flag's lock, and :func:`begin` takes the same lock, so this can
+    never lift the pause of a rotation that holds the gate.
+
+    Returns:
+        True when a stale pause was lifted (logged once), False otherwise.
+    """
+    with _state_lock:
+        if _active or not crypto.sealing_paused():
+            return False
+        crypto.resume_sealing()
+    logger.error("lifted a sealing pause left over from a rotation that is no longer running")
+    return True
+
+
 def in_progress() -> bool:
     """Return whether a rotation is running (the gate refuses, background work stands down)."""
     return _active

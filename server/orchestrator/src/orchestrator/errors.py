@@ -277,6 +277,7 @@ def install_error_handlers(app: FastAPI) -> None:
         # SQLAlchemy wraps a bind-processor error in a StatementError, so both are routed
         # here; any other StatementError is an ordinary unexpected fault.
         if is_sealing_paused(exc):
+            _lift_stale_pause()
             return rotation_retry_error().as_response()
         return _unexpected_response()
 
@@ -286,8 +287,16 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def _handle_unexpected(_request: Request, exc: Exception) -> JSONResponse:
         if is_sealing_paused(exc):
+            _lift_stale_pause()
             return rotation_retry_error().as_response()
         return _unexpected_response()
+
+
+def _lift_stale_pause() -> None:
+    """Lift a sealing pause no rotation owns, so the client's retry can succeed (#468)."""
+    from orchestrator import key_rotation  # local: key_rotation is not needed at import time
+
+    key_rotation.lift_stale_sealing_pause()
 
 
 def _first_body_field(errors: list[dict[str, object]]) -> str | None:

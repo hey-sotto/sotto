@@ -1930,6 +1930,42 @@ async def test_a_step_failing_after_the_commit_still_reports_rotated(
     assert _b64(NEW) not in caplog.text
     assert "sotto:enc:v1:" not in caplog.text
     assert "after the commit" in caplog.text or attribute in caplog.text
+    if attribute == "_switch_key_after_commit":
+        # The Mac holds no usable key: it must not keep OLD over a store sealed under NEW.
+        assert not crypto.key_matches(OLD)
+        assert panic.is_locked()
+
+
+async def test_a_failed_key_switch_locks_the_mac_until_the_new_key_arrives(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No party may seal under OLD into a NEW store; the phone's NEW key unlocks it."""
+    _seed_all(sql_store, OLD)
+    copy_resumes = probes["resume"]
+    monkeypatch.setattr(main, "_switch_key_after_commit", _boom)
+
+    assert (await _rotate(client, OLD, NEW)).status_code == 200
+
+    assert panic.is_locked()
+    assert not crypto.is_unlocked()
+    assert not crypto.sealing_paused()
+    assert probes["resume"] == copy_resumes  # the sync acceptor stays paused
+    assert (await client.get("/v1/projects")).status_code == 503
+    probe = await _confirm(client, NEW, probe=True)
+    assert probe.status_code == 503
+    assert probe.json()["error"]["code"] == "orchestrator_locked"
+    with pytest.raises(crypto.SessionKeyUnavailableError):
+        crypto.encrypt("must not seal")  # no key: refuse, never write plaintext
+
+    monkeypatch.undo()
+    assert (await _unlock(client, NEW)).status_code == 200
+    assert crypto.key_matches(NEW)
+    assert key_rotation.canary_opens(sql_store, NEW)
+    assert (await client.get("/v1/projects")).status_code == 200
+    assert (await _confirm(client, NEW, probe=True)).json() == {"status": "verified"}
 
 
 async def test_a_failing_step_before_the_commit_is_not_masked_by_a_failing_release(
@@ -1994,6 +2030,77 @@ async def test_probe_needs_the_key_to_open_the_live_canary(
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "key_mismatch"
     assert copy.exists()
+
+
+async def test_probe_needs_the_key_to_be_the_held_key(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    crypto.unlock(OLD)  # the canary opens under NEW, but this process holds OLD
+
+    response = await _confirm(client, NEW, probe=True)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "key_mismatch"
+    assert copy.exists()
+
+
+@pytest.mark.parametrize("body", [{"Probe": True}, {"probe": "no"}, {"probe": 1}, {"extra": 1}])
+async def test_a_malformed_confirm_body_is_a_validation_error_not_a_delete(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    body: dict[str, object],
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+
+    response = await client.post("/v1/rotate-key/confirm", json={"key": _b64(NEW), **body})
+
+    assert response.status_code == 422
+    assert copy.exists()
+
+
+async def test_a_stale_sealing_pause_is_lifted_when_no_rotation_runs(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    """A failed resume must not answer rotation_in_progress for the life of the process."""
+    _seed_all(sql_store, OLD)
+    crypto.pause_sealing()
+    assert not key_rotation.in_progress()
+
+    assert key_rotation.lift_stale_sealing_pause() is True
+
+    assert not crypto.sealing_paused()
+    assert key_rotation.lift_stale_sealing_pause() is False  # nothing left to lift
+
+
+async def test_a_sealing_pause_is_never_lifted_while_a_rotation_holds_the_gate(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _seed_all(sql_store, OLD)
+    assert key_rotation.begin()
+    try:
+        crypto.pause_sealing()
+        assert key_rotation.lift_stale_sealing_pause() is False
+        assert crypto.sealing_paused()
+    finally:
+        key_rotation.end()
+        crypto.resume_sealing()
+
+
+async def test_a_refused_seal_with_a_stale_pause_lifts_it_so_the_retry_succeeds(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _seed_all(sql_store, OLD)
+    crypto.pause_sealing()  # a stale pause: no rotation is running
+    body = {"name": "q", "instructions": "sealed"}
+
+    first = await client.post("/v1/projects", json=body)
+    assert first.status_code == 503
+    assert first.json()["error"]["code"] == "rotation_in_progress"
+    assert not crypto.sealing_paused()
+
+    assert (await client.post("/v1/projects", json=body)).status_code in (200, 201)
 
 
 async def test_probe_during_a_rotation_is_refused(

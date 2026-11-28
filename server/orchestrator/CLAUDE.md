@@ -376,7 +376,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   `crypto.pause_sealing()` makes `crypto.encrypt` raise `SealingPausedError` (SQLAlchemy wraps it in a
   `StatementError`; `errors.is_sealing_paused` unwraps it into a retryable `503 rotation_in_progress`),
   so a straggler fails instead of sealing under the old key. `switch_key` lifts it with the key switch
-  and the `finally` on every path (`_release_after_rotation`, each step guarded). After the commit every step is guarded and logged, so the answer stays `200`: a `500` is only `rotation_failed`. A panic is re-checked after the drain, after the wait, before the
+  and the `finally` on every path (`_release_after_rotation`, each step guarded). After the commit every step is guarded and logged, so the answer stays `200` (a failed key switch locks the Mac via `crypto.lock()`; `encrypt` with no key raises, never writes plaintext): a `500` is only `rotation_failed`. A sealing pause with no rotation running is lifted by the first refused seal (`key_rotation.lift_stale_sealing_pause`, under the flag's lock). A panic is re-checked after the drain, after the wait, before the
   copy and before the commit (`503 orchestrator_locked`).
 - `ChatStore.rotate_sealed` runs ONE transaction over `sealed_columns()` (raw `cast(Text)` reads, writes
   bound with `column.type.impl`), verified before commit: per-column counts, a SHA-256 digest of every
@@ -395,5 +395,5 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   the transaction, replaced by a later rotation, removed on failure. It must not outlive a proven
   rotation: `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not lock-exempt; the held key AND
   the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens
-  the canary deletes it. `{"probe": true}` runs the same checks, never deletes, answers `verified`. A restart changes nothing and every start warns while it exists. Never a
+  the canary deletes it. `{"probe": true}` (strict bool; the body forbids extra fields) runs the same checks, never deletes, answers `verified`. A restart changes nothing and every start warns while it exists. Never a
   symlink. Postgres: no copy.

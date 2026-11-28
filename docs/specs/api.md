@@ -464,7 +464,7 @@ Content-Type: application/json
 
 While a rotation runs, every other non-control path answers `503 rotation_in_progress` with `Retry-After: 2` (9.1), except that a request with no peer header still gets its normal `403 peer_header_required`. `POST /v1/unlock` answers `409 rotation_in_progress` (`Retry-After: 2`) before it proves or holds any key; `POST /v1/lock` stays reachable and wins. After the quiesce, a write that still tries to seal under the old key is refused and surfaces as the same retryable 503, so no value is ever sealed under a key the store is leaving. That is not a panic lock: no key is dropped. The call itself takes seconds, so a client should allow a long read timeout.
 
-Nothing after the commit can change the answer: if the key switch, the epoch bump, the sealing resume, the flag release or the sync resume fails, the failure is logged and the response is still `200 {"status": "rotated"}`. A `500` is therefore only ever `rotation_failed` (rolled back), and a client may treat any other `5xx` as unknown, not as nothing changed.
+Nothing after the commit can change the answer: if the key switch, the epoch bump, the sealing resume, the flag release or the sync resume fails, the failure is logged and the response is still `200 {"status": "rotated"}`. A failed key switch also locks the Mac itself (no key held, `503 orchestrator_locked`, sync paused) so nothing seals under the old key into the new store; the phone's deliverer then sends the new key, which opens the canary. A `500` is therefore only ever `rotation_failed` (rolled back), and a client may treat any other `5xx` as unknown, not as nothing changed.
 
 A response lost after the commit (a dropped link) is the one ambiguous case. The Mac then holds `new_key` and answers `409 key_mismatch` to the old one on the next unlock; the client retries once with the pending key before reporting a mismatch.
 
@@ -479,7 +479,7 @@ Content-Type: application/json
 {"key": "<base64 of 32 bytes>", "probe": false}
 ```
 
-`probe` is optional and defaults to `false`. With `"probe": true` the route runs every check below but never deletes the copy and answers `200 {"status": "verified"}`. The phone uses it to learn whether the Mac holds a pending key before that key is backed up, so the copy survives until the backup is done (a real confirm) or the first unlock with the new key.
+`probe` is optional, a strict boolean, and defaults to `false`; an unknown field or a non-boolean `probe` is a `422` (never a delete). With `"probe": true` the route runs every check below but never deletes the copy and answers `200 {"status": "verified"}`. The phone uses it to learn whether the Mac holds a pending key before that key is backed up, so the copy survives until the backup is done (a real confirm) or the first unlock with the new key.
 
 | Answer | Meaning |
 | --- | --- |
