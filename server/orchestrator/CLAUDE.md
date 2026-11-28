@@ -348,24 +348,24 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   no REST route, never in the sync log). The offered key is tried with `crypto.decrypt_with_key`, so
   the process key is never set until proven. A miss is `409 key_mismatch` (`param` `key`): still
   locked, no key held, no epoch bump, the acceptor not resumed.
-  Store API: `read_canary`, `write_canary` (insert-if-absent), `replace_canary`, `sealed_samples`.
 - **Adopt on first unlock.** With no canary the key must first open real sealed data:
-  `sealed_samples` reads the newest 8 well-formed envelopes from EVERY sealed column
-  (`sealed_columns()`, from the model metadata; a test pins the list). Any sample opening accepts
-  (a store that lived through a key change holds rows under both; the unopened count is logged),
-  none opening is `409`, and a store with no sealed value adopts. Only then is the canary written
-  (before `panic.unlock`; a write failure is `500`, still locked); a racing writer is re-read and
-  the loser held to the winner's canary. Traps: the prefix test is a `substr` compare and a
+  `sealed_samples` reads the newest 8 and oldest 4 well-formed envelopes (de-duplicated) from EVERY
+  sealed column (`sealed_columns()`, from the model metadata; a test pins the list). Any sample opening
+  accepts (a store that lived through a key change holds rows under both), none opening is `409`, and a
+  store with no sealed value adopts. Only then is the canary written (before `panic.unlock`; a write
+  failure is `500`, still locked); a racing writer is re-read and the loser held to its canary. Traps: the prefix test is a `substr` compare and a
   candidate must be base64 of at least nonce plus tag, so look-alike plaintext is never evidence;
   `EncryptedJSON` holds a quoted JSON string; the in-memory store seals nothing.
 - **A damaged canary** (not an envelope, or well-formed with a corrupted body) falls back to the
-  sealed samples. A well-formed canary that fails needs 1+ samples and EVERY one to open (a
-  consistent store repairs it by compare-and-swap, never mid-rotation); a store mixing two keys is
-  decided by its canary (retired key `409`). A missing or non-envelope one adopts on any sample.
-- **Stale keys are dropped, never held.** `key_rotation.held_key_is_stale(store)` (the canary fails
-  and samples exist that the key does not all open; none keeps it) runs at startup (`_open_stores`,
-  locked until a delivery) and on a keyless `/v1/unlock` (`400 key_required`). `/v1/rotate-key` over
-  a corrupted canary is `500 rotation_failed` until a keyed unlock repairs it.
+  samples. A well-formed canary that fails needs 1+ samples and EVERY one to open (a consistent store
+  repairs it by compare-and-swap, never mid-rotation: that is `409 rotation_in_progress`); a store
+  mixing two keys is decided by its canary. A missing or non-envelope one adopts on any sample. A canary
+  that opens under the key vouches for it. If no key opens a corrupted canary plus every sample, delete
+  the `store_canary` row, then unlock with the current key FIRST (adoption also accepts the retired one).
+- **Stale keys are dropped, never held.** `key_rotation.held_key_is_stale(store)` applies those rules
+  (failing canary: the key opens not all samples; missing or non-envelope: none; no samples keeps it) at
+  startup (`_open_stores`) and on a keyless `/v1/unlock` (`400 key_required`). `/v1/rotate-key` over a
+  corrupted canary is `500 rotation_failed` until a keyed unlock repairs it.
 - **Key rotation** (`key_rotation.py`, `POST /v1/rotate-key`, api.md 9.3; in neither exempt set). The
   flag is claimed and `old_key` checked (`crypto.key_matches`) with no `await` between. The acceptor
   and background work pause; requests drain (30 s); the hub's detached writes (`SyncHub.wait_idle`)

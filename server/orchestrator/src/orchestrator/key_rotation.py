@@ -392,11 +392,13 @@ def canary_opens(store: ChatStore, key: bytes) -> bool:
 def held_key_is_stale(store: ChatStore) -> bool:
     """Return whether the held key is provably the wrong key for the store.
 
-    False when no key is held. With a canary that opens under the held key, False. With
-    any other canary (well-formed but failing, damaged, or missing) the sealed rows decide,
-    by the same rule unlock repairs a canary under: the key is stale when sampled sealed
-    rows exist and it does not open every one of them. A store with no sealed row has
-    nothing to prove against, so the key is kept.
+    False when no key is held. A canary that opens under the held key vouches for it
+    (GCM authenticated, whatever it decrypts to, as in ``prove_offered_key``), so False.
+    Otherwise the sealed rows decide, by the same rule unlock uses. Past a well-formed
+    canary that fails, the key is stale when sampled rows exist and it does not open every
+    one (a retired key over a mixed store). With a missing or non-envelope canary the
+    adoption rule applies: the key is stale only when samples exist and it opens none. A
+    store with no sealed row has nothing to prove against, so the key is kept.
 
     Arguments:
         store: The chat store.
@@ -404,25 +406,27 @@ def held_key_is_stale(store: ChatStore) -> bool:
     if not crypto.is_unlocked():
         return False
     canary = store.read_canary()
-    if canary is not None and crypto.is_well_formed_envelope(canary):
+    well_formed = canary is not None and crypto.is_well_formed_envelope(canary)
+    if canary is not None and well_formed:
         try:
-            if crypto.decrypt(canary) == crypto.CANARY_PLAINTEXT:
-                return False
+            crypto.decrypt(canary)
         except crypto.DecryptError:
             pass
         else:
-            return True
-    samples = store.sealed_samples()
-    return bool(samples) and not _held_key_opens_every(samples)
-
-
-def _held_key_opens_every(samples: list[str]) -> bool:
-    """Return whether the held key opens every one of ``samples``."""
-    for sample in samples:
-        try:
-            crypto.decrypt(sample)
-        except crypto.DecryptError:
             return False
+    samples = store.sealed_samples()
+    if not samples:
+        return False
+    opens = [_held_key_opens(sample) for sample in samples]
+    return not all(opens) if well_formed else not any(opens)
+
+
+def _held_key_opens(sample: str) -> bool:
+    """Return whether the held key opens ``sample``."""
+    try:
+        crypto.decrypt(sample)
+    except crypto.DecryptError:
+        return False
     return True
 
 

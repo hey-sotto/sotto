@@ -2335,6 +2335,9 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
     if raw_key is not None and crypto.encryption_enabled():
         try:
             await run_in_threadpool(unlock_check.prove_offered_key, store, raw_key)
+        except key_rotation.RotationInProgressError as exc:
+            # A rotation began after the proof read the store: no canary repair lands in one.
+            raise _unlock_during_rotation_error() from exc
         except unlock_check.KeyMismatchError as exc:
             raise APIError(
                 status_code=409,

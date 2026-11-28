@@ -456,13 +456,43 @@ def test_the_newest_samples_win_past_the_per_column_bound(sql_store: SqlChatStor
 
 
 def test_the_sample_read_is_bounded_per_column(sql_store: SqlChatStore) -> None:
-    for n in range(12):
+    for n in range(20):
         _seal_chat(sql_store, KEY_A, f"c{n}")
 
     samples = sql_store.sealed_samples()
 
-    # chats.title and messages.content each give 8, no more.
-    assert len(samples) == 16
+    # chats.title and messages.content each give the newest 8 and the oldest 4, no more.
+    assert len(samples) == 24
+
+
+def test_a_small_store_is_sampled_once_per_row(sql_store: SqlChatStore) -> None:
+    for n in range(3):
+        _seal_chat(sql_store, KEY_A, f"c{n}")
+
+    samples = sql_store.sealed_samples()
+
+    # The newest and oldest windows overlap on a small table: no row is listed twice.
+    assert len(samples) == 6
+    assert len(set(samples)) == 6
+
+
+def test_the_oldest_rows_are_sampled_beside_the_newest(sql_store: SqlChatStore) -> None:
+    _seal_chat(sql_store, KEY_A, "oldest")
+    for n in range(10):
+        _seal_chat(sql_store, KEY_B, f"new{n}")
+
+    samples = sql_store.sealed_samples()
+
+    assert any(_opens_under(KEY_A, sample) for sample in samples)
+    assert any(_opens_under(KEY_B, sample) for sample in samples)
+
+
+def _opens_under(key: bytes, envelope: str) -> bool:
+    try:
+        crypto.decrypt_with_key(key, envelope)
+    except crypto.DecryptError:
+        return False
+    return True
 
 
 def _seed_project_instructions(store: SqlChatStore) -> None:

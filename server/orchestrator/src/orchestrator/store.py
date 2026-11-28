@@ -1268,16 +1268,17 @@ class ChatStore(ABC):
         """Return real sealed values from every sealed column, raw and undecrypted.
 
         Used to prove an offered key on a store that has no canary (issue #372). A few
-        of the newest values per sealed column (a bounded number), across every column
-        typed ``EncryptedText`` or ``EncryptedJSON``, so a store holding only audit or
-        grant rows still has evidence. Only well-formed ``sotto:enc:v1:`` envelopes are
+        of the newest and of the oldest values per sealed column (a bounded number, so a
+        store mixing two keys shows both), across every
+        column typed ``EncryptedText`` or ``EncryptedJSON``, so a store holding only audit
+        or grant rows still has evidence. Only well-formed ``sotto:enc:v1:`` envelopes are
         returned (case-sensitive prefix, valid base64, at least nonce plus tag), so a
         stray plaintext row is never evidence. Reads the stored text directly, so it
         works while locked and a wrong key cannot error inside a column type.
 
         Returns:
-            The envelopes, newest first within each column; empty when the store holds
-            no sealed value (including every in-memory store).
+            The envelopes, the newest first then the oldest within each column; empty
+            when the store holds no sealed value (including every in-memory store).
         """
 
 
