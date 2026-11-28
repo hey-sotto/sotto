@@ -183,6 +183,20 @@ def unlock(key: bytes | None = None) -> None:
     _locked = False
 
 
+def bump_epoch() -> None:
+    """Regenerate the sync epoch now, strictly (a key rotation, issue #468).
+
+    Runs the same registered bumpers as :func:`lock` and :func:`unlock`, so the phone
+    sees an epoch it never synced against and full-resyncs (sync.md section 8). Unlike
+    :func:`lock` a failure propagates: the caller decides what a failed bump means.
+
+    Raises:
+        Exception: Whatever a registered bumper raised.
+    """
+    for bump in _epoch_bumpers:
+        bump()
+
+
 def _run_all(callbacks: list[Callable[[], object]], what: str) -> None:
     """Run every registered callback, logging and swallowing individual failures.
 

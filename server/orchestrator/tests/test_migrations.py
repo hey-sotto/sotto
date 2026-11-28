@@ -453,9 +453,45 @@ def test_sqlite_idempotent_turn_migration_up_and_down(
     assert "turn_tool_calls" in tables
     assert "reused" in audit_columns
 
-    command.downgrade(config, "d3e4f5a6b7c8")
+    command.downgrade(config, "a9b8c7d6e5f4")
     columns, unique_indexes, tables, audit_columns = shape()
     assert not {"turn_id", "finish_reason"} & columns
     assert "ix_messages_chat_id_turn_id" not in unique_indexes
     assert "turn_tool_calls" not in tables
     assert "reused" not in audit_columns
+
+
+def _table_names(db_url: str) -> set[str]:
+    from sqlalchemy import create_engine, inspect
+
+    engine = create_engine(db_url)
+    try:
+        return set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+
+
+def test_store_canary_table_comes_and_goes_with_its_migration(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``store_canary`` exists at head, is gone one revision down, and holds one row only."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import IntegrityError
+
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'canary.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "head")
+    assert "store_canary" in _table_names(db_url)
+
+    engine = create_engine(db_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO store_canary VALUES (1, 'e', 0.0)"))
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(text("INSERT INTO store_canary VALUES (2, 'e', 0.0)"))
+    finally:
+        engine.dispose()
+
+    command.downgrade(config, "d3e4f5a6b7c8")
+    assert "store_canary" not in _table_names(db_url)

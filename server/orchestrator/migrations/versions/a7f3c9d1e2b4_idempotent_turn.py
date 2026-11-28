@@ -10,7 +10,7 @@ so an audit row for a reused result says so. Additive on both dialects. Batch mo
 is used so the migration applies on SQLite as well as Postgres.
 
 Revision ID: a7f3c9d1e2b4
-Revises: d3e4f5a6b7c8
+Revises: a9b8c7d6e5f4
 Create Date: 2026-11-25
 """
 
@@ -23,7 +23,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a7f3c9d1e2b4"
-down_revision: str | None = "d3e4f5a6b7c8"
+down_revision: str | None = "a9b8c7d6e5f4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

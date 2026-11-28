@@ -411,20 +411,29 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 400 | `invalid_request_error` | `invalid_stream_options` | Malformed `stream_options`. |
 | 400 | `invalid_request_error` | `invalid_turn_id` | A non-blank `X-Sotto-Turn-Id` is not 8 to 64 letters, digits, or hyphens (7.7). A blank one is treated as absent. |
 | 400 | `invalid_request_error` | `invalid_origin` | A non-blank `X-Sotto-Origin` other than `wake` (7.8), or a chat origin other than `app` or `wake` reached the store. A blank header is treated as absent. |
+| 400 | `invalid_request_error` | `invalid_key` | `POST /v1/rotate-key` (or unlock): a key is not base64 of exactly 32 bytes, or `new_key` equals `old_key`. `param` names the field (`old_key`, `new_key`, or `key`). |
 | 400 | `invalid_request_error` | `model_not_chat_capable` | A model switch named an installed model that cannot chat, such as an embedding model (section 6.1). |
 | 404 | `not_found` | `model_not_found` | A completion's `model` is not `"sotto"`, or a model-management tag is unknown to the backend (section 6). |
 | 404 | `not_found` | `project_not_found` | Unknown `project_id`. |
 | 404 | `not_found` | `chat_not_found` | Unknown `chat_id` under the project. |
 | 409 | `invalid_request_error` | `chat_not_in_project` | `PATCH /v1/chats/{id}` asked to share a chat that is not in a project other than the default one (`data-and-rest.md` 4.8). |
 | 409 | `invalid_request_error` | `notes_write_refused` | A project-notes write lost to the owner making the chat private or moving it meanwhile; nothing was written. |
+| 400 | `invalid_request_error` | `key_required` | `POST /v1/unlock` carried no key and the orchestrator holds none that opens the store (none held, or the held key failed the canary and was dropped). It stays locked. Deliver the key from the paired phone (`config-and-secrets.md` 8.2). |
+| 409 | `invalid_request_error` | `key_mismatch` | `POST /v1/unlock` offered a key that does not open the store's sealed canary and does not open every sampled sealed row (a bit-rotted canary on a consistent store repairs; a store mixing two keys is decided by its canary), or, on a store with no canary yet or one that is not an envelope, no sealed row. If the current key is refused on a store with a corrupted canary, delete the `store_canary` row and unlock with the current key first; otherwise retry only with a different key (`config-and-secrets.md` 8.2). The orchestrator stays locked, holds no key, and bumps no epoch. `param` is `key`; the message carries no key or ciphertext material. |
+| 409 | `invalid_request_error` | `key_mismatch` | `POST /v1/rotate-key` sent an `old_key` that is not the key the orchestrator holds (`param` `old_key`), or `POST /v1/rotate-key/confirm` sent a key that is not the held key or does not open the live canary (`param` `key`). Nothing changed. Do not retry the same key. |
+| 409 | `invalid_request_error` | `encryption_disabled` | `POST /v1/rotate-key` on a store with encryption off. Nothing to rotate. |
+| 409 | `invalid_request_error` | `rotation_in_progress` | `POST /v1/rotate-key` while another rotation is running, or `POST /v1/unlock` or `POST /v1/rotate-key/confirm` while one runs or just switched the key. Carries `Retry-After: 2` on unlock and confirm. Wait, then retry. |
 | 409 | `invalid_request_error` | `stale_tool_policy` | A stamped `PUT /v1/tools/policy` lost to a newer delete of that toggle, so there is no row to return (tools.md 4.4). |
 | 422 | `invalid_request_error` | `schema_validation` | Body fails schema validation. |
 | 429 | `rate_limit_error` | `backend_busy` | Backend at capacity. |
 | 500 | `server_error` | `internal_error` | Unexpected server fault. |
 | 500 | `server_error` | `model_prefs_unwritable` | A model switch could not be saved; the model in use is unchanged (section 6.1). |
+| 500 | `server_error` | `rotation_failed` | `POST /v1/rotate-key` could not re-encrypt or verify the store. The transaction was rolled back: the store is untouched and the old key still works. The message names the failing column (a value sealed under a third key, for example). |
+| 500 | `server_error` | `copy_not_deleted` | `POST /v1/rotate-key/confirm` proved the key but could not delete the pre-rotation copy. Remove `<store>.pre-rotation` by hand. |
 | 502 | `upstream_error` | `model_backend_unavailable` | LLM backend (Ollama or MLX) unreachable or errored. |
-| 503 | `service_unavailable` | `orchestrator_locked` | The orchestrator is locked (a panic lock, or for a synced tool write, an encrypted store whose key has not arrived). |
-| 503 | `service_unavailable` | `busy_retry` | The store gave up locking a chat that kept moving to other projects while it tried, or a retried turn waited 30 s for the attempt still running under its `X-Sotto-Turn-Id` (7.7); nothing was written. Carries `Retry-After: 1`. Retry. |
+| 503 | `service_unavailable` | `orchestrator_locked` | The orchestrator is locked: a panic lock, or encryption on with no key held (every path except the exempt ones is refused). A key switch that failed after a rotation committed also ends here until the phone delivers the new key. |
+| 503 | `service_unavailable` | `rotation_in_progress` | A store key rotation is running (9.3), or a write met its short window where sealing is refused. Every path except the health probes, `/v1/lock`, `/v1/unlock`, `/v1/rotate-key` and `/v1/rotate-key/confirm` is refused (the last two answer for themselves). Carries `Retry-After: 2`. Retry the same request. |
+| 503 | `service_unavailable` | `busy_retry` | The store gave up locking a chat that kept moving to other projects (`Retry-After: 1`), a retried turn waited 30 s for the attempt still running under its `X-Sotto-Turn-Id` (7.7; `Retry-After: 1`), or `POST /v1/rotate-key` could not quiesce in time (`Retry-After: 2`, 9.3). Nothing was written. Retry. |
 | 503 | `service_unavailable` | `sync_starting` | A tool switch (`PUT /v1/tools/policy`, a project's `tool_overrides`, a project delete) arrived with phone sync configured before the sidecar reported the Mac's endpoint id (waited 5 s); nothing was written. Retry. |
 
 > Note: FastAPI request-body validation defaults to `422` with its own shape. To honor this contract, the orchestrator MUST install an exception handler that re-wraps `RequestValidationError` and `HTTPException` into the envelope above. The chosen status for body-schema failures is `422` with `type` `invalid_request_error` and `code` `schema_validation`; the explicit empty-messages guard returns `400` `messages_empty`.
@@ -439,6 +448,61 @@ data: {"error": {"message": "model backend disconnected", "type": "upstream_erro
 ```
 
 Clients MUST treat a stream that ends without `[DONE]` as failed, and MUST treat any `data:` event containing a top-level `error` key as terminal. Absence of `[DONE]` is the definitive incomplete signal.
+
+### 9.3 Store key rotation: `POST /v1/rotate-key`
+
+Re-encrypts the whole store under a new key (`config-and-secrets.md` 8.2). Peer-authenticated like every data-plane route: unlike `/v1/unlock` it is not exempt from the peer-header backstop or from the lock gate, so a locked store answers `503 orchestrator_locked` before the body is read.
+
+```http
+POST /v1/rotate-key HTTP/1.1
+Content-Type: application/json
+
+{"old_key": "<base64 of 32 bytes>", "new_key": "<base64 of 32 bytes>"}
+```
+
+| Answer | Meaning |
+| --- | --- |
+| `200 {"status": "rotated"}` | Committed and verified. The Mac now holds `new_key`, the sync epoch was bumped, and only `new_key` unlocks the store. Promote the new key. |
+| `400 invalid_key` | A key is malformed, or `new_key` equals `old_key`. Nothing changed. |
+| `409 encryption_disabled` | Encryption is off. Nothing changed. |
+| `409 key_mismatch` (`param` `old_key`) | `old_key` is not the held key. Nothing changed. |
+| `409 rotation_in_progress` | Another rotation is running. Nothing changed by this call. |
+| `503 orchestrator_locked` | Locked before the call, or a panic lock landed mid-rewrite (rolled back, nothing changed). |
+| `503 busy_retry` (`Retry-After: 2`) | Requests in flight did not finish within 30 s, or detached sync writes or background store calls did not finish within 10 s after that. Nothing changed. Retry. |
+| `500 rotation_failed` | The rewrite or its verification failed and was rolled back. Nothing changed; the old key still works. Discard the pending key. |
+
+While a rotation runs, every other non-control path answers `503 rotation_in_progress` with `Retry-After: 2` (9.1), except that a request with no peer header still gets its normal `403 peer_header_required`. `POST /v1/unlock` answers `409 rotation_in_progress` (`Retry-After: 2`) before it proves or holds any key; `POST /v1/lock` stays reachable and wins. After the quiesce, a write that still tries to seal under the old key is refused and surfaces as the same retryable 503, so no value is ever sealed under a key the store is leaving. That is not a panic lock: no key is dropped. The call itself takes seconds, so a client should allow a long read timeout.
+
+Nothing after the commit can change the answer: if the key switch, the epoch bump, the sealing resume, the flag release or the sync resume fails, the failure is logged and the response is still `200 {"status": "rotated"}`. A failed key switch also locks the Mac itself (no key held, `503 orchestrator_locked`, sync paused) so nothing seals under the old key into the new store; the phone's deliverer then sends the new key, which opens the canary. A `500` is therefore only ever `rotation_failed` (rolled back), and a client may treat any other `5xx` as unknown, not as nothing changed.
+
+A response lost after the commit (a dropped link) is the one ambiguous case. The Mac then holds `new_key` and answers `409 key_mismatch` to the old one on the next unlock; the client retries once with the pending key before reporting a mismatch.
+
+### 9.3.1 Confirming a rotation: `POST /v1/rotate-key/confirm`
+
+The Mac stays unlocked after a rotation, so no unlock follows it. The phone calls this once it has promoted and backed up the new key. It proves the key and deletes the pre-rotation copy (`config-and-secrets.md` 8.2), and changes nothing else: no epoch bump, no acceptor resume. Peer-authenticated and refused while locked, like 9.3.
+
+```http
+POST /v1/rotate-key/confirm HTTP/1.1
+Content-Type: application/json
+
+{"key": "<base64 of 32 bytes>", "probe": false}
+```
+
+`probe` is optional, a strict boolean, and defaults to `false`; an unknown field or a non-boolean `probe` is a `422` (never a delete). With `"probe": true` the route runs every check below but never deletes the copy and answers `200 {"status": "verified"}`. The phone uses it to learn whether the Mac holds a pending key before that key is backed up, so the copy survives until the backup is done (a real confirm) or the first unlock with the new key.
+
+| Answer | Meaning |
+| --- | --- |
+| `200 {"status": "verified"}` | Probe only: the key is the held key and opens the live canary. The copy is untouched. |
+| `200 {"status": "confirmed"}` | The key is the held key and opens the live canary, and no pre-rotation copy remains (also when there was none). |
+| `400 invalid_key` | The key is malformed. |
+| `409 key_mismatch` (`param` `key`) | Not the held key, or it does not open the live canary. The copy is untouched. |
+| `409 rotation_in_progress` (`Retry-After: 2`) | A rotation is running. The copy is untouched. Retry. |
+| `500 copy_not_deleted` | The copy could not be removed. Remove it by hand. |
+| `503 orchestrator_locked` | Locked. The first unlock with the new key deletes the copy instead. |
+
+Retrying is safe: a confirm with no copy pending is `200`.
+
+No key material is ever in a response or a log line.
 
 ## 10. Versioning and compatibility rules
 

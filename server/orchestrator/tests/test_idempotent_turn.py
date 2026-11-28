@@ -44,7 +44,12 @@ class FakeDispatcher:
         self._on_dispatch = on_dispatch
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         self.calls.append(call.name)
         self.confirmations.append(requires_confirmation)

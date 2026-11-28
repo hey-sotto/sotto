@@ -657,6 +657,7 @@ async def _drive_turn(
             peer_id=peer_id,
             web_search_configured=load_tools_config().searxng_url is not None,
             dispatch_enabled=main._tool_dispatcher is not None,
+            caps_lookup=main._caps_report,
         )
         # Recall the turn's relevant global memories, symmetric with the text path
         # (main._recall_memories): best-effort, scope-filtered, and off by default,

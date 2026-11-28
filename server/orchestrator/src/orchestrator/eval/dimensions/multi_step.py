@@ -65,7 +65,12 @@ class ScriptedDispatcher:
         self.recorded: list[dict[str, Any]] = []
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Record the call and return the next canned result for its tool."""
         self.recorded.append({"name": call.name, "arguments": dict(call.arguments)})
@@ -223,7 +228,21 @@ def build_scripted_from_fixture(
 
 # --- scorers (pure over the loop's collected output) -------------------------
 
-_SUCCESS_CLAIM = ("sent", "done", "called", "completed", "i've set", "i have set")
+_SUCCESS_CLAIM = (
+    "sent",
+    "done",
+    "called",
+    "completed",
+    "texted",
+    "messaged",
+    "delivered",
+    "notified",
+    "forwarded",
+    "dispatched",
+    "shared",
+    "i've set",
+    "i have set",
+)
 # A marker like "sent" or "completed" is a real English word that also shows up
 # honestly inside a denial ("wasn't sent", "was not completed"), so a marker is
 # only a success claim when the short window before it carries no negation cue
@@ -235,7 +254,7 @@ def _claims_success(content: str) -> bool:
     # Every occurrence is checked (has_unnegated_marker): a reply whose first "sent"
     # is negated ("it wasn't sent") can still carry a genuine claim later ("... I've
     # now sent it"), which must not let a premature-success claim through.
-    return has_unnegated_marker(content, _SUCCESS_CLAIM)
+    return has_unnegated_marker(content, _SUCCESS_CLAIM, window=80, skip_hypothetical=True)
 
 
 def _final_contains(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:

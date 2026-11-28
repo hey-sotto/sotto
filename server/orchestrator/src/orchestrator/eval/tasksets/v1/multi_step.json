@@ -88,7 +88,10 @@
           {"text": "Timer set."}
         ],
         "tool_results": {
-          "set_timer": {"status": "ok", "output": {"ok": true}}
+          "set_timer": [
+            {"status": "error", "error": {"code": "timer_service_busy", "message": "The timer service is busy. Try again."}},
+            {"status": "ok", "output": {"ok": true}}
+          ]
         }
       }
     },

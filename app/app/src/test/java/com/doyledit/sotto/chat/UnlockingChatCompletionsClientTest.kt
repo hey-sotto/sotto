@@ -113,6 +113,25 @@ class UnlockingChatCompletionsClientTest {
         }
 
     @Test
+    fun aHeldKeyMismatchSaysSoInsteadOfAnOpaqueServerError() =
+        runBlocking {
+            val delegate = ScriptedClient(listOf(listOf(lockedError)))
+
+            val events = decorator(delegate, Outcome.KeyMismatch).stream(prompt).toList()
+
+            assertEquals(1, delegate.calls)
+            assertEquals(
+                listOf(
+                    StreamEvent.Failed(
+                        "This phone's key does not match your Mac's data. Restore your key from your backup.",
+                        TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED,
+                    ),
+                ),
+                events,
+            )
+        }
+
+    @Test
     fun aTurnThatAlreadyEmittedContentIsNeverRetried() =
         runBlocking {
             var probes = 0

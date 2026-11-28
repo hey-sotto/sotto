@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.storekey.KEY_MISMATCH_MESSAGE
 import com.doyledit.sotto.storekey.Outcome
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -24,6 +25,9 @@ import kotlinx.coroutines.flow.flow
  * The retry runs when the delivery reports [Outcome.Delivered] (this decorator unlocked the
  * Mac) or [Outcome.AlreadyUnlocked] (another caller, for example the on-connect trigger,
  * unlocked it in the meantime, so the Mac is now ready and the turn can succeed).
+ *
+ * A delivery that reports [Outcome.KeyMismatch] fails the turn with the key-mismatch sentence
+ * instead of the server's opaque error.
  *
  * Placed below [AlertingChatCompletionsClient] in the chain so a turn that is transparently
  * recovered never raises a "turn failed" notification.
@@ -55,14 +59,18 @@ class UnlockingChatCompletionsClient(
             }
 
             val pending = failure ?: return@flow
-            val recovered =
-                !contentEmitted &&
-                    pending.code == TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED &&
-                    ensureUnlocked().let { it == Outcome.Delivered || it == Outcome.AlreadyUnlocked }
-            if (recovered) {
-                emitAll(delegate.stream(messages, voice, turnId, binding))
-            } else {
-                emit(pending)
+            val outcome =
+                if (!contentEmitted && pending.code == TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED) {
+                    ensureUnlocked()
+                } else {
+                    null
+                }
+            when (outcome) {
+                Outcome.Delivered, Outcome.AlreadyUnlocked -> emitAll(delegate.stream(messages, voice, turnId, binding))
+                // The Mac refused this phone's key: say so, rather than the opaque HTTP 503. The
+                // code stays, so the alerting and fallback decorators treat the turn as before.
+                Outcome.KeyMismatch -> emit(StreamEvent.Failed(KEY_MISMATCH_MESSAGE, pending.code))
+                else -> emit(pending)
             }
         }
 
