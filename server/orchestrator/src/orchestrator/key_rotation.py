@@ -390,12 +390,13 @@ def canary_opens(store: ChatStore, key: bytes) -> bool:
 
 
 def held_key_is_stale(store: ChatStore) -> bool:
-    """Return whether the held key fails to open a well-formed live canary.
+    """Return whether the held key is provably the wrong key for the store.
 
-    False when no key is held, no canary exists, or the canary is damaged (nothing to
-    prove against). A well-formed canary that fails to open counts only when no sealed
-    row opens under the held key either (a corrupted canary body is not a wrong key), so
-    only a held key that is provably wrong reads as stale.
+    False when no key is held. With a canary that opens under the held key, False. With
+    any other canary (well-formed but failing, damaged, or missing) the sealed rows decide,
+    by the same rule unlock repairs a canary under: the key is stale when sampled sealed
+    rows exist and it does not open every one of them. A store with no sealed row has
+    nothing to prove against, so the key is kept.
 
     Arguments:
         store: The chat store.
@@ -403,23 +404,26 @@ def held_key_is_stale(store: ChatStore) -> bool:
     if not crypto.is_unlocked():
         return False
     canary = store.read_canary()
-    if canary is None or not crypto.is_well_formed_envelope(canary):
-        return False
-    try:
-        return crypto.decrypt(canary) != crypto.CANARY_PLAINTEXT
-    except crypto.DecryptError:
-        return not _held_key_opens_a_sealed_row(store)
+    if canary is not None and crypto.is_well_formed_envelope(canary):
+        try:
+            if crypto.decrypt(canary) == crypto.CANARY_PLAINTEXT:
+                return False
+        except crypto.DecryptError:
+            pass
+        else:
+            return True
+    samples = store.sealed_samples()
+    return bool(samples) and not _held_key_opens_every(samples)
 
 
-def _held_key_opens_a_sealed_row(store: ChatStore) -> bool:
-    """Return whether the held key opens any of the store's newest sealed rows."""
-    for sample in store.sealed_samples():
+def _held_key_opens_every(samples: list[str]) -> bool:
+    """Return whether the held key opens every one of ``samples``."""
+    for sample in samples:
         try:
             crypto.decrypt(sample)
         except crypto.DecryptError:
-            continue
-        return True
-    return False
+            return False
+    return True
 
 
 def discard_copy_after_unlock(store: ChatStore, key: bytes | None = None) -> bool:

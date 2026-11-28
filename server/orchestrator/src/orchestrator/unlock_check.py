@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 
-from orchestrator import crypto
+from orchestrator import crypto, key_rotation
 from orchestrator.store import ChatStore
 
 logger = logging.getLogger(__name__)
@@ -55,8 +55,10 @@ def _opens(key: bytes, envelope: str) -> bool:
 def prove_offered_key(store: ChatStore, key: bytes) -> None:
     """Prove ``key`` against the store, adopting a canary on first use.
 
-    With a well-formed canary the key must open it, or else open a sealed row (a canary
-    whose body was corrupted, which then counts as damaged). With none, or a damaged one
+    With a well-formed canary the key must open it, or else open EVERY sampled sealed row
+    and at least one (a consistent store whose canary body was corrupted, which then counts
+    as damaged). A store mixing rows under two keys is not that: its canary pins the key,
+    so a retired key that opens only some rows is refused. With none, or a damaged one
     (not a well-formed envelope, so no key could ever open it), the key is proven against the
     store's real sealed values: it is accepted when ANY sample opens (GCM makes one open
     a full proof, and a store that lived through a key change holds rows under both) and
@@ -77,12 +79,15 @@ def prove_offered_key(store: ChatStore, key: bytes) -> None:
         if _opens(key, canary):
             return
         # A well-formed canary that does not open is a wrong key or a corrupted body.
-        # Only a sealed row can tell them apart: every row is under the right key, so a
-        # key that opens one is right and the canary is what broke.
-        if not any(_opens(key, sample) for sample in store.sealed_samples()):
+        # Only the rows can tell them apart. A key that opens every sampled row, and at
+        # least one, is the store's key and the canary is what broke. A key that opens
+        # only some is a retired key over a mixed store: the canary decides, and it said no.
+        samples = store.sealed_samples()
+        if not samples or not all(_opens(key, sample) for sample in samples):
             raise KeyMismatchError("the offered key does not match this store's data")
         damaged = True
-    samples = store.sealed_samples()
+    else:
+        samples = store.sealed_samples()
     if samples:
         opened = sum(1 for sample in samples if _opens(key, sample))
         if opened == 0:
@@ -97,6 +102,9 @@ def prove_offered_key(store: ChatStore, key: bytes) -> None:
     envelope = crypto.encrypt_with_key(key, crypto.CANARY_PLAINTEXT)
     if damaged:
         logger.warning("unlock: replacing a damaged store canary after proving the offered key")
+        if key_rotation.in_progress():
+            # No repair lands inside a rotation: it reseals the canary in its own transaction.
+            raise key_rotation.RotationInProgressError
         if store.replace_canary_if(canary, envelope):
             return
         # Another unlock repaired it first. Hold this key to what it wrote.

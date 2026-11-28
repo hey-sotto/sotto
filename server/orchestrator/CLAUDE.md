@@ -358,14 +358,14 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   the loser held to the winner's canary. Traps: the prefix test is a `substr` compare and a
   candidate must be base64 of at least nonce plus tag, so look-alike plaintext is never evidence;
   `EncryptedJSON` holds a quoted JSON string; the in-memory store seals nothing.
-- **A damaged canary** (not a well-formed envelope, or a well-formed one with a corrupted body)
-  falls back to the sealed samples: a key opening any is right and repairs it (compare-and-swap),
-  one opening none is `409`, also the old key after a rotation. Trap: a store mixing rows under two
-  keys lets either key repair the canary.
-- **Stale keys are dropped, never held.** `key_rotation.held_key_is_stale(store)` (a held key that
-  fails a well-formed canary and opens no sample) runs at startup (`_open_stores`: a stale
-  `SOTTO_STORE_KEY` stays out, warning with no key material, locked until a delivery) and on a
-  keyless `/v1/unlock` (drops it, `400 key_required`). No canary or a damaged one never counts.
+- **A damaged canary** (not an envelope, or well-formed with a corrupted body) falls back to the
+  sealed samples. A well-formed canary that fails needs 1+ samples and EVERY one to open (a
+  consistent store repairs it by compare-and-swap, never mid-rotation); a store mixing two keys is
+  decided by its canary (retired key `409`). A missing or non-envelope one adopts on any sample.
+- **Stale keys are dropped, never held.** `key_rotation.held_key_is_stale(store)` (the canary fails
+  and samples exist that the key does not all open; none keeps it) runs at startup (`_open_stores`,
+  locked until a delivery) and on a keyless `/v1/unlock` (`400 key_required`). `/v1/rotate-key` over
+  a corrupted canary is `500 rotation_failed` until a keyed unlock repairs it.
 - **Key rotation** (`key_rotation.py`, `POST /v1/rotate-key`, api.md 9.3; in neither exempt set). The
   flag is claimed and `old_key` checked (`crypto.key_matches`) with no `await` between. The acceptor
   and background work pause; requests drain (30 s); the hub's detached writes (`SyncHub.wait_idle`)

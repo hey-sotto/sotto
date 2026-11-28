@@ -26,7 +26,7 @@ import httpx
 import pytest
 from sqlalchemy import Text, cast, select, text
 
-from orchestrator import crypto, key_rotation, main, panic
+from orchestrator import crypto, key_rotation, main, panic, unlock_check
 from orchestrator import sql_store as sql_store_module
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import Memory, PermissionGrant, SyncRecord, ToolInvocation
@@ -1288,12 +1288,11 @@ def _flip_a_body_byte(envelope: str) -> str:
     return damaged
 
 
-def test_startup_keeps_an_env_key_when_the_canary_is_damaged(sql_store: SqlChatStore) -> None:
-    """A canary that is no envelope proves nothing, so the guard alone keeps even this key.
+def test_startup_drops_a_stale_env_key_when_the_canary_is_damaged(sql_store: SqlChatStore) -> None:
+    """A canary that is no envelope proves nothing, so the sealed rows decide.
 
-    The rows are under NEW and the held key is OLD, so no sealed row would rescue it. Only
-    the well-formed check in ``held_key_is_stale`` keeps it; a later unlock proves a key
-    against the rows.
+    The rows are under NEW and the held key is OLD, so no sealed row opens under it: it is
+    stale and stays out, as it would past a well-formed canary.
     """
     _seed_all(sql_store, NEW)
     sql_store.replace_canary("not an envelope")
@@ -1301,10 +1300,46 @@ def test_startup_keeps_an_env_key_when_the_canary_is_damaged(sql_store: SqlChatS
 
     main._open_stores()
 
+    assert not crypto.is_unlocked()
+
+
+def test_startup_drops_a_stale_env_key_when_the_canary_is_missing(sql_store: SqlChatStore) -> None:
+    _seed_all(sql_store, NEW)
+    with sql_store._session_factory() as session, session.begin():
+        session.execute(text("DELETE FROM store_canary"))
+    assert sql_store.read_canary() is None
+    crypto.unlock(OLD)
+
+    main._open_stores()
+
+    assert not crypto.is_unlocked()
+
+
+def test_startup_keeps_an_env_key_when_the_damaged_canary_has_no_samples(
+    sql_store: SqlChatStore,
+) -> None:
+    """With no sealed row there is nothing to prove against, so the key stays held."""
+    sql_store.write_canary("not an envelope")
+    crypto.configure(enabled=True)
+    crypto.unlock(OLD)
+
+    main._open_stores()
+
     assert crypto.key_matches(OLD)
 
 
-async def test_a_keyless_unlock_keeps_a_key_when_the_canary_is_damaged(
+def test_startup_keeps_the_right_env_key_when_the_canary_is_damaged(
+    sql_store: SqlChatStore,
+) -> None:
+    _seed_all(sql_store, OLD)
+    sql_store.replace_canary("not an envelope")
+
+    main._open_stores()
+
+    assert crypto.key_matches(OLD)
+
+
+async def test_a_keyless_unlock_drops_a_stale_key_when_the_canary_is_damaged(
     client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
 ) -> None:
     _seed_all(sql_store, NEW)
@@ -1314,8 +1349,9 @@ async def test_a_keyless_unlock_keeps_a_key_when_the_canary_is_damaged(
 
     response = await client.post("/v1/unlock", json={})
 
-    assert response.status_code == 200
-    assert crypto.key_matches(OLD)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "key_required"
+    assert not crypto.is_unlocked()
 
 
 def test_startup_keeps_an_env_key_that_opens_the_store_past_a_corrupted_canary(
@@ -2453,3 +2489,117 @@ async def test_probe_is_refused_while_locked(
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "orchestrator_locked"
+
+
+# --- A mixed store: one retired key must not outvote the canary ---------------------------
+
+
+def _mixed_store(store: SqlChatStore) -> None:
+    """Seal a store under NEW with its canary, then add one project row under OLD."""
+    _seed_all(store, NEW)
+    crypto.unlock(OLD)
+    store.create_project("stray", instructions="sealed under the retired key")
+    crypto.lock()
+
+
+async def test_a_mixed_store_refuses_the_retired_key(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _mixed_store(sql_store)
+    canary = sql_store.read_canary()
+    panic._locked = True
+
+    response = await _unlock(client, OLD)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "key_mismatch"
+    assert sql_store.read_canary() == canary
+    assert not crypto.is_unlocked()
+
+
+async def test_a_mixed_store_opens_under_the_canary_key(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _mixed_store(sql_store)
+    panic._locked = True
+
+    assert (await _unlock(client, NEW)).status_code == 200
+    assert key_rotation.canary_opens(sql_store, NEW)
+
+
+async def test_the_retired_key_unlock_keeps_the_pre_rotation_copy(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    copy = await _rotated_with_copy(client, sql_store)
+    crypto.unlock(OLD)
+    sql_store.create_project("stray", instructions="sealed under the retired key")
+    crypto.lock()
+    panic._locked = True
+
+    response = await _unlock(client, OLD)
+
+    assert response.status_code == 409
+    assert copy.exists()
+    assert key_rotation.canary_opens(sql_store, NEW)
+
+
+async def test_a_keyless_unlock_drops_the_retired_key_over_a_mixed_store(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _mixed_store(sql_store)
+    crypto.unlock(OLD)
+    panic._locked = True
+
+    response = await client.post("/v1/unlock", json={})
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "key_required"
+    assert not crypto.is_unlocked()
+
+
+def test_startup_drops_the_retired_env_key_over_a_mixed_store(sql_store: SqlChatStore) -> None:
+    _mixed_store(sql_store)
+    crypto.unlock(OLD)
+
+    main._open_stores()
+
+    assert not crypto.is_unlocked()
+
+
+def test_startup_drops_a_stale_key_over_a_mixed_store_with_a_damaged_canary(
+    sql_store: SqlChatStore,
+) -> None:
+    """No key opens every sample of a mixed store, so a damaged canary cannot vouch for one."""
+    _mixed_store(sql_store)
+    sql_store.replace_canary("not an envelope")
+    crypto.unlock(OLD)
+
+    main._open_stores()
+
+    assert not crypto.is_unlocked()
+
+
+async def test_a_repair_does_not_run_once_a_rotation_has_begun(
+    client: httpx.AsyncClient,
+    sql_store: SqlChatStore,
+    probes: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The canary swap re-checks the rotation flag, so no repair lands in a rotation."""
+    _seed_all(sql_store, OLD)
+    damaged = _flip_a_body_byte(sql_store.read_canary() or "")
+    sql_store.replace_canary(damaged)
+    crypto.configure(enabled=True)
+    real = sql_store.sealed_samples
+
+    def samples_then_a_rotation_begins() -> list[str]:
+        found = real()
+        key_rotation._active = True
+        return found
+
+    monkeypatch.setattr(sql_store, "sealed_samples", samples_then_a_rotation_begins)
+
+    with pytest.raises(key_rotation.RotationInProgressError):
+        unlock_check.prove_offered_key(sql_store, OLD)
+    key_rotation._active = False
+    assert sql_store.read_canary() == damaged

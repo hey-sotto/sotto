@@ -590,3 +590,18 @@ def test_decrypt_with_key_does_not_hold_the_key() -> None:
 
     assert crypto.decrypt_with_key(KEY_A, token) == "x"
     assert not crypto.is_unlocked()
+
+
+def test_a_mixed_store_is_decided_by_its_canary_not_by_one_open_row(
+    sql_store: SqlChatStore,
+) -> None:
+    _seal_chat(sql_store, KEY_A, "retired")
+    _seal_chat(sql_store, KEY_B, "current")
+    canary = crypto.encrypt_with_key(KEY_B, crypto.CANARY_PLAINTEXT)
+    sql_store.write_canary(canary)
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        _prove(sql_store, KEY_A)
+    assert sql_store.read_canary() == canary
+
+    _prove(sql_store, KEY_B)
