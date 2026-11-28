@@ -393,7 +393,9 @@ def held_key_is_stale(store: ChatStore) -> bool:
     """Return whether the held key fails to open a well-formed live canary.
 
     False when no key is held, no canary exists, or the canary is damaged (nothing to
-    prove against), so only a held key that is provably wrong reads as stale.
+    prove against). A well-formed canary that fails to open counts only when no sealed
+    row opens under the held key either (a corrupted canary body is not a wrong key), so
+    only a held key that is provably wrong reads as stale.
 
     Arguments:
         store: The chat store.
@@ -406,7 +408,18 @@ def held_key_is_stale(store: ChatStore) -> bool:
     try:
         return crypto.decrypt(canary) != crypto.CANARY_PLAINTEXT
     except crypto.DecryptError:
+        return not _held_key_opens_a_sealed_row(store)
+
+
+def _held_key_opens_a_sealed_row(store: ChatStore) -> bool:
+    """Return whether the held key opens any of the store's newest sealed rows."""
+    for sample in store.sealed_samples():
+        try:
+            crypto.decrypt(sample)
+        except crypto.DecryptError:
+            continue
         return True
+    return False
 
 
 def discard_copy_after_unlock(store: ChatStore, key: bytes | None = None) -> bool:

@@ -1278,6 +1278,125 @@ def test_startup_keeps_an_env_key_when_the_store_has_no_canary(sql_store: SqlCha
     assert crypto.key_matches(OLD)
 
 
+def _flip_a_body_byte(envelope: str) -> str:
+    """Return ``envelope`` with one ciphertext byte flipped: still well formed, no longer opens."""
+    prefix = crypto.ENVELOPE_PREFIX
+    blob = bytearray(base64.b64decode(envelope[len(prefix) :]))
+    blob[-1] ^= 0x01
+    damaged = prefix + base64.b64encode(bytes(blob)).decode("ascii")
+    assert crypto.is_well_formed_envelope(damaged)
+    return damaged
+
+
+def test_startup_keeps_an_env_key_when_the_canary_is_damaged(sql_store: SqlChatStore) -> None:
+    """A canary that is no envelope proves nothing, so the guard alone keeps even this key.
+
+    The rows are under NEW and the held key is OLD, so no sealed row would rescue it. Only
+    the well-formed check in ``held_key_is_stale`` keeps it; a later unlock proves a key
+    against the rows.
+    """
+    _seed_all(sql_store, NEW)
+    sql_store.replace_canary("not an envelope")
+    crypto.unlock(OLD)
+
+    main._open_stores()
+
+    assert crypto.key_matches(OLD)
+
+
+async def test_a_keyless_unlock_keeps_a_key_when_the_canary_is_damaged(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _seed_all(sql_store, NEW)
+    sql_store.replace_canary("not an envelope")
+    crypto.unlock(OLD)
+    panic._locked = True
+
+    response = await client.post("/v1/unlock", json={})
+
+    assert response.status_code == 200
+    assert crypto.key_matches(OLD)
+
+
+def test_startup_keeps_an_env_key_that_opens_the_store_past_a_corrupted_canary(
+    sql_store: SqlChatStore,
+) -> None:
+    _seed_all(sql_store, OLD)
+    sql_store.replace_canary(_flip_a_body_byte(sql_store.read_canary() or ""))
+
+    main._open_stores()
+
+    assert crypto.key_matches(OLD)
+
+
+def test_startup_drops_a_wrong_env_key_past_a_corrupted_canary(sql_store: SqlChatStore) -> None:
+    _seed_all(sql_store, NEW)
+    sql_store.replace_canary(_flip_a_body_byte(sql_store.read_canary() or ""))
+    crypto.unlock(OLD)
+
+    main._open_stores()
+
+    assert not crypto.is_unlocked()
+
+
+async def test_a_keyless_unlock_keeps_a_key_that_opens_the_store_past_a_corrupted_canary(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _seed_all(sql_store, OLD)
+    sql_store.replace_canary(_flip_a_body_byte(sql_store.read_canary() or ""))
+    panic._locked = True
+
+    response = await client.post("/v1/unlock", json={})
+
+    assert response.status_code == 200
+    assert crypto.key_matches(OLD)
+
+
+async def test_a_corrupted_canary_does_not_refuse_the_right_key_and_is_repaired(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _seed_all(sql_store, OLD)
+    sql_store.replace_canary(_flip_a_body_byte(sql_store.read_canary() or ""))
+    crypto.lock()
+    panic._locked = True
+
+    response = await _unlock(client, OLD)
+
+    assert response.status_code == 200
+    assert key_rotation.canary_opens(sql_store, OLD)
+
+
+async def test_a_corrupted_canary_still_refuses_a_wrong_key(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    _seed_all(sql_store, OLD)
+    damaged = _flip_a_body_byte(sql_store.read_canary() or "")
+    sql_store.replace_canary(damaged)
+    crypto.lock()
+    panic._locked = True
+
+    response = await _unlock(client, OTHER)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "key_mismatch"
+    assert sql_store.read_canary() == damaged
+
+
+async def test_the_old_key_after_a_rotation_is_still_a_mismatch(
+    client: httpx.AsyncClient, sql_store: SqlChatStore, probes: dict[str, int]
+) -> None:
+    """Every envelope is under the new key after a commit, so no sample opens for the old one."""
+    _seed_all(sql_store, OLD)
+    assert (await _rotate(client, OLD, NEW)).status_code == 200
+    crypto.lock()
+    panic._locked = True
+
+    response = await _unlock(client, OLD)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "key_mismatch"
+
+
 async def test_an_anchor_parked_during_a_rotation_runs_after_it(
     client: httpx.AsyncClient,
     sql_store: SqlChatStore,

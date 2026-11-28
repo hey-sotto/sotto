@@ -391,6 +391,29 @@ def test_a_well_formed_canary_that_does_not_open_is_still_a_mismatch(
         _prove(sql_store, KEY_B)
 
 
+def test_a_corrupted_canary_body_does_not_refuse_a_key_that_opens_the_store(
+    sql_store: SqlChatStore,
+) -> None:
+    _seal_chat(sql_store, KEY_A)
+    good = crypto.encrypt_with_key(KEY_A, crypto.CANARY_PLAINTEXT)
+    prefix = crypto.ENVELOPE_PREFIX
+    blob = bytearray(base64.b64decode(good[len(prefix) :]))
+    blob[-1] ^= 0x01
+    corrupted = prefix + base64.b64encode(bytes(blob)).decode("ascii")
+    assert crypto.is_well_formed_envelope(corrupted)
+    sql_store.write_canary(corrupted)
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        _prove(sql_store, KEY_B)
+    assert sql_store.read_canary() == corrupted
+
+    _prove(sql_store, KEY_A)
+
+    repaired = sql_store.read_canary()
+    assert repaired is not None
+    assert crypto.decrypt_with_key(KEY_A, repaired) == crypto.CANARY_PLAINTEXT
+
+
 def test_racing_unlocks_on_a_damaged_canary_cannot_leave_a_refused_keys_canary(
     sql_store: SqlChatStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

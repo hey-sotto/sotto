@@ -55,8 +55,9 @@ def _opens(key: bytes, envelope: str) -> bool:
 def prove_offered_key(store: ChatStore, key: bytes) -> None:
     """Prove ``key`` against the store, adopting a canary on first use.
 
-    With a well-formed canary the key must open it. With none, or a damaged one (not a
-    well-formed envelope, so no key could ever open it), the key is proven against the
+    With a well-formed canary the key must open it, or else open a sealed row (a canary
+    whose body was corrupted, which then counts as damaged). With none, or a damaged one
+    (not a well-formed envelope, so no key could ever open it), the key is proven against the
     store's real sealed values: it is accepted when ANY sample opens (GCM makes one open
     a full proof, and a store that lived through a key change holds rows under both) and
     refused only when samples exist and none opens. A store with no sealed value at all
@@ -73,9 +74,14 @@ def prove_offered_key(store: ChatStore, key: bytes) -> None:
     canary = store.read_canary()
     damaged = canary is not None and not crypto.is_well_formed_envelope(canary)
     if canary is not None and not damaged:
-        if not _opens(key, canary):
+        if _opens(key, canary):
+            return
+        # A well-formed canary that does not open is a wrong key or a corrupted body.
+        # Only a sealed row can tell them apart: every row is under the right key, so a
+        # key that opens one is right and the canary is what broke.
+        if not any(_opens(key, sample) for sample in store.sealed_samples()):
             raise KeyMismatchError("the offered key does not match this store's data")
-        return
+        damaged = True
     samples = store.sealed_samples()
     if samples:
         opened = sum(1 for sample in samples if _opens(key, sample))
