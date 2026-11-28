@@ -1048,6 +1048,8 @@ A spoken request in the fast-path grammar (`docs/specs/fast-path.json`, design `
 
 The run goes through `LocalToolRunner`, which shares the handler's precheck and execute guard (`GuardedToolExecution`) over the same executors as a Mac `tool.invoke`. Once the action has been attempted the utterance never also goes to the Mac: a failed or unavailable result is answered from the failure template. The time intent has no tool and skips checks 3 to 5. Typed turns and the composer's dictation never use the fast path.
 
+After the reply the phone queues the exchange in its outbox and reports it to the Mac with `POST /v1/local-turns` (api.md 7.9), a failed attempt and the time reply included, so the Mac's chat and audit trail hold it. The outbox keeps at most 200 records, sealed at rest on the phone, sends them oldest first and one at a time off the completion path, and is emptied by unpairing and by "Erase everything". A phone-reported record is audited as `source` `phone` (7.1).
+
 ## 7. The audit trail
 
 The epic's definition of done (issue #7) requires that "every invocation is
