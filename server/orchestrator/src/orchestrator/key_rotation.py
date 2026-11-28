@@ -198,9 +198,13 @@ def switch_key(new_key: bytes, *, hold: bool = True) -> None:
     """
     global _generation
     with key_switch_lock:
-        if hold:
-            crypto.unlock(new_key)
-        _generation += 1
+        try:
+            if hold:
+                crypto.unlock(new_key)
+        finally:
+            # Bumped even when holding fails: an unlock that proved the OLD key before the
+            # commit must not put it back over the new store.
+            _generation += 1
         crypto.resume_sealing()
 
 
@@ -383,6 +387,26 @@ def canary_opens(store: ChatStore, key: bytes) -> bool:
         return crypto.decrypt_with_key(key, canary) == crypto.CANARY_PLAINTEXT
     except crypto.DecryptError:
         return False
+
+
+def held_key_is_stale(store: ChatStore) -> bool:
+    """Return whether the held key fails to open a well-formed live canary.
+
+    False when no key is held, no canary exists, or the canary is damaged (nothing to
+    prove against), so only a held key that is provably wrong reads as stale.
+
+    Arguments:
+        store: The chat store.
+    """
+    if not crypto.is_unlocked():
+        return False
+    canary = store.read_canary()
+    if canary is None or not crypto.is_well_formed_envelope(canary):
+        return False
+    try:
+        return crypto.decrypt(canary) != crypto.CANARY_PLAINTEXT
+    except crypto.DecryptError:
+        return True
 
 
 def discard_copy_after_unlock(store: ChatStore, key: bytes | None = None) -> bool:

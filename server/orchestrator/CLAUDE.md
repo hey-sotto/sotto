@@ -330,53 +330,51 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - Panic and lock (`panic.py`): regenerates the sync `epoch`, drops the key, and closes the four
   durable engines (chat, memory, audit, sync) so the volume can unmount. `POST /v1/lock` / `/unlock`
   are supervisor-owned (loopback, peer-exempt); a middleware 503s every other path while locked
-  (`orchestrator_locked`), and sweepers skip while locked so a vanished store file never triggers a
-  crash or fresh-empty-DB recreate. No `diskutil`: an external script unmounts. `/v1/unlock` bumps
-  the epoch each call, so the phone delivers the key only to a Mac that reports locked.
+  (`orchestrator_locked`), and sweepers skip while locked. No `diskutil`: an external script
+  unmounts. `/v1/unlock` bumps the epoch each call, so the phone sends the key only to a locked Mac.
 - **`panic.is_locked()` is derived:** the panic flag, or encryption on with no key held. A process
-  that boots encrypted without `SOTTO_STORE_KEY` is therefore locked from its first request
-  (middleware 503, `/health/ready` 503, sync `hello` answered `locked`, sweepers and background
-  work stand down), so the phone's `StoreKeyDeliverer` sees `orchestrator_locked` and sends the
-  key. `POST /v1/unlock` with a key clears it like a panic. Tests that set `crypto.configure(
-  enabled=True)` without a key are locked; call `crypto.reset_for_test()` after.
+  that boots encrypted without `SOTTO_STORE_KEY` is locked from its first request (middleware 503,
+  `/health/ready` 503, sync `hello` answered `locked`, sweepers and background work stand down), so
+  the phone's `StoreKeyDeliverer` sees `orchestrator_locked` and sends the key. `POST /v1/unlock`
+  with a key clears it. Tests that call `crypto.configure(enabled=True)` without a key are locked;
+  call `crypto.reset_for_test()` after.
 - **The store can fail closed.** `SOTTO_STORE_REQUIRE_EXISTING` (off by default) arms
   `db.preflight_store`, which aborts when the SQLite store file is absent, so an unmounted relocated
-  volume cannot make a fresh empty store on the boot disk. It checks the file, not the parent dir
-  (an unmounted Linux mount point is a persistent empty directory). Run once with the flag off, then
-  arm it (config-and-secrets.md 8.1).
-- **Unlock proves the key (`unlock_check.prove_offered_key`, called from `POST /v1/unlock` before
+  volume cannot make a fresh empty store on the boot disk. It checks the file, not the parent dir.
+  Run once with the flag off, then arm it (config-and-secrets.md 8.1).
+- **Unlock proves the key (`unlock_check.prove_offered_key`, from `POST /v1/unlock` before
   `panic.unlock`, only when encryption is on and a key is offered).** The canary is one row in
   `store_canary` (id 1, plain `Text`, made with `crypto.encrypt_with_key`, so it reads while locked;
   no REST route, never in the sync log). The offered key is tried with `crypto.decrypt_with_key`, so
-  the process key is never set until proven. A miss is `409 key_mismatch` (`invalid_request_error`,
-  `param` `key`, no key or ciphertext in the message): still locked, no key held, no epoch bump, the
-  acceptor not resumed. Store API: `read_canary`, `write_canary` (insert-if-absent, returns whether
-  it wrote), `replace_canary`, `sealed_samples`.
-- **Adopt on first unlock.** With no canary the key must first open real sealed data.
-  `sealed_samples` reads the newest 8 well-formed envelopes from EVERY sealed column (`sealed_columns()`,
-  derived from the model metadata, so a new one is probed automatically; a test pins the list). The key
-  is accepted when ANY sample opens and refused only when samples exist and none opens, so a store that
-  lived through a phone key change (rows under K1 and K2) adopts the current key; the count that did
-  not open is logged (no content). Only then is the canary written, so a wrong key never writes one. A
-  store with no sealed value adopts. A racing writer is re-read and the loser held to the winner's
-  canary. The canary is written before `panic.unlock`; a write failure leaves the process locked (`500`).
-- Sample filtering traps: the prefix test is a `substr` compare (SQLite `LIKE` ignores case) and a
-  candidate must be base64 of at least nonce plus tag bytes, so plaintext that merely starts with
-  `sotto:enc:v1:` is never evidence. `EncryptedJSON` holds the envelope as a quoted JSON string
-  (`cast(col, Text)` and `json.loads`). The in-memory store seals nothing.
+  the process key is never set until proven. A miss is `409 key_mismatch` (`param` `key`, no key or
+  ciphertext in the message): still locked, no key held, no epoch bump, the acceptor not resumed.
+  Store API: `read_canary`, `write_canary` (insert-if-absent), `replace_canary`, `sealed_samples`.
+- **Adopt on first unlock.** With no canary the key must first open real sealed data:
+  `sealed_samples` reads the newest 8 well-formed envelopes from EVERY sealed column
+  (`sealed_columns()`, from the model metadata; a test pins the list). Any sample opening accepts
+  (a store that lived through a key change holds rows under both; the unopened count is logged),
+  none opening is `409`, and a store with no sealed value adopts. Only then is the canary written
+  (before `panic.unlock`; a write failure is `500`, still locked); a racing writer is re-read and
+  the loser held to the winner's canary. Traps: the prefix test is a `substr` compare and a
+  candidate must be base64 of at least nonce plus tag, so look-alike plaintext is never evidence;
+  `EncryptedJSON` holds a quoted JSON string; the in-memory store seals nothing.
 - **A damaged canary** (not a well-formed envelope) is not a mismatch: the proof falls back to the
-  sealed samples and replaces it once proven. A well-formed canary that does not open is `409`;
-  if it wrongly refuses the right key, delete the `store_canary` row and unlock again.
-- A `SOTTO_STORE_KEY` held at startup is never checked against the canary. Open: its local/dev path
-  (#311, #314).
+  sealed samples and replaces it once proven. If a good canary wrongly refuses the right key,
+  delete the `store_canary` row.
+- **Stale keys are dropped, never held.** `key_rotation.held_key_is_stale(store)` (a held key that
+  fails a well-formed canary) is checked at startup (`_open_stores`: a `SOTTO_STORE_KEY` from before
+  a rotation stays out, a warning with no key material, the Mac stays locked until a delivery or
+  unlock) and on a keyless `/v1/unlock` (drops the key, answers `400 key_required`). No canary,
+  or a damaged one, never counts as stale.
 - **Key rotation** (`key_rotation.py`, `POST /v1/rotate-key`, api.md 9.3; in neither exempt set). The
   flag is claimed and `old_key` checked (`crypto.key_matches`) with no `await` between. The acceptor
   and background work pause; requests drain (30 s); the hub's detached writes (`SyncHub.wait_idle`)
   and every `store_call` thread (`wait_store_calls`, kept until the thread ends even if its awaiter was cancelled: jobs, sweeps, project routes) finish (10 s); a timeout is `503 busy_retry`. Then
   `crypto.pause_sealing()` makes `crypto.encrypt` raise `SealingPausedError` (SQLAlchemy wraps it in a
   `StatementError`; `errors.is_sealing_paused` unwraps it into a retryable `503 rotation_in_progress`),
-  so a straggler fails instead of sealing under the old key. `switch_key` lifts it with the key switch
-  and the `finally` on every path (`_release_after_rotation`, each step guarded). After the commit every step is guarded and logged, so the answer stays `200` (a failed key switch locks the Mac via `crypto.lock()`, and if that fails too a guarded `panic.lock()` sets the panic flag so the middleware and acceptor still refuse; `encrypt` with no key raises, never writes plaintext): a `500` is only `rotation_failed`. A sealing pause with no rotation running is lifted by the first refused seal in an HTTP handler only (`key_rotation.lift_stale_sealing_pause`, under the flag's lock; a sync push does not lift it). A panic is re-checked after the drain, after the wait, before the
+  so a straggler fails instead of sealing under the old key. `switch_key` lifts it with the key switch,
+  bumps the generation even when holding the key fails, and `_release_after_rotation` runs every
+  step guarded, including the prompt anchor a rotation parked. After the commit every step is guarded and logged, so the answer stays `200` (a failed key switch locks the Mac via `crypto.lock()`, and if that fails too a guarded `panic.lock()` sets the panic flag so the middleware and acceptor still refuse; `encrypt` with no key raises, never writes plaintext): a `500` is only `rotation_failed`. A sealing pause with no rotation running is lifted by the first refused seal in an HTTP handler only (`key_rotation.lift_stale_sealing_pause`, under the flag's lock; a sync push does not lift it). A panic is re-checked after the drain, after the wait, before the
   copy and before the commit (`503 orchestrator_locked`).
 - `ChatStore.rotate_sealed` runs ONE transaction over `sealed_columns()` (raw `cast(Text)` reads, writes
   bound with `column.type.impl`), verified before commit: per-column counts, a SHA-256 digest of every
@@ -396,4 +394,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   rotation: `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not lock-exempt; the held key AND
   the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens
   the canary deletes it. `{"probe": true}` (strict bool; the body forbids extra fields) runs the same checks, never deletes, answers `verified`. A restart changes nothing and every start warns while it exists. Never a
-  symlink. Postgres: no copy.
+  symlink. Postgres: no copy. Any unlock with the new key (restart, lock) deletes the copy before
+  the backup if the phone has not confirmed: until the new key is backed up the phone's Keystore
+  holds the only key. A second phone keeps the old key and fails closed with `key_mismatch` until
+  it restores from phone A's backup (config-and-secrets.md 8.2).
