@@ -39,11 +39,7 @@ import com.doyledit.sotto.ui.theme.SottoTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Start the tool-loop link from this foreground context, so the foreground-service
-        // start is allowed under the background-start restrictions (docs/specs/tools.md
-        // section 3). A no-op until a Mac is paired, and idempotent once running.
-        ToolLoopService.start(this)
-        // Same reasoning for the hotword loop: a microphone foreground service may only be
+        // The hotword loop: a microphone foreground service may only be
         // started while the app is in the foreground. A no-op unless the user turned the wake
         // word on and granted the microphone (issue #288), and idempotent once running.
         WakeWordService.start(this)
@@ -52,6 +48,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             SottoApp()
         }
+    }
+
+    // The tool-loop link is started from every visible start, not only a cold create: after a
+    // foreground-service timeout the process and a stopped activity survive, so tapping the "link
+    // paused" notice or returning from recents runs onStart but not onCreate. The start is allowed
+    // under the background-start restrictions because the activity is visible (docs/specs/tools.md
+    // section 3). A no-op until a Mac is paired, and harmless when the service already runs (it
+    // only delivers onStartCommand).
+    override fun onStart() {
+        super.onStart()
+        ToolLoopService.start(this)
     }
 
     // A gesture on an already-running Sotto arrives here (the activity is singleTop), so the
