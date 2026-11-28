@@ -195,8 +195,7 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   write, then one `ChatStore.record_local_turn` transaction: claim `(peer or "", turn_id)` in
   `local_turns`, messages at the clamped `occurred_at` (reply +1 ms), activity only moves up, never
   `record_user_turn`. A lost claim deletes a chat it created; a chat delete drops `local_turns` rows.
-- Open: a chat with no project (old eager New chat) is `404` on a completion. Memory recall in the
-  turn note is unmeasured (no eval); needed before recall goes on.
+- Open: a chat with no project (old eager New chat) is `404` on a completion. Recall in the turn note is unmeasured (no eval).
 
 ### Project notes, sessions, extraction
 
