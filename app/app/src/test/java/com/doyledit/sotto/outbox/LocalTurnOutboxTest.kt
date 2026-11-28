@@ -5,8 +5,8 @@ package com.doyledit.sotto.outbox
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -72,13 +72,16 @@ private fun stored(
     turn: String,
     chat: String? = null,
     project: String? = null,
-) = reply(201, """{"turn_id":"$turn","chat_id":${chat?.let { "\"$it\"" }},"project_id":${project?.let { "\"$it\"" }}}""")
+) = reply(201, """{"turn_id":"$turn","chat_id":${json(chat)},"project_id":${json(project)}}""")
+
+private fun json(value: String?) = value?.let { "\"$it\"" } ?: "null"
 
 private fun error(
     status: Int,
     code: String,
 ) = reply(status, """{"error":{"code":"$code","message":"x"}}""")
 
+@Suppress("LongParameterList") // one default per routing field a test may set
 private fun turn(
     id: String,
     key: String = "k1",
@@ -175,10 +178,11 @@ class LocalTurnOutboxTest {
     fun recordsGoOldestFirstOneAtATime() =
         runTest {
             val gate = CompletableDeferred<Unit>()
-            val rig = rig(answer = { call ->
-                if (call.turnId == "turn-1") gate.await()
-                stored(call.turnId)
-            })
+            val rig =
+                rig(answer = { call ->
+                    if (call.turnId == "turn-1") gate.await()
+                    stored(call.turnId)
+                })
             rig.outbox.enqueue(turn("1"))
             rig.outbox.enqueue(turn("2"))
             rig.outbox.flush()
@@ -195,10 +199,11 @@ class LocalTurnOutboxTest {
     fun enqueueAndFlushNeverWaitOnARecordInFlight() =
         runTest {
             val gate = CompletableDeferred<Unit>()
-            val rig = rig(answer = { call ->
-                gate.await()
-                stored(call.turnId)
-            })
+            val rig =
+                rig(answer = { call ->
+                    gate.await()
+                    stored(call.turnId)
+                })
             rig.outbox.enqueue(turn("1"))
             rig.outbox.flush()
             runCurrent()
@@ -216,13 +221,14 @@ class LocalTurnOutboxTest {
     @Test
     fun aGoneChatOrProjectDropsTheRecordAndTheQueueContinues() =
         runTest {
-            val rig = rig(answer = { call ->
-                when (call.turnId) {
-                    "turn-1" -> error(404, "chat_not_found")
-                    "turn-2" -> error(404, "project_not_found")
-                    else -> stored(call.turnId)
-                }
-            })
+            val rig =
+                rig(answer = { call ->
+                    when (call.turnId) {
+                        "turn-1" -> error(404, "chat_not_found")
+                        "turn-2" -> error(404, "project_not_found")
+                        else -> stored(call.turnId)
+                    }
+                })
             listOf("1", "2", "3").forEach { rig.outbox.enqueue(turn(it, key = "k$it")) }
             rig.flushAll()
 
@@ -263,21 +269,26 @@ class LocalTurnOutboxTest {
             rig.outbox.enqueue(turn("1", peer = null))
             rig.flushAll()
             assertEquals(1, rig.outbox.pending().size)
+            assertEquals(PEER, rig.outbox.pending().single().peer)
 
+            // The owner pairs another Mac: the old Mac's record never goes there, a new one does.
             rig.peer = "peer-b"
             rig.transport.answer = { stored(it.turnId) }
             rig.restart()
+            rig.outbox.enqueue(turn("2", peer = null))
             rig.flushAll()
-            // The record was made while peer-a was paired (no peer stamp here), so it still goes.
+
+            assertEquals(listOf("turn-1", "turn-2"), rig.transport.sent.map { it.turnId })
             assertTrue(rig.outbox.pending().isEmpty())
         }
 
     @Test
     fun anUnprocessableRecordIsDroppedWithAWarningThatCarriesNoText() =
         runTest {
-            val rig = rig(answer = { call ->
-                if (call.turnId == "turn-1") error(422, "schema_validation") else stored(call.turnId)
-            })
+            val rig =
+                rig(answer = { call ->
+                    if (call.turnId == "turn-1") error(422, "schema_validation") else stored(call.turnId)
+                })
             rig.outbox.enqueue(turn("1"))
             rig.outbox.enqueue(turn("2"))
             rig.flushAll()
@@ -342,9 +353,13 @@ class LocalTurnOutboxTest {
     @Test
     fun anEchoedChatIdIsWrittenIntoTheRecordsStillQueuedForThatKey() =
         runTest {
-            val rig = rig(answer = { call ->
-                if (call.turnId == "turn-1") stored("turn-1", chat = "chat-9", project = "proj-9") else stored(call.turnId)
-            })
+            val rig =
+                rig(answer = { call ->
+                    when (call.turnId) {
+                        "turn-1" -> stored("turn-1", chat = "chat-9", project = "proj-9")
+                        else -> stored(call.turnId)
+                    }
+                })
             rig.outbox.enqueue(turn("1", key = "wake-session", wake = true))
             rig.outbox.enqueue(turn("2", key = "wake-session", wake = true))
             rig.outbox.enqueue(turn("3", key = "other"))
@@ -425,10 +440,11 @@ class LocalTurnOutboxTest {
     fun aRecordInFlightWhenTheQueueIsClearedDoesNotComeBack() =
         runTest {
             val gate = CompletableDeferred<Unit>()
-            val rig = rig(answer = { call ->
-                gate.await()
-                error(500, "x").also { check(call.turnId.isNotEmpty()) }
-            })
+            val rig =
+                rig(answer = { call ->
+                    gate.await()
+                    error(500, "x").also { check(call.turnId.isNotEmpty()) }
+                })
             rig.outbox.enqueue(turn("1"))
             rig.outbox.flush()
             runCurrent()

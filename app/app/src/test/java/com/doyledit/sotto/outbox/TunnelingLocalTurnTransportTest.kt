@@ -29,7 +29,8 @@ class TunnelingLocalTurnTransportTest {
 
     private fun script(http: String) = (HELLO_OK + "\n" + TUNNEL_OK + "\n" + http).toByteArray()
 
-    private val request = LocalTurnRequest(mapOf("X-Sotto-Chat-Id" to "c1", "X-Sotto-Origin" to "wake"), """{"turn_id":"t"}""")
+    private val request =
+        LocalTurnRequest(mapOf("X-Sotto-Chat-Id" to "c1", "X-Sotto-Origin" to "wake"), """{"turn_id":"t"}""")
 
     @Test(timeout = TEST_TIMEOUT_MS)
     fun postsToTheRouteWithTheRoutingHeadersAndReturnsTheAnswer() {

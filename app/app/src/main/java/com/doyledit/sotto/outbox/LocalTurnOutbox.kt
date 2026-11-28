@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,7 +47,7 @@ import java.util.UUID
  *     log: Where drops and stops are counted.
  *     cap: The most records kept; the oldest are dropped past it.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions") // seams in, and one small step per row of the table
 class LocalTurnOutbox(
     private val store: LocalTurnStore,
     private val transport: LocalTurnTransport,
@@ -62,14 +63,15 @@ class LocalTurnOutbox(
     private val triggers = Channel<Unit>(Channel.CONFLATED)
 
     init {
-        scope.launch { for (trigger in triggers) drain() }
+        scope.launch { triggers.consumeEach { drain() } }
     }
 
     /** A new conversation key. A conversation keeps its key until New chat, another chat or a delete. */
     fun newKey(): String = UUID.randomUUID().toString()
 
     /**
-     * Queue [turn] behind the others. The oldest records go when the queue is over its cap.
+     * Queue [turn] behind the others, stamped with the paired Mac when it names none. The oldest
+     * records go when the queue is over its cap.
      *
      * Arguments:
      *     turn: The exchange and the routing it is sent under.
@@ -78,7 +80,8 @@ class LocalTurnOutbox(
         lock.withLock {
             val current = snapshot()
             if (current.turns.any { it.record.turnId == turn.record.turnId }) return
-            val all = current.turns + turn
+            // Stamped with the Mac paired now, so the record can never reach another one.
+            val all = current.turns + turn.copy(peer = turn.peer ?: peerId())
             val over = (all.size - cap).coerceAtLeast(0)
             if (over > 0) log.warn("outbox full: dropped the $over oldest record(s)")
             commit(current.copy(turns = all.drop(over)))
@@ -119,6 +122,7 @@ class LocalTurnOutbox(
         }
     }
 
+    @Suppress("ReturnCount") // one exit per reason the flusher stops
     private suspend fun drain() {
         val peer = peerId() ?: return
         val stamp = "$peer|$appVersion"
@@ -147,7 +151,9 @@ class LocalTurnOutbox(
             transport.post(requestFor(turn))
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (fault: Exception) {
+        } catch (
+            @Suppress("SwallowedException") fault: Exception,
+        ) {
             null
         }
 
@@ -208,8 +214,7 @@ class LocalTurnOutbox(
         if (changed) commit(current.copy(turns = turns))
     }
 
-    private suspend fun snapshot(): OutboxSnapshot =
-        cache ?: withContext(io) { store.load() }.also { cache = it }
+    private suspend fun snapshot(): OutboxSnapshot = cache ?: withContext(io) { store.load() }.also { cache = it }
 
     private suspend fun commit(next: OutboxSnapshot) {
         cache = next
@@ -225,7 +230,9 @@ class LocalTurnOutbox(
     }
 
     private fun echoedIds(body: String): Pair<String?, String?> {
-        val json: JsonObject = runCatching { OutboxJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null to null
+        val json: JsonObject =
+            runCatching { OutboxJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null to null
+
         fun field(name: String) = (json[name] as? JsonPrimitive)?.contentOrNull?.takeIf(ROUTING_ID::matches)
         return field("chat_id") to field("project_id")
     }

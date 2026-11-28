@@ -6,6 +6,7 @@ package com.doyledit.sotto.settings
 import com.doyledit.sotto.diagnostics.FileDiagnosticsLog
 import com.doyledit.sotto.diagnostics.WakeEvent
 import com.doyledit.sotto.diagnostics.WakeKind
+import com.doyledit.sotto.outbox.WrappedFileLocalTurnStore
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.storekey.PreferenceRotationStateStore
 import com.doyledit.sotto.tools.ContactHistoryStore
@@ -72,6 +73,7 @@ class LocalDataEraserTest {
             preferences = preferences,
             revoker = revoker,
             liveStores = listOf(ClearableStore { cleared += "tools" }, ClearableStore { cleared += "sync" }),
+            unpairStores = listOf(ClearableStore { cleared += "outbox" }),
             vaultLock = vaultLock,
         )
     }
@@ -122,7 +124,27 @@ class LocalDataEraserTest {
             assertTrue("the store key survives a re-pair", exists("store-key.enc"))
             assertTrue("the voice-match set survives a re-pair", exists("voiceprint.enc"))
             assertEquals(0, preferences.sumOf { it.clears })
-            assertTrue(cleared.isEmpty())
+            assertEquals("only the outbox goes with the pairing", listOf("outbox"), cleared)
+        }
+
+    @Test
+    fun unpairingEmptiesTheOutboxSoARecordNeverReachesAnotherMac() =
+        runBlocking {
+            val subject = eraser()
+
+            subject.unpair()
+
+            assertEquals(listOf("outbox"), cleared.filter { it == "outbox" })
+        }
+
+    @Test
+    fun eraseEverythingEmptiesTheOutboxToo() =
+        runBlocking {
+            val subject = eraser()
+
+            subject.eraseEverything()
+
+            assertTrue("outbox" in cleared)
         }
 
     @Test
@@ -162,7 +184,7 @@ class LocalDataEraserTest {
             assertTrue("the recorded tool offs survive the erase", exists("tool_policy.preferences_pb"))
             assertFalse("the store key blob goes with a full erase", exists("store-key.enc"))
             assertFalse("the sealed voice-match set goes with a full erase", exists("voiceprint.enc"))
-            assertEquals(listOf("tools", "sync"), cleared)
+            assertEquals(listOf("outbox", "tools", "sync"), cleared)
             assertEquals(preferences.size, preferences.sumOf { it.clears })
             assertTrue(preferences.all { it.keys.isEmpty() })
         }
@@ -217,6 +239,7 @@ class LocalDataEraserTest {
                 AndroidStoreKeyVault.PENDING_BLOB_FILE,
                 AndroidVoiceprintVault.BLOB_FILE,
                 FileDiagnosticsLog.FILE_NAME,
+                WrappedFileLocalTurnStore.FILE_NAME,
             ),
             LocalDataEraser.ERASABLE_FILES,
         )

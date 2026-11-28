@@ -27,11 +27,30 @@ class FastPathPlan internal constructor(
  *     speak: Whether the loop speaks [text]. False for a media key that worked, which plays the
  *         host's success sound instead.
  *     ok: Whether the action ran.
+ *     tool: What the phone ran and how it ended, for the record the outbox reports to the Mac, or
+ *         null for a reply that ran nothing (the time).
  */
 data class FastPathReply(
     val text: String,
     val speak: Boolean,
     val ok: Boolean,
+    val tool: FastPathToolRun? = null,
+)
+
+/**
+ * One tool run as the Mac's `POST /v1/local-turns` record states it.
+ *
+ * Arguments:
+ *     name: The tool.
+ *     status: `ok`, `error` or `unavailable`, as the executor reported it.
+ *     arguments: The arguments it ran with.
+ *     errorCode: The executor's error code, or null on success.
+ */
+data class FastPathToolRun(
+    val name: String,
+    val status: String,
+    val arguments: JsonObject,
+    val errorCode: String?,
 )
 
 /**
@@ -120,14 +139,27 @@ class FastPathCoordinator(
         val outcome = if (tool == null) null else host.execute(tool, plan.arguments)
         if (outcome != null && outcome !is ToolOutcome.Ok) {
             record(intent, FastPathOutcome.FAILED, null, plan.startedAt)
-            return FastPathReply(replies.failure(match.intent), speak = true, ok = false)
+            val run = tool?.let { toolRun(it, plan.arguments, outcome) }
+            return FastPathReply(replies.failure(match.intent), speak = true, ok = false, tool = run)
         }
         val text = successText(match, plan.arguments, outcome as ToolOutcome.Ok?)
         record(intent, FastPathOutcome.HANDLED, null, plan.startedAt)
         val quiet = tool == MEDIA_TOOL
         if (quiet) host.playDone()
-        return FastPathReply(text, speak = !quiet, ok = true)
+        return FastPathReply(text, speak = !quiet, ok = true, tool = tool?.let { toolRun(it, plan.arguments, outcome) })
     }
+
+    private fun toolRun(
+        tool: String,
+        arguments: JsonObject,
+        outcome: ToolOutcome?,
+    ): FastPathToolRun =
+        when (outcome) {
+            is ToolOutcome.Failed -> FastPathToolRun(tool, "error", arguments, outcome.code.take(ERROR_CODE_MAX))
+            is ToolOutcome.Unavailable ->
+                FastPathToolRun(tool, "unavailable", arguments, outcome.code.take(ERROR_CODE_MAX))
+            else -> FastPathToolRun(tool, "ok", arguments, null)
+        }
 
     private suspend fun declineStep(
         match: FastPathMatch,
@@ -181,6 +213,7 @@ class FastPathCoordinator(
 
     private companion object {
         const val MEDIA_TOOL = "media_control"
+        const val ERROR_CODE_MAX = 64
         const val NANOS_PER_MILLI = 1_000_000L
     }
 }

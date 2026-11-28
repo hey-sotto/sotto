@@ -21,11 +21,15 @@ import com.doyledit.sotto.diagnostics.TurnStage
 import com.doyledit.sotto.diagnostics.TurnTimer
 import com.doyledit.sotto.fastpath.FastPathAssets
 import com.doyledit.sotto.fastpath.FastPathCoordinator
+import com.doyledit.sotto.fastpath.FastPathReply
 import com.doyledit.sotto.fastpath.FastPathScene
 import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
 import com.doyledit.sotto.models.ServedModelSink
 import com.doyledit.sotto.models.ServedModels
 import com.doyledit.sotto.notify.Alerts
+import com.doyledit.sotto.outbox.LocalTurnOutbox
+import com.doyledit.sotto.outbox.LocalTurnOutboxes
+import com.doyledit.sotto.outbox.LocalTurns
 import com.doyledit.sotto.projects.PairingAwareProjectsRestClient
 import com.doyledit.sotto.projects.ProjectsClient
 import com.doyledit.sotto.projects.ProjectsRestClient
@@ -45,6 +49,7 @@ import com.doyledit.sotto.transport.SidecarHost
 import com.doyledit.sotto.transport.StubLinkStatusSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +58,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Drives the conversation screen: reduces [ConversationIntent]s into an immutable
@@ -105,6 +111,10 @@ import kotlinx.coroutines.launch
  *     which keeps the model badge on the model that actually answered.
  * @property fastPath tries a spoken final transcript against the phone's strict matcher before the
  *     client is called; a match is answered on the phone and the turn never reaches [client].
+ * @property outbox queues each exchange the phone answered itself and reports it to the Mac, under
+ *     this conversation's key (a new chat, another chat or a deleted open chat starts a new key).
+ * @property origin the surface the conversation runs on; the wake overlay's records send
+ *     `X-Sotto-Origin: wake`.
  * @property projectsRestClient the Mac's own project listing, which marks the default project:
  *     the drawer groups chats under it and a move to "No project" names the default's id.
  */
@@ -121,6 +131,10 @@ class ConversationViewModel(
     private val projectsRestClient: ProjectsRestClient = StubProjectsRestClient,
     /** The phone's quick commands (timers, flashlight, media, battery, the time); null leaves every turn to the Mac. */
     private val fastPath: FastPathCoordinator? = null,
+    /** Reports phone-handled exchanges to the Mac; null (a preview, a test) reports nothing. */
+    private val outbox: LocalTurnOutbox? = null,
+    /** Which surface this conversation is: the wake overlay's records say so, so their chat starts hidden. */
+    private val origin: ChatOrigin = ChatOrigin.APP,
     /** Times each turn for the diagnostics log; the voice loop marks its own stages on it. */
     val turnTimer: TurnTimer = TurnTimer(DiagnosticsLog.None, System::currentTimeMillis, SystemClock::elapsedRealtime),
 ) : ViewModel() {
@@ -153,6 +167,9 @@ class ConversationViewModel(
      * last turn failed on the stream. A load failure leaves this null so retry reloads. */
     private var retryHistory: List<ChatMessage>? = null
 
+    /** Names this conversation to the outbox; replaced whenever the open chat changes. */
+    private var conversationKey: String? = outbox?.newKey()
+
     /** The drawer's chat-management collaborator (list, create, delete, rename, select). */
     private val chatManager =
         ChatManager(
@@ -166,6 +183,7 @@ class ConversationViewModel(
                 abandonTurn()
                 streamJob?.cancel()
                 retryHistory = null
+                conversationKey = outbox?.newKey()
             },
             onFailure = ::surfaceLoadFailure,
         )
@@ -192,6 +210,7 @@ class ConversationViewModel(
                     // best-effort (the turn decorator also recovers a locked Mac) and
                     // ensureUnlocked() swallows its own faults, so a fire-and-forget is safe.
                     viewModelScope.launch { onLinkOnline() }
+                    outbox?.flush()
                 }
                 previous = status
             }
@@ -230,7 +249,9 @@ class ConversationViewModel(
         // Only a spoken turn carries its raw transcript, and the fast path runs before the
         // offline gate: a timer needs neither the Mac nor a phone model.
         if (fastPath != null && isSpokenCandidate(voice, rawTranscript)) {
-            viewModelScope.launch { if (!sendFastPath(fastPath, rawTranscript.orEmpty())) sendToMac(voice, turnId) }
+            viewModelScope.launch {
+                if (!sendFastPath(fastPath, rawTranscript.orEmpty(), turnId)) sendToMac(voice, turnId)
+            }
             return
         }
         sendToMac(voice, turnId)
@@ -265,12 +286,16 @@ class ConversationViewModel(
     private suspend fun sendFastPath(
         coordinator: FastPathCoordinator,
         rawTranscript: String,
+        turnId: String?,
     ): Boolean {
         val shown = _state.value.input.trim()
+        val binding = _state.value.binding
+        val key = conversationKey
         val serial = turnTimer.serial
         val chat = chatKey(_state.value)
         val plan = coordinator.plan(rawTranscript, fastPathScene(_state.value)) ?: return false
         val reply = coordinator.run(plan)
+        reportToMac(key, binding, turnId, shown, reply)
         retryHistory = null
         // The action is done either way; the exchange belongs to the chat it was said in, so a
         // switch while it ran leaves the transcript now on screen alone.
@@ -294,6 +319,33 @@ class ConversationViewModel(
         val failure = if (reply.ok) null else LinkFailure.OTHER
         turnTimer.finishFor(serial, ServedBy.ON_DEVICE, ok = reply.ok, failure = failure)
         return true
+    }
+
+    // The exchange happened whatever the owner did meanwhile, so it is queued under the conversation
+    // it was said in and survives this ViewModel being cleared (the wake overlay ending).
+    private suspend fun reportToMac(
+        key: String?,
+        binding: ChatBinding?,
+        turnId: String?,
+        shown: String,
+        reply: FastPathReply,
+    ) {
+        val queue = outbox ?: return
+        withContext(NonCancellable) {
+            val wake = origin == ChatOrigin.WAKE
+            val turn =
+                LocalTurns.forExchange(
+                    key ?: queue.newKey(),
+                    binding,
+                    wake,
+                    turnId,
+                    shown,
+                    reply,
+                    System.currentTimeMillis(),
+                )
+            queue.enqueue(turn)
+        }
+        queue.flush()
     }
 
     private fun sendToMac(
@@ -341,7 +393,8 @@ class ConversationViewModel(
         // turn starts; the Mac's echo of a new chat binds it through reduceStreamEvent.
         val binding = _state.value.binding
         val serial = turnTimer.serial
-        streamJob = viewModelScope.launch { collectStream(history, voice, turnId, binding, serial) }
+        val key = conversationKey
+        streamJob = viewModelScope.launch { collectStream(history, voice, turnId, binding, serial, key) }
     }
 
     private suspend fun collectStream(
@@ -350,6 +403,7 @@ class ConversationViewModel(
         turnId: String?,
         binding: ChatBinding?,
         serial: Long,
+        key: String?,
     ) {
         val progress = TurnProgress(startedBound = binding?.chatId != null)
         client
@@ -357,6 +411,7 @@ class ConversationViewModel(
             .catch { failTurn(history, serial) }
             .collect { event ->
                 progress.observe(event)
+                bindOutbox(key, event)
                 when (event) {
                     is StreamEvent.Failed -> {
                         // A gone chat is not retried: the message went back to the composer,
@@ -377,6 +432,7 @@ class ConversationViewModel(
                         linkStatusSource.recheck()
                     }
                     is StreamEvent.ServedBy -> servedModels.report(event.model)
+                    // The chat the Mac made for this conversation: records still waiting follow it.
                     is StreamEvent.Delta ->
                         if (event.content.isNotEmpty()) turnTimer.markFor(serial, TurnStage.FIRST_BYTE)
                     StreamEvent.Done -> turnTimer.finishFor(serial, turnServedBy, ok = true, failure = null)
@@ -385,9 +441,24 @@ class ConversationViewModel(
                 _state.update { reduceStreamEvent(it, event) }
             }
         if (!progress.sawDone && _state.value.error == null) failTurn(history, serial)
+        flushOutbox(progress.sawDone)
         if (progress.changedChats(boundNow = _state.value.selectedChatId != null)) chatManager.refresh()
         // A new chat's project gone from the Mac: the drawer drops it too.
         if (_state.value.error == PROJECT_GONE_NOTICE) chatOrganizer.loadProjects()
+    }
+
+    // The chat the Mac made for this conversation: records still waiting follow it.
+    private suspend fun bindOutbox(
+        key: String?,
+        event: StreamEvent,
+    ) {
+        val queue = outbox ?: return
+        if (key == null || event !is StreamEvent.Routed) return
+        withContext(NonCancellable) { queue.bind(key, event.chatId, event.projectId) }
+    }
+
+    private fun flushOutbox(turnFinished: Boolean) {
+        if (turnFinished) outbox?.flush()
     }
 
     // A turn the stream never finished (a chat or project switch, a cleared ViewModel) is the
@@ -541,6 +612,9 @@ class ConversationViewModel(
                         // The phone's quick commands. The matcher is built lazily from the shipped
                         // data file; a missing asset leaves every turn to the Mac.
                         fastPath = FastPathAssets.coordinator(context, DiagnosticsLog.get(context)),
+                        // Phone-handled exchanges reach the Mac's chat through the process-wide outbox.
+                        outbox = LocalTurnOutboxes.forContext(context),
+                        origin = origin,
                     )
                 }
             }

@@ -6,6 +6,8 @@ package com.doyledit.sotto.settings
 import android.content.Context
 import com.doyledit.sotto.diagnostics.DiagnosticsLog
 import com.doyledit.sotto.diagnostics.FileDiagnosticsLog
+import com.doyledit.sotto.outbox.LocalTurnOutboxes
+import com.doyledit.sotto.outbox.WrappedFileLocalTurnStore
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.storekey.PreferenceRotationStateStore
 import com.doyledit.sotto.sync.SyncGraph
@@ -73,6 +75,8 @@ fun interface ClearableStore {
  *     preferences: Every preference file the app writes, cleared by [eraseEverything].
  *     revoker: Revokes the paired Mac on the sidecar.
  *     liveStores: The in-memory stores [eraseEverything] must empty through their own API.
+ *     unpairStores: The stores emptied when the Mac is forgotten, by [unpair] and so by
+ *         [eraseEverything] too (the outbox: a record made for one Mac never reaches another).
  *     vaultLock: The lock the key vault takes for every write to its blobs. The blob deletes run
  *         under it, so an erase cannot interleave with a promote of a pending rotation key.
  */
@@ -81,6 +85,7 @@ class LocalDataEraser(
     private val preferences: List<PreferenceBackend>,
     private val revoker: TrustRevoker = TrustRevoker {},
     private val liveStores: List<ClearableStore> = emptyList(),
+    private val unpairStores: List<ClearableStore> = emptyList(),
     private val vaultLock: Mutex = Mutex(),
 ) {
     /** Forget the paired Mac, leaving every other local store intact. */
@@ -95,6 +100,7 @@ class LocalDataEraser(
                 ?.let { failure -> if (failure is CancellationException) throw failure }
         }
         peerFile.delete()
+        unpairStores.forEach { it.clear() }
     }
 
     /** Forget the Mac and clear every local store this app owns. */
@@ -122,6 +128,8 @@ class LocalDataEraser(
                 AndroidStoreKeyVault.PENDING_BLOB_FILE,
                 AndroidVoiceprintVault.BLOB_FILE,
                 FileDiagnosticsLog.FILE_NAME,
+                // The queue of phone-handled exchanges not yet reported to the Mac (what the owner said).
+                WrappedFileLocalTurnStore.FILE_NAME,
             )
 
         /** Every preference file the app writes; [forContext] clears each one on erase. */
@@ -166,6 +174,7 @@ class LocalDataEraser(
                 preferences = PREFERENCE_FILES.map { PreferenceBackend.forFile(app, it) },
                 revoker = { nodeId -> trust.revoke(nodeId) },
                 vaultLock = AndroidStoreKeyVault.fileMutex,
+                unpairStores = listOf(ClearableStore { LocalTurnOutboxes.forContext(app).clear() }),
                 liveStores =
                     listOf(
                         // Records every tool off and writes the offs through the outbox, then

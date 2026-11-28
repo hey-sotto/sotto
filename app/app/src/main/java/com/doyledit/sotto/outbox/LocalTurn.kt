@@ -84,8 +84,9 @@ data class OutboxSnapshot(
 )
 
 /** The JSON codec for both the request body and the persisted file. */
-internal val OutboxJson = Json {
-    explicitNulls = true
-    encodeDefaults = true
-    ignoreUnknownKeys = true
-}
+internal val OutboxJson =
+    Json {
+        explicitNulls = true
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
