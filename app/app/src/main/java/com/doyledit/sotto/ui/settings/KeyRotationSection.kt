@@ -217,7 +217,7 @@ private fun pendingText(outcome: RotationOutcome): String =
         RotationOutcome.PromoteFailed ->
             "Your Mac rotated its key, but this phone could not switch to the new one. The new key " +
                 "is kept and this phone tries again when you open Settings or your Mac unlocks. " +
-                "Erase, unpair and restore stay off until it does."
+                "Erase, unpair and restore stay available."
         RotationOutcome.NotPaired -> "Pair a Mac first."
         else -> "An unfinished rotation belongs to a different Mac. Pair that Mac again to finish it."
     }

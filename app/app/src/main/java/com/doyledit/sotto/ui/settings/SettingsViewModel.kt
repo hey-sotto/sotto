@@ -194,7 +194,7 @@ class SettingsViewModel(
         when (intent) {
             KeyBackupIntent.StartExport -> startExport()
             // A restore replaces the key a promotion is about to replace: never both at once.
-            KeyBackupIntent.StartRestore -> if (!_state.value.rotation.keyBusy) keyBackup.handle(intent)
+            KeyBackupIntent.StartRestore -> if (!_state.value.rotation.destructiveBlocked) keyBackup.handle(intent)
             else -> keyBackup.handle(intent)
         }
     }
@@ -359,9 +359,9 @@ class SettingsViewModel(
 
     /** Ask before running a destructive action; nothing happens until [confirm]. */
     fun ask(action: DestructiveAction) {
-        // The Mac may hold a key that only the vault's pending slot has, and a promotion or a
-        // settle may be about to move it.
-        if (_state.value.rotation.keyBusy) return
+        // Only a request or promotion in flight waits. An unresolved rotation must not trap the
+        // owner (a Mac that never answers): the action runs under the delivery lock instead.
+        if (_state.value.rotation.destructiveBlocked) return
         _state.value = _state.value.copy(confirming = action)
     }
 

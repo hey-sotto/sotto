@@ -276,17 +276,19 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   `finishing`), and again on link-online while `confirmOwed`, but only to the Mac that rotated
   (`RotationStateStore.owedPeer`, set from `pendingPeer` by `owePromotion`; another Mac leaves the
   obligation in place). Any other answer ends it. `backupOwed` clears only on a written backup file
-  whose key digest equals the active key's (`backupDone`). While `RotationStatus.keyBusy` (in flight,
-  unresolved or finishing) Export (while unresolved or in flight), Restore, Erase and Unpair are
-  off, and Erase and Unpair run under `exclusive`; the eraser deletes the blobs under the vault's file
-  mutex. The controller reads the pending slot when it is built, and `SettingsViewModel.refresh()`
+  whose key digest equals the active key's (`backupDone`). Export is off while a rotation is in flight
+  or unresolved. Restore, Erase and Unpair are off only while one is in flight
+  (`RotationStatus.destructiveBlocked`), never while unresolved or finishing, so a Mac that never
+  answers cannot trap the owner. Erase and Unpair run under `exclusive` (they wait for a promotion or
+  settle), and the eraser deletes the blobs under the vault's file mutex. The erase dialog adds a
+  sentence when a rotation is unresolved. The controller reads the pending slot when it is built, and `SettingsViewModel.refresh()`
   calls `rotation.refresh()` BEFORE the 15 s settle, so `unresolved` is true before any slow probe.
   The backup prompt: the "Back up new key" button and note stay until `backupDone`; the export dialog
   opens at most once per Settings visit (`owedBackupOffered`) and only while `backupOwed`. The
   `Rotated` line says "backed up" once nothing is owed (`backupLine`). `selectStoreKeyWrapper`
   counts a wrapped pending blob as sealed, so a KEK reset can never orphan it.
 - A chat turn answered `503 rotation_in_progress` shows `ROTATION_MESSAGE`. Erase deletes the pending
-  blob and the flags; unpair keeps the pending key (it may be the only record of a key the Mac
+  blob and every owed flag and peer; unpair keeps the pending key (it may be the only record of a key the Mac
   committed).
 - Open gap: a recovery phrase instead of a file.
 

@@ -91,8 +91,12 @@ data class RotationStatus(
     val copyNotDeleted: Boolean = false,
     val finishing: Boolean = false,
 ) {
-    /** Whether the key itself is being changed or settled, so erase, unpair and restore wait. */
-    val keyBusy: Boolean get() = inFlight || unresolved || finishing
+    /**
+     * Whether erase, unpair and restore wait: only while the request or the promotion runs. An
+     * unresolved or finishing rotation does not block them (a Mac that never answers would trap
+     * the owner); they wait on the delivery lock instead.
+     */
+    val destructiveBlocked: Boolean get() = inFlight
 }
 
 /**

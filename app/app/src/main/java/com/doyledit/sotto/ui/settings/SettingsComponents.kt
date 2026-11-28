@@ -104,12 +104,14 @@ internal fun LabeledValue(
  *
  * Arguments:
  *     action: The action awaiting confirmation, or null to show nothing.
+ *     pendingKey: A key rotation is unsettled, so an erase also drops its pending key.
  *     onConfirm: Run the action.
  *     onDismiss: Back out, changing nothing.
  */
 @Composable
 internal fun ConfirmDialog(
     action: DestructiveAction?,
+    pendingKey: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -125,7 +127,8 @@ internal fun ConfirmDialog(
                 "Erase local data?" to
                     "This forgets the Mac, your tool toggles, every preference on this phone, and " +
                     "the key that unlocks your Mac's encrypted store. Back that key up first if " +
-                    "you have not. It cannot be undone."
+                    "you have not. It cannot be undone." +
+                    if (pendingKey) " $PENDING_KEY_DROPPED" else ""
         }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -142,3 +145,6 @@ internal fun ConfirmDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+/** Added to the erase confirmation while a key rotation is unsettled. */
+internal const val PENDING_KEY_DROPPED = "An unsettled key rotation is dropped with the keys."

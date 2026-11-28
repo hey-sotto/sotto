@@ -119,10 +119,10 @@ fun SettingsScreen(
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
             StoreKeySection(state, viewModel)
             AboutSection(state)
-            DataSection(viewModel::ask, enabled = !state.rotation.keyBusy)
+            DataSection(viewModel::ask, enabled = !state.rotation.destructiveBlocked)
         }
     }
-    ConfirmDialog(state.confirming, viewModel::confirm, viewModel::dismiss)
+    ConfirmDialog(state.confirming, state.rotation.unresolved, viewModel::confirm, viewModel::dismiss)
     KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup)
     KeyRotationDialog(state.confirmingRotation, onRotate = viewModel::rotateKey, onCancel = viewModel::dismissRotateKey)
 }

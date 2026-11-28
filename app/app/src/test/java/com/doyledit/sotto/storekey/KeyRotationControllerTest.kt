@@ -575,12 +575,12 @@ class KeyRotationControllerTest {
         }
 
     @Test
-    fun theKeyIsBusyWhileRotatingSettlingOrUnsettled() {
-        assertFalse(RotationStatus().keyBusy)
-        assertTrue(RotationStatus(inFlight = true).keyBusy)
-        assertTrue(RotationStatus(unresolved = true).keyBusy)
-        assertTrue(RotationStatus(finishing = true).keyBusy)
-        assertFalse(RotationStatus(backupOwed = true).keyBusy)
+    fun onlyARunningRotationBlocksEraseUnpairAndRestore() {
+        assertFalse(RotationStatus().destructiveBlocked)
+        assertTrue(RotationStatus(inFlight = true).destructiveBlocked)
+        assertFalse(RotationStatus(unresolved = true).destructiveBlocked)
+        assertFalse(RotationStatus(finishing = true).destructiveBlocked)
+        assertFalse(RotationStatus(backupOwed = true).destructiveBlocked)
     }
 
     @Test

@@ -432,21 +432,50 @@ class SettingsRotationViewModelTest {
         }
 
     @Test
-    fun eraseUnpairAndRestoreAreRefusedWhileARotationIsUnsettled() =
+    fun eraseUnpairAndRestoreStayAvailableWhileARotationIsUnresolved() =
         runTest(dispatcher) {
             client.answer = RotateResult.Unknown
             val subject = viewModel()
             subject.rotateKey()
             advanceUntilIdle()
             assertTrue(subject.state.value.rotation.unresolved)
+            assertFalse(subject.state.value.rotation.destructiveBlocked)
 
-            subject.ask(DestructiveAction.ERASE)
             subject.ask(DestructiveAction.UNPAIR)
+            assertEquals(DestructiveAction.UNPAIR, subject.state.value.confirming)
+            subject.dismiss()
+            subject.ask(DestructiveAction.ERASE)
+            assertEquals(DestructiveAction.ERASE, subject.state.value.confirming)
+            subject.dismiss()
+            val effects = mutableListOf<SettingsEffect>()
+            val watcher = launch { subject.effects.collect { effects += it } }
             subject.onKeyBackup(KeyBackupIntent.StartRestore)
             advanceUntilIdle()
+            watcher.cancel()
+            assertTrue("the file picker opened", effects.any { it is SettingsEffect.KeyBackup })
+        }
 
-            assertNull(subject.state.value.confirming)
-            assertNull(subject.state.value.keyBackup.prompt)
+    @Test
+    fun eraseWithAnUnresolvedRotationDropsThePendingKeyAndEveryFlag() =
+        runTest(dispatcher) {
+            client.answer = RotateResult.Unknown
+            val subject = viewModel()
+            subject.rotateKey()
+            advanceUntilIdle()
+            assertTrue(subject.state.value.rotation.unresolved)
+            state.pendingPeer = "other-mac"
+            state.backupOwed = true
+            state.confirmOwed = true
+            state.owedPeer = "other-mac"
+
+            subject.ask(DestructiveAction.ERASE)
+            subject.confirm()
+            advanceUntilIdle()
+
+            assertEquals(com.doyledit.sotto.storekey.RotationStatus(), subject.state.value.rotation)
+            assertNull(state.pendingPeer)
+            assertNull(state.owedPeer)
+            assertFalse(state.backupOwed || state.confirmOwed)
         }
 
     @Test
