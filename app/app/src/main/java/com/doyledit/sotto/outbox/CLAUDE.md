@@ -36,7 +36,8 @@ fast-path design, section 2. The Mac never sees a fast-path exchange unless this
 - Storage and Keystore faults are contained. `commit` saves first and sets the cache after, so a failed
   save leaves memory and file at the previous queue. A failed `enqueue` drops that exchange (no retry,
   no text logged); `reportToMac` catches it (cancellation rethrown) and the reply stays shown. A fault in
-  a drain leaves the head queued and the flusher alive for the next trigger.
+  a drain leaves the head queued and the flusher alive for the next trigger; a save that fails after a 2xx
+  re-sends the accepted record, which the Mac stores once (unique on peer and `turn_id`).
 - `local-turns.enc` is sealed with the Keystore KEK `sotto_local_turns_kek`. Where the Keystore is
   unusable `usableWrapper` stores it unwrapped (as the voiceprint does), so the owner's words are then in
   the clear. A transient failure on the first try retries with `reset = true`, which deletes the KEK and
