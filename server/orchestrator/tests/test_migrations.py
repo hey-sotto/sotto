@@ -501,7 +501,8 @@ def test_store_canary_table_comes_and_goes_with_its_migration(
 
 _AUDIT_ROW = (
     "INSERT INTO tool_invocations (id, tool_name, risk, executor, requires_confirmation,"
-    " status, reused, created_at) VALUES ('i1', 'set_timer', 'low', 'phone', false, 'ok', false, 1.0)"
+    " status, reused, created_at)"
+    " VALUES ('i1', 'set_timer', 'low', 'phone', false, 'ok', false, 1.0)"
 )
 
 
