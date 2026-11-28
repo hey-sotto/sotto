@@ -18,7 +18,10 @@ import com.doyledit.sotto.settings.TextSizeOption
 import com.doyledit.sotto.settings.ThemeMode
 import com.doyledit.sotto.settings.parseRelayOverride
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.KeyRotation
+import com.doyledit.sotto.storekey.KeyRotationController
 import com.doyledit.sotto.storekey.Outcome
+import com.doyledit.sotto.storekey.RotationOutcome
 import com.doyledit.sotto.storekey.StoreKeyBackup
 import com.doyledit.sotto.storekey.StoreKeyDeliverer
 import com.doyledit.sotto.storekey.StoreKeyDelivery
@@ -57,6 +60,7 @@ import java.io.File
  *     pairedPeer: Reads the paired Mac; re-read on every resume, since pairing happens elsewhere.
  *     about: The installed build's identity.
  *     storeKeyBackup: Seals and installs the store-encryption key for the key-backup section.
+ *     rotation: The process-wide key rotation, driven from the key-backup section.
  *     keyDelivery: The process-wide key deliverer; its key-mismatch state is shown in the
  *         key-backup section, and a restored key or a Retry sends the key again through it.
  */
@@ -69,6 +73,7 @@ class SettingsViewModel(
     about: AboutInfo,
     storeKeyBackup: StoreKeyBackup,
     private val keyDelivery: StoreKeyDeliverer,
+    private val rotation: KeyRotationController,
 ) : ViewModel() {
     // The key-backup flow (issue #371). Its own state holder rather than more fields here: its
     // prompt, effects, and refusals have nothing to do with the rest of settings, and the split
@@ -97,6 +102,13 @@ class SettingsViewModel(
     // The Mac the Retry line was last about, so a re-pair is noticed even when a delivery had
     // already dropped the hold before Settings resumed.
     private var knownPeerId: String? = pairedPeer()?.nodeId
+
+    // The rotation outcome last seen, so a fresh success (and only that) opens the backup export.
+    private var lastRotationOutcome: RotationOutcome? = null
+
+    // Whether the owed-backup export has been offered this session, so a dismissed one is not
+    // reopened on every resume.
+    private var owedBackupOffered = false
 
     // The delivery count as of the last Retry result, so that result survives its own delivery.
     private var settledDeliveries = keyDelivery.deliveries.value
@@ -131,6 +143,11 @@ class SettingsViewModel(
         viewModelScope.launch {
             keyBackup.state.collect { current ->
                 backupState = current
+                // A written backup file is the only thing that settles the owed backup.
+                val digest = current.exportedDigest
+                if (current.notice == KeyBackupNotice.EXPORTED && digest != null && _state.value.rotation.backupOwed) {
+                    viewModelScope.launch { rotation.backupDone(digest) }
+                }
                 reconcileKeyBackup()
             }
         }
@@ -149,6 +166,20 @@ class SettingsViewModel(
             }
         }
         viewModelScope.launch {
+            rotation.status.collect { current ->
+                _state.value = _state.value.copy(rotation = current)
+                val outcome = current.outcome
+                // The new key is the phone's only lasting copy: back it up straight away.
+                if (outcome == RotationOutcome.Rotated && lastRotationOutcome != RotationOutcome.Rotated &&
+                    current.backupOwed
+                ) {
+                    owedBackupOffered = true
+                    startExport()
+                }
+                lastRotationOutcome = outcome
+            }
+        }
+        viewModelScope.launch {
             keyBackup.effects.collect { effect -> _effects.send(SettingsEffect.KeyBackup(effect)) }
         }
     }
@@ -160,7 +191,47 @@ class SettingsViewModel(
      *     intent: What the user did.
      */
     fun onKeyBackup(intent: KeyBackupIntent) {
-        keyBackup.handle(intent)
+        when (intent) {
+            KeyBackupIntent.StartExport -> startExport()
+            // A restore replaces the key a promotion is about to replace: never both at once.
+            KeyBackupIntent.StartRestore -> if (!_state.value.rotation.destructiveBlocked) keyBackup.handle(intent)
+            else -> keyBackup.handle(intent)
+        }
+    }
+
+    // The active key is the OLD one until a rotation settles, and no longer opens the Mac's store
+    // once the Mac committed, so a file made now could be the wrong key. Refused until it is settled.
+    private fun startExport() {
+        // The controller's own status, not the folded state: that flow may not have caught up yet.
+        val rotating = rotation.status.value
+        if (rotating.inFlight || rotating.unresolved) return
+        keyBackup.handle(KeyBackupIntent.StartExport)
+    }
+
+    /** Ask before rotating the Mac's store key; nothing is sent until [rotateKey]. */
+    fun askRotateKey() {
+        if (_state.value.rotation.inFlight) return
+        _state.value = _state.value.copy(confirmingRotation = true)
+    }
+
+    /** Back out of the rotate-key confirmation. */
+    fun dismissRotateKey() {
+        _state.value = _state.value.copy(confirmingRotation = false)
+    }
+
+    /**
+     * Rotate the Mac's store key. Ignored while a rotation is already running. The rotation runs in
+     * the controller's own scope, so leaving this screen does not drop the Mac's answer; this
+     * only observes it.
+     */
+    fun rotateKey() {
+        _state.value = _state.value.copy(confirmingRotation = false)
+        rotation.startRotation()
+    }
+
+    /** Dismiss the last rotation result message. */
+    fun dismissRotationResult() {
+        rotation.clearOutcome()
     }
 
     // A restore that the Mac still refuses is not a success to report: "Restored" beside the
@@ -223,9 +294,25 @@ class SettingsViewModel(
             // A Retry in flight keeps its Sending line (and the disabled button) until that
             // request ends; its result is discarded by the epoch.
             dropRetryResult(keepSending = true)
+            // A result about the old Mac is not about this one.
+            rotation.clearOutcome()
         }
         viewModelScope.launch {
             if (keyDelivery.revalidate()) dropRetryResult()
+        }
+        viewModelScope.launch {
+            // Read the pending slot first: the settle below can wait 15 s on a half-open link,
+            // and until then the export must already know a rotation is unsettled.
+            rotation.refresh()
+            // A pending key on a Mac that stayed unlocked is settled by asking it directly; an
+            // unlock settles one on a Mac that was locked, and refresh reads either result.
+            rotation.settlePending()
+            val owed = rotation.status.value.backupOwed
+            if (owed && !owedBackupOffered && _state.value.keyBackup.prompt == null) {
+                owedBackupOffered = true
+                // The same guards as the Export button: not mid-rotation, not while unsettled.
+                startExport()
+            }
         }
     }
 
@@ -273,6 +360,9 @@ class SettingsViewModel(
 
     /** Ask before running a destructive action; nothing happens until [confirm]. */
     fun ask(action: DestructiveAction) {
+        // Only a request or promotion in flight waits. An unresolved rotation must not trap the
+        // owner (a Mac that never answers): the action runs under the delivery lock instead.
+        if (_state.value.rotation.destructiveBlocked) return
         _state.value = _state.value.copy(confirming = action)
     }
 
@@ -292,14 +382,20 @@ class SettingsViewModel(
         _state.value = _state.value.copy(confirming = null)
         viewModelScope.launch {
             val wakeWordWas = voice.state.value.wakeWord
-            when (action) {
-                DestructiveAction.UNPAIR -> eraser.unpair()
-                DestructiveAction.ERASE -> eraser.eraseEverything()
+            // Under the delivery lock, so it waits for a rotation or a promotion in flight rather
+            // than racing it.
+            keyDelivery.exclusive {
+                when (action) {
+                    DestructiveAction.UNPAIR -> eraser.unpair()
+                    DestructiveAction.ERASE -> eraser.eraseEverything()
+                }
             }
             // A new Mac, or a new key after an erase, has not refused anything yet.
             keyDelivery.forgetMismatch()
             dropRetryResult()
             if (action == DestructiveAction.ERASE) {
+                // The key and its pending slot are gone with the erase, so what a rotation owed is too.
+                rotation.reset()
                 // The preference stores are process singletons holding their values in memory;
                 // the files they read are now gone, so they have to be told before the state is
                 // rebuilt.
@@ -338,6 +434,7 @@ class SettingsViewModel(
                         // the one the next connect hands the Mac.
                         storeKeyBackup = VaultStoreKeyBackup(AndroidStoreKeyVault.forContext(app)),
                         keyDelivery = StoreKeyDelivery.forContext(app),
+                        rotation = KeyRotation.forContext(app),
                     )
                 }
             }

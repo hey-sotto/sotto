@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.storekey.ExportFailure
 import com.doyledit.sotto.storekey.KEY_MISMATCH_MESSAGE
 import com.doyledit.sotto.storekey.RestoreFailure
+import com.doyledit.sotto.storekey.RotationStatus
 import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 import com.doyledit.sotto.ui.a11y.announces
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +80,11 @@ private val PASSPHRASE_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Pa
  *     keyMismatch: True when the Mac refused this phone's key as not matching its data.
  *     keyRetry: How the last Retry went, or null before one.
  *     onRetryKeyDelivery: Clears the mismatch and offers the key to the Mac again.
+ *     rotation: The store-key rotation's state, drawn below the backup actions.
+ *     onRotate: Opens the rotate-key confirmation.
+ *     onDismissRotationResult: Hides the last rotation result.
  */
+@Suppress("LongParameterList") // a Compose section: state plus one callback per action
 @Composable
 internal fun KeyBackupSection(
     state: KeyBackupUiState,
@@ -87,6 +92,9 @@ internal fun KeyBackupSection(
     keyMismatch: Boolean = false,
     keyRetry: KeyRetryStatus? = null,
     onRetryKeyDelivery: () -> Unit = {},
+    rotation: RotationStatus = RotationStatus(),
+    onRotate: () -> Unit = {},
+    onDismissRotationResult: () -> Unit = {},
 ) {
     SectionCard("Store key") {
         // Kept up while a Retry runs, so the message does not blink out and back.
@@ -127,10 +135,24 @@ internal fun KeyBackupSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = { onIntent(KeyBackupIntent.StartExport) }) { Text("Back up key") }
-            OutlinedButton(onClick = { onIntent(KeyBackupIntent.StartRestore) }) { Text("Restore key") }
+            // Not while a rotation is unsettled: the active key may no longer open the Mac's store.
+            OutlinedButton(
+                onClick = { onIntent(KeyBackupIntent.StartExport) },
+                enabled = !rotation.inFlight && !rotation.unresolved,
+            ) { Text("Back up key") }
+            OutlinedButton(
+                onClick = { onIntent(KeyBackupIntent.StartRestore) },
+                enabled = !rotation.destructiveBlocked,
+            ) { Text("Restore key") }
         }
         state.notice?.let { KeyBackupNoticeText(it) }
+        KeyRotationRows(
+            status = rotation,
+            keyMismatch = keyMismatch,
+            onRotate = onRotate,
+            onBackUp = { onIntent(KeyBackupIntent.StartExport) },
+            onDismissResult = onDismissRotationResult,
+        )
     }
 }
 
@@ -260,11 +282,13 @@ internal fun rememberKeyBackupFiles(onIntent: (KeyBackupIntent) -> Unit): KeyBac
  * Arguments:
  *     prompt: The open prompt, or null to show nothing.
  *     onIntent: Sends a user action to the owning ViewModel.
+ *     backupOwed: The new key of a rotation is not backed up yet; a restore says what that risks.
  */
 @Composable
 internal fun KeyBackupDialog(
     prompt: KeyBackupPrompt?,
     onIntent: (KeyBackupIntent) -> Unit,
+    backupOwed: Boolean = false,
 ) {
     if (prompt == null) return
     val exporting = prompt.mode == KeyBackupMode.EXPORT
@@ -279,9 +303,7 @@ internal fun KeyBackupDialog(
                         "Choose a passphrase of at least ${VaultStoreKeyBackup.MIN_PASSPHRASE_LEN} " +
                             "characters. It is the only way to open the file, and it cannot be reset."
                     } else {
-                        "Enter the passphrase this backup was sealed with. Restoring replaces the " +
-                            "key on this phone, so anything your Mac sealed with a different key " +
-                            "stays unreadable."
+                        restoreConfirmBody(backupOwed)
                     },
                     style = MaterialTheme.typography.bodyMedium,
                 )

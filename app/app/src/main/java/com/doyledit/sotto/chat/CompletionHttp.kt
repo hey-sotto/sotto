@@ -70,6 +70,9 @@ internal fun readResponseHead(reader: BufferedReader): ResponseHead {
 /** The status a locked Mac answers with (503 `orchestrator_locked`, api.md 9). */
 private const val HTTP_LOCKED = 503
 
+/** What a turn says when the Mac is re-encrypting its store (503 `rotation_in_progress`). */
+internal const val ROTATION_MESSAGE = "The Mac is rotating its key, try again in a moment."
+
 /** The status of an unknown project or chat (api.md 7.3, rule 4). */
 private const val HTTP_NOT_FOUND = 404
 
@@ -96,6 +99,8 @@ internal fun httpFailure(
     when {
         code == HTTP_LOCKED && body.contains(TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED) ->
             StreamEvent.Failed("the server returned HTTP $code", TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED)
+        code == HTTP_LOCKED && body.contains(TunnelingChatCompletionsClient.ROTATION_IN_PROGRESS) ->
+            StreamEvent.Failed(ROTATION_MESSAGE, TunnelingChatCompletionsClient.ROTATION_IN_PROGRESS)
         code == HTTP_NOT_FOUND && CHAT_GONE_CODE.containsMatchIn(body) ->
             StreamEvent.Failed(CHAT_GONE_NOTICE, TunnelingChatCompletionsClient.CHAT_GONE)
         else -> StreamEvent.Failed("the server returned HTTP $code", TunnelingChatCompletionsClient.MAC_HTTP_ERROR)

@@ -4,13 +4,14 @@
 package com.doyledit.sotto.storekey
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.security.MessageDigest
 import java.util.Base64
 
 /** What the owner is told when the Mac refuses this phone's key, in Settings and on a chat turn. */
@@ -84,12 +85,25 @@ enum class Outcome {
  *     client: Speaks readiness and unlock to the Mac over the transport.
  *     timeoutMillis: The deadline for the whole probe-and-deliver, defaulting to 15 s.
  *     peerId: The paired Mac's node id, or null when unpaired; scopes a key-mismatch hold.
+ *     owePromotion: Called, durably, just BEFORE an unresolved rotation's pending key (accepted by
+ *         the Mac) is promoted, so the caller owes the confirm and the backup even if the process
+ *         dies right after the rename.
+ *     pendingPeer: The node id the pending key was made for, or null when unknown. A pending key made
+ *         for another Mac is neither offered to this one nor discarded by its refusal.
+ *
+ * An unresolved rotation (a pending key beside the active one, left by a lost response) is
+ * resolved here: when the Mac refuses the active key as `key_mismatch` and a pending key exists,
+ * the pending key is offered once. Accepted, it is promoted. Refused too, it is discarded and the
+ * ordinary mismatch is held for the active key, which is never deleted or replaced.
  */
+@Suppress("TooManyFunctions") // delivery, hold bookkeeping and the pending retry share one lock
 class StoreKeyDeliverer(
     private val vault: KeyVault,
     private val client: StoreUnlockClient,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
     private val peerId: () -> String? = { null },
+    private val owePromotion: () -> Unit = {},
+    private val pendingPeer: () -> String? = { null },
 ) {
     private val mutex = Mutex()
     private val _keyMismatch = MutableStateFlow(false)
@@ -150,6 +164,12 @@ class StoreKeyDeliverer(
 
     suspend fun ensureUnlocked(): Outcome = attempt(clearMismatch = false)
 
+    /**
+     * Run [block] while no delivery can run, so a rotation reading and replacing the key cannot
+     * interleave with an unlock that reads it.
+     */
+    suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
+
     // The clear happens under the mutex so an in-flight delivery of the old key cannot flag a
     // mismatch after the owner has already moved on to a new one.
     private suspend fun attempt(clearMismatch: Boolean): Outcome =
@@ -182,10 +202,7 @@ class StoreKeyDeliverer(
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
 
-    private fun digest(key: ByteArray): String {
-        val hash = MessageDigest.getInstance("SHA-256").digest(key)
-        return Base64.getEncoder().encodeToString(hash)
-    }
+    private fun digest(key: ByteArray): String = storeKeyDigest(key)
 
     private suspend fun deliver(): Outcome =
         runCatching {
@@ -197,12 +214,43 @@ class StoreKeyDeliverer(
                     _deliveries.value++
                     Outcome.Delivered
                 }
-                UnlockResult.KeyMismatch -> holdIfCurrent(offered, started)
+                UnlockResult.KeyMismatch -> retryWithPending() ?: holdIfCurrent(offered, started)
                 UnlockResult.Failed -> Outcome.Failed
             }
         }
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(Outcome.Failed)
+
+    // The Mac refused the active key. With an unresolved rotation the pending key is offered once:
+    // null means "fall through to the ordinary mismatch" (no pending key, or it was refused too and
+    // has been discarded).
+    @Suppress("ReturnCount")
+    private suspend fun retryWithPending(): Outcome? {
+        val pending = vault.peekPendingKey() ?: return null
+        try {
+            // A key made for another Mac says nothing about this one.
+            if (pendingPeer()?.let { it != peerId() } == true) return null
+            return when (client.unlock(Base64.getEncoder().encodeToString(pending))) {
+                UnlockResult.Unlocked -> {
+                    // The Mac holds the new key now. Finishing the promotion is not abandoned on a
+                    // cancel or the deadline: a lost flag is a silently lost backup obligation.
+                    withContext(NonCancellable) {
+                        owePromotion()
+                        vault.promotePending()
+                    }
+                    _deliveries.value++
+                    Outcome.Delivered
+                }
+                UnlockResult.KeyMismatch -> {
+                    withContext(NonCancellable) { vault.discardPending() }
+                    null
+                }
+                UnlockResult.Failed -> Outcome.Failed
+            }
+        } finally {
+            pending.fill(0)
+        }
+    }
 
     // The answer can land long after the call started (the deadline is 15 s). Hold it only when
     // the Mac and key it answered for are still the current ones; a re-pair, unpair, erase or

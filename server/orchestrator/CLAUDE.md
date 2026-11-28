@@ -4,16 +4,15 @@
 management, voice. The root `CLAUDE.md` still applies (Python conventions, gates, no em dashes).
 Interface detail lives in `docs/specs/` (api.md, data-and-rest.md, tools.md, sync.md, memory.md,
 agent-loop.md); this file records invariants and traps the specs do not.
-
 Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 
 ## Layout
 
 - Routes in `main.py` / `rest.py`, streaming in `sse.py`, loop in `agent.py`, persistence in
   `store.py` (in-memory) and `sql_store.py` (SQLite default, Postgres), migrations in `migrations/`.
-- REST test fixtures (`client`, `isolated_store`, `isolated_memory_store`) live in
-  `tests/conftest.py` and are not autouse: a module opts in with `pytest.mark.usefixtures`.
-- A test counting a fake model's calls must expect the extra title call (`is_title_request`).
+- REST fixtures (`client`, `isolated_store`, `isolated_memory_store`) are in `tests/conftest.py`, not
+  autouse: a module opts in with `pytest.mark.usefixtures`. A test counting a fake model's calls must
+  expect the extra title call (`is_title_request`).
 
 ## Models and the model client
 
@@ -21,12 +20,11 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
   (`SOTTO_MODEL_PREFS_FILE`), else `SOTTO_MODEL`, else the recommended model in the packaged
   `eval/comparison/v1/comparison.json`. Never hardcode a tag in the loop or name the recommended
   model in code except `verdict.DEFAULT_RECOMMENDED`. A completion must send `"model": "sotto"`.
-- The prefs file defaults to `model_prefs.json` in `db.default_data_dir`, never the working
-  directory (launchd starts the agent in `/`, so a relative path fails read-only), and a configured
-  path must be absolute. `ModelPrefs` writes the file before updating its cache, so an unsaved pick
-  is never served.
+- The prefs file defaults to `model_prefs.json` in `db.default_data_dir`, never the working directory
+  (launchd starts in `/`), and a configured path must be absolute. `ModelPrefs` writes the file before
+  updating its cache, so an unsaved pick is never served. `GET /v1/models` lists only chat models.
 - `POST /v1/models/active` (api.md 6.1) pins, then persists, serialized by a lock, then unloads the
-  previous model so two are never resident. `GET /v1/models` lists only chat-capable models.
+  previous model so two are never resident.
 - **The unload is deferred until the previous model is idle.** Every turn holds the tag it read
   through the `model_usage` registry for its whole run (tool-loop steps, voice reply, memory
   capture). Without it a multi-step turn reloads the old model and, with `OLLAMA_KEEP_ALIVE=-1`,
@@ -35,9 +33,8 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
   after the handler returns. Cleanup is bounded by `_CLEANUP_TIMEOUT_S` and skipped for a tag
   sharing the new one's digest (Ollama keys runners by weights).
 - **`pin` verifies residency.** A `200` from `/api/generate` proves nothing (an unpulled tag, or an
-  `*-mlx` tag on an Ollama without MLX, answers the empty generate without loading), so `pin`
-  re-reads `/api/ps` and raises if the model is not resident. The compare is exact, not a prefix
-  (`gemma4:26b-mlx` is not resident because `gemma4:26b` is); a matching digest also counts.
+  `*-mlx` tag on an Ollama without MLX, answers without loading), so `pin` re-reads `/api/ps` and
+  raises if the model is not resident. The compare is exact, not a prefix; a matching digest counts.
 - The selected model is pinned at startup in the background, bounded by `_PIN_TIMEOUT_S` (502 on
   expiry). `/health` answers at once; `/health/ready` reports the model as `loading`, `loaded` or
   `failed` with a fixed `code` (`timeout`, `not_pulled`, `not_resident`, `unreachable`, `error`),
@@ -78,11 +75,11 @@ word. Rules (agent-loop.md 7.1, 7.3):
   for memory records must clear it too.
 - `prompt_anchor.py` sends two one-token requests after the startup pin, a model switch, and a
   deferred unlock, so the runner keeps a snapshot at the system/user boundary. Every anchor goes
-  through `models_rest.schedule_anchor` (a newer anchor or switch cancels the one in flight; bounded
-  by 120 s). It uses the default project's tools; a project with its own instructions or overrides
-  is a separate cache family. The project notes block is per session, so extraction never changes an
-  open chat's system message. A call with `prompt_eval_count` > 500 and `prompt_eval_duration` >= 3 s
-  logs a "cold prompt" warning (both tests needed: MLX reports the full count even on a hit).
+  through `models_rest.schedule_anchor` (a newer anchor or switch cancels the one in flight; 120 s
+  bound). It uses the default project's tools; a project with its own instructions or overrides is a
+  separate cache family. The notes block is per session, so extraction never changes an open chat's
+  system message. `prompt_eval_count` > 500 and `prompt_eval_duration` >= 3 s logs a "cold prompt"
+  warning (both: MLX reports the full count even on a hit).
 
 ## Tools
 
@@ -101,18 +98,17 @@ word. Rules (agent-loop.md 7.1, 7.3):
   `tools.is_withheld` predicate, shared by the turn resolver and the effective-policy route.
 - `knowledge_search` is declared `available=False`: `DECLARED_TOOLS` keeps it for spec parity while
   the live `TOOL_REGISTRY` is the available subset, so it reaches no tier and the policy route
-  rejects it as `unknown_tool` (tools.md 6.3). The flag is Mac-only: a phone tool with no executor
-  is the phone's own report to make.
+  rejects it as `unknown_tool` (tools.md 6.3). The flag is Mac-only; a phone tool with no executor is
+  the phone's own report.
 - **`SidecarControlChannel` (`tools_channel.py`) attaches eagerly** (lifespan starts it when dispatch
   and a sidecar socket are on; one `control.attach` always pending, 0.5 s to 30 s backoff). It holds
   the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
   and fails its waiting invocations, so a dead queued stream cannot shadow a live one. A `tool.invoke`
-  goes to the turn's own phone (`peer_id`, from `X-Sotto-Peer` via `TurnContext.peer_id`, passed
-  through `ToolDispatcher.dispatch` and `ToolChannel.invoke`): only that peer's stream, waiting the
-  attach budget for it, else `unavailable / phone_unreachable`. **It never falls back to another
-  phone**, and the newest attach is never a target. A turn with no peer id (the Mac app's own chats)
-  uses the stream only when exactly one phone is attached; with several it is refused. Trap: a new
-  `ToolDispatcher` or `ToolChannel` fake must accept `peer_id`. An inbound frame only reaches
+  goes to the turn's own phone (`peer_id`, from `X-Sotto-Peer` via `TurnContext.peer_id`, through
+  `ToolDispatcher.dispatch` and `ToolChannel.invoke`): only that peer's stream, waiting the attach
+  budget, else `unavailable / phone_unreachable`. **It never falls back to another phone.** A turn with
+  no peer id (the Mac app's own chats) uses the stream only when exactly one phone is attached. Trap: a
+  new `ToolDispatcher` or `ToolChannel` fake must accept `peer_id`. An inbound frame only reaches
   invocations sent on its own stream, so one peer cannot answer, approve or cancel another's call.
 - **Turn id scope.** The completion route binds `X-Sotto-Turn-Id` (api.md 7.7, `400
   invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel` of
@@ -130,22 +126,19 @@ word. Rules (agent-loop.md 7.1, 7.3):
   the running turn. `GET /v1/tools/policy/effective` stays policy-only. `caps_report(None)` means the
   only attached phone (None with zero or several). `granted_capabilities` is not used by the gate.
 - **A report lasts one connection.** `_on_stream_lost` drops the peer's report only when that stream
-  is still the peer's current one; a reconnect that replaces the stream keeps the old report until
-  the new stream reports (accepted: it is the same phone a moment ago). A `caps.report` arriving on a
-  stream that is no longer current is ignored. A phone that dropped is policy-only until it reports
-  again, so a stale revoke cannot hide a tool it now allows.
+  is still the peer's current one; a reconnect keeps the old report until the new stream reports. A
+  `caps.report` on a stream no longer current is ignored. A phone that dropped is policy-only until it
+  reports again, so a stale revoke cannot hide a tool it now allows.
 - **Trap: the tool block is part of the prompt.** The anchor and warm jobs call `apply_turn_tools`
-  with no peer, so they use the sole attached phone's report (none or several attached: policy-only)
-  and match a real turn from that phone. A grant change alters the tool block once (one cold prompt).
-  The channel's `on_gated_change` hook fires when `tools.gated_tools(caps_report(None))` changes: a
-  report, or any attach or drop that changes which phone is the sole one (1 to 2, 2 to 1, 1 to 0);
-  never while closing. It calls `main._reanchor_for_caps`, which only (re)starts a 5 s settle timer
-  (`_CAPS_SETTLE_S`, newer change cancels the older), so a flapping link costs one anchor. The timer
-  runs `_run_caps_reanchor`: `models_rest.schedule_anchor` on the last anchored client and tag, or,
-  with the store locked, the anchor is owed to `_anchor_once_unlocked`. Module state (`_last_anchor`,
-  `_caps_reanchor_timer`, `_anchor_after_unlock`) is reset per test by `fresh_anchor_state`.
-  `tests/test_caps_gate.py` drives the real text and voice routes and compares them to the anchored
-  block; the live cache check is manual.
+  with no peer, so they use the sole attached phone's report (none or several: policy-only) and match
+  a real turn from that phone. A grant change alters the tool block once (one cold prompt). The
+  channel's `on_gated_change` hook fires when `tools.gated_tools(caps_report(None))` changes (a report,
+  or an attach or drop that changes which phone is the sole one; never while closing). It calls
+  `main._reanchor_for_caps`, which only (re)starts a 5 s settle timer (`_CAPS_SETTLE_S`), so a flapping
+  link costs one anchor. The timer runs `_run_caps_reanchor`: `models_rest.schedule_anchor` on the last
+  anchored client and tag, or, with the store locked, `_anchor_once_unlocked` owes it. Module state
+  (`_last_anchor`, `_caps_reanchor_timer`, `_anchor_after_unlock`) is reset by `fresh_anchor_state`.
+  `tests/test_caps_gate.py` compares real text and voice routes to the anchored block.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
   log is built at all. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII, an
   announced state (startup log, `GET /v1/audit/status`). The trail is append-only: export and clear
@@ -154,18 +147,17 @@ word. Rules (agent-loop.md 7.1, 7.3):
 ### Web search
 
 `SearxngBackend` (`search.py`) needs `SOTTO_SEARXNG_URL` (empty withholds `web_search`). A weather
-question also queries `engines=openmeteo` with just the place, because only a bare place name
-geocodes (`weather_candidates`). SearXNG stamps forecast hours in naive container-local time, so
-compose pins `TZ=UTC`. `deploy/searxng/` is started by hand.
+question also queries `engines=openmeteo` with just the place (only a bare name geocodes,
+`weather_candidates`). SearXNG stamps forecast hours in naive local time, so compose pins `TZ=UTC`.
 
 ## Chats
 
 - Chat API is data-and-rest.md 4.8 to 4.16 (delete cascades to messages and chat-scoped
   `tool_policy` rows, Python-driven so SQLite and Postgres match). A turn with no `chat_id` creates
-  a chat and echoes its id (api.md 7.3); `store: false` (api.md 7.5) creates nothing and reports
-  `"chat_id": null`. Sotto's own clients never send it.
+  a chat and echoes its id (api.md 7.3); `store: false` (api.md 7.5) creates nothing, reports
+  `"chat_id": null`, and is never sent by Sotto's own clients.
 - A turn naming an existing chat runs in the chat's current project and echoes that id whatever
-  project it named (`main._named_chat_project`, api.md 7.3 rule 4). Only an unknown chat is `404
+  project it named (`main._named_chat_project`, api.md 7.3 rule 4). An unknown chat is `404
   chat_not_found`; a project deleted mid-turn is `404 project_not_found`.
 - **Auto-titling** (api.md 7.6, `chat_titles.py`): the first stored message gets a stand-in title,
   then the model writes a short one after the reply. It swaps in through
@@ -173,9 +165,9 @@ compose pins `TZ=UTC`. `deploy/searxng/` is started by hand.
   meanwhile wins. The compare cannot see a rename to exactly the stand-in's words, so
   `chat_titles.pending_titles` (in-memory, set with the stand-in, ended when the turn ends however
   it ends) is marked renamed by the `PATCH` route under the lock the title write checks.
-- The title call runs before `[DONE]` (the SSE `after_reply` hook, because Ollama serializes
-  requests) under the turn's `model_usage` lease, bounded by `_TITLE_TIMEOUT_SECONDS`; failure keeps
-  the stand-in. Only the first turn titles; the fused `/v1/voice/turn` does not.
+- The title call runs before `[DONE]` (the SSE `after_reply` hook; Ollama serializes requests) under
+  the turn's `model_usage` lease, bounded by `_TITLE_TIMEOUT_SECONDS`; failure keeps the stand-in.
+  Only the first turn titles; the fused `/v1/voice/turn` does not.
 - **`PATCH /v1/chats/{id}` keys on presence** (pin, keep with `"hidden": false` only, share, move,
   title). An empty body is a no-op; a clear is an explicit `"title": null`. Naming the default
   project (or `null`) moves a chat into the default project, never into no project (a project-less
@@ -198,10 +190,11 @@ compose pins `TZ=UTC`. `deploy/searxng/` is started by hand.
   first write, so a check read before it is unprotected and a racing move or unshare would be
   overruled. The in-memory store runs every write, and every table-walking read, under one lock and
   returns copies.
-- Typed store refusals are translated app-wide in `errors.install_error_handlers` (routes do not
-  catch them): `ChatNotInProject` `409`, `NotesWriteRefused` `409 notes_write_refused`,
-  `InvalidChatOrigin` `400`, `StoreBusy` `503 busy_retry` with `Retry-After: 1`.
-- Open: a chat with no project (from the old eager New chat) is `404` on a completion.
+- Typed store refusals are translated app-wide in `errors.install_error_handlers`: `ChatNotInProject`
+  `409`, `NotesWriteRefused` `409 notes_write_refused`, `InvalidChatOrigin` `400`, `StoreBusy` `503
+  busy_retry` with `Retry-After: 1`.
+- Open: a chat with no project (old eager New chat) is `404` on a completion. Memory recall in the
+  turn note is unmeasured (no eval); needed before recall goes on.
 
 ### Project notes, sessions, extraction
 
@@ -229,29 +222,27 @@ compose pins `TZ=UTC`. `deploy/searxng/` is started by hand.
 - **Rules for a job:** safe to cancel at any `await` and to run again (a live turn cancels it and
   requeues it first); read `selected_model()` and take its `model_usage` lease when it runs, never
   at submit; make store calls through `background_work.store_call`, never a bare
-  `asyncio.to_thread`, since a cancel cannot stop a store call already in its thread and the panic
-  pause waits on them. Nothing starts while the store is locked, and a panic stops the running job
+  `asyncio.to_thread` or `run_in_threadpool` (a guard test covers `main.py` and `rest.py`): a cancel
+  cannot stop a store call already in its thread, and the panic pause and a rotation wait on them. Nothing starts while the store is locked, and a panic stops the running job
   first (`main._pause_background_work`).
 - **Pre-warm** (agent-loop.md 7.5): `POST /v1/chats/{id}/warm` and every REST write that changes a
-  project's notes block queue a warm of the next turn's exact system message (`warm:` + SHA-256
-  via `prompt_anchor.warm_key`, or `warm-project:<id>`), from `main.warm_context` (never freezes a
-  block). The hooks are in the REST layer, not the store, so **extraction must call
-  `main.submit_project_warm` itself after a write that changed notes.** A model switch requeues
-  waiting `warm:` jobs under the new key (`main.requeue_warms_for_switch`).
+  project's notes block queue a warm of the next turn's exact system message (`warm:` + SHA-256 via
+  `prompt_anchor.warm_key`, or `warm-project:<id>`) from `main.warm_context`, which never freezes a
+  block. The hooks live in the REST layer, so **extraction must call `main.submit_project_warm` itself
+  after a write that changed notes.** A model switch requeues waiting `warm:` jobs.
 - **Note extraction** (`note_extraction.py`, memory.md section 11): a lifespan scan queues
   `extract:<chat id>` for each shared chat in a non-default project quiet for `EXTRACT_QUIET_S`
   with a turn past its watermark; the job re-checks quiet when it runs. The chat is quoted as
   escaped data the prompt calls untrusted. Calls are tool-free, temperature 0.2.
 - **`parse_extraction` is a defense in depth, not a guarantee.** `clean_note` keeps only short
-  third-person facts (one line, 2 words to 280 characters; a long note is dropped, not truncated)
-  and rejects questions, headings, "you", injection phrases, rule and assistant-behavior words,
-  directives aimed at Sotto or the model, links, emails and paths, after NFKC normalization and an
-  ordinary-character allowlist (Latin or CJK letters only). Retires are limited to unedited notes
-  from that chat and `min(adds, 3)` per pass. `NotesWriteRefused` or `KeyError` mid-call is a debug
-  log and no write. `enforce_cap` never touches owner-edited notes.
+  third-person facts (one line, 2 to 280 characters; a long note is dropped, not truncated) and
+  rejects questions, headings, "you", injection phrases, rule or assistant-behavior words, directives
+  aimed at Sotto or the model, links, emails and paths, after NFKC normalization and a Latin or CJK
+  allowlist. Retires are limited to unedited notes from that chat and `min(adds, 3)` per pass.
+  `NotesWriteRefused` or `KeyError` mid-call is a debug log and no write. `enforce_cap` never touches
+  owner-edited notes.
 - A job that sent the model any prompt queues the low-priority `reanchor` job (`main._run_reanchor`)
   in its `finally`, since its prompt may have evicted the owner's snapshot.
-- Open: memory recall in the turn note is unmeasured (no eval); needed before recall goes on.
 
 ## Projects REST
 
@@ -263,8 +254,8 @@ compose pins `TZ=UTC`. `deploy/searxng/` is started by hand.
   composed at the route (a separate store, not atomic). Order: check exists, tombstone every live
   toggle record, delete, sweep memories; tombstones first so a later 500 leaves no live switch, and
   a retry finishes the delete.
-- The orchestrator reuses the oldest `default` project and leaves duplicates; clients show a project
-  named `default` with no instructions and `is_default` false as "No project".
+- The orchestrator reuses the oldest `default` project and leaves duplicates; clients show a `default`
+  project with no instructions and `is_default` false as "No project".
 
 ## Sync (`sotto/sync/1`)
 
@@ -277,18 +268,16 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **Rebuild and restart the sidecar before the orchestrator.** The acceptor checks the `alpn` the
   sidecar echoes on `control.attach`; an old sidecar ignores it and hands over the phone's next ctrl
   stream. On a mismatch (`SidecarAlpnMismatchError`) the acceptor logs one error and stops attaching
-  for the process, so it never steals the tool channel's streams. Tool-control attach
-  (`attach_control`) sends `alpn: sotto/ctrl/1` and checks the echo for logging only: a missing or
-  different echo logs one error per `SidecarClient` ("rebuild and restart the sidecar before the
-  orchestrator") and the stream is still served.
-- The acceptor runs whenever `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`.
-  It keeps one `control.attach` pending (0.5 s to 30 s backoff), runs the tool-policy backfill then
-  reconcile under the hub's ordering lock (a stream arriving first waits), and hands each stream a
-  `SyncSession`. The process `sync_hub` in `main.py` is lifespan-owned and shared.
+  for the process, so it never steals the tool channel's streams. `attach_control` sends `alpn:
+  sotto/ctrl/1` and checks the echo for logging only (one error per `SidecarClient`).
+- The acceptor runs whenever `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`. It
+  keeps one `control.attach` pending (0.5 s to 30 s backoff), runs the tool-policy backfill then
+  reconcile under the hub's ordering lock, and hands each stream a `SyncSession`. The process
+  `sync_hub` in `main.py` is lifespan-owned and shared.
 - **Hub ordering.** Store calls run on worker threads, so the hub holds one ordering lock from a
   write's apply until its live batch is queued (batches reach a phone in `seq` order). Never hold it
-  across a network write; an `on_applied` hook that calls `publish` raises. Pushes, publishes and
-  hooks run detached so a cancelled caller cannot strand a committed seq.
+  across a network write; an `on_applied` hook that calls `publish` raises. Pushes, publishes and hooks
+  run detached so a cancelled caller cannot strand a committed seq.
 - `SyncSession` (sync.md 5, 6): a pushed change must be stamped with the pusher's verified endpoint
   id (`updated_by` is the LWW tiebreak). A phone that stalls is aborted and left to re-drain. Only
   `ProtocolError` is answered `bad_request`, anything else is `internal`. Hello registers with the
@@ -303,8 +292,8 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   alone, never chat rows.
 - **Mac-side global or project `tool_policy` writes go through the change log** (`rest.py` over
   `publish_tool_toggle` / `replace_project_toggles` / `tombstone_project_toggles`): `PUT
-  /v1/tools/policy`, project `tool_overrides`, and a project delete publish a Mac-authored
-  `tool_toggle` and the hub's projection writes the row. An unstamped write is stamped now or 1 ms
+  /v1/tools/policy`, project `tool_overrides` and a project delete publish a Mac-authored
+  `tool_toggle` that the hub's projection writes as the row. An unstamped write is stamped now or 1 ms
   past the row it replaces, so a Mac edit beats a phone clock running ahead; read, stamp and publish
   run as one shielded task under one lock held until the publish lands (a cancelled caller must not
   let the next write tie). An omitted `confirm` carries the stronger of the two. A write losing to a
@@ -315,8 +304,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   `hello` gets `error {code: internal, message: locked}`, the passes wait and retry, the projection
   hook stands down. A panic pauses the acceptor through a registered closer; `POST /v1/unlock`
   resumes it and reruns both passes.
-- Open (#285): the phone mirror is in-memory. Only `tool_policy` writes go through the change log;
-  projects, chats, messages and memories do not.
+- Open (#285): the phone mirror is in-memory; only `tool_policy` writes go through the change log.
 
 ## Data at rest
 
@@ -334,7 +322,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   `EncryptedJSON` on the sensitive columns. Off by default (`SOTTO_STORE_ENCRYPTION`), backward
   compatible (legacy plaintext reads, identical DDL so Alembic autogenerate stays diff-free).
 - **Recall is forced off under encryption** (`crypto.assert_recall_safe` fails startup loud): the
-  `memory_vec` embeddings are plaintext-derived and would leak meaning.
+  `memory_vec` embeddings are plaintext-derived.
 - `sync_records.fields` is sealed too. **Decryption happens when the column is loaded, not when the
   attribute is read,** so the payload is a `deferred=True` column that only `changes_since` and
   `get` undefer; every other path (LWW, cascade, GC) works with no key held, so a locked or
@@ -363,32 +351,49 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   the process key is never set until proven. A miss is `409 key_mismatch` (`invalid_request_error`,
   `param` `key`, no key or ciphertext in the message): still locked, no key held, no epoch bump, the
   acceptor not resumed. Store API: `read_canary`, `write_canary` (insert-if-absent, returns whether
-  it wrote), `replace_canary` (for rotation, #468, no caller yet), `sealed_sample`.
+  it wrote), `replace_canary`, `sealed_samples`.
 - **Adopt on first unlock.** With no canary the key must first open real sealed data.
-  `sealed_samples` reads the newest 8 well-formed envelopes from EVERY sealed column (derived from
-  the model metadata: every `EncryptedText` / `EncryptedJSON` column, so a new one is probed
-  automatically; a test pins the list). The key is accepted when ANY sample opens and refused with
-  `key_mismatch` only when samples exist and none opens, so a store that lived through a phone key
-  change (old rows under K1, newer under K2) adopts the current key; the count that did not open is
-  logged (no content). Only then is the canary written, so a wrong key can never write one. A store
-  with no sealed value adopts. A racing writer is re-read and the loser held to the winner's canary.
-  The canary is written before `panic.unlock`, and a write failure leaves the process locked (fail
-  closed, `500`).
-- Sample filtering traps: the prefix test is a `substr` compare (SQLite `LIKE` is case-insensitive)
-  and a candidate must also be base64 with at least nonce plus tag bytes, so plaintext that merely
-  starts with `sotto:enc:v1:` is never evidence. `EncryptedJSON` columns hold the envelope as a
-  quoted JSON string, matched through `cast(col, Text)` and `json.loads`. The in-memory store holds
-  nothing sealed.
+  `sealed_samples` reads the newest 8 well-formed envelopes from EVERY sealed column (`sealed_columns()`,
+  derived from the model metadata, so a new one is probed automatically; a test pins the list). The key
+  is accepted when ANY sample opens and refused only when samples exist and none opens, so a store that
+  lived through a phone key change (rows under K1 and K2) adopts the current key; the count that did
+  not open is logged (no content). Only then is the canary written, so a wrong key never writes one. A
+  store with no sealed value adopts. A racing writer is re-read and the loser held to the winner's
+  canary. The canary is written before `panic.unlock`; a write failure leaves the process locked (`500`).
+- Sample filtering traps: the prefix test is a `substr` compare (SQLite `LIKE` ignores case) and a
+  candidate must be base64 of at least nonce plus tag bytes, so plaintext that merely starts with
+  `sotto:enc:v1:` is never evidence. `EncryptedJSON` holds the envelope as a quoted JSON string
+  (`cast(col, Text)` and `json.loads`). The in-memory store seals nothing.
 - **A damaged canary** (not a well-formed envelope) is not a mismatch: the proof falls back to the
-  sealed samples and, once the key is proven, replaces it. A well-formed canary that does not open
-  is `409`. Manual recovery for a canary that wrongly refuses the right key: delete the
-  `store_canary` row; the next unlock re-proves against sealed data and writes a new one.
-- A `SOTTO_STORE_KEY` held at startup (`crypto.configure_from_env`) is never checked against the
-  canary.
-- Open: key rotation and re-encrypt (#468), the `SOTTO_STORE_KEY` local/dev path (#311, #314).
-
-## Keeping this file current
-
-Edit this file in the same PR as the code it describes. Replace stale lines rather than appending
-a new paragraph. Record current behavior and traps, not history ("landed in #NNN"). Keep it under
-400 lines.
+  sealed samples and replaces it once proven. A well-formed canary that does not open is `409`;
+  if it wrongly refuses the right key, delete the `store_canary` row and unlock again.
+- A `SOTTO_STORE_KEY` held at startup is never checked against the canary. Open: its local/dev path
+  (#311, #314).
+- **Key rotation** (`key_rotation.py`, `POST /v1/rotate-key`, api.md 9.3; in neither exempt set). The
+  flag is claimed and `old_key` checked (`crypto.key_matches`) with no `await` between. The acceptor
+  and background work pause; requests drain (30 s); the hub's detached writes (`SyncHub.wait_idle`)
+  and every `store_call` thread (`wait_store_calls`, kept until the thread ends even if its awaiter was cancelled: jobs, sweeps, project routes) finish (10 s); a timeout is `503 busy_retry`. Then
+  `crypto.pause_sealing()` makes `crypto.encrypt` raise `SealingPausedError` (SQLAlchemy wraps it in a
+  `StatementError`; `errors.is_sealing_paused` unwraps it into a retryable `503 rotation_in_progress`),
+  so a straggler fails instead of sealing under the old key. `switch_key` lifts it with the key switch
+  and the `finally` on every path (`_release_after_rotation`, each step guarded). After the commit every step is guarded and logged, so the answer stays `200` (a failed key switch locks the Mac via `crypto.lock()`, and if that fails too a guarded `panic.lock()` sets the panic flag so the middleware and acceptor still refuse; `encrypt` with no key raises, never writes plaintext): a `500` is only `rotation_failed`. A sealing pause with no rotation running is lifted by the first refused seal in an HTTP handler only (`key_rotation.lift_stale_sealing_pause`, under the flag's lock; a sync push does not lift it). A panic is re-checked after the drain, after the wait, before the
+  copy and before the commit (`503 orchestrator_locked`).
+- `ChatStore.rotate_sealed` runs ONE transaction over `sealed_columns()` (raw `cast(Text)` reads, writes
+  bound with `column.type.impl`), verified before commit: per-column counts, a SHA-256 digest of every
+  (row key, plaintext) before and after, and the canary. Failure is `500 rotation_failed` naming the
+  column, and a rollback (an envelope under a third key never rotates: fix or delete that row). Legacy
+  plaintext is left alone. Engines set `hide_parameters=True`, so no driver error prints an envelope.
+- **`RotationGate` is pure ASGI** (`BaseHTTPMiddleware` returns at the headers, while a streamed turn
+  still uses the store): it counts requests to the end of the body and answers `503
+  rotation_in_progress`; a request the peer check will refuse passes uncounted and gets its 403.
+  Sweepers and background work stand down on `in_progress()`. `/v1/unlock` is `409
+  rotation_in_progress` before it proves a key, and its hold runs under `key_switch_lock` against the
+  generation read at its start, so a key proved before the commit is never put back after it
+  (`/v1/lock` stays reachable). After the commit `_switch_key_after_commit` (skipped under a panic
+  lock, re-locked if one raced it) then `panic.bump_epoch`; a failed bump is logged, the answer stays `200`.
+- **SQLite copy `<store>.pre-rotation`** (`VACUUM INTO`, `0600`, sealed with the OLD key) is made before
+  the transaction, replaced by a later rotation, removed on failure. It must not outlive a proven
+  rotation: `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not lock-exempt; the held key AND
+  the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens
+  the canary deletes it. `{"probe": true}` (strict bool; the body forbids extra fields) runs the same checks, never deletes, answers `verified`. A restart changes nothing and every start warns while it exists. Never a
+  symlink. Postgres: no copy.

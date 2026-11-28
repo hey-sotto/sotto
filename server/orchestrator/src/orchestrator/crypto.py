@@ -33,6 +33,7 @@ local/dev bring-up path (``SOTTO_STORE_ENCRYPTION`` and an optional base64
 from __future__ import annotations
 
 import base64
+import hmac
 import os
 import secrets
 
@@ -71,6 +72,15 @@ class SessionKeyUnavailableError(RuntimeError):
     """
 
 
+class SealingPausedError(RuntimeError):
+    """Raised by :func:`encrypt` while a key rotation rewrites the store (issue #468).
+
+    A writer that seals during the rewrite would use the old key and could commit after
+    the key switch, leaving a value nothing opens. Refusing the seal makes that writer
+    fail loudly and retryably instead. The message carries no key or value.
+    """
+
+
 class RecallUnderEncryptionError(RuntimeError):
     """Raised when memory recall is enabled while the store is encrypted.
 
@@ -95,6 +105,7 @@ class DecryptError(RuntimeError):
 # through, exactly as the peer-header and memory switches are read globally.
 _enabled: bool = False
 _key: bytes | None = None
+_sealing_paused: bool = False
 
 
 def configure(*, enabled: bool) -> None:
@@ -194,6 +205,39 @@ def is_unlocked() -> bool:
     return _key is not None
 
 
+def key_matches(candidate: bytes) -> bool:
+    """Return whether ``candidate`` equals the held session key, in constant time.
+
+    The held key has no accessor on purpose; rotation (issue #468) needs to know that
+    the caller really holds it, and nothing more.
+
+    Arguments:
+        candidate: The key a caller offered.
+
+    Returns:
+        True only when a key is held and ``candidate`` is byte-for-byte equal to it.
+    """
+    key = _key
+    return key is not None and hmac.compare_digest(key, candidate)
+
+
+def pause_sealing() -> None:
+    """Make :func:`encrypt` refuse until :func:`resume_sealing` (a key rotation, #468)."""
+    global _sealing_paused
+    _sealing_paused = True
+
+
+def resume_sealing() -> None:
+    """Let :func:`encrypt` seal again. Idempotent."""
+    global _sealing_paused
+    _sealing_paused = False
+
+
+def sealing_paused() -> bool:
+    """Return whether :func:`encrypt` is refusing because a key rotation is rewriting."""
+    return _sealing_paused
+
+
 def _require_key() -> bytes:
     """Return the held key or fail loud when locked.
 
@@ -222,8 +266,11 @@ def encrypt(plaintext: str) -> str:
         ``sotto:enc:v1:`` + base64(nonce || ciphertext || tag).
 
     Raises:
+        SealingPausedError: While a key rotation is rewriting the store.
         SessionKeyUnavailableError: When encryption is enabled but locked.
     """
+    if _sealing_paused:
+        raise SealingPausedError("the store key is being rotated; retry shortly")
     return encrypt_with_key(_require_key(), plaintext)
 
 
@@ -343,6 +390,7 @@ def reset_for_test() -> None:
     Test-only helper so a test that toggles encryption or unlocks a key does not
     leak that state into the next test.
     """
-    global _enabled, _key
+    global _enabled, _key, _sealing_paused
     _enabled = False
     _key = None
+    _sealing_paused = False

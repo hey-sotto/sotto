@@ -160,6 +160,33 @@ interface KeyVault {
      *         the array once this returns, so an implementation must copy what it keeps.
      */
     suspend fun install(key: ByteArray)
+
+    /**
+     * Return the pending key of an unfinished rotation, or null when there is none. Never creates
+     * anything. The default reports no pending key.
+     */
+    suspend fun peekPendingKey(): ByteArray? = null
+
+    /**
+     * Start a rotation: generate a fresh random 32-byte key and keep it beside the active key,
+     * sealed exactly like it. The active key is not touched, so the Mac's data stays readable
+     * until the Mac confirms the new key ([promotePending]). Refused when there is no active key
+     * (rotation never mints the first key) or a pending key already exists (an unresolved
+     * rotation is resolved or discarded first, never overwritten).
+     *
+     * Returns the pending key. The caller wipes it when done.
+     */
+    suspend fun beginRotation(): ByteArray = throw UnsupportedOperationException("this vault cannot rotate")
+
+    /**
+     * Make the pending key the active one in one atomic step: a crash leaves the old active key
+     * with its pending key, or the new active key with no pending key, never neither. Refused
+     * when nothing is pending.
+     */
+    suspend fun promotePending(): Unit = throw UnsupportedOperationException("this vault cannot rotate")
+
+    /** Drop the pending key. The active key is untouched. A no-op when nothing is pending. */
+    suspend fun discardPending() {}
 }
 
 /**
@@ -168,14 +195,19 @@ interface KeyVault {
  * on one key. The wrapper is the platform Keystore in production (see [AndroidStoreKeyVault])
  * and a plain AES key in tests.
  */
+@Suppress("LongParameterList") // seams for the file, wrapper, rename and lock
 class WrappedFileKeyVault(
     private val file: File,
     private val wrapper: KeyWrapper,
     private val random: SecureRandom = SecureRandom(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    // Where a rotation's pending key waits. Beside the active blob so the promote is a same-directory
+    // rename, which the filesystem makes atomic.
+    private val pendingFile: File = File(file.path + PENDING_SUFFIX),
+    // The promote's one atomic step. A seam so a test can fail it.
+    private val rename: (from: File, to: File) -> Boolean = { from, to -> from.renameTo(to) },
+    private val mutex: Mutex = Mutex(),
 ) : KeyVault {
-    private val mutex = Mutex()
-
     override suspend fun loadOrCreateStoreKey(): ByteArray =
         withContext(ioDispatcher) {
             mutex.withLock {
@@ -188,10 +220,44 @@ class WrappedFileKeyVault(
             mutex.withLock { readExisting() }
         }
 
-    private fun readExisting(): ByteArray? {
-        if (!file.exists()) return null
+    override suspend fun peekPendingKey(): ByteArray? =
+        withContext(ioDispatcher) {
+            mutex.withLock { readExisting(pendingFile) }
+        }
+
+    override suspend fun beginRotation(): ByteArray =
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                // Read first so an unreadable active key refuses, and a rotation never starts on
+                // a phone that has no key to rotate away from.
+                checkNotNull(readExisting(file)) { "there is no store key to rotate" }.fill(0)
+                check(!pendingFile.exists()) { "a rotation is already pending" }
+                val key = ByteArray(STORE_KEY_LEN).also(random::nextBytes)
+                runCatching { writeAtomically(pendingFile, TEMP_PREFIX, wrapper.wrap(key)) }
+                    .onFailure { key.fill(0) }
+                    .getOrThrow()
+                key
+            }
+        }
+
+    override suspend fun promotePending() {
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                // Proves the pending blob opens before it replaces the only readable key.
+                checkNotNull(readExisting(pendingFile)) { "there is no pending store key" }.fill(0)
+                check(rename(pendingFile, file)) { "could not make the pending store key active" }
+            }
+        }
+    }
+
+    override suspend fun discardPending() {
+        withContext(ioDispatcher) { mutex.withLock { pendingFile.delete() } }
+    }
+
+    private fun readExisting(source: File = file): ByteArray? {
+        if (!source.exists()) return null
         val key =
-            runCatching { wrapper.unwrap(file.readBytes()) }
+            runCatching { wrapper.unwrap(source.readBytes()) }
                 .getOrElse { cause ->
                     throw IllegalStateException(
                         "the store key file exists but could not be opened; refusing to " +
@@ -201,6 +267,10 @@ class WrappedFileKeyVault(
                 }
         check(key.size == STORE_KEY_LEN) { "the store key file did not decrypt to a $STORE_KEY_LEN-byte key" }
         return key
+    }
+
+    private companion object {
+        const val PENDING_SUFFIX = ".pending"
     }
 
     override suspend fun install(key: ByteArray) {
@@ -248,16 +318,21 @@ class WrappedFileKeyVault(
  *
  * Arguments:
  *     blobLength: The store-key blob's size in bytes, or null when there is none.
+ *     pendingLength: The pending (rotation) blob's size, or null. A pending blob that is not bare is
+ *         sealed under the KEK too, so it counts as something sealed: a KEK reset would destroy a
+ *         key the Mac may already hold, and the plaintext fallback could not read it.
  *     onFallback: Told why the Keystore was given up on, for the log.
  *     keystoreWrapper: Builds a proven Keystore wrapper, deleting the KEK first when `reset`.
  */
 internal fun selectStoreKeyWrapper(
     blobLength: Long?,
+    pendingLength: Long? = null,
     onFallback: (Throwable) -> Unit = {},
     keystoreWrapper: (reset: Boolean) -> KeyWrapper,
 ): KeyWrapper {
     val bareBlob = blobLength == STORE_KEY_LEN.toLong()
-    val nothingSealed = blobLength == null || bareBlob
+    val pendingSealed = pendingLength != null && pendingLength != STORE_KEY_LEN.toLong()
+    val nothingSealed = (blobLength == null || bareBlob) && !pendingSealed
     return runCatching { keystoreWrapper(false) }
         .recoverCatching { cause -> if (nothingSealed) keystoreWrapper(true) else throw cause }
         .map { keystore -> if (bareBlob) BareBlobReadingWrapper(keystore) else keystore }
@@ -340,6 +415,14 @@ internal class DeferredKeyVault(
     override suspend fun peekStoreKey(): ByteArray? = vault().peekStoreKey()
 
     override suspend fun install(key: ByteArray) = vault().install(key)
+
+    override suspend fun peekPendingKey(): ByteArray? = vault().peekPendingKey()
+
+    override suspend fun beginRotation(): ByteArray = vault().beginRotation()
+
+    override suspend fun promotePending() = vault().promotePending()
+
+    override suspend fun discardPending() = vault().discardPending()
 }
 
 /**
@@ -361,6 +444,18 @@ object AndroidStoreKeyVault {
      * Keystore answers or the blob is deleted.
      */
     const val BLOB_FILE = "store-key.enc"
+
+    /**
+     * The pending key of a rotation in flight, sealed like [BLOB_FILE] and beside it so the
+     * promote is one atomic rename. The erase path deletes it too.
+     */
+    const val PENDING_BLOB_FILE = "$BLOB_FILE.pending"
+
+    /**
+     * The one lock every write to the blobs takes, shared by each vault built and by the erase, so
+     * an erase cannot interleave with a promote.
+     */
+    val fileMutex = Mutex()
 
     private const val TAG = "StoreKeyVault"
     private const val KEK_ALIAS = "sotto_store_key_kek"
@@ -404,9 +499,12 @@ object AndroidStoreKeyVault {
         val wrapper =
             selectStoreKeyWrapper(
                 blobLength = file.takeIf { it.exists() }?.length(),
+                pendingLength = pendingFile(file).takeIf { it.exists() }?.length(),
                 onFallback = { Log.w(TAG, "Keystore unavailable; storing the store key unwrapped", it) },
             ) { reset -> AndroidKeystoreKek.provenWrapper(KEK_ALIAS, reset) }
         refused = wrapper is RefusingKeyWrapper
-        return WrappedFileKeyVault(file, wrapper)
+        return WrappedFileKeyVault(file, wrapper, pendingFile = pendingFile(file), mutex = fileMutex)
     }
+
+    private fun pendingFile(file: File): File = File(file.parentFile, PENDING_BLOB_FILE)
 }
