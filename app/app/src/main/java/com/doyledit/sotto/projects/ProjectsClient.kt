@@ -26,7 +26,8 @@ interface ProjectsClient {
 
     /**
      * Loads the conversation history for a bucket, oldest first, ready to render as a
-     * transcript.
+     * transcript. The production client returns none: a transcript belongs to one chat,
+     * loaded when the owner opens it, so a launch never shows a merge across chats.
      *
      * @param projectId the project whose history to load, or `null` for the project-less
      *     "Recent" bucket.

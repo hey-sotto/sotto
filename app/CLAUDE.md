@@ -146,6 +146,9 @@ Voice, wake word, overlay and spoken confirmation: read
   dirty tracking, dead letters, buffered full-resync swap), `SyncSession` (hello, drain, push, live),
   and the `SyncEngine` reconnect loop run by `ToolLoopService`. `SyncProjectsClient` and
   `SyncToolPolicyWriteThrough` read and write the mirror.
+- `SyncProjectsClient.history` is always empty: a transcript belongs to one chat and comes from
+  `ChatManager.select`, never from a merge of a bucket's chats. A launch is unbound and shows an
+  empty conversation. Do not rebuild a bucket transcript from mirror messages.
 - Push rules: chunks of at most 500 changes, the next chunk only after the previous `push_ack`, accept
   only the ack for the push in flight, and a `stale` winner moves the cursor only when its seq is
   `cursor + 1` (sync.md 5.6), so it never jumps past a live change in flight.

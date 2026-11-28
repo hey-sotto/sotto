@@ -4,7 +4,6 @@
 package com.doyledit.sotto.sync
 
 import com.doyledit.sotto.chat.ChatMessage
-import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.projects.Project
 import com.doyledit.sotto.projects.ProjectsClient
 import kotlinx.serialization.json.JsonObject
@@ -12,19 +11,14 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * The production [ProjectsClient]: it reads the projects and the transcript straight out of
+ * The production [ProjectsClient]: it reads the projects straight out of
  * the [SyncMirror] instead of round-tripping to the Mac (docs/specs/sync.md section 1, the
  * design doc's offline-first mirror). This replaces the canned `StubProjectsClient`, so the
- * workspace finally renders the owner's real conversations, and it renders them from local
- * state, which is why the list is there before the link is.
+ * workspace finally renders the owner's real projects from local state, which is why the
+ * list is there before the link is.
  *
- * The rows are the sync entities of sync.md section 7, projected into the two shapes the
- * conversation UI already speaks:
- *
- *  - a `project` row becomes a [Project], newest first;
- *  - the `message` rows of every `chat` in a bucket become one flat transcript, oldest
- *    first, which is what the current single-conversation-per-project surface renders. A
- *    `tool` or `system` message is not rendered, matching [Role]'s two visible values.
+ * A `project` row (sync.md section 7) becomes a [Project], newest first.
+ * Messages are not projected here: a transcript belongs to one chat, never to a bucket.
  *
  * Arguments:
  *     mirror: The phone's mirror of the canonical store.
@@ -44,32 +38,13 @@ class SyncProjectsClient(
                 )
             }
 
-    override suspend fun history(projectId: String?): List<ChatMessage> {
-        val snapshot = mirror.snapshot.value
-        val chatIds =
-            snapshot
-                .live(SyncEntity.Chat)
-                .filter { string(it.fields, "project_id") == projectId }
-                .map { it.id }
-                .toSet()
-        return snapshot
-            .live(SyncEntity.Message)
-            .filter { string(it.fields, "chat_id") in chatIds }
-            .sortedWith(compareBy({ SyncChange.longField(it.fields, "created_at") }, { it.id }))
-            .mapNotNull { record ->
-                role(string(record.fields, "role"))?.let { role ->
-                    ChatMessage(role = role, content = string(record.fields, "content").orEmpty())
-                }
-            }
-    }
-
-    /** The rendered role, or null for a `system` or `tool` message the transcript hides. */
-    private fun role(wire: String?): Role? =
-        when (wire) {
-            "user" -> Role.User
-            "assistant" -> Role.Assistant
-            else -> null
-        }
+    /**
+     * A bucket has no transcript of its own: the conversation shows one chat, loaded through
+     * [com.doyledit.sotto.chat.ChatManager] once the owner opens it, and a launch is unbound
+     * until then. Merging the chats of a bucket would show another chat's messages as the
+     * open conversation (issue #446).
+     */
+    override suspend fun history(projectId: String?): List<ChatMessage> = emptyList()
 
     private fun string(
         fields: JsonObject?,

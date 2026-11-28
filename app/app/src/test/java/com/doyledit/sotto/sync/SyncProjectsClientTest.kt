@@ -3,7 +3,6 @@
 
 package com.doyledit.sotto.sync
 
-import com.doyledit.sotto.chat.Role
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -35,7 +34,24 @@ class SyncProjectsClientTest {
         }
 
     @Test
-    fun `history flattens a project's chats into one transcript, oldest first`() =
+    fun `an unbound launch shows no transcript, however many project-less chats the mirror holds`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.applyBatch(
+                listOf(
+                    chat("c1", projectId = null, createdAt = 1, seq = 1),
+                    chat("c2", projectId = null, createdAt = 2, seq = 2),
+                    message("m1", chatId = "c1", role = "user", content = "first chat", createdAt = 10),
+                    message("m2", chatId = "c2", role = "user", content = "second chat", createdAt = 20),
+                ),
+                nextCursor = 4,
+            )
+
+            assertTrue(SyncProjectsClient(mirror).history(null).isEmpty())
+        }
+
+    @Test
+    fun `a project bucket does not merge its chats into one transcript either`() =
         runTest {
             val mirror = InMemorySyncMirror()
             mirror.applyBatch(
@@ -43,67 +59,13 @@ class SyncProjectsClientTest {
                     project("p1", name = "Planning", createdAt = 1, seq = 1),
                     chat("c1", projectId = "p1", createdAt = 2, seq = 2),
                     chat("c2", projectId = "p1", createdAt = 3, seq = 3),
-                    chat("other", projectId = null, createdAt = 4, seq = 4),
-                    message("m2", chatId = "c2", role = "assistant", content = "second", createdAt = 30),
                     message("m1", chatId = "c1", role = "user", content = "first", createdAt = 20),
-                    message("m0", chatId = "other", role = "user", content = "elsewhere", createdAt = 10),
+                    message("m2", chatId = "c2", role = "assistant", content = "second", createdAt = 30),
                 ),
-                nextCursor = 7,
+                nextCursor = 5,
             )
 
-            val history = SyncProjectsClient(mirror).history("p1")
-
-            assertEquals(listOf("first", "second"), history.map { it.content })
-            assertEquals(listOf(Role.User, Role.Assistant), history.map { it.role })
-        }
-
-    @Test
-    fun `the project-less Recent bucket holds the chats that belong to no project`() =
-        runTest {
-            val mirror = InMemorySyncMirror()
-            mirror.applyBatch(
-                listOf(
-                    chat("c1", projectId = null, createdAt = 1, seq = 1),
-                    message("m1", chatId = "c1", role = "user", content = "loose", createdAt = 2),
-                ),
-                nextCursor = 2,
-            )
-
-            assertEquals(listOf("loose"), SyncProjectsClient(mirror).history(null).map { it.content })
-        }
-
-    @Test
-    fun `a tool message is not rendered in the transcript`() =
-        runTest {
-            val mirror = InMemorySyncMirror()
-            mirror.applyBatch(
-                listOf(
-                    chat("c1", projectId = null, createdAt = 1, seq = 1),
-                    message("m1", chatId = "c1", role = "tool", content = "{\"ok\":true}", createdAt = 2),
-                ),
-                nextCursor = 2,
-            )
-
-            assertTrue(SyncProjectsClient(mirror).history(null).isEmpty())
-        }
-
-    @Test
-    fun `a deleted chat takes its messages out of the transcript`() =
-        runTest {
-            val mirror = InMemorySyncMirror()
-            mirror.applyBatch(
-                listOf(
-                    chat("c1", projectId = null, createdAt = 1, seq = 1),
-                    message("m1", chatId = "c1", role = "user", content = "gone", createdAt = 2),
-                ),
-                nextCursor = 2,
-            )
-            mirror.applyBatch(
-                listOf(SyncChange(SyncEntity.Chat, "c1", SyncOp.Delete, updatedAt = 99, updatedBy = "mac", seq = 3)),
-                nextCursor = 3,
-            )
-
-            assertTrue(SyncProjectsClient(mirror).history(null).isEmpty())
+            assertTrue(SyncProjectsClient(mirror).history("p1").isEmpty())
         }
 
     private fun project(
