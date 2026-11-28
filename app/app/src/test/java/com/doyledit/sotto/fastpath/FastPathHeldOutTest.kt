@@ -10,14 +10,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Runs the independently written held-out set when `docs/specs/fast-path-heldout.json` exists.
+ * Runs the independently written held-out set (`docs/specs/fast-path-heldout.json`); it must exist.
  * Every entry must decline: one false match fails the gate. The file is absent until the lead
  * adds it, and nothing in the matcher may be tuned against it.
  */
 class FastPathHeldOutTest {
     @Test
     fun no_held_out_entry_matches() {
-        val text = FastPathFixture.heldOutText() ?: return
+        val text = checkNotNull(FastPathFixture.heldOutText()) { "docs/specs/fast-path-heldout.json is missing" }
         val root = Json.parseToJsonElement(text)
         val entries: JsonArray = (root as? JsonArray) ?: root.jsonObject.getValue("near_misses").jsonArray
         val failures = mutableListOf<String>()
