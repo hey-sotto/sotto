@@ -72,7 +72,12 @@ class RecordingDispatcher:
         self.seen: list[tuple[ToolCall, bool]] = []
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Record the call and return the canned result for its name."""
         self.seen.append((call, requires_confirmation))

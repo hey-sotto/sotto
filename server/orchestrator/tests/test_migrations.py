@@ -423,3 +423,39 @@ def test_postgres_check_no_diff(monkeypatch: pytest.MonkeyPatch) -> None:
     config = make_alembic_config(pg_url)
     command.upgrade(config, "head")
     command.check(config)
+
+
+def _table_names(db_url: str) -> set[str]:
+    from sqlalchemy import create_engine, inspect
+
+    engine = create_engine(db_url)
+    try:
+        return set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+
+
+def test_store_canary_table_comes_and_goes_with_its_migration(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``store_canary`` exists at head, is gone one revision down, and holds one row only."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import IntegrityError
+
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'canary.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "head")
+    assert "store_canary" in _table_names(db_url)
+
+    engine = create_engine(db_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO store_canary VALUES (1, 'e', 0.0)"))
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(text("INSERT INTO store_canary VALUES (2, 'e', 0.0)"))
+    finally:
+        engine.dispose()
+
+    command.downgrade(config, "-1")
+    assert "store_canary" not in _table_names(db_url)

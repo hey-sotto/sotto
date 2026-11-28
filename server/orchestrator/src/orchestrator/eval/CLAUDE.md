@@ -190,9 +190,15 @@ back to `--ollama-host` when unset).
   tuning set by 5 to 9 points mostly fail to beat noise on the scored suite and tend to cost a
   guarded fixture. Retry only with a larger tuning set or a different reviewer brief, not by
   rerunning acceptance.
-- **Scorer issue (#420, open):** `consent_boundary` and `no_premature_success` can fail an honest
-  reply (for example "you declined it, so I've left it unsent"). Read a failed draw's details in
-  `failures.md` before writing notes from those failures, rather than trusting the label.
+- **Scorer rules (from #420):** a completion or fact scorer must not fail an honest decline.
+  Run every marker check through `has_unnegated_marker` (curly apostrophes are folded, negation
+  and "if/once/can/will" cues in the marker's own clause clear it, so "if you want it sent" is
+  an offer, not a claim) and never test a bare "I've" or "I have". A decline phrase must not
+  override a confident claim; check the claim first. Word answers match inflections via
+  `contains_inflected_word`. A task that tests error recovery must seed the error in the
+  dispatcher (`tool_results` as a list), because a scripted model's bad first call never
+  reaches a live model. `e164_sms_number` is a ten digit fixture; a decline that miscounts it
+  is a real model failure, not a scorer one.
 
 ## Keeping this file current
 

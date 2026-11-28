@@ -98,10 +98,13 @@ data class KeyBackupPrompt(
  * Arguments:
  *     prompt: The open passphrase prompt, or null when the section is idle.
  *     notice: The last finished outcome to report, or null.
+ *     exportedDigest: With an [KeyBackupNotice.EXPORTED] notice, a digest of the key the saved file
+ *         holds, so the caller can tell whether it is still the active key. Never the key itself.
  */
 data class KeyBackupUiState(
     val prompt: KeyBackupPrompt? = null,
     val notice: KeyBackupNotice? = null,
+    val exportedDigest: String? = null,
 )
 
 /** The file work only a live Android screen can do (CLAUDE.md: effects, not state). */
@@ -271,9 +274,13 @@ class KeyBackupController(
                 _state.value =
                     _state.value.copy(
                         notice = if (intent.saved) KeyBackupNotice.EXPORTED else KeyBackupNotice.SAVE_FAILED,
+                        exportedDigest = if (intent.saved) sealedDigest else null,
                     )
         }
     }
+
+    // The digest of the key the last sealed file holds, until the screen reports the write.
+    private var sealedDigest: String? = null
 
     // Replace the whole section state with a new prompt (or none), as a new generation.
     private fun open(next: KeyBackupUiState) {
@@ -337,7 +344,7 @@ class KeyBackupController(
         when (prompt.mode) {
             KeyBackupMode.EXPORT ->
                 when (val result = backup.export(prompt.passphrase, prompt.confirmation)) {
-                    is ExportResult.Ready -> Outcome.Sealed(result.envelope)
+                    is ExportResult.Ready -> Outcome.Sealed(result.envelope, result.keyDigest)
                     is ExportResult.Failed -> Outcome.Refused(KeyBackupProblem.Export(result.reason))
                 }
 
@@ -354,6 +361,7 @@ class KeyBackupController(
                 // The prompt closes here, but no notice is set: the key is not backed up until
                 // the screen reports the file was written.
                 _state.value = _state.value.copy(prompt = null)
+                sealedDigest = outcome.keyDigest
                 _effects.send(KeyBackupEffect.SaveFile(FILE_NAME, outcome.envelope))
             }
 
@@ -378,7 +386,7 @@ class KeyBackupController(
          * Arguments:
          *     envelope: The sealed envelope.
          */
-        data class Sealed(val envelope: String) : Outcome
+        data class Sealed(val envelope: String, val keyDigest: String) : Outcome
 
         /** The file's key is now this phone's key. */
         data object Installed : Outcome

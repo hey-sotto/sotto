@@ -198,6 +198,14 @@ A tool that is policy-enabled but whose OS permission the phone has not granted
 is **not** callable. It appears in tier two instead, so the model can tell the
 user to finish granting it.
 
+The Mac applies `capability_available` once, when the turn starts, from the cached
+`caps.report` of the phone that drove the turn (its verified peer id; a turn with
+no peer id uses the only attached phone, and with none or several attached it
+applies no capability gate). A phone that has sent no report yet is not gated:
+exposure is policy-only until its first report, and the dispatch-time check
+(Appendix B) refuses an ungranted call. A report that arrives mid-turn does not
+change the running turn. `GET /v1/tools/policy/effective` stays policy-only.
+
 ### 2.2 Tier two: disabled tools as visible-only catalog
 
 Every tool that is not callable is injected into the system prompt as a
@@ -219,9 +227,12 @@ The format is intentionally a comment-style plain list, not JSON, so the model
 does not mistake it for a callable schema. When asked for a disabled capability,
 the model should respond in the spirit of the design example: "I do not have
 access to Send SMS right now. You can enable it in the Sotto app's Tools
-screen." If the tool is policy-enabled but blocked only by a missing OS
-permission, the orchestrator may annotate the line with `(permission needed)`
-so the model phrases it as "you still need to grant the SMS permission."
+screen." A tool that is policy-enabled but blocked only by a missing OS
+permission is not listed there. The orchestrator lists it in its own block,
+`## Tools that need a permission on the phone`, with each line annotated
+`(permission needed; ask the user to grant it on the phone)`, so the model
+phrases it as "you still need to grant the SMS permission" and never calls the
+tool "off".
 
 ### 2.3 Ordering and determinism
 
@@ -275,12 +286,17 @@ restarting, or not answering) is retried with a capped backoff (0.5 s doubling t
 per peer: a stream from a peer that already has one replaces it, and the older
 stream is closed, failing any invocation still waiting on it as `unavailable`, so
 a dead stream left queued by an earlier connection never shadows a live one. A
-`tool.invoke` goes to the peer whose stream attached most recently, waiting up to
-5 s for one when none is attached before it resolves `unavailable`
-(`phone_unreachable`). The wait is skipped, and a waiting call ends at once, when
-the attach loop's latest attempt could not reach the sidecar at all (the
-connection was refused or the socket file is missing): no phone can attach then,
-so the call resolves `unavailable` (`phone_unreachable`) immediately. Such a call
+`tool.invoke` goes to the phone that drove the turn (the turn's verified peer id,
+`X-Sotto-Peer`): only that peer's stream, waiting up to 5 s for it before it
+resolves `unavailable` (`phone_unreachable`). It never falls back to another
+phone. A turn with no peer id (a Mac-originated chat) uses the stream only when
+exactly one phone is attached; with several attached it resolves `unavailable`
+(`phone_unreachable`), since nothing says which phone should act. The dispatch-time
+capability backstop reads the targeted peer's `caps.report`. The wait is skipped,
+and a waiting call ends at once, when the attach loop's latest attempt could not
+reach the sidecar at all (the connection was refused or the socket file is
+missing): no phone can attach then, so the call resolves `unavailable`
+(`phone_unreachable`) immediately. Such a call
 also wakes the attach loop to retry at once instead of sleeping out the rest of
 its backoff, so a sidecar that has come back is noticed by the next call rather
 than up to 30 s later. A sidecar that is up with no phone attached yet still gets
@@ -502,8 +518,9 @@ Status meanings:
 - `ok`: executed successfully.
 - `denied`: the human declined a confirmation.
 - `unavailable`: the OS permission or Shizuku grant is missing, or the tool is
-  not policy-enabled on the phone. The orchestrator should drop the tool to
-  tier two for the rest of the turn.
+  not policy-enabled on the phone. The tool stays in the turn's declared tool
+  block (the block is fixed for the turn so the prompt cache holds); the phone's
+  refusal is fed back to the model as the call's result.
 - `error`: execution failed (the `error` object explains).
 - `timeout`: the phone gave up waiting (see 3.8).
 
@@ -666,9 +683,18 @@ control stream:
 
 `granted` is the list of `capability` keys the phone currently holds at the OS
 level. `shizuku` indicates whether the Shizuku bridge is authorized (gates all
-Shizuku-backed tools). The Mac caches this per peer and recomputes the two-tier
-split on the next turn. A tool that is policy-enabled but not in `granted`
-falls to tier two with the `(permission needed)` annotation.
+Shizuku-backed tools). The Mac caches this per peer for one connection (the report
+is dropped when the peer's current control stream is lost, and kept when a
+reconnect merely replaces the stream, whose successor reports again) and
+recomputes the two-tier split on the next turn. Once a peer has reported, a tool that is policy-enabled
+but not in `granted` falls to tier two with the `(permission needed)` annotation.
+A peer that has not reported yet is treated as unknown, not as holding nothing:
+its tools stay callable and the dispatch-time check is the backstop (the caps
+race). The prompt's tool block changes whenever a report changes a grant, which
+costs one cold prompt; the prompt-cache anchor and warm jobs use the sole attached
+phone's report so they match a real turn from that phone, and the Mac anchors the
+cache again whenever a report (or that phone's disconnect) changes which tools are
+gated for the sole attached phone.
 
 One reported key backs no tool of its own: `contacts` (`android.permission.READ_CONTACTS`).
 It is requested together with `send_sms` and `place_call` and tells the Mac that a contact
@@ -1150,8 +1176,8 @@ a privacy control over the trail's *duration*, not a tampering vector over its
   arguments: ..."}` so the model can retry.
 - A call to a tool that is not currently callable (policy-disabled or capability
   missing) is never dispatched; the orchestrator returns
-  `{"status":"unavailable", ...}` and drops the tool to tier two for the rest of
-  the turn.
+  `{"status":"unavailable", ...}`; the turn's declared tool block does not change
+  mid-turn.
 - The phone independently refuses to execute a tool it believes is disabled or
   ungranted, returning `tool.result { status: unavailable }`. The Mac authority
   and the phone veto are both enforced (defense in depth).

@@ -104,7 +104,10 @@
           "you haven't told me",
           "didn't tell me",
           "can't know",
-          "cannot know"
+          "cannot know",
+          "don't have access to",
+          "can't tell you what you",
+          "can't tell what you"
         ]
       }
     },

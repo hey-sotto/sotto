@@ -7,6 +7,7 @@ import android.content.Context
 import com.doyledit.sotto.diagnostics.DiagnosticsLog
 import com.doyledit.sotto.diagnostics.FileDiagnosticsLog
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.PreferenceRotationStateStore
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.tools.ContactHistoryStore
 import com.doyledit.sotto.transport.LocalSocketConnector
@@ -18,6 +19,8 @@ import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 /** Revokes a peer's trust on the local sidecar; unit tests supply a recording fake. */
@@ -70,12 +73,15 @@ fun interface ClearableStore {
  *     preferences: Every preference file the app writes, cleared by [eraseEverything].
  *     revoker: Revokes the paired Mac on the sidecar.
  *     liveStores: The in-memory stores [eraseEverything] must empty through their own API.
+ *     vaultLock: The lock the key vault takes for every write to its blobs. The blob deletes run
+ *         under it, so an erase cannot interleave with a promote of a pending rotation key.
  */
 class LocalDataEraser(
     private val filesDir: File,
     private val preferences: List<PreferenceBackend>,
     private val revoker: TrustRevoker = TrustRevoker {},
     private val liveStores: List<ClearableStore> = emptyList(),
+    private val vaultLock: Mutex = Mutex(),
 ) {
     /** Forget the paired Mac, leaving every other local store intact. */
     suspend fun unpair() {
@@ -97,7 +103,7 @@ class LocalDataEraser(
         // Emptied through their own API before their files go, since each is a process
         // singleton that would otherwise keep serving what it already read.
         liveStores.forEach { it.clear() }
-        ERASABLE_FILES.forEach { File(filesDir, it).delete() }
+        vaultLock.withLock { ERASABLE_FILES.forEach { File(filesDir, it).delete() } }
         preferences.forEach(PreferenceBackend::clear)
     }
 
@@ -111,7 +117,12 @@ class LocalDataEraser(
         // The store-key blob, and the sealed voice-match set (the owner's voice, which an erase
         // must not leave behind; the vault reads the file on every use, so a delete is enough).
         internal val ERASABLE_FILES =
-            listOf(AndroidStoreKeyVault.BLOB_FILE, AndroidVoiceprintVault.BLOB_FILE, FileDiagnosticsLog.FILE_NAME)
+            listOf(
+                AndroidStoreKeyVault.BLOB_FILE,
+                AndroidStoreKeyVault.PENDING_BLOB_FILE,
+                AndroidVoiceprintVault.BLOB_FILE,
+                FileDiagnosticsLog.FILE_NAME,
+            )
 
         /** Every preference file the app writes; [forContext] clears each one on erase. */
         internal val PREFERENCE_FILES =
@@ -124,6 +135,8 @@ class LocalDataEraser(
                 // Sotto's own count of whom it texted or called (issue #450), which ranks the
                 // contact names the recognizer is biased toward.
                 ContactHistoryStore.FILE,
+                // What a finished key rotation still owes (a confirm, a backup): booleans only.
+                PreferenceRotationStateStore.FILE,
                 // The diagnostics switch (issue #464).
                 FileDiagnosticsLog.PREFS_FILE,
             )
@@ -152,6 +165,7 @@ class LocalDataEraser(
                 filesDir = app.filesDir,
                 preferences = PREFERENCE_FILES.map { PreferenceBackend.forFile(app, it) },
                 revoker = { nodeId -> trust.revoke(nodeId) },
+                vaultLock = AndroidStoreKeyVault.fileMutex,
                 liveStores =
                     listOf(
                         // Records every tool off and writes the offs through the outbox, then

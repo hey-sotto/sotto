@@ -63,16 +63,17 @@ off it.
 The remaining gaps cluster on the phone edge and in packaging. Each component guide
 lists its own open gaps in detail; the headline ones:
 
-- Tools: the compose-time capability gate has no live caller, and `app_control` /
-  `set_location_mode` (Shizuku) have no executor yet (#240).
+- Tools: `app_control` / `set_location_mode` (Shizuku) have no executor yet (#240).
 - Sync: the phone mirror is in-memory only and backfills each launch; projects, chats,
   messages and memories are not yet written through the change log (#285).
 - Memory: off by default; settle the persona's handling of recall hits, with a live
   eval, before enabling it on the mini.
 - Packaging: no PyInstaller build of the orchestrator, Ollama is not vendored, and no
   release feed is published yet (#244, #304).
-- Data at rest: no key rotation, no key-mismatch report on unlock (#372), no
-  `SOTTO_STORE_KEY` dev path (#311, #314).
+- Data at rest: the Mac refuses a wrong key at unlock (`409 key_mismatch`) and the phone shows a
+  Restore or Retry message in Settings and on each chat turn. Rotation runs from the phone's
+  Settings (`POST /v1/rotate-key`). A `SOTTO_STORE_KEY` held at startup is checked against the
+  canary (#311, #314).
 - Ops: the human half of mini durability (power, auto-login, first tested restore, #148).
 
 ## Architecture, the short version

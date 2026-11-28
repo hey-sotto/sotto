@@ -8,7 +8,6 @@ import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -18,6 +17,9 @@ private const val MAC = "5660d5c84571639dddf3f692262f183f0842ab0c36f246bf1deaece
 private const val HELLO_OK =
     """{"id":"1","ok":true,"result":{"protocol_version":1,"role":"dial",""" +
         """"node_id":"$MAC","sidecar_version":"0.1.0","tcp_port":0}}"""
+private const val MISMATCH_BODY =
+    """{"error":{"message":"the offered key does not match this store's data",""" +
+        """"type":"invalid_request_error","param":"key","code":"key_mismatch"}}"""
 private const val TUNNEL_OK = """{"id":"2","ok":true,"result":{"direct":true,"relay_url":null}}"""
 
 class TunnelingStoreUnlockClientTest {
@@ -92,22 +94,84 @@ class TunnelingStoreUnlockClientTest {
         }
 
     @Test
-    fun unlockPostsTheKeyAndReturnsTrueOn200() =
+    fun unlockPostsTheKeyAndReportsUnlockedOn200() =
         runBlocking {
             val (c, connector) = client(server(http("200 OK", """{"status":"unlocked"}""")))
-            val ok = c.unlock("QUJD")
-            assertTrue(ok)
+            assertEquals(UnlockResult.Unlocked, c.unlock("QUJD"))
             val sent = connector.sent.toByteArray().decodeToString()
             assertTrue("posts to unlock", sent.contains("POST /v1/unlock"))
             assertTrue("carries the base64 key", sent.contains("\"key\":\"QUJD\""))
         }
 
     @Test
-    fun unlockReturnsFalseOnError() =
+    fun unlockReportsKeyMismatchOn409WithTheKeyMismatchCode() =
         runBlocking {
-            val body = """{"error":{"code":"invalid_key"}}"""
-            val (c, _) = client(server(http("400 Bad Request", body)))
-            assertFalse(c.unlock("bad"))
+            val body = MISMATCH_BODY
+            val (c, _) = client(server(http("409 Conflict", body)))
+            assertEquals(UnlockResult.KeyMismatch, c.unlock("QUJD"))
+        }
+
+    @Test
+    fun unlockReportsKeyMismatchWhenThe409HasNoContentLength() =
+        runBlocking {
+            val raw = "HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n$MISMATCH_BODY"
+            val (c, _) = client(server(raw))
+            assertEquals(UnlockResult.KeyMismatch, c.unlock("QUJD"))
+        }
+
+    @Test
+    fun unlockReportsFailedOnA409WithAnotherCode() =
+        runBlocking {
+            val (c, _) = client(server(http("409 Conflict", """{"error":{"code":"something_else"}}""")))
+            assertEquals(UnlockResult.Failed, c.unlock("QUJD"))
+        }
+
+    @Test
+    fun unlockReportsFailedOnA409ThatOnlyMentionsTheCodeOutsideTheErrorCodeField() =
+        runBlocking {
+            val body = """{"error":{"message":"not a key_mismatch","code":"something_else"}}"""
+            val (c, _) = client(server(http("409 Conflict", body)))
+            assertEquals(UnlockResult.Failed, c.unlock("QUJD"))
+        }
+
+    @Test
+    fun unlockReportsFailedOnA409WithAnUnusableBody() =
+        runBlocking {
+            val bodies =
+                listOf("", "not json at all", "[]", """{"error":"key_mismatch"}""", """{"error":{"code":42}}""", "null")
+            for (body in bodies) {
+                val (c, _) = client(server(http("409 Conflict", body)))
+                assertEquals("body: $body", UnlockResult.Failed, c.unlock("QUJD"))
+            }
+        }
+
+    @Test
+    fun unlockReportsFailedWhenTheContentLengthIsNegative() =
+        runBlocking {
+            val raw = "HTTP/1.1 409 Conflict\r\nContent-Length: -5\r\nConnection: close\r\n\r\n$MISMATCH_BODY"
+            val (c, _) = client(server(raw))
+            assertEquals(UnlockResult.Failed, c.unlock("QUJD"))
+        }
+
+    @Test
+    fun unlockReportsFailedOn400() =
+        runBlocking {
+            val (c, _) = client(server(http("400 Bad Request", """{"error":{"code":"invalid_key"}}""")))
+            assertEquals(UnlockResult.Failed, c.unlock("bad"))
+        }
+
+    @Test
+    fun unlockReportsFailedOn5xx() =
+        runBlocking {
+            val (c, _) = client(server(http("500 Internal Server Error", """{"error":{"code":"boom"}}""")))
+            assertEquals(UnlockResult.Failed, c.unlock("QUJD"))
+        }
+
+    @Test
+    fun unlockReportsFailedWhenTheSidecarCannotBeOpened() =
+        runBlocking {
+            val c = TunnelingStoreUnlockClient(FailingConnector()) { MacPeer(MAC) }
+            assertEquals(UnlockResult.Failed, c.unlock("QUJD"))
         }
 
     @Test
@@ -121,6 +185,6 @@ class TunnelingStoreUnlockClientTest {
     fun unlockReturnsFalseWhenUnpaired() =
         runBlocking {
             val c = TunnelingStoreUnlockClient(FakeConnector(ByteArray(0))) { null }
-            assertFalse(c.unlock("QUJD"))
+            assertEquals(UnlockResult.Failed, c.unlock("QUJD"))
         }
 }

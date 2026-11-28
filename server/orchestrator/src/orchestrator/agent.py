@@ -400,7 +400,8 @@ class PromptAssembler:
                 "(the enabled tools are provided to you as callable functions)"
             )
 
-        if ctx.disabled_tools:
+        off_tools = [t for t in ctx.disabled_tools if t.name not in ctx.permission_needed]
+        if off_tools:
             lines = ["## Tools that exist but are OFF"]
             if not ctx.dispatch_enabled:
                 lines.append(
@@ -412,8 +413,22 @@ class PromptAssembler:
                 if not ctx.dispatch_enabled
                 else "(disabled; tell the user to enable it in the Sotto app)"
             )
-            for tool in sorted(ctx.disabled_tools, key=lambda t: t.name):
+            for tool in sorted(off_tools, key=lambda t: t.name):
                 lines.append(f"- {tool.name}: {tool.description} {hint}")
+            sections.append("\n".join(lines))
+
+        needs = [t for t in ctx.disabled_tools if t.name in ctx.permission_needed]
+        if needs:
+            lines = [
+                "## Tools that need a permission on the phone",
+                "The user has turned these on, but the phone has not been granted the "
+                "permission each needs. Do not attempt to call them.",
+            ]
+            for tool in sorted(needs, key=lambda t: t.name):
+                lines.append(
+                    f"- {tool.name}: {tool.description} "
+                    "(permission needed; ask the user to grant it on the phone)"
+                )
             sections.append("\n".join(lines))
 
         if ctx.project_instructions:
@@ -720,7 +735,10 @@ async def _dispatch_call(
             )
         else:
             result = await dispatcher.dispatch(
-                call, spec, requires_confirmation=requires_confirmation
+                call,
+                spec,
+                requires_confirmation=requires_confirmation,
+                peer_id=ctx.peer_id,
             )
             result = _enforce_consent(result, requires_confirmation)
 

@@ -218,6 +218,10 @@ class TurnContext:
             recalled its memories, or None. When the memo was cleared since (a
             memory edited or deleted meanwhile), the assembler remembers none of
             this turn's notes.
+        permission_needed: Names of catalog-only tools that are policy-enabled but
+            held back because the turn's phone reported its capability as not
+            granted (tools.md 2.1, 4.3). The prompt marks them as needing a
+            permission rather than as switched off.
     """
 
     chat_id: str | None
@@ -238,6 +242,7 @@ class TurnContext:
     now: datetime | None = None
     dispatch_enabled: bool = True
     memo_generation: int | None = None
+    permission_needed: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(slots=True)
@@ -337,7 +342,12 @@ class ToolDispatcher(Protocol):
     """
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Execute one tool call and return its terminal result.
 
@@ -346,6 +356,9 @@ class ToolDispatcher(Protocol):
             spec: The resolved spec for the called tool (executor and risk tier).
             requires_confirmation: Whether the call must obtain a recorded human
                 approval before it runs, as resolved by the orchestrator.
+            peer_id: The verified peer id of the phone that drove the turn, so a
+                client tool runs on that phone and no other; None when the turn
+                named no phone.
 
         Returns:
             The terminal :class:`ToolResult` for the call.

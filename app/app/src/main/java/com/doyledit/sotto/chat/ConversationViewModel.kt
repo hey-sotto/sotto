@@ -30,9 +30,8 @@ import com.doyledit.sotto.projects.StubProjectsRestClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.session.SessionState
 import com.doyledit.sotto.session.SessionStateRepository
-import com.doyledit.sotto.storekey.AndroidStoreKeyVault
-import com.doyledit.sotto.storekey.StoreKeyDeliverer
-import com.doyledit.sotto.storekey.TunnelingStoreUnlockClient
+import com.doyledit.sotto.storekey.KeyRotation
+import com.doyledit.sotto.storekey.StoreKeyDelivery
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.LinkStatusSource
@@ -406,15 +405,8 @@ class ConversationViewModel(
                     val socketPath = SidecarHost.socketPath(context)
                     val dataLinkEvents = LinkEventCollapser.dataPlane(context)
                     val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
-                    val deliverer =
-                        StoreKeyDeliverer(
-                            vault = AndroidStoreKeyVault.forContext(context),
-                            client =
-                                TunnelingStoreUnlockClient(
-                                    connector = LocalSocketConnector(socketPath),
-                                    macPeer = store::load,
-                                ),
-                        )
+                    val deliverer = StoreKeyDelivery.forContext(context)
+                    val rotation = KeyRotation.forContext(context)
                     ConversationViewModel(
                         // Wrapped so a turn that failed, or a reply that landed while the app
                         // was away, reaches the user as a notification (issue #301). Inside that,
@@ -454,7 +446,14 @@ class ConversationViewModel(
                         edgeReady = { store.load() != null && edge.isReady() },
                         // Deliver the key the moment the link comes up, so a Mac that booted
                         // locked is unlocked before the first turn (issue #363).
-                        onLinkOnline = { deliverer.ensureUnlocked() },
+                        onLinkOnline = {
+                            deliverer.ensureUnlocked()
+                            // A pending key on a Mac that stayed unlocked is settled by asking it.
+                            rotation.settlePending()
+                            // A rotation whose confirm could not reach the Mac last time: tell it
+                            // now, so its old-key copy of the database does not linger.
+                            rotation.resumeOwedConfirm()
+                        },
                         // The drawer's project groups and the default project come from the
                         // Mac's REST listing, resolved against the pairing state per call.
                         projectsRestClient = PairingAwareProjectsRestClient(socketPath, store::load, dataLinkEvents),
