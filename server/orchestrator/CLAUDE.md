@@ -21,6 +21,8 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 - The prefs file defaults to `model_prefs.json` in `db.default_data_dir`, never the working directory
   (launchd starts in `/`), and a configured path must be absolute. `ModelPrefs` writes the file before
   updating its cache, so an unsaved pick is never served. `GET /v1/models` lists only chat models.
+- `POST /v1/models/active` (api.md 6.1) pins, then persists, serialized by a lock, then unloads the
+  previous model so two are never resident.
 - **The unload is deferred until the previous model is idle.** Every turn holds the tag it read
   through the `model_usage` registry for its whole run (tool-loop steps, voice reply, memory
   capture); without it a multi-step turn reloads the old model and, with `OLLAMA_KEEP_ALIVE=-1`,
@@ -191,8 +193,8 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   busy_retry` with `Retry-After: 1`.
 - **`POST /v1/local-turns`** (api.md 7.9, `main.post_local_turn`, `local_turns.py`): 422 before any
   write, then one `ChatStore.record_local_turn` transaction: claim `(peer or "", turn_id)` in
-  `local_turns`, messages at the clamped `occurred_at` (reply +1 ms), activity only moves up. Never
-  `record_user_turn`. A lost claim deletes a chat it created; a chat delete must drop `local_turns` rows.
+  `local_turns`, messages at the clamped `occurred_at` (reply +1 ms), activity only moves up, never
+  `record_user_turn`. A lost claim deletes a chat it created; a chat delete drops `local_turns` rows.
 - Open: a chat with no project (old eager New chat) is `404` on a completion. Memory recall in the
   turn note is unmeasured (no eval); needed before recall goes on.
 
