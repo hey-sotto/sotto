@@ -195,6 +195,28 @@ class SettingsRotationViewModelTest {
         }
 
     @Test
+    fun theRotateActionStaysOffUntilTheNewKeyIsBackedUp() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            subject.rotateKey()
+            advanceUntilIdle()
+            assertTrue(subject.state.value.rotation.backupOwed)
+            assertFalse(subject.state.value.rotation.rotateAllowed)
+
+            subject.rotateKey()
+            advanceUntilIdle()
+            assertEquals("no second request", 1, client.rotates)
+            assertEquals(RotationOutcome.BackupOwed, subject.state.value.rotation.outcome)
+
+            saveBackup(subject)
+            assertFalse(state.backupOwed || state.confirmOwed)
+            assertTrue(subject.state.value.rotation.rotateAllowed)
+            subject.rotateKey()
+            advanceUntilIdle()
+            assertEquals(2, client.rotates)
+        }
+
+    @Test
     fun theRotateActionIsDisabledWhileOneRuns() =
         runTest(dispatcher) {
             client.gate = CompletableDeferred()
@@ -493,13 +515,15 @@ class SettingsRotationViewModelTest {
     @Test
     fun theAutoOfferedBackupIsNotOpenedWhileARotationRunsInAnotherVisit() =
         runTest(dispatcher) {
-            state.backupOwed = true
             // Held before the Mac is asked, so no pending key exists yet: only inFlight guards it.
             readinessGate = CompletableDeferred()
             val first = viewModel()
             first.rotateKey()
             runCurrent()
             assertTrue(first.state.value.rotation.inFlight)
+            // A backup is owed from an earlier rotation (a new one is refused while it is, so this
+            // is set once this one is already running).
+            state.backupOwed = true
 
             val reopened = viewModel()
             reopened.refresh()
