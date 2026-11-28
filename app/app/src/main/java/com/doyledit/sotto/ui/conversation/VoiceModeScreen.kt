@@ -62,6 +62,7 @@ import com.doyledit.sotto.voice.StreamingSpeechSegmenter
 import com.doyledit.sotto.voice.VoiceEarcon
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import com.doyledit.sotto.voice.WakeWord
 import kotlinx.coroutines.delay
 
 /** The stages of a voice turn. Idle is the resting state in push-to-talk (awaiting a hold). */
@@ -119,7 +120,8 @@ internal data class VoiceModeActions(
  *
  * Arguments:
  *     viewModel: The shared conversation engine; voice turns are ordinary chat turns.
- *     dictation: The on-device recognizer that captures utterances.
+ *     sharedDictation: The process-wide on-device recognizer. The loop drives it only while this
+ *         surface owns it (the most recently shown voice surface does; see [rememberOwnedDictation]).
  *     tts: The on-device Kokoro voice that speaks replies.
  *     onExit: Leave the voice surface (a Close tap; the caller decides what that means).
  */
@@ -128,13 +130,18 @@ internal data class VoiceModeActions(
 @Composable
 internal fun rememberVoiceLoop(
     viewModel: ConversationViewModel,
-    dictation: OnDeviceDictation,
+    sharedDictation: OnDeviceDictation,
     tts: OnDeviceTts,
     onExit: () -> Unit,
     chimeOnListen: Boolean = false,
 ): VoiceLoopState {
     val context = LocalContext.current
+    // The recognizer is shared with every other voice surface; only the one shown last owns it
+    // (issue #440). A covered surface hears nothing and opens no mic.
+    val dictation = rememberOwnedDictation(sharedDictation)
+    val owns by dictation.owning.collectAsStateWithLifecycle()
     val prefsStore = remember { VoicePreferencesStore.forContext(context) }
+    val wakeWord = remember(context) { WakeWord.getInstance(context) }
     val dictationState by dictation.state.collectAsStateWithLifecycle()
     val chatState by viewModel.state.collectAsStateWithLifecycle()
     val speaking by tts.isSpeaking.collectAsStateWithLifecycle()
@@ -157,7 +164,7 @@ internal fun rememberVoiceLoop(
     val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
     // Push-to-talk reopened the mic once because the reply asked something.
     var followUp by remember { mutableStateOf(false) }
-    val spoken = rememberSpokenConfirmation(dictation, tts, prefsStore, muted)
+    val spoken = rememberSpokenConfirmation(dictation, tts, prefsStore, muted, owns)
     val confirmation = spoken.session
     val confirmState by confirmation.state.collectAsStateWithLifecycle()
     // A spoken tool confirmation owns the voice and the mic right now.
@@ -192,7 +199,10 @@ internal fun rememberVoiceLoop(
     // the assistant's own loud voice), which tripped barge-in and cut the reply off as it started
     // to speak. The reply now plays uninterrupted, then the mic reopens for the next turn. Off
     // when muted or in settings.
-    LaunchedEffect(handsFree, phase, muted, showSettings, confirming, chatLoading) {
+    LaunchedEffect(handsFree, phase, muted, showSettings, confirming, chatLoading, owns) {
+        // Another surface owns the engine: leave its mic alone. Regaining it re-keys this effect,
+        // which reopens the mic if the loop is listening.
+        if (!owns) return@LaunchedEffect
         if (confirming) {
             // A question is starting: close any capture this loop left live, so it cannot hear
             // the read-back and hand it back as the answer. Only while the question is still
@@ -202,7 +212,13 @@ internal fun rememberVoiceLoop(
         }
         if (!handsFree) return@LaunchedEffect
         if (mayListen(muted, showSettings, phase, chatLoading)) {
-            if (!dictationState.isListening) dictation.start(handsFree = true)
+            if (!dictationState.isListening) {
+                // Take the mic from the wake listener first and wait for its recorder to close
+                // (the overlay already did, for its own loop): returning to the screen reopens
+                // this mic right after the listener was given it.
+                wakeWord.appMic.beforeCapture(overlayActive = wakeWord.overlayActive.value)
+                dictation.start(handsFree = true)
+            }
         } else if (dictationState.isListening) {
             dictation.cancel()
         }
@@ -247,7 +263,10 @@ internal fun rememberVoiceLoop(
     LaunchedEffect(dictationState.finalText) {
         val text = dictationState.finalText
         // An answer to a confirmation question is the question's, never a new chat turn.
-        if (phase == VoicePhase.Listening && !confirming && !text.isNullOrBlank()) {
+        // Only the owner's finals are this loop's: a covered surface never turns another's speech
+        // into a chat turn (issue #440).
+        val hearsIt = dictation.owns && !confirming
+        if (hearsIt && phase == VoicePhase.Listening && !text.isNullOrBlank()) {
             followUp = false
             val draft = viewModel.state.value.input
             viewModel.onIntent(ConversationIntent.InputChanged(text))

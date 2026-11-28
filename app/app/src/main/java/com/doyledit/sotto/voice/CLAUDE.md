@@ -30,6 +30,54 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   (`DictationState.capturing`), only on the wake overlay (`chimeOnListen`). In-app voice mode was
   opened by a tap, so a chime every hands-free turn would be noise.
 - The voice loop is hosted by `rememberVoiceLoop` (shared by `VoiceModeScreen` and `VoiceOverlay`).
+- **One voice surface owns the dictation engine at a time.** In-app voice mode and the wake overlay can
+  both be composed over the one `VoiceEngines.dictation`. `DictationOwnership` (`VoiceEngines.ownership`)
+  is a stack: a surface is shown while its lifecycle is at least STARTED (`rememberOwnedDictation`),
+  the most recently shown surface owns, and hiding the owner returns ownership to the one shown before
+  it. Each loop drives the engine only through its `OwnedDictation`: while it does not own the engine
+  its `state` is blank (it never sees a final), `start`/`stop`/`cancel` do nothing (it never opens its
+  mic or cancels the owner's capture), its final consumer also checks `dictation.owns` live, its listen
+  effect is keyed on `owns` (regaining ownership reopens the mic), and it is not registered as the
+  confirmation voice. Every change of owner cancels the engine first, so a capture or an unconsumed
+  final never crosses to the next owner. A new voice surface must wrap the engine this way, never
+  read `VoiceEngines.dictation` directly. The composer is a member too, shown only while voice mode
+  is not up (`rememberOwnedDictation(enabled = !voiceMode)`), so the overlay or voice mode covers it
+  and it never drafts their finals or cancels their capture. `WakeWordHandoff` alone watches the
+  raw engine, since it needs the real mic state. A surface joins the stack on its
+  lifecycle's ON_START and leaves on ON_STOP or ON_DESTROY (`bindDictationOwnership`, a lifecycle
+  observer, never a recomposition: the overlay window's recomposer pauses at ON_STOP). The overlay
+  host drops to CREATED in `onHide` (`toHidden`), so ownership returns even if the session is kept
+  warm. **In-app voice mode and composer dictation therefore stop capturing when the app leaves the
+  screen** (Home, another app, screen off): the engine is cancelled at ON_STOP, a composer partial
+  is lost, and the voice loop reopens its mic on return.
+- **While Sotto is off screen the wake listener gets the mic back** (`AppMicPolicy`, driven by
+  `WakeWordHandoff` from lifecycle events, since the window recomposer is paused at ON_STOP): with
+  the app away (voice mode up or a composer capture just cancelled), it awaits the recorder's
+  release (`awaitReleased`, bounded 2 s) and then resumes the listener; with voice mode up it
+  resumes only when the wake word is armed. Returning to the screen
+  pauses the listener, and the hands-free listen effect awaits its recorder (`beforeCapture`, same
+  mutex and 2 s bound as the overlay handoff) before `dictation.start`. The overlay path is
+  unchanged: while `overlayActive` the listener stays paused and the overlay loop skips
+  `beforeCapture`.
+- **Known limit (stack policy, #441).** A shown surface always goes to the top, so an in-app surface
+  recreated by a configuration change while the overlay is up is pushed above the overlay and
+  cancels its capture; the overlay's question then falls to the card. Whether the overlay should
+  take precedence is undecided.
+- **`OwnedDictation.state` follows the engine inline** (an `Unconfined` collector, plus a republish
+  after each `start`/`stop`/`cancel`). A mirror that trails by a dispatch made a confirmation's
+  `listenOnce` read the pre-start state and settle as silence, denying every spoken confirmation.
+  Tests of anything built over it need a dispatching `StandardTestDispatcher` scope, not an
+  unconfined one.
+- **`OnDeviceDictation` never adopts a cancelled capture.** `CaptureLedger` marks a capture
+  discarded per capture, and a discarded capture publishes nothing (partials, final or error). A
+  `start` while a live capture runs adopts it (a hot hands-free mic); a `start` while a cancelled
+  one is still unwinding is deferred and begins a fresh capture once the recorder is released. A
+  `stop` or `cancel` drops a deferred start, so push-to-talk released early leaves no hot mic;
+  `stop` also clears the `isListening` that start published, since no capture will. `end` hands a
+  deferred start over as a fresh capture that is already running, and `launch` claims it before the
+  mic opens, so a `stop` landing between the two discards it and no mic opens; a start queued behind
+  that stop gets its own capture. The decisions live in
+  `CaptureCoordinator`, which `OnDeviceDictation` delegates to, so the state they publish is tested.
 
 ## Spoken tool confirmation
 
@@ -49,7 +97,10 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   (only `^[0-9A-Za-z-]{8,64}$`). Typed sends carry none. The id is dropped when the turn ends or the
   surface goes away. A Mac that ignores the header stamps ids that never match, so those go to the
   card. Each request is offered to every registered surface, so in-app voice and the overlay each
-  speak only their own turn's request.
+  speak only their own turn's request. Registration is a stack (most recent
+  first; a request goes to the first confirmer whose gate accepts it). Only the
+  surface that owns the dictation engine registers, and its gate reads visible only while it owns,
+  so a covered surface never asks and its turn's request goes to the card.
 - The gate is re-checked on arrival (`VoiceConfirmer.canAsk`, default false so a surface that
   forgets to override it gets the card), before each question (read-back and re-ask), after it plays,
   and once the answer is in. A lock during the listen turns a yes into the card; a no stands (denying
