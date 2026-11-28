@@ -61,6 +61,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 /**
  * Drives the conversation screen: reduces [ConversationIntent]s into an immutable
@@ -168,6 +169,13 @@ class ConversationViewModel(
     /** The conversation to resend if [ConversationIntent.Retry] fires; null unless the
      * last turn failed on the stream. A load failure leaves this null so retry reloads. */
     private var retryHistory: List<ChatMessage>? = null
+
+    /**
+     * The turn id and voice flag the turn in flight went out with. Retry resends both, so the
+     * Mac sees the same turn (issue #445) and stores the user message once.
+     */
+    private var sentTurnId: String? = null
+    private var sentTurnVoice = false
 
     /** Names this conversation to the outbox; replaced whenever the open chat changes. */
     private var conversationKey: String? = outbox?.newKey()
@@ -375,7 +383,8 @@ class ConversationViewModel(
         if (!current.canSend) return
         val history = current.messages + ChatMessage(Role.User, current.input.trim())
         _state.update { it.copy(input = "") }
-        startTurn(history, voice, turnId)
+        // Every send names its turn; the voice loop's own id is kept, a typed one is minted.
+        startTurn(history, voice, turnId ?: UUID.randomUUID().toString())
     }
 
     private fun retry() {
@@ -383,7 +392,7 @@ class ConversationViewModel(
         if (current.linkStatus == LinkStatus.Offline && !current.edgeFallbackReady) return
         val history = retryHistory
         if (history != null) {
-            startTurn(history)
+            startTurn(history, sentTurnVoice, sentTurnId, beginTimer = true)
             return
         }
         if (_state.value.error != null) loadWorkspace()
@@ -391,13 +400,16 @@ class ConversationViewModel(
 
     private fun startTurn(
         history: List<ChatMessage>,
-        voice: Boolean = false,
-        turnId: String? = null,
+        voice: Boolean,
+        turnId: String?,
+        beginTimer: Boolean = !voice,
     ) {
         retryHistory = null
+        sentTurnId = turnId
+        sentTurnVoice = voice
         // A voice turn was begun by the voice loop when the owner invoked it; typed sends and
         // retries begin here.
-        if (!voice) turnTimer.begin(TurnMode.TYPED)
+        if (beginTimer) turnTimer.begin(TurnMode.TYPED)
         turnServedBy = ServedBy.MAC
         _state.update {
             it.copy(

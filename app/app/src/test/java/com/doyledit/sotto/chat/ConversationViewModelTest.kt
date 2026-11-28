@@ -201,7 +201,7 @@ class ConversationViewModelTest {
     }
 
     @Test
-    fun aVoiceSendCarriesItsTurnIdAndATypedSendDoesNot() =
+    fun aVoiceSendKeepsItsTurnIdAndATypedSendMintsItsOwn() =
         runTest(dispatcher) {
             val fake = TurnRecordingClient()
             val viewModel = ConversationViewModel(fake, StubProjectsClient)
@@ -213,6 +213,8 @@ class ConversationViewModelTest {
             viewModel.onIntent(ConversationIntent.Send())
             advanceUntilIdle()
 
-            assertEquals(listOf("0b7c6d2e-1f3a-4c5b-9d8e-7f6a5b4c3d2e", null), fake.turnIds)
+            assertEquals("0b7c6d2e-1f3a-4c5b-9d8e-7f6a5b4c3d2e", fake.turnIds[0])
+            val typed = fake.turnIds[1]
+            assertTrue(typed != null && TunnelingChatCompletionsClient.TURN_ID_FORMAT.matches(typed))
         }
 }
