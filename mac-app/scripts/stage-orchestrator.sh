@@ -61,10 +61,16 @@ if [[ -d "$source_path" ]]; then
     # An independent pass by magic bytes over every regular file, so a Mach-O that `file`
     # misreports (or cannot open) fails here and not at Apple's notary scan. Thin and fat
     # Mach-O headers, both byte orders: feedface, feedfacf, cefaedfe, cffaedfe, cafebabe,
-    # bebafeca.
+    # bebafeca. A Java class file also begins with cafebabe, but its next four bytes hold the
+    # class version (45 or more) where a fat Mach-O holds its architecture count (a handful),
+    # so a cafebabe file with a count above 30 is not treated as a Mach-O.
     missed=0
     while IFS= read -r file; do
-        magic="$(od -An -tx1 -N4 "$file" 2>/dev/null | tr -d ' \n')"
+        header="$(od -An -tx1 -N8 "$file" 2>/dev/null | tr -d ' \n')"
+        magic="${header:0:8}"
+        if [[ "$magic" == "cafebabe" && "${#header}" -eq 16 ]] && ((16#${header:8:8} > 30)); then
+            continue
+        fi
         case "$magic" in
         cffaedfe | cafebabe | bebafeca | feedfacf | feedface | cefaedfe)
             found=0
@@ -75,7 +81,8 @@ if [[ -d "$source_path" ]]; then
                 fi
             done
             if [[ "$found" -eq 0 ]]; then
-                echo "stage-orchestrator.sh: Mach-O not in the signed set (file(1) missed it): $file" >&2
+                echo "stage-orchestrator.sh: Mach-O not in the signed set" \
+                    "(file(1) missed it): $file" >&2
                 missed=1
             fi
             ;;

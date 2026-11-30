@@ -207,9 +207,9 @@ native macOS runner (no Xcode on Linux).
   failed build fails the package; `stage-orchestrator.sh` then verifies every Mach-O is signed with the
   hardened runtime (a second pass by magic bytes fails on any Mach-O `file` missed), and refuses a
   single binary that sits beside `_internal` (pass the folder). The folder is staged whole at
-  `Contents/Resources/sotto-orchestrator/` (executable plus `_internal`). `SOTTO_ORCHESTRATOR_BIN` is a dev override: a prebuilt
-  folder (staged the same way) or a single binary (staged in `Contents/MacOS`); the script output says
-  which. Ollama is resolved from its install path, not vendored. Clean-Mac smoke of a `.dmg` is human.
+  `Contents/Resources/sotto-orchestrator/` (executable plus `_internal`).
+  `SOTTO_ORCHESTRATOR_BIN` is a dev override: a prebuilt folder (staged the same way) or a single
+  binary (staged in `Contents/MacOS`); the script output says which. Ollama is resolved from its install path, not vendored. Clean-Mac smoke of a `.dmg` is human.
 - **The orchestrator folder must not live in `Contents/Helpers`.** codesign treats every entry
   there as nested code, so the folder's data files (`.py`, `.dist-info`) fail the outer app
   signature ("code object is not signed at all"). `ProcessServiceRunner.bundledOrchestratorDirectory`

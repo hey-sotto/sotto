@@ -257,6 +257,20 @@ final class OrchestratorStagingTests: XCTestCase {
         XCTAssertTrue(result.output.contains("ext.so"), "names the file: \(result.output)")
     }
 
+    func testAJavaClassFileIsNotMistakenForAMachO() throws {
+        // A Java class file starts with the same cafebabe as a fat Mach-O, but its next four
+        // bytes are the class version, not a small architecture count.
+        let build = try makeFolderBuild()
+        let header: [UInt8] = [0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00]
+        try Data(header).write(to: build.appendingPathComponent("_internal/Foo.class"))
+        let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
+        let result = try stage(
+            source: build, contents: root.appendingPathComponent("Sotto.app/Contents"),
+            environment: ["CODESIGN": stub.path]
+        )
+        XCTAssertEqual(result.status, 0, "a class file must not fail the stage: \(result.output)")
+    }
+
     /// Smoke test (a string check, not a package run: package.sh needs swift, cargo and a full
     /// bundle). It pins the wiring nothing else covers: package.sh runs prepare-orchestrator.sh,
     /// hands it the signing identity, and passes the orchestrator entitlements file.

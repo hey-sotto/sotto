@@ -97,6 +97,12 @@ def _ci_python_version() -> str:
     return versions.pop()
 
 
+def test_release_workflow_installs_the_python_ci_tests() -> None:
+    release = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    versions = set(re.findall(r"uv python install (\S+)", release))
+    assert versions == {_ci_python_version()}, versions
+
+
 def _run_build_script(tmp_path: Path) -> list[str]:
     """Run build-orchestrator.sh against a stub uv; return the stub's argument lines."""
     bin_dir = tmp_path / "bin"
