@@ -136,16 +136,21 @@ def _sign(
     apk: Path, out: Path, env: dict[str, str], summary: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
     assert SDK is not None
-    full = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "ANDROID_HOME": str(SDK)}
+    assert BUILD_TOOLS is not None
+    full = {
+        "PATH": "/usr/bin:/bin",
+        "ANDROID_HOME": str(SDK),
+        "SOTTO_ANDROID_BUILD_TOOLS": BUILD_TOOLS.name,
+    }
     if os.environ.get("JAVA_HOME"):
         full["JAVA_HOME"] = os.environ["JAVA_HOME"]
+    elif shutil.which("keytool"):
+        full["JAVA_HOME"] = str(Path(shutil.which("keytool") or "").resolve().parent.parent)
     full.update(env)
-    if shutil.which("keytool"):
-        full["PATH"] += os.pathsep + str(Path(shutil.which("keytool") or "").parent)
     if summary is not None:
         full["GITHUB_STEP_SUMMARY"] = str(summary)
     return subprocess.run(
-        ["bash", str(SCRIPT), str(apk), str(out)],
+        ["bash", str(SCRIPT), "--sha256", _sha(apk), str(apk), str(out)],
         env=full,
         capture_output=True,
         text=True,
@@ -228,15 +233,15 @@ def _make_stub_sdk(root: Path, versions: tuple[str, ...] = ("35.0.0",)) -> Path:
 
 
 def _stub_java(root: Path, major: str = "17") -> Path:
-    bin_dir = root / f"stubbin{major}"
-    bin_dir.mkdir(exist_ok=True)
-    java = bin_dir / "java"
-    java.write_text(f"#!/bin/bash\necho 'openjdk version \"{major}.0.9\" 2024-10-15' >&2\n")
-    java.chmod(0o755)
-    keytool = bin_dir / "keytool"
-    keytool.write_text(f"#!/bin/bash\necho 'openjdk version \"{major}.0.9\" 2024-10-15' >&2\n")
-    keytool.chmod(0o755)
-    return bin_dir
+    """A stub JDK: JAVA_HOME with bin/java and bin/keytool that print a version line."""
+    home = root / f"stubjdk{major}"
+    bin_dir = home / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("java", "keytool"):
+        tool = bin_dir / name
+        tool.write_text(f"#!/bin/bash\necho 'openjdk version \"{major}.0.9\" 2024-10-15' >&2\n")
+        tool.chmod(0o755)
+    return home
 
 
 @pytest.fixture
@@ -256,7 +261,8 @@ def stub(tmp_path: Path) -> dict[str, Any]:
         "log": log,
         "tmp": tmp_path,
         "env": {
-            "PATH": f"{_stub_java(tmp_path)}:/usr/bin:/bin",
+            "PATH": "/usr/bin:/bin",
+            "JAVA_HOME": str(_stub_java(tmp_path)),
             "ANDROID_HOME": str(sdk),
             "STUB_LOG": str(log),
             "SOTTO_ANDROID_KEYSTORE": str(keystore),
@@ -272,9 +278,18 @@ def _run(
     return subprocess.run(["bash", str(script), *args], env=env, capture_output=True, text=True)
 
 
+def _sha(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def _stub_sign(stub: dict[str, Any], **overrides: str) -> subprocess.CompletedProcess[str]:
     env = {**stub["env"], **overrides}
-    return _run([str(stub["unsigned"]), str(stub["tmp"] / "out" / "sotto.apk")], env)
+    unsigned = stub["unsigned"]
+    return _run(
+        ["--sha256", _sha(unsigned), str(unsigned), str(stub["tmp"] / "out" / "sotto.apk")], env
+    )
 
 
 @pytest.mark.parametrize(
@@ -283,7 +298,10 @@ def _stub_sign(stub: dict[str, Any], **overrides: str) -> subprocess.CompletedPr
 )
 def test_a_missing_release_env_key_fails_naming_it(stub: dict[str, Any], missing: str) -> None:
     env = {k: v for k, v in stub["env"].items() if k != missing}
-    result = _run([str(stub["unsigned"]), str(stub["tmp"] / "out.apk")], env)
+    result = _run(
+        ["--sha256", _sha(stub["unsigned"]), str(stub["unsigned"]), str(stub["tmp"] / "out.apk")],
+        env,
+    )
     assert result.returncode != 0
     assert missing in result.stderr
     assert "release.env" in result.stderr
@@ -302,17 +320,11 @@ def test_check_mode_validates_without_an_apk(stub: dict[str, Any]) -> None:
 
 
 def test_check_mode_needs_jdk_17(stub: dict[str, Any]) -> None:
-    env = {**stub["env"], "PATH": f"{_stub_java(stub['tmp'], '11')}:/usr/bin:/bin"}
+    env = {**stub["env"], "JAVA_HOME": str(_stub_java(stub["tmp"], "11"))}
     result = _run(["--check"], env)
     assert result.returncode != 0
     assert "JDK 17" in result.stderr
     assert "JAVA_HOME" in result.stderr
-
-
-def _sha(path: Path) -> str:
-    import hashlib
-
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def test_a_matching_sha256_lets_the_signing_proceed(stub: dict[str, Any]) -> None:
@@ -365,7 +377,7 @@ def test_signing_runs_no_build_tool(stub: dict[str, Any]) -> None:
     env = {**stub["env"], "PATH": f"{bad}:{stub['env']['PATH']}"}
     assert _run(["--check"], env).returncode == 0
     out = stub["tmp"] / "out" / "sotto.apk"
-    result = _run([str(stub["unsigned"]), str(out)], env)
+    result = _run(["--sha256", _sha(stub["unsigned"]), str(stub["unsigned"]), str(out)], env)
     assert result.returncode == 0, result.stderr
     assert "forbidden" not in result.stderr
 
@@ -474,18 +486,116 @@ def test_16kb_alignment_is_chosen_when_the_usage_lists_it(
     assert f"zipalign {expected}" in stub["log"].read_text()
 
 
-def test_stable_build_tools_beat_a_release_candidate(stub: dict[str, Any]) -> None:
-    sdk = _make_stub_sdk(stub["tmp"] / "multi", ("34.0.0", "35.0.0", "35.0.0-rc1"))
+def test_the_pinned_build_tools_are_used_not_the_newest_directory(stub: dict[str, Any]) -> None:
+    sdk = _make_stub_sdk(stub["tmp"] / "multi", ("34.0.0", "35.0.0", "99.0.0"))
     check = _run(["--check"], {**stub["env"], "ANDROID_HOME": str(sdk)})
     assert check.returncode == 0, check.stderr
     assert "build-tools/35.0.0)" in check.stdout
 
 
-def test_a_preview_is_used_only_when_nothing_stable_exists(stub: dict[str, Any]) -> None:
-    sdk = _make_stub_sdk(stub["tmp"] / "preview", ("36.0.0-rc1",))
-    check = _run(["--check"], {**stub["env"], "ANDROID_HOME": str(sdk)})
-    assert check.returncode == 0, check.stderr
-    assert "36.0.0-rc1" in check.stdout
+def test_a_planted_newer_build_tools_directory_is_never_run(stub: dict[str, Any]) -> None:
+    sdk = _make_stub_sdk(stub["tmp"] / "planted", ("35.0.0", "99.0.0"))
+    planted = sdk / "build-tools" / "99.0.0" / "apksigner"
+    planted.write_text("#!/bin/bash\necho PLANTED >&2\nexit 77\n")
+    result = _stub_sign(stub, ANDROID_HOME=str(sdk))
+    assert result.returncode == 0, result.stderr
+    assert "PLANTED" not in result.stdout + result.stderr
+
+
+def test_the_build_tools_version_can_be_chosen_by_a_validated_variable(
+    stub: dict[str, Any],
+) -> None:
+    sdk = _make_stub_sdk(stub["tmp"] / "chosen", ("34.0.0", "35.0.0"))
+    ok = _run(
+        ["--check"],
+        {**stub["env"], "ANDROID_HOME": str(sdk), "SOTTO_ANDROID_BUILD_TOOLS": "34.0.0"},
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert "build-tools/34.0.0)" in ok.stdout
+    for bad in ("../x", "34", "latest", "35.0.0/../.."):
+        result = _run(
+            ["--check"], {**stub["env"], "ANDROID_HOME": str(sdk), "SOTTO_ANDROID_BUILD_TOOLS": bad}
+        )
+        assert result.returncode != 0, bad
+        assert "SOTTO_ANDROID_BUILD_TOOLS" in result.stderr
+
+
+def test_a_missing_pinned_version_fails_naming_it(stub: dict[str, Any]) -> None:
+    sdk = _make_stub_sdk(stub["tmp"] / "other", ("36.0.0",))
+    result = _run(["--check"], {**stub["env"], "ANDROID_HOME": str(sdk)})
+    assert result.returncode != 0
+    assert "35.0.0" in result.stderr
+
+
+# --- Hash required, copy first, fixed PATH ------------------------------------
+
+
+def test_an_ops_style_call_without_sha256_fails(stub: dict[str, Any]) -> None:
+    out = stub["tmp"] / "out.apk"
+    result = _run([str(stub["unsigned"]), str(out)], stub["env"])
+    assert result.returncode != 0
+    assert "--sha256" in result.stderr
+    assert not out.exists()
+    assert not stub["log"].exists(), "no tool ran"
+
+
+def test_allow_unhashed_is_the_explicit_local_escape(stub: dict[str, Any]) -> None:
+    out = stub["tmp"] / "out" / "sotto.apk"
+    result = _run(["--allow-unhashed", str(stub["unsigned"]), str(out)], stub["env"])
+    assert result.returncode == 0, result.stderr
+    assert out.exists()
+
+
+def test_the_release_workflow_never_passes_allow_unhashed_and_passes_the_hash(
+    release: dict[str, Any],
+) -> None:
+    script = _all_runs(release["jobs"]["apk"])
+    assert "--allow-unhashed" not in script
+    assert "sign-apk.sh --sha256" in script
+
+
+def test_the_input_is_copied_before_it_is_hashed_and_only_the_copy_is_signed(
+    stub: dict[str, Any],
+) -> None:
+    # A zipalign that swaps the original after the hash check passed: the signed bytes must be
+    # the ones that were hashed.
+    sdk = Path(stub["env"]["ANDROID_HOME"])
+    zipalign = sdk / "build-tools" / "35.0.0" / "zipalign"
+    original = stub["unsigned"]
+    zipalign.write_text(
+        STUB_ZIPALIGN.replace(
+            'echo "zipalign $*" >> "$STUB_LOG"',
+            f'echo "zipalign $*" >> "$STUB_LOG"\nprintf evil > "{original}"',
+        )
+    )
+    good = original.read_bytes()
+    result = _stub_sign(stub)
+    assert result.returncode == 0, result.stderr
+    assert (stub["tmp"] / "out" / "sotto.apk").read_bytes() == good
+    assert str(original) not in " ".join(
+        line for line in stub["log"].read_text().splitlines() if line.startswith("zipalign -f")
+    )
+
+
+def test_a_planted_tool_on_path_is_never_run(stub: dict[str, Any]) -> None:
+    planted = stub["tmp"] / "planted-bin"
+    planted.mkdir()
+    for name in ("shasum", "cp", "mktemp", "stat", "cut"):
+        (planted / name).write_text("#!/bin/bash\necho PLANTED >&2\nexit 77\n")
+        (planted / name).chmod(0o755)
+    env = {**stub["env"], "PATH": f"{planted}:/usr/bin:/bin"}
+    unsigned = stub["unsigned"]
+    result = _run(
+        ["--sha256", _sha(unsigned), str(unsigned), str(stub["tmp"] / "out" / "sotto.apk")], env
+    )
+    assert result.returncode == 0, result.stderr
+    assert "PLANTED" not in result.stdout + result.stderr
+
+
+def test_the_script_starts_with_an_absolute_shebang_and_fixes_path() -> None:
+    text = SCRIPT.read_text()
+    assert text.startswith("#!/bin/bash\n")
+    assert 'PATH="/usr/bin:/bin:/usr/sbin:/sbin"' in text
 
 
 # --- Real toolchain: skipped where there is no SDK or keytool -------------------
@@ -585,7 +695,7 @@ def test_signing_keys_are_not_job_wide(release: dict[str, Any]) -> None:
     for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "ANDROID_NDK_HOME"):
         assert key in loader
     assert "OWW" not in loader
-    for fragment in ("sign-apk.sh --check", 'sign-apk.sh "$unsigned"'):
+    for fragment in ("sign-apk.sh --check", 'sign-apk.sh --sha256 "$sha"'):
         step = _step(job, fragment)["run"]
         assert "release-env.sh run" in step
         for key in SIGNING_KEYS:

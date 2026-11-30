@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
@@ -22,8 +22,19 @@
 # Usage: stage-orchestrator.sh SOURCE CONTENTS_DIR ENTITLEMENTS_FILE
 # Environment:
 #   SOTTO_CODESIGN_IDENTITY  Identity to sign with (default: ad-hoc "-").
-#   CODESIGN                 codesign binary (default: codesign; tests substitute a stub).
+#   SOTTO_TEST_CODESIGN      Tests only: a codesign stand-in. The default is /usr/bin/codesign
+#                            and the ops workflow never sets it.
+#   SOTTO_TEST_TOOL_DIR      Tests only: a folder searched first for `file` and the other tools.
+#
+# PATH is fixed to the system directories, so a tool a build step planted elsewhere never runs
+# with the signing identity.
 set -euo pipefail
+
+PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+if [[ -n "${SOTTO_TEST_TOOL_DIR:-}" ]]; then
+    PATH="$SOTTO_TEST_TOOL_DIR:$PATH"
+fi
+export PATH
 
 if [[ $# -ne 3 ]]; then
     echo "usage: stage-orchestrator.sh SOURCE CONTENTS_DIR ENTITLEMENTS_FILE" >&2
@@ -33,7 +44,7 @@ source_path="$1"
 contents_dir="$2"
 entitlements="$3"
 identity="${SOTTO_CODESIGN_IDENTITY:--}"
-codesign_bin="${CODESIGN:-codesign}"
+codesign_bin="${SOTTO_TEST_CODESIGN:-/usr/bin/codesign}"
 
 sign_args=(--force --options runtime --sign "$identity")
 if [[ "$identity" != "-" ]]; then

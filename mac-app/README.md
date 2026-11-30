@@ -75,16 +75,24 @@ uv or PyInstaller hook, a Swift package plugin) never runs beside signing materi
 
 | Command | What it does |
 |---|---|
-| `package.sh build` | Compiles and assembles the unsigned app into `dist/unsigned/Sotto-unsigned.tar` and writes `dist/unsigned/build-manifest.txt` (the tar's sha256, then one `macho <sha256> <path>` line per Mach-O file). Never reads `SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*` or `SOTTO_SIGN_*`. |
-| `package.sh sign --input <tar> --sha256 <hex> [--manifest <file>]` | Checks the tar hash first (non-zero exit on a mismatch, before anything is unpacked), then runs only codesign, the orchestrator signing and verification, hdiutil, notarytool, stapler, spctl and shasum. Runs no swift, cargo, uv, pip, python, gradle or npm. |
+| `package.sh build` | Compiles and assembles the unsigned app into `dist/unsigned/Sotto-unsigned.tar` and writes `dist/unsigned/build-manifest.txt` (the tar's sha256, then one `macho <sha256> <path>` line per Mach-O file). Exits non-zero when any `SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV` or `SIGN_KEYCHAIN` variable is set, so no dependency hook inherits one. |
+| `package.sh sign --input <tar> --sha256 <hex> [--manifest <file>]` | Copies the tar into a private folder, then hashes only the copy (non-zero exit on a mismatch, before anything is unpacked). It lists the archive, refuses absolute or `..` entries, symlinks, hard links, devices, fifos and setuid modes, unpacks without owners or metadata, and checks the tree again. It then runs only codesign, the orchestrator signing and verification, hdiutil, notarytool, stapler, spctl and shasum, found by absolute system path with `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and all other variables dropped. Runs no swift, cargo, uv, pip, python, gradle or npm. `--manifest` is a cross-check: its first line must be the verified hash and its Mach-O lines must match the unpacked tree exactly. Relative paths resolve against the caller's directory. |
 | `package.sh` | Build, then sign the tar just made; the build child has every signing variable removed. This is `make package`. |
 
-Release CI runs the two modes (and `sign-apk.sh` for the APK) as separate jobs under separate
-macOS users. The sign user alone holds the signing files and passes the hash the build job
-reported. `scripts/print-signing-hashes.sh` prints the sha256 of every file the sign phase
-executes (`package.sh`, `stage-orchestrator.sh`, `sign-apk.sh`, the entitlements and
-`release-env.sh`). The ops repo pins that output from its own trusted copy and the owner
-reviews the diff whenever a signing script changes.
+The two-user split is the ops repo's design, not what this repo's pipeline does today. The
+design runs the two modes (and `sign-apk.sh` for the APK) as separate jobs under separate macOS
+users: the sign user alone holds the signing files, runs `/bin/bash package.sh sign` with the hash
+the build job reported, and keeps the SDK, JDK and Xcode developer directory (which `xcrun`
+resolves through `xcode-select`) unwritable by the build user. Until that lands, no-mode
+`package.sh` and this repo's `release.yml` run both phases as one user with the signing keychain
+unlocked, which is not a boundary (the build child can reach it through `/usr/bin/codesign`). Once
+the ops workflow lands, disable the public release jobs.
+
+`scripts/print-signing-hashes.sh <checkout>` prints the sha256 of every file the sign phase
+executes, read from that checkout (`package.sh`, `stage-orchestrator.sh`, `sign-apk.sh`, the
+entitlements and `release-env.sh`), and refuses a symlink at any listed path or parent. The ops
+repo runs its own trusted copy of the script against the checkout it will sign from, pins the
+output, and the owner reviews the diff whenever a signing script changes.
 
 The build phase builds `--configuration release`, assembles `Sotto.app/Contents` around the
 `SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, renders
@@ -403,12 +411,17 @@ same GitHub Release as the `.dmg`. The `apk` job runs `./gradlew --no-daemon ass
 then signs outside Gradle with `app/scripts/sign-apk.sh` (`zipalign`, then `apksigner sign`,
 then `apksigner verify`). Nothing goes in repository secrets. `release-env.sh` hides the key from
 a step's environment but not from its filesystem, so the real boundary is the build/sign split
-below: `sign-apk.sh` runs only `zipalign`, `apksigner`, `keytool` and `shasum`, takes
-`--sha256 <hex>` for the unsigned APK and checks it before it reads any signing variable, and
-the pipeline runs it as a separate job under a separate macOS user from the Gradle build. The job fails before the build, with the missing piece named, when
-`release.env` lacks a key, the keystore or a pass file is missing, a pass file is not mode
-600, or the runner has no Android SDK build-tools. It prints the signing certificate SHA-256
-in the job summary.
+below: `sign-apk.sh` runs only `zipalign`, `apksigner`, `keytool` and `shasum` with a fixed
+`PATH`, requires `--sha256 <hex>` for the unsigned APK (`--allow-unhashed` is for local runs, and
+a workflow never passes it), copies the APK first and hashes only the copy before it reads any
+signing variable. It takes `zipalign` and `apksigner` from one pinned build-tools version (the pin
+in the script, or `SOTTO_ANDROID_BUILD_TOOLS` in `release.env`), never the newest directory in the
+SDK. The ops design runs it as a separate job under a separate macOS user from the Gradle build;
+this repo's `apk` job does not yet.
+
+The job fails before the build, with the missing piece named, when `release.env` lacks a key, the
+keystore or a pass file is missing, a pass file is not mode 600, or the runner lacks the pinned
+Android SDK build-tools. It prints the signing certificate SHA-256 in the job summary.
 
 Create the release key once, on the release runner. Keep it outside the repo:
 

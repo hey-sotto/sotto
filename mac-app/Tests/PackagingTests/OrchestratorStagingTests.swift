@@ -151,7 +151,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let contents = root.appendingPathComponent("Sotto.app/Contents")
         let result = try stage(
             source: makeFolderBuild(), contents: contents,
-            environment: ["CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
         )
         XCTAssertEqual(result.status, 0, result.output)
 
@@ -197,7 +197,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: log)
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path, "STUB_SKIP": "pkg/sub/ext.so"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "STUB_SKIP": "pkg/sub/ext.so"]
         )
         XCTAssertNotEqual(result.status, 0, "an unsigned Mach-O must not pass: \(result.output)")
         XCTAssertTrue(result.output.contains("ext.so"), "the failure names the file: \(result.output)")
@@ -208,7 +208,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: log)
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
         )
         XCTAssertEqual(result.status, 0, result.output)
     }
@@ -217,7 +217,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path, "STUB_NORUNTIME": "libpython.dylib"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "STUB_NORUNTIME": "libpython.dylib"]
         )
         XCTAssertNotEqual(result.status, 0, result.output)
         XCTAssertTrue(result.output.contains("hardened runtime"), result.output)
@@ -229,7 +229,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
             environment: [
-                "CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test",
+                "SOTTO_TEST_CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test",
                 "STUB_NOTIMESTAMP": "pkg/sub/ext.so",
             ]
         )
@@ -251,7 +251,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path, "PATH": "\(bin.path):/usr/bin:/bin"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "SOTTO_TEST_TOOL_DIR": bin.path]
         )
         XCTAssertNotEqual(result.status, 0, "a missed Mach-O must not pass: \(result.output)")
         XCTAssertTrue(result.output.contains("ext.so"), "names the file: \(result.output)")
@@ -266,9 +266,24 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
             source: build, contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path]
         )
         XCTAssertEqual(result.status, 0, "a class file must not fail the stage: \(result.output)")
+    }
+
+    func testTheLegacyCodesignVariableIsIgnored() throws {
+        // A build step must not be able to swap the signing tool by setting CODESIGN.
+        let ignoredLog = root.appendingPathComponent("ignored.log")
+        let ignored = try makeCodesignStub(log: ignoredLog)
+        let usedLog = root.appendingPathComponent("used.log")
+        let used = try makeCodesignStub(log: usedLog)
+        let result = try stage(
+            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            environment: ["CODESIGN": ignored.path, "SOTTO_TEST_CODESIGN": used.path]
+        )
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertFalse(files.fileExists(atPath: ignoredLog.path), "CODESIGN was honored")
+        XCTAssertTrue(files.fileExists(atPath: usedLog.path))
     }
 
     func testAFolderAlreadyStagedIsSignedInPlaceWithoutBeingCopied() throws {
@@ -278,7 +293,7 @@ final class OrchestratorStagingTests: XCTestCase {
         try files.copyItem(at: makeFolderBuild(), to: staged)
         let log = root.appendingPathComponent("codesign.log")
         let stub = try makeCodesignStub(log: log)
-        let result = try stage(source: staged, contents: contents, environment: ["CODESIGN": stub.path])
+        let result = try stage(source: staged, contents: contents, environment: ["SOTTO_TEST_CODESIGN": stub.path])
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertTrue(files.fileExists(atPath: staged.appendingPathComponent("_internal/data.json").path))
         let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
@@ -293,7 +308,7 @@ final class OrchestratorStagingTests: XCTestCase {
         try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: main)
         let log = root.appendingPathComponent("codesign.log")
         let stub = try makeCodesignStub(log: log)
-        let result = try stage(source: main, contents: contents, environment: ["CODESIGN": stub.path])
+        let result = try stage(source: main, contents: contents, environment: ["SOTTO_TEST_CODESIGN": stub.path])
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertTrue(files.isExecutableFile(atPath: main.path))
         let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
@@ -27,8 +27,19 @@
 #       No mode: build, then sign the tar the build just made (the build runs with every
 #       signing variable removed from its environment). This is what `make package` runs.
 #
-# CI runs the two modes as separate jobs under separate macOS users, so a build step can never
-# read the signing files. The signing scripts are pinned by mac-app/scripts/print-signing-hashes.sh.
+# The intended release design (a private ops repo, not this repo's release.yml yet) runs the two
+# modes as separate jobs under separate macOS users, with the sign user running this file as
+# `/bin/bash package.sh sign ...`, so a build step can never read the signing files. Today
+# no-mode package.sh and release.yml run both phases as one user, which is NOT a boundary: the
+# build child can reach an unlocked default keychain through /usr/bin/codesign. The signing scripts
+# are pinned by mac-app/scripts/print-signing-hashes.sh <checkout>.
+#
+# The sign phase treats the tar as hostile. It copies the input into a private folder, hashes and
+# extracts only that copy, lists the archive first and refuses absolute or `..` entries, symlinks,
+# hard links, device and fifo entries and setuid or setgid modes, extracts without owners, xattrs,
+# ACLs, file flags or Mac metadata, then checks the unpacked tree again. It resolves its signing
+# tools by absolute system path, runs with PATH=/usr/bin:/bin:/usr/sbin:/sbin and drops every
+# variable it does not need. The build phase refuses to start when a signing variable is set.
 #
 # The app and executable names come from the Packaging library (via sotto-package), so nothing
 # here duplicates the bundle identity. The app icon is the committed brand asset
@@ -49,15 +60,20 @@
 # build ad-hoc signs and skips notarization (see ../README.md). Credentials come from the
 # environment, never the repo.
 #
+# The runner resolves Ollama in /opt/homebrew/bin and /usr/local/bin (never PATH). A missing
+# speech service is not an unhealthy state (#242).
+#
 # Self-update: the built app checks for releases only when the build phase is given both a feed
 # URL and the matching Ed25519 public key. Neither is committed, and a build made without them
-# has no updater at all (the Settings pane says so).
+# has no updater at all (the Settings pane says so), which is the case for a local build or a fork.
 #
 # Usage:
 #   ./scripts/package.sh [build | sign --input TAR --sha256 HEX [--manifest FILE]]
 #
 # Environment:
 #   SOTTO_DIST_DIR            Output directory (default: dist, relative to mac-app).
+#   SOTTO_TEST_TOOL_DIR       Tests only: a folder searched first for signing tools. The ops
+#                             workflow never sets it.
 #   build:
 #   SOTTO_UPDATE_FEED_URL     HTTPS appcast URL stamped into Info.plist (optional).
 #   SOTTO_UPDATE_PUBLIC_KEY   base64 Ed25519 public key releases are signed with
@@ -66,19 +82,29 @@
 #                             Contents/MacOS) or folder (staged in Contents/Resources) used
 #                             instead of building one (default: unset, build).
 #   CARGO_TARGET_DIR          Honored for the sidecar build output (cargo's own variable).
-#   sign:
+#   sign (all other variables are dropped; relative --input and --manifest paths resolve against
+#   the caller's directory):
 #   SOTTO_CODESIGN_IDENTITY   Developer ID to sign with (default: ad-hoc "-").
 #   SOTTO_NOTARY_KEY          Path to the App Store Connect API .p8 key file. Set the
 #   SOTTO_NOTARY_KEY_ID       three SOTTO_NOTARY_* together to notarize + staple after
 #   SOTTO_NOTARY_ISSUER       signing; omit all three to sign without notarizing.
 set -euo pipefail
 
+# An inherited exported shell function (BASH_FUNC_...) could shadow a tool. Drop every function
+# before this file defines its own.
+for imported_function in $(compgen -A function); do
+    unset -f "$imported_function"
+done
+unset imported_function
+
+invocation_dir="$PWD"
 mac_app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$mac_app_dir"
 
 dist_dir="${SOTTO_DIST_DIR:-dist}"
 unsigned_dir="$dist_dir/unsigned"
 tar_name="Sotto-unsigned.tar"
+manifest_name="build-manifest.txt"
 
 usage() {
     echo "usage: package.sh [build | sign --input TAR --sha256 HEX [--manifest FILE]]" >&2
@@ -87,12 +113,44 @@ usage() {
 
 # Print the sha256 of one file.
 hash_of() {
-    shasum -a 256 "$1" | cut -d' ' -f1
+    "${SHASUM:-shasum}" -a 256 "$1" | cut -d' ' -f1
 }
 
 # Mach-O test by `file`, matched with [[ ]] so pipefail cannot misread an early grep exit.
 is_macho() {
-    [[ "$(file -b "$1")" == *Mach-O* ]]
+    [[ "$("${FILE_TOOL:-file}" -b "$1")" == *Mach-O* ]]
+}
+
+# The variables only the sign phase may hold. The build phase refuses to run with any of them
+# set, and the no-mode build child has them removed.
+signing_variables() {
+    compgen -e | grep -E '^(SOTTO_(CODESIGN|NOTARY|SIGN|ANDROID_KEY)[A-Z0-9_]*|SOTTO_RELEASE_ENV|SIGN_KEYCHAIN)$' || true
+}
+
+# Make a path absolute against the directory the caller ran this script from.
+absolute() {
+    case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$invocation_dir" "$1" ;;
+    esac
+}
+
+# Resolve a signing tool by absolute system path. A test seam folder (SOTTO_TEST_TOOL_DIR) is
+# searched first; the ops workflow never sets it.
+sys_tool() {
+    local name="$1" dir
+    if [[ -n "${SOTTO_TEST_TOOL_DIR:-}" && -x "$SOTTO_TEST_TOOL_DIR/$name" ]]; then
+        printf '%s' "$SOTTO_TEST_TOOL_DIR/$name"
+        return
+    fi
+    for dir in /usr/bin /bin /usr/sbin /sbin; do
+        if [[ -x "$dir/$name" ]]; then
+            printf '%s' "$dir/$name"
+            return
+        fi
+    done
+    echo "package.sh: required system tool not found: $name" >&2
+    exit 1
 }
 
 build_phase() {
@@ -240,6 +298,14 @@ build_phase() {
     printf '%s\n' "$eval_suite_version" > "$eval_data_dest/suite_version"
     echo "==> Eval comparison staged at $eval_data_dest"
 
+    # The sign phase refuses links and special files, so fail here, where the cause is visible.
+    local odd
+    odd="$(find "$stage_dir" ! -type f ! -type d | head -n 1)"
+    if [[ -n "$odd" ]]; then
+        echo "package.sh: the staged app holds a symlink or non-regular file, which the sign phase refuses: $odd" >&2
+        exit 1
+    fi
+
     echo "==> Writing $unsigned_dir/$tar_name"
     COPYFILE_DISABLE=1 tar -cf "$unsigned_dir/$tar_name" -C "$stage_dir" "$app_bundle"
     {
@@ -250,9 +316,34 @@ build_phase() {
                 printf 'macho %s %s\n' "$(hash_of "$stage_dir/$file")" "$file"
             fi
         done < <(cd "$stage_dir" && find "$app_bundle" -type f | LC_ALL=C sort)
-    } > "$unsigned_dir/build-manifest.txt"
+    } > "$unsigned_dir/$manifest_name"
     rm -rf "$stage_dir"
     echo "==> Built $unsigned_dir/$tar_name (manifest: $unsigned_dir/build-manifest.txt)"
+}
+
+# Drop every variable the sign phase does not need and fix PATH to the system directories, so
+# nothing the build user left in the environment or on PATH runs next to the signing material.
+sanitize_sign_environment() {
+    local var keep=" HOME USER LOGNAME SOTTO_CODESIGN_IDENTITY SOTTO_NOTARY_KEY SOTTO_NOTARY_KEY_ID SOTTO_NOTARY_ISSUER SOTTO_DIST_DIR SOTTO_TEST_TOOL_DIR "
+    for var in $(compgen -e); do
+        case "$keep" in
+        *" $var "*) ;;
+        *) unset "$var" 2>/dev/null || true ;;
+        esac
+    done
+    local path_value="/usr/bin:/bin:/usr/sbin:/sbin"
+    if [[ -n "${SOTTO_TEST_TOOL_DIR:-}" ]]; then
+        path_value="$SOTTO_TEST_TOOL_DIR:$path_value"
+    fi
+    export PATH="$path_value"
+}
+
+# Refuse a path in the manifest or archive that is absolute or climbs out of the folder.
+unsafe_path() {
+    case "$1" in
+    /* | .. | ../* | */.. | */../*) return 0 ;;
+    esac
+    return 1
 }
 
 sign_phase() {
@@ -270,15 +361,39 @@ sign_phase() {
         echo "package.sh: --sha256 must be 64 lowercase hex characters" >&2
         exit 2
     fi
+    input="$(absolute "$input")"
+    [[ -z "$manifest" ]] || manifest="$(absolute "$manifest")"
     if [[ ! -f "$input" ]]; then
         echo "package.sh: input tar not found: $input" >&2
         exit 1
     fi
 
+    sanitize_sign_environment
+    SHASUM="$(sys_tool shasum)"
+    FILE_TOOL="$(sys_tool file)"
+    local tar_tool plutil_tool codesign_tool ditto_tool xcrun_tool hdiutil_tool spctl_tool
+    tar_tool="$(sys_tool tar)"
+    plutil_tool="$(sys_tool plutil)"
+    codesign_tool="$(sys_tool codesign)"
+    ditto_tool="$(sys_tool ditto)"
+    xcrun_tool="$(sys_tool xcrun)"
+    hdiutil_tool="$(sys_tool hdiutil)"
+    spctl_tool="$(sys_tool spctl)"
+
+    # The input is copied into a private folder first (mode 700, owned by this user). Only the
+    # copy is hashed, listed and extracted, so a writer who swaps the original after the hash
+    # check cannot get other bytes signed.
+    priv="$(mktemp -d)"
+    work=""
+    trap 'rm -rf "$priv" ${work:+"$work"}' EXIT
+    cp "$input" "$priv/input.tar"
+    [[ -z "$manifest" ]] || { [[ -f "$manifest" ]] || { echo "package.sh: manifest not found: $manifest" >&2; exit 1; }; cp "$manifest" "$priv/manifest.txt"; }
+    local copy="$priv/input.tar"
+
     # The hash comes first: nothing is unpacked, and no signing variable is read, until the
     # bytes are the ones the build phase reported.
     local actual
-    actual="$(hash_of "$input")"
+    actual="$(hash_of "$copy")"
     if [[ "$actual" != "$expected" ]]; then
         echo "package.sh: sha256 mismatch for $input (expected $expected, got $actual)" >&2
         exit 1
@@ -296,30 +411,86 @@ sign_phase() {
         exit 1
     fi
 
-    # An archive entry that is absolute or climbs out of the work folder is refused.
-    local entry
+    # List the archive before extracting any of it. Names must be relative and stay inside the
+    # folder. The verbose listing starts each line with a type and mode: only regular files and
+    # directories pass (a symlink, hard link, device or fifo shows another first character), and
+    # a setuid or setgid bit is refused.
+    local entry mode_field
     while IFS= read -r entry; do
-        if [[ "$entry" == /* || "$entry" == *..* ]]; then
+        if unsafe_path "$entry"; then
             echo "package.sh: refusing archive entry $entry" >&2
             exit 1
         fi
-    done < <(tar -tf "$input")
+    done < <("$tar_tool" -tf "$copy")
+    while IFS= read -r entry; do
+        mode_field="${entry%% *}"
+        if [[ "${mode_field:0:1}" != "-" && "${mode_field:0:1}" != "d" ]]; then
+            echo "package.sh: refusing archive entry that is not a regular file or directory: $entry" >&2
+            exit 1
+        fi
+        if [[ "${mode_field:3:1}" == [sS] || "${mode_field:6:1}" == [sS] ]]; then
+            echo "package.sh: refusing archive entry with a setuid or setgid mode: $entry" >&2
+            exit 1
+        fi
+    done < <("$tar_tool" -tvf "$copy")
 
-    local work="$dist_dir/sign-work"
-    rm -rf "$work"
-    mkdir -p "$work"
+    mkdir -p "$dist_dir"
+    work="$(mktemp -d "$dist_dir/.sign-work.XXXXXX")"
     echo "==> Unpacking the verified archive"
-    tar -xf "$input" -C "$work"
+    "$tar_tool" -xf "$copy" -C "$work" --no-same-owner \
+        --no-xattrs --no-acls --no-fflags --no-mac-metadata
 
+    # The tree is checked again after extraction. Nothing below follows a link, because none
+    # is allowed: every path signed later is a regular file inside the work folder.
+    local odd
+    odd="$(find "$work" ! -type f ! -type d | head -n 1)"
+    if [[ -n "$odd" ]]; then
+        echo "package.sh: refusing archive entry that unpacked as a link or special file: $odd" >&2
+        exit 1
+    fi
+    odd="$(find "$work" -type f -links +1 | head -n 1)"
+    if [[ -n "$odd" ]]; then
+        echo "package.sh: refusing archive entry with a hard link: $odd" >&2
+        exit 1
+    fi
+    odd="$(find "$work" -type f \( -perm -4000 -o -perm -2000 \) | head -n 1)"
+    if [[ -n "$odd" ]]; then
+        echo "package.sh: refusing archive entry with a setuid or setgid mode: $odd" >&2
+        exit 1
+    fi
+
+    # The manifest is a cross-check against the build job's record. It adds no trust beyond the
+    # verified hash (the same job wrote both), but it must agree exactly: line 1 is the verified
+    # tar hash, every path is relative, and the Mach-O files listed are exactly the Mach-O files
+    # found in the unpacked tree, each with the listed hash.
     if [[ -n "$manifest" ]]; then
-        local kind sum path bad=0
+        local manifest_copy="$priv/manifest.txt" first kind sum path bad=0 line_number=0
+        first="$(head -n 1 "$manifest_copy" | cut -d' ' -f1)"
+        if [[ "$first" != "$expected" ]]; then
+            echo "package.sh: the manifest does not start with the verified tar hash" >&2
+            exit 1
+        fi
+        : > "$priv/listed"
         while read -r kind sum path; do
+            line_number=$((line_number + 1))
             [[ "$kind" == "macho" ]] || continue
+            if unsafe_path "$path"; then
+                echo "package.sh: refusing manifest path $path" >&2
+                exit 1
+            fi
+            printf '%s\n' "$path" >> "$priv/listed"
             if [[ ! -f "$work/$path" || "$(hash_of "$work/$path")" != "$sum" ]]; then
                 echo "package.sh: manifest hash mismatch: $path" >&2
                 bad=1
             fi
-        done < "$manifest"
+        done < "$manifest_copy"
+        local found
+        while IFS= read -r found; do
+            if is_macho "$work/$found" && ! grep -qxF -- "$found" "$priv/listed"; then
+                echo "package.sh: Mach-O file not listed in the manifest: $found" >&2
+                bad=1
+            fi
+        done < <(cd "$work" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
         [[ "$bad" -eq 0 ]] || exit 1
     fi
 
@@ -335,8 +506,7 @@ sign_phase() {
     contents_dir="$app_dir/Contents"
     rm -rf "$app_dir"
     mv "${unpacked[0]}" "$app_dir"
-    rmdir "$work"
-    version="$(plutil -extract CFBundleShortVersionString raw -o - "$contents_dir/Info.plist")"
+    version="$("$plutil_tool" -extract CFBundleShortVersionString raw -o - "$contents_dir/Info.plist")"
     dmg_path="$dist_dir/$app_base-$version.dmg"
 
     # Sign bottom-up: the nested helpers first, then the outer bundle. codesign does not
@@ -357,11 +527,12 @@ sign_phase() {
     if [[ ! -d "$orchestrator_source" ]]; then
         orchestrator_source="$contents_dir/MacOS/sotto-orchestrator"
     fi
-    SOTTO_CODESIGN_IDENTITY="$identity" "$mac_app_dir/scripts/stage-orchestrator.sh" \
+    SOTTO_CODESIGN_IDENTITY="$identity" SOTTO_TEST_CODESIGN="${SOTTO_TEST_TOOL_DIR:+$SOTTO_TEST_TOOL_DIR/codesign}" \
+        /bin/bash "$mac_app_dir/scripts/stage-orchestrator.sh" \
         "$orchestrator_source" "$contents_dir" "$mac_app_dir/Signing/orchestrator.entitlements"
 
-    codesign "${codesign_args[@]}" "$contents_dir/MacOS/sotto-sidecar"
-    codesign "${codesign_args[@]}" "$app_dir"
+    "$codesign_tool" "${codesign_args[@]}" "$contents_dir/MacOS/sotto-sidecar"
+    "$codesign_tool" "${codesign_args[@]}" "$app_dir"
 
     # Notarization. Apple must scan and approve a Developer-ID build or Gatekeeper blocks it on
     # a Mac that never opted the developer in. It runs only when signed for distribution AND the
@@ -380,29 +551,29 @@ sign_phase() {
         echo "==> Notarizing the app bundle (this uploads to Apple and waits)"
         local app_zip="$dist_dir/$app_base-app.zip"
         rm -f "$app_zip"
-        ditto -c -k --keepParent "$app_dir" "$app_zip"
-        xcrun notarytool submit "$app_zip" "${notary_args[@]}" --wait
+        "$ditto_tool" -c -k --keepParent "$app_dir" "$app_zip"
+        "$xcrun_tool" notarytool submit "$app_zip" "${notary_args[@]}" --wait
         rm -f "$app_zip"
-        xcrun stapler staple "$app_dir"
+        "$xcrun_tool" stapler staple "$app_dir"
     fi
 
     echo "==> Building $dmg_path"
     rm -f "$dmg_path"
-    hdiutil create -quiet -volname "$app_base" -srcfolder "$app_dir" -ov -format UDZO "$dmg_path"
+    "$hdiutil_tool" create -quiet -volname "$app_base" -srcfolder "$app_dir" -ov -format UDZO "$dmg_path"
 
     if [[ "$identity" != "-" && "$have_notary_creds" == true ]]; then
         # Sign, then notarize and staple the .dmg too, so the downloaded disk image
         # itself passes Gatekeeper before it is ever opened.
         echo "==> Notarizing the .dmg"
-        codesign --force --timestamp --sign "$identity" "$dmg_path"
-        xcrun notarytool submit "$dmg_path" "${notary_args[@]}" --wait
-        xcrun stapler staple "$dmg_path"
+        "$codesign_tool" --force --timestamp --sign "$identity" "$dmg_path"
+        "$xcrun_tool" notarytool submit "$dmg_path" "${notary_args[@]}" --wait
+        "$xcrun_tool" stapler staple "$dmg_path"
 
         echo "==> Verifying the signed, notarized build"
-        codesign --verify --deep --strict --verbose=2 "$app_dir"
+        "$codesign_tool" --verify --deep --strict --verbose=2 "$app_dir"
         # Gatekeeper's own assessment of the launchable app and the disk image.
-        spctl --assess --type execute --verbose=4 "$app_dir"
-        spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg_path"
+        "$spctl_tool" --assess --type execute --verbose=4 "$app_dir"
+        "$spctl_tool" --assess --type open --context context:primary-signature --verbose=4 "$dmg_path"
     elif [[ "$identity" != "-" ]]; then
         echo "==> Signed for distribution but NOT notarized"
         echo "    Set SOTTO_NOTARY_KEY / SOTTO_NOTARY_KEY_ID / SOTTO_NOTARY_ISSUER to notarize."
@@ -418,18 +589,29 @@ sign_phase() {
 build_then_sign() {
     local var
     (
-        for var in $(compgen -e | grep -E '^SOTTO_(CODESIGN|NOTARY|SIGN)_' || true); do
+        for var in $(signing_variables); do
             unset "$var"
         done
-        exec "${BASH_SOURCE[0]}" build
+        exec /bin/bash "${BASH_SOURCE[0]}" build
     )
     sign_phase --input "$unsigned_dir/$tar_name" --sha256 "$(hash_of "$unsigned_dir/$tar_name")" \
-        --manifest "$unsigned_dir/build-manifest.txt"
+        --manifest "$unsigned_dir/$manifest_name"
+}
+
+# A build with signing material in its environment would hand it to every dependency hook.
+refuse_signing_environment() {
+    local found
+    found="$(signing_variables | tr '\n' ' ')"
+    if [[ -n "${found// /}" ]]; then
+        echo "package.sh: build refuses to run with signing variables set: ${found}. Unset them (the build phase never needs them)." >&2
+        exit 1
+    fi
 }
 
 case "${1:-}" in
 build)
     [[ $# -eq 1 ]] || usage
+    refuse_signing_environment
     build_phase
     ;;
 sign)
