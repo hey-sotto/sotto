@@ -28,6 +28,10 @@ name: Release
 #      gets the signing runner.
 #   2. The `release` environment with a required reviewer, deployment branches limited to main,
 #      and "Prevent self-review" off (the bump's dispatch runs as the owner).
+#   3. RELEASE_ENV_READ_TOKEN (a fine-grained token with only Administration: read) as an
+#      environment secret on `release`, never a repository secret, so only a job that passed the
+#      environment gate on main can read it: `gh secret set RELEASE_ENV_READ_TOKEN --env release`.
+#   Optional extra: a tag protection rule on `v*`, so a pushed tag cannot be moved or deleted.
 #
 # Least privilege. The dmg and apk jobs hold `contents: read` and check out with
 # persist-credentials: false, so no step of a build (Gradle, cargo, PyInstaller, uv) can read a
@@ -96,7 +100,8 @@ jobs:
         env:
           # The job token cannot read an environment's protection rules (that needs
           # Administration: read). RELEASE_ENV_READ_TOKEN is a fine-grained token with only that
-          # one read permission; with neither working, the step fails closed.
+          # one read permission, stored as an environment secret on `release`; with neither
+          # working, the step fails closed.
           GH_TOKEN: ${{ secrets.RELEASE_ENV_READ_TOKEN || github.token }}
         run: |
           set -euo pipefail
@@ -110,17 +115,23 @@ jobs:
             echo "::error::the release environment has no required reviewer. $manual" >&2
             exit 1
           fi
-          self="$(gh api "$env_api" --jq '[.protection_rules[]? | select(.type == "required_reviewers" and .prevent_self_review == true)] | length')"
+          if ! self="$(gh api "$env_api" --jq '[.protection_rules[]? | select(.type == "required_reviewers" and .prevent_self_review == true)] | length')"; then
+            echo "::error::could not read the release environment with this token. $manual" >&2
+            exit 1
+          fi
           if [[ "$self" -ne 0 ]]; then
             echo "::error::the release environment has Prevent self-review on; the dispatch runs as the owner, who could never approve. $manual" >&2
             exit 1
           fi
-          custom="$(gh api "$env_api" --jq '.deployment_branch_policy.custom_branch_policies // false')"
+          if ! custom="$(gh api "$env_api" --jq '.deployment_branch_policy.custom_branch_policies // false')"; then
+            echo "::error::could not read the release environment with this token. $manual" >&2
+            exit 1
+          fi
           if [[ "$custom" != "true" ]]; then
             echo "::error::the release environment does not use selected branches. $manual" >&2
             exit 1
           fi
-          if ! branches="$(gh api "$env_api/deployment-branch-policies" --jq '[.branch_policies[].name] | sort | join(",")')"; then
+          if ! branches="$(gh api "$env_api/deployment-branch-policies" --jq '[.branch_policies[] | select(.type == "branch") | .name] | sort | join(",")')"; then
             echo "::error::could not read the release environment branch policies. $manual" >&2
             exit 1
           fi
@@ -415,8 +426,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.resolve.outputs.sha }}
         run: |
           set -euo pipefail
+          # The artifacts were built from $SHA. A tag moved since then would put a draft on
+          # another commit, so compare before touching any release.
+          if ! now="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"; then
+            echo "::error::could not resolve $TAG to a commit." >&2
+            exit 1
+          fi
+          if [[ "$now" != "$SHA" ]]; then
+            echo "::error::$TAG moved to $now after the build from $SHA; refusing to publish." >&2
+            exit 1
+          fi
           # A published release is never touched. Assets go only into a draft, and a draft is
           # created only when no release exists. --verify-tag: version-bump.yml already pushed
           # the tag, and this job must never create one.

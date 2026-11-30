@@ -258,7 +258,7 @@ You publish the draft yourself after checking it. A failed build job therefore n
 half-published release.
 
 The first job, `resolve`, and the `publish` job run in the GitHub environment `release`, so you
-approve once before any signing starts and once before anything is published. `resolve` checks
+approve twice per release: before any signing starts, and again before the draft is created. `resolve` checks
 the tag, requires `VERSION` to equal the tag without the `v`, requires the tag's commit to be an
 ancestor of `origin/main`, reads the `release` environment and fails if it has no required
 reviewer or is not limited to `main`, and resolves the tag to one commit SHA. `dmg` and `apk`
@@ -284,8 +284,10 @@ Owner setup, once:
    only `main`, and leave "Prevent self-review" off (the bump's dispatch runs as you, and you
    could not approve your own release otherwise). Reading these rules needs
    Administration: read, which the job's own token lacks: add a fine-grained token with only that
-   one permission on this repository as the repository secret `RELEASE_ENV_READ_TOKEN`, or the
-   check fails closed. The same through the API:
+   one permission on this repository as an environment secret on `release` (not a repository
+   secret, which any branch workflow could read), or the check fails closed:
+   `gh secret set RELEASE_ENV_READ_TOKEN --env release`. The environment can also be made
+   through the API:
 
    ```bash
    gh api -X PUT repos/doyled-it/sotto/environments/release --input - <<'JSON'
@@ -299,6 +301,9 @@ Owner setup, once:
 
 `resolve` re-checks step 2 on every run and fails closed: if the token cannot read the
 environment, it stops and names the manual check. Step 1 it cannot see; verify it yourself.
+`publish` also fails if the tag now points at a different commit than the one that was built.
+A tag protection rule on `v*` (Settings -> Rules) is an optional extra that stops a pushed tag
+from being moved.
 
 The signing key never enters GitHub. The jobs run only on the self-hosted macOS runner that
 carries the signing material, selected by a `sotto-release` runner label, and read their

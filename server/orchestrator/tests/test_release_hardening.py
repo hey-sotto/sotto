@@ -11,6 +11,7 @@ network or a real key: the fetch runs against a stub ``curl``, the workflow is o
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import stat
@@ -310,33 +311,82 @@ def _stub_gh(tmp_path: Path, body: str) -> dict[str, str]:
     return {"PATH": f"{stub}:/usr/bin:/bin", "GITHUB_REPOSITORY": "o/r"}
 
 
-def _env_stub(reviewers: str, self_review: str, custom: str, branches: str) -> str:
-    return (
-        'args="$*"\n'
-        'case "$args" in\n'
-        '  *deployment-branch-policies*) echo "' + branches + '";;\n'
-        '  *prevent_self_review*) echo "' + self_review + '";;\n'
-        '  *custom_branch_policies*) echo "' + custom + '";;\n'
-        '  *required_reviewers*) echo "' + reviewers + '";;\n'
-        "esac\n"
-    )
+_JQ_STUB = (
+    # Prints a JSON fixture for the api path and applies the --jq argument with real jq, as gh does.
+    'url="$2"; shift 2\n'
+    'while [[ $# -gt 0 ]]; do case "$1" in --jq) expr="$2"; shift;; esac; shift; done\n'
+    'case "$url" in\n'
+    '  *deployment-branch-policies) file="$FIX/policies.json";;\n'
+    '  *) file="$FIX/env.json";;\n'
+    "esac\n"
+    'jq -r "$expr" < "$file"\n'
+)
+
+_RULE = {"type": "required_reviewers", "prevent_self_review": False, "reviewers": []}
+_ENV_OK = {
+    "protection_rules": [_RULE],
+    "deployment_branch_policy": {"custom_branch_policies": True},
+}
+_MAIN = {"branch_policies": [{"type": "branch", "name": "main"}]}
 
 
+def _env(**changes: Any) -> dict[str, Any]:
+    return {**_ENV_OK, **changes}
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
 @pytest.mark.parametrize(
-    ("args", "ok", "word"),
+    ("env", "policies", "ok", "word"),
     [
-        (("1", "0", "true", "main"), True, ""),
-        (("0", "0", "true", "main"), False, "required reviewer"),
-        (("1", "1", "true", "main"), False, "Prevent self-review"),
-        (("1", "0", "false", "main"), False, "selected branches"),
-        (("1", "0", "true", "main,dev"), False, "only main"),
+        (_ENV_OK, _MAIN, True, ""),
+        (_env(protection_rules=[]), _MAIN, False, "required reviewer"),
+        (
+            _env(protection_rules=[{**_RULE, "prevent_self_review": True}]),
+            _MAIN,
+            False,
+            "Prevent self-review",
+        ),
+        (
+            _env(deployment_branch_policy={"custom_branch_policies": False}),
+            _MAIN,
+            False,
+            "selected branches",
+        ),
+        (_env(deployment_branch_policy=None), _MAIN, False, "selected branches"),
+        (
+            _ENV_OK,
+            {"branch_policies": [{"type": "branch", "name": n} for n in ("main", "dev")]},
+            False,
+            "only main",
+        ),
+        (_ENV_OK, {"branch_policies": []}, False, "only main"),
+        (_ENV_OK, {"message": "Not Found"}, False, "could not read"),
+        (_ENV_OK, {"branch_policies": [{"type": "tag", "name": "main"}]}, False, "only main"),
+        (
+            _ENV_OK,
+            {"branch_policies": [{"type": "tag", "name": "v*"}, *_MAIN["branch_policies"]]},
+            True,
+            "",
+        ),
     ],
 )
 def test_the_environment_preflight(
-    wf: dict[str, Any], tmp_path: Path, args: tuple[str, ...], ok: bool, word: str
+    wf: dict[str, Any],
+    tmp_path: Path,
+    env: dict[str, Any],
+    policies: dict[str, Any],
+    ok: bool,
+    word: str,
 ) -> None:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    (fixtures / "env.json").write_text(json.dumps(env))
+    (fixtures / "policies.json").write_text(json.dumps(policies))
     script = _step_run(wf["jobs"]["resolve"], "Check the release environment")
-    result = _run_script(script, tmp_path, _stub_gh(tmp_path, _env_stub(*args)))
+    stub_env = _stub_gh(tmp_path, _JQ_STUB)
+    stub_env["PATH"] += ":/usr/local/bin:/opt/homebrew/bin"
+    stub_env["FIX"] = str(fixtures)
+    result = _run_script(script, tmp_path, stub_env)
     assert (result.returncode == 0) is ok, result.stderr
     assert word in result.stderr
 
@@ -350,13 +400,22 @@ def test_the_preflight_fails_closed_when_the_token_cannot_read_it(
     assert "Check it by hand" in result.stderr
 
 
-def _publish(wf: dict[str, Any], tmp_path: Path, view: str) -> tuple[int, str, str]:
-    """Run the publish step against a stub gh; `view` is the stub body for `release view`."""
+def _publish(
+    wf: dict[str, Any], tmp_path: Path, view: str, tag_sha: str = "abc123"
+) -> tuple[int, str, str]:
+    """Run the publish step against a stub gh; `view` is the stub body for `release view`.
+
+    The stub answers the tag's commit lookup with `tag_sha`; the pinned SHA is `abc123`.
+    """
     script = _step_run(wf["jobs"]["publish"], "Create or fill")
     log = tmp_path / "calls"
-    body = 'echo "$*" >> "$LOG"\nif [[ "$1 $2" == "release view" ]]; then\n' + view + "fi\n"
+    body = (
+        'echo "$*" >> "$LOG"\n'
+        'if [[ "$1" == "api" ]]; then echo "$TAG_SHA"; fi\n'
+        'if [[ "$1 $2" == "release view" ]]; then\n' + view + "fi\n"
+    )
     env = _stub_gh(tmp_path, body)
-    env.update({"LOG": str(log), "TAG": "v1.2.3"})
+    env.update({"LOG": str(log), "TAG": "v1.2.3", "SHA": "abc123", "TAG_SHA": tag_sha})
     result = _run_script(script, tmp_path, env)
     return result.returncode, result.stderr, log.read_text() if log.exists() else ""
 
@@ -382,6 +441,20 @@ def test_publish_creates_a_draft_only_when_no_release_exists(
     assert code == 0
     assert "release create v1.2.3 --draft --verify-tag" in calls
     assert "release upload v1.2.3" in calls
+
+
+def test_publish_refuses_a_tag_that_moved_since_the_build(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    code, err, calls = _publish(wf, tmp_path, "echo true; exit 0\n", tag_sha="def456")
+    assert code != 0 and "moved" in err
+    assert "release" not in calls.replace("api repos/o/r/commits", "")
+
+
+def test_publish_gets_the_pinned_sha_from_resolve(wf: dict[str, Any]) -> None:
+    job = wf["jobs"]["publish"]
+    step = next(s for s in job["steps"] if s.get("name", "").startswith("Create or fill"))
+    assert step["env"]["SHA"] == "${{ needs.resolve.outputs.sha }}"
 
 
 def test_publish_fails_closed_on_any_other_view_error(wf: dict[str, Any], tmp_path: Path) -> None:
@@ -427,6 +500,7 @@ def test_the_header_describes_the_real_trigger_and_identity_source() -> None:
     assert "not a security boundary" in head
     assert "release.yml@refs/heads/main" in head
     assert "Prevent self-review" in head
+    assert "environment secret" in head
 
 
 # --- package.sh and the README ------------------------------------------------------
@@ -453,6 +527,9 @@ def test_the_readme_matches_the_release_pipeline() -> None:
     assert "not a security boundary" in release
     assert "release.yml@refs/heads/main" in release
     assert "Prevent self-review" in release
+    assert "gh secret set RELEASE_ENV_READ_TOKEN --env release" in release
+    assert "environment secret" in release
+    assert "approve twice" in release
     assert "Sotto.icns" not in text
     assert "AppIcon.icns" in text
     for word in ("EvalData", "suite_version", "comparison.json"):
