@@ -50,8 +50,8 @@ name: Release
 #         touched), the App Store Connect notary key from a file, and the identity name.
 #   .apk: the Android release keystore and its mode 600 passphrase file (the
 #         SOTTO_ANDROID_* keys).
-# Only the non-secret keys (the identity name, the notary key path, key id and issuer, and the
-# toolchain paths) go job-wide. The .p12 path and its password reach only the keychain step,
+# Only the non-secret keys (the identity name, the notary key path, key id and issuer, the update
+# feed URL and update public key, and the toolchain paths) go job-wide. The .p12 path and its password reach only the keychain step,
 # and the keystore keys reach only the check and sign steps, through scripts/release-env.sh
 # run. See mac-app/README.md.
 
@@ -203,9 +203,27 @@ jobs:
           fi
           # Forward only the non-secret keys job-wide. The .p12 path and its password go to
           # the keychain step alone, through release-env.sh run.
+          # The update feed URL and the update public key are not secret (the public key ships
+          # inside every bundle), so they go job-wide too and reach package.sh.
           scripts/release-env.sh print SOTTO_CODESIGN_IDENTITY SOTTO_NOTARY_KEY \
-            SOTTO_NOTARY_KEY_ID SOTTO_NOTARY_ISSUER >> "$GITHUB_ENV"
+            SOTTO_NOTARY_KEY_ID SOTTO_NOTARY_ISSUER \
+            SOTTO_UPDATE_FEED_URL SOTTO_UPDATE_PUBLIC_KEY >> "$GITHUB_ENV"
           echo "Loaded signing config for identity: ${SOTTO_CODESIGN_IDENTITY:-<unset>}"
+
+      - name: Check the update feed settings
+        # A release that cannot update itself is not shipped. No URL is defaulted here or in
+        # package.sh: both values come from the runner's release.env, so a missing key fails
+        # before anything is built, signed or notarized.
+        run: |
+          set -euo pipefail
+          if [[ -z "${SOTTO_UPDATE_FEED_URL:-}" || -z "${SOTTO_UPDATE_PUBLIC_KEY:-}" ]]; then
+            echo "::error::SOTTO_UPDATE_FEED_URL and SOTTO_UPDATE_PUBLIC_KEY must both be set in ~/.config/sotto/release.env (see mac-app/README.md, Owner runbook)." >&2
+            exit 1
+          fi
+          if [[ "$SOTTO_UPDATE_FEED_URL" != https://* ]]; then
+            echo "::error::SOTTO_UPDATE_FEED_URL must be an https URL." >&2
+            exit 1
+          fi
 
       - name: Prepare a dedicated signing keychain
         # The login keychain is not reliably usable by codesign in a headless CI

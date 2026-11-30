@@ -534,3 +534,84 @@ def test_the_readme_matches_the_release_pipeline() -> None:
     assert "AppIcon.icns" in text
     for word in ("EvalData", "suite_version", "comparison.json"):
         assert word in text
+
+
+# --- the update feed wiring ----------------------------------------------------------
+
+FEED_KEY = "SOTTO_UPDATE_FEED_URL"
+PUBKEY_KEY = "SOTTO_UPDATE_PUBLIC_KEY"
+DOCUMENTED_FEED = "https://sotto.doyled-it.com/appcast.xml"
+
+
+def test_the_dmg_job_forwards_the_feed_url_and_the_public_key(wf: dict[str, Any]) -> None:
+    printed = _printed(wf["jobs"]["dmg"])
+    assert FEED_KEY in printed
+    assert PUBKEY_KEY in printed
+
+
+def test_the_dmg_job_checks_the_feed_before_it_builds(wf: dict[str, Any]) -> None:
+    steps = wf["jobs"]["dmg"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    check = next(
+        i for i, s in enumerate(steps) if s.get("name", "").startswith("Check the update feed")
+    )
+    build = next(i for i, n in enumerate(names) if n.startswith("Build, sign"))
+    assert check < build
+    code = _code(steps[check]["run"])
+    assert PUBKEY_KEY in code
+    assert "https://" in code
+    assert "::error::" in code
+
+
+def test_the_workflow_never_defaults_a_feed_url(wf: dict[str, Any]) -> None:
+    text = WORKFLOW.read_text()
+    assert "sotto.doyled-it.com" not in text
+    assert "appcast.xml" not in _runs(wf["jobs"]["dmg"])
+
+
+def test_the_documented_feed_url_is_https_and_names_the_workflow_key() -> None:
+    text = README.read_text()
+    assert f"{FEED_KEY}={DOCUMENTED_FEED}" in text
+    assert DOCUMENTED_FEED.startswith("https://")
+    assert "docs/appcast.xml" in text
+    assert PUBKEY_KEY in text.split("#### Automated releases (CI)", 1)[1]
+
+
+def test_the_feed_check_runs_the_real_script(wf: dict[str, Any], tmp_path: Path) -> None:
+    steps = wf["jobs"]["dmg"]["steps"]
+    run = next(s["run"] for s in steps if s.get("name", "").startswith("Check the update feed"))
+    cases = [
+        ({FEED_KEY: DOCUMENTED_FEED, PUBKEY_KEY: "abc="}, 0),
+        ({FEED_KEY: DOCUMENTED_FEED}, 1),
+        ({PUBKEY_KEY: "abc="}, 1),
+        ({FEED_KEY: "http://example.com/appcast.xml", PUBKEY_KEY: "abc="}, 1),
+        ({}, 1),
+    ]
+    for env, status in cases:
+        done = subprocess.run(
+            ["bash", "-c", run],
+            env={"PATH": "/usr/bin:/bin", **env},
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == status, (env, done.stderr)
+
+
+def test_the_owner_runbook_lists_steps_a_to_f_in_order() -> None:
+    text = README.read_text()
+    runbook = text.split("### Owner runbook: the first release", 1)[1].split(
+        "## Why a native supervisor", 1
+    )[0]
+    positions = [runbook.index(f"**{letter}. ") for letter in "ABCDEF"]
+    assert positions == sorted(positions)
+    for needle in (
+        "make-appcast.sh",
+        "gh release edit vX.Y.Z --draft=false",
+        "wake-models-v1",
+        "RELEASE_ENV_READ_TOKEN",
+        "apksigner verify --print-certs",
+        "bundle-style",
+    ):
+        assert needle in runbook, needle
+    assert (REPO_ROOT / "mac-app" / "scripts" / "make-appcast.sh").is_file()
+    assert "—" not in text

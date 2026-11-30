@@ -149,27 +149,39 @@ How it behaves:
 
 ### Publishing a release
 
-The signing key is the trust anchor. Generate it once, keep the private half offline
-(never in this repository, never in CI), and stamp only the public half into builds:
+The signing key is the trust anchor. Generate it once on your own laptop, keep the private
+half offline (never in this repository, never in CI, never pasted into a chat), and put only
+the public half in `release.env` as `SOTTO_UPDATE_PUBLIC_KEY`:
 
 ```bash
-swift run sotto-package keygen            # prints "private: ..." and "public: ..."
-
-# Package with the feed and the public key.
-SOTTO_UPDATE_FEED_URL="https://example.com/appcast.xml" \
-SOTTO_UPDATE_PUBLIC_KEY="<the public key>" ./scripts/package.sh
-
-# Sign the .dmg and render the feed entry.
-swift run sotto-package sign --key ~/.sotto/update-key --file dist/Sotto-0.15.0.dmg
-swift run sotto-package appcast --version 0.15.0 \
-  --url https://example.com/Sotto-0.15.0.dmg \
-  --length "$(stat -f%z dist/Sotto-0.15.0.dmg)" \
-  --signature "<the signature>" --summary "What changed." > appcast.xml
+mkdir -p ~/.config/sotto && chmod 700 ~/.config/sotto
+swift run --package-path mac-app sotto-package keygen   # prints "private: ..." and "public: ..."
 ```
 
-Upload the `.dmg` and the appcast to the host in `SOTTO_UPDATE_FEED_URL`. Both the feed
-that is written and the feed that is read go through the same `Appcast` type, so a
-published feed cannot drift into a shape the app rejects.
+Save the `private:` value into `~/.config/sotto/update-key` yourself, in an editor, with
+`chmod 600`. The `public:` value goes in `release.env`. The release workflow packages the
+bundle with the feed URL and that public key, so the shipped app can update. A local
+`make package` bundle has neither and never checks.
+
+After the workflow has filled the draft release, download its `.dmg` and run the helper on the
+same laptop. It signs the disk image with the offline key and writes the feed that Pages serves
+at `https://sotto.doyled-it.com/appcast.xml` (the file is `docs/appcast.xml`):
+
+```bash
+gh release download vX.Y.Z --pattern 'Sotto-*.dmg' --dir ~/Downloads
+mac-app/scripts/make-appcast.sh \
+  --dmg ~/Downloads/Sotto-X.Y.Z.dmg \
+  --key ~/.config/sotto/update-key \
+  --summary "One short line of what changed."
+git add docs/appcast.xml
+```
+
+The helper refuses a key path inside this checkout and a download URL that is not HTTPS. The
+enclosure points at the release asset (`https://github.com/doyled-it/sotto/releases/download/vX.Y.Z/Sotto-X.Y.Z.dmg`),
+which exists for the public only after you publish the draft, so commit the feed at that step
+(Owner runbook, step F), not before. Both the feed that is written and the feed that is read
+go through the same `Appcast` type, so a published feed cannot drift into a shape the app
+rejects. The feed holds one item, the latest release.
 
 Not covered by CI: the swap itself replaces a running app bundle and relaunches it, which
 needs a real signed install to exercise (`test:manual`). The unit gate asserts the exact
@@ -310,8 +322,8 @@ carries the signing material, selected by a `sotto-release` runner label, and re
 settings from the runner itself, in `~/.config/sotto/release.env`, never in repository
 secrets. The signing identity comes from one place: the Developer ID `.p12` below. The job
 builds a throwaway keychain from it and deletes it afterwards. The runner's login keychain is
-never read or changed, so an identity that exists only there is not enough. Of the six keys
-below, only the identity name and the three notary values go job-wide. The `.p12` path and its
+never read or changed, so an identity that exists only there is not enough. Of the eight keys
+below, only the identity name, the three notary values and the two update values go job-wide. The `.p12` path and its
 password reach the keychain step alone.
 
 ```bash
@@ -327,6 +339,10 @@ SOTTO_NOTARY_ISSUER=<ISSUER-UUID>
 # reliably usable by codesign in a headless CI session (errSecInternalComponent).
 SOTTO_SIGN_P12=/Users/you/Library/Application Support/SOTTO/DeveloperID.p12
 SOTTO_SIGN_P12_PASSWORD=<the .p12 export password>
+# The update feed and the public half of the update key. Neither is secret: the public key
+# ships inside every bundle. The job fails before building when either is missing.
+SOTTO_UPDATE_FEED_URL=https://sotto.doyled-it.com/appcast.xml
+SOTTO_UPDATE_PUBLIC_KEY=<the "public:" line from sotto-package keygen>
 EOF
 chmod 600 ~/.config/sotto/release.env
 ```
@@ -421,6 +437,85 @@ Then:
   `scripts/sherpa-models.sha256` before use and fails on a mismatch or an HTTP error. The
   committed hashes are first-seen: compare them with the upstream release assets when you bump
   a version, and update them in the same change. `sentencepiece` is pinned.
+
+### Owner runbook: the first release
+
+Nothing here is automated, and nothing asks you to paste a secret into a chat or a file in
+the repository. Do the steps in order. The release workflow never publishes: it fills a draft,
+and only step F makes anything public.
+
+1. **A. Notarize the .dmg once, by hand.** The orchestrator now sits under
+   `Contents/Resources/sotto-orchestrator/`, and Apple has not yet seen that layout. On the
+   release laptop, with the identity and notary values from "Building a signed, notarized
+   release" exported:
+
+   ```bash
+   cd mac-app
+   ./scripts/package.sh
+   xcrun stapler validate dist/Sotto-*.dmg
+   spctl --assess --type execute --verbose=4 dist/Sotto.app
+   ```
+
+   Leave `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY` unset for this run. Success is a
+   notarization status of `Accepted` and `accepted` from both `spctl` lines. If Apple rejects
+   it, stop. Read the reasons with
+   `xcrun notarytool log <submission-id> --key "$SOTTO_NOTARY_KEY" --key-id "$SOTTO_NOTARY_KEY_ID" --issuer "$SOTTO_NOTARY_ISSUER"`
+   and hand the log to the engineer. The fallback is a bundle-style layout (binaries in
+   `Contents/Frameworks`, data in `Contents/Resources`), and it lands before anything else.
+2. **B. Android signing and the wake models.** Follow "Android release APK" above: create the
+   keystore and its mode 600 pass file, add the `SOTTO_ANDROID_*` and toolchain lines to
+   `release.env`, and back the keystore up in two places. Then publish the five wake-word model
+   files under the tag `app/wakeword-models.sha256` names. Check the hashes first:
+
+   ```bash
+   cd /path/to/the/five/model/files
+   shasum -a 256 -c <(grep -v '^#\|^release-tag' /path/to/sotto/app/wakeword-models.sha256)
+   gh release create wake-models-v1 --repo doyled-it/sotto --prerelease \
+     --title "Wake-word models v1" --notes "Models for the Hey Sotto wake word." \
+     embedding_model.tflite hey_sotto.tflite hey_sotto_speaker.tflite melspectrogram.tflite voicematch_refs.bin
+   ```
+3. **C. The update key pair.** Run `keygen` as in "Publishing a release" above. Keep the private
+   half in `~/.config/sotto/update-key` (mode 600) and back it up offline. Put the public half
+   and `SOTTO_UPDATE_FEED_URL=https://sotto.doyled-it.com/appcast.xml` into `release.env`.
+   Without both, the release job fails before it builds.
+4. **Environment and runner.** Complete "Owner setup, once" above: the runner group, the
+   `release` environment with a required reviewer, and
+   `gh secret set RELEASE_ENV_READ_TOKEN --env release`. Check that `uv` and `gh` are on the
+   PATH of the launchd runner service (see "Runner requirements"). Confirm with
+   `launchctl print gui/$(id -u)/<the runner's label> | grep -i path`, or run
+   `command -v uv gh` from a workflow step on that runner.
+5. **D. Run the release into a draft.** Merge the version PR (labeled `version:minor`). The
+   bump pushes the tag and dispatches `release.yml`. If the log says it could not dispatch,
+   run `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. Approve the `release`
+   environment twice (`resolve`, then `publish`). When it finishes, `gh release view vX.Y.Z`
+   shows a draft with the `.dmg` and the `.apk`. The job summary prints the APK certificate
+   SHA-256; write it down.
+6. **E. Test on a clean Mac and the real phone.** Use a Mac, or a fresh user account, that has
+   never run Sotto. Download the draft's `.dmg` in a browser or with
+   `gh release download vX.Y.Z --pattern '*.dmg'`, so the file is quarantined. Then check:
+   - Gatekeeper opens the disk image and the app with no warning, with the network unplugged
+     too (a stapled build needs no Apple lookup).
+   - Run Sotto once straight from the mounted disk image, without copying it. Quit it, eject,
+     reboot, and confirm the services still start (`grep -l Volumes ~/Library/LaunchAgents/com.doyled-it.sotto.*.plist`
+     prints nothing).
+   - Ollama.app with no command-line link: install the official Ollama app, decline its
+     "install command line" prompt, and open Sotto. Dependencies must see the engine, not
+     report it missing.
+   - A Mac with no model yet: the Model step offers the recommended model with a Download
+     button, and the Models pane offers it after launch.
+   - Engine pin: compare the engine version Sotto reports with the live one
+     (`curl -s localhost:11434/api/version`). A newer engine shows the amber note, not an error.
+   - First orchestrator start: from a cold launch, Services shows the orchestrator ready
+     inside the 120 s readiness window, with no restart loop (Gatekeeper scans every library
+     the first time).
+   - Install the `.apk` on the phone (allow the install prompt), then verify the fingerprint:
+     `apksigner verify --print-certs sotto-X.Y.Z.apk` must print the digest from step D.
+   - Pair with the six-digit comparison and run one voice turn end to end.
+7. **F. Publish.** Only after E passes: generate the feed from the draft's `.dmg` with
+   `mac-app/scripts/make-appcast.sh` (see "Publishing a release"), then make the release
+   public with `gh release edit vX.Y.Z --draft=false`. Commit `docs/appcast.xml` on a branch
+   and merge it, so Pages serves it. Last, open `https://sotto.doyled-it.com/appcast.xml` and
+   confirm the item names the new version.
 
 ## Why a native supervisor, not just Docker
 
