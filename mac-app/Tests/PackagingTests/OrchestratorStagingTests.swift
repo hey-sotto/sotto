@@ -53,6 +53,8 @@ final class OrchestratorStagingTests: XCTestCase {
     /// A codesign stand-in. Signing calls are logged to `log` and remembered; `--verify` and
     /// `-d` answer from what was remembered, the way the real tool answers from the file. A file
     /// whose name matches `STUB_SKIP` is never remembered, so it reads as unsigned.
+    /// `STUB_NORUNTIME` and `STUB_NOTIMESTAMP` drop the runtime flag or the timestamp line for a
+    /// matching file.
     private func makeCodesignStub(log: URL) throws -> URL {
         let stub = root.appendingPathComponent("codesign-stub.sh")
         let signed = root.appendingPathComponent("signed.list")
@@ -65,9 +67,15 @@ final class OrchestratorStagingTests: XCTestCase {
         -d*)
             file="${@: -1}"
             if grep -qxF "$file" "$signed"; then
-                echo "flags=0x10000(runtime)" >&2
+                if [[ -n "${STUB_NORUNTIME:-}" && "$file" == *"$STUB_NORUNTIME" ]]; then
+                    echo "flags=0x2(adhoc)" >&2
+                else
+                    echo "flags=0x10000(runtime)" >&2
+                fi
                 echo "Authority=Developer ID Application: Test" >&2
-                echo "Timestamp=Nov 29, 2026 at 12:00:00" >&2
+                if [[ -z "${STUB_NOTIMESTAMP:-}" || "$file" != *"$STUB_NOTIMESTAMP" ]]; then
+                    echo "Timestamp=Nov 29, 2026 at 12:00:00" >&2
+                fi
                 exit 0
             fi
             echo "$file: code object is not signed at all" >&2
@@ -203,6 +211,63 @@ final class OrchestratorStagingTests: XCTestCase {
             environment: ["CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
         )
         XCTAssertEqual(result.status, 0, result.output)
+    }
+
+    func testAMachOWithoutTheHardenedRuntimeFlagFailsTheStage() throws {
+        let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
+        let result = try stage(
+            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            environment: ["CODESIGN": stub.path, "STUB_NORUNTIME": "libpython.dylib"]
+        )
+        XCTAssertNotEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("hardened runtime"), result.output)
+        XCTAssertTrue(result.output.contains("libpython.dylib"), "names the file: \(result.output)")
+    }
+
+    func testARealIdentityWithoutASecureTimestampFailsTheStage() throws {
+        let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
+        let result = try stage(
+            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            environment: [
+                "CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test",
+                "STUB_NOTIMESTAMP": "pkg/sub/ext.so",
+            ]
+        )
+        XCTAssertNotEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("secure timestamp"), result.output)
+        XCTAssertTrue(result.output.contains("ext.so"), "names the file: \(result.output)")
+    }
+
+    func testAMachOThatFileMisreportsStillFailsTheStage() throws {
+        // A `file` stand-in that calls ext.so plain data. Detection by `file` alone would leave
+        // that real Mach-O unsigned and unverified; the byte-magic pass must catch it.
+        let bin = root.appendingPathComponent("bin")
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        let fileStub = bin.appendingPathComponent("file")
+        let body = "#!/bin/bash\nif [[ \"${@: -1}\" == *ext.so ]]; then echo data; exit 0; fi\n"
+            + "exec /usr/bin/file \"$@\"\n"
+        try Data(body.utf8).write(to: fileStub)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fileStub.path)
+        let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
+        let result = try stage(
+            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            environment: ["CODESIGN": stub.path, "PATH": "\(bin.path):/usr/bin:/bin"]
+        )
+        XCTAssertNotEqual(result.status, 0, "a missed Mach-O must not pass: \(result.output)")
+        XCTAssertTrue(result.output.contains("ext.so"), "names the file: \(result.output)")
+    }
+
+    /// Smoke test (a string check, not a package run: package.sh needs swift, cargo and a full
+    /// bundle). It pins the wiring nothing else covers: package.sh runs prepare-orchestrator.sh,
+    /// hands it the signing identity, and passes the orchestrator entitlements file.
+    func testPackageShCallsPrepareOrchestratorWithTheIdentityAndEntitlements() throws {
+        let package = try String(contentsOf: scripts.appendingPathComponent("package.sh"), encoding: .utf8)
+        XCTAssertTrue(
+            package.contains("SOTTO_CODESIGN_IDENTITY=\"$identity\" \"$mac_app_dir/scripts/prepare-orchestrator.sh\""),
+            "package.sh must call prepare-orchestrator.sh with the identity"
+        )
+        XCTAssertTrue(package.contains("Signing/orchestrator.entitlements"))
+        XCTAssertTrue(package.contains("\"$dist_dir\" \"$contents_dir\" \"$orchestrator_entitlements\""))
     }
 
     func testAnExecutableFromInsideAFolderBuildIsRefusedAsASingleBinary() throws {

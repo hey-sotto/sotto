@@ -99,8 +99,9 @@ SwiftPM build has no `actool` step, so an `.icns` is the portable form here.
 ### Bundled native service helpers
 
 The supervisor resolves each service executable inside the bundle first
-(`Contents/Resources/sotto-orchestrator`, then `Contents/MacOS`), then the standard package-manager and system locations, never
-`PATH`. `package.sh` stages the helpers it can build reproducibly:
+(`Contents/Resources/sotto-orchestrator`, then `Contents/MacOS`), then the standard
+package-manager and system locations, never `PATH`. `package.sh` stages the helpers it can
+build reproducibly:
 
 - the Rust iroh sidecar (`sotto-sidecar`), built from [`../sidecar`](../sidecar).
 - the orchestrator (`sotto-orchestrator`), a PyInstaller onedir folder built by
@@ -274,6 +275,9 @@ Runner requirements:
 
 - Xcode (for `codesign`, `notarytool`, `stapler`), Swift, and cargo must be installed on the
   runner. The macOS CI runner already has them.
+- `uv` must be installed on the runner, with network access the first time: the job runs
+  `uv python install 3.13` so the orchestrator build has the interpreter CI tests, and uv
+  downloads it into its own data directory if it is missing.
 - `openssl` (system default) for the ephemeral keychain password. No login-keychain unlock is
   needed anymore: the job creates, unlocks, uses, and deletes its own signing keychain, so the
   interactive `security set-key-partition-list` workaround is no longer required.

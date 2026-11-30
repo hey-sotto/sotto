@@ -58,6 +58,33 @@ if [[ -d "$source_path" ]]; then
         fi
     done < <(find "$dest" -type f | awk -F/ '{print NF " " $0}' | sort -rn | cut -d' ' -f2-)
 
+    # An independent pass by magic bytes over every regular file, so a Mach-O that `file`
+    # misreports (or cannot open) fails here and not at Apple's notary scan. Thin and fat
+    # Mach-O headers, both byte orders: feedface, feedfacf, cefaedfe, cffaedfe, cafebabe,
+    # bebafeca.
+    missed=0
+    while IFS= read -r file; do
+        magic="$(od -An -tx1 -N4 "$file" 2>/dev/null | tr -d ' \n')"
+        case "$magic" in
+        cffaedfe | cafebabe | bebafeca | feedfacf | feedface | cefaedfe)
+            found=0
+            for known in "${macho_files[@]}"; do
+                if [[ "$known" == "$file" ]]; then
+                    found=1
+                    break
+                fi
+            done
+            if [[ "$found" -eq 0 ]]; then
+                echo "stage-orchestrator.sh: Mach-O not in the signed set (file(1) missed it): $file" >&2
+                missed=1
+            fi
+            ;;
+        esac
+    done < <(find "$dest" -type f)
+    if [[ "$missed" -ne 0 ]]; then
+        exit 1
+    fi
+
     # Nested Mach-O first, deepest path first; the main executable is signed last.
     for file in "${macho_files[@]}"; do
         [[ "$file" == "$main" ]] && continue
