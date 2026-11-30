@@ -168,6 +168,10 @@ public struct ProcessServiceRunner: ServiceRunner {
     /// code, so the folder's data files would fail the outer app signature.
     public static let bundledOrchestratorDirectory = "Contents/Resources/sotto-orchestrator"
 
+    /// Where the official Ollama.app keeps its `ollama` binary. It is searched so a Mac that
+    /// installed the app and declined its "install command line" prompt still has an engine.
+    public static let ollamaAppDirectory = URL(fileURLWithPath: "/Applications/Ollama.app/Contents/Resources")
+
     /// The default trusted resolution directories for the running app, bundle first.
     public static var defaultTrustedDirectories: [URL] {
         trustedDirectories(forBundleAt: Bundle.main.bundleURL, resourceURL: Bundle.main.resourceURL)
@@ -189,7 +193,11 @@ public struct ProcessServiceRunner: ServiceRunner {
             bundleURL.appendingPathComponent("Contents/MacOS"),
             resourceURL ?? bundleURL.appendingPathComponent("Contents/Resources"),
         ]
-        for path in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+        for path in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            directories.append(URL(fileURLWithPath: path))
+        }
+        directories.append(ollamaAppDirectory)
+        for path in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
             directories.append(URL(fileURLWithPath: path))
         }
         return directories

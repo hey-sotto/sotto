@@ -19,12 +19,11 @@ public enum EnginePin {
         guard let evalDataDirectory else {
             return nil
         }
-        for file in PackagedComparison.files(in: evalDataDirectory) {
-            if let version = pin(inFile: file) {
-                return version
-            }
+        // The same one-suite rule as the recommendation: the suite the marker names.
+        guard let file = PackagedComparison.serverSuiteFile(in: evalDataDirectory) else {
+            return nil
         }
-        return nil
+        return pin(inFile: file)
     }
 
     private static func pin(inFile file: URL) -> EngineVersion? {

@@ -47,7 +47,7 @@ public enum DependencyID: String, Sendable, CaseIterable, Identifiable {
         case .orchestrator, .sidecar:
             "Reinstall Sotto: this helper ships inside the app bundle."
         case .model:
-            "Download a model from the Models section, for example gemma4:26b."
+            "Choose and download one in the next step."
         }
     }
 
@@ -129,11 +129,14 @@ public struct DependencyReport: Sendable, Equatable {
 
     /// The dependencies known to be absent, which is what onboarding stops on.
     ///
+    /// A missing model never blocks: the Model step after this one owns the download, and a
+    /// fresh Ollama with no models is the normal first install.
+    ///
     /// An `unknown` is deliberately not blocking: it usually means a service is simply
     /// not running yet, and refusing to move on would strand the operator on a check
     /// that only turns green after the fleet starts.
     public var blocking: [DependencyCheck] {
-        checks.filter { $0.status == .missing }
+        checks.filter { $0.status == .missing && $0.id != .model }
     }
 
     /// Whether every dependency is satisfied.

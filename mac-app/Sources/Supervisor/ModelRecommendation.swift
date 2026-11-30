@@ -66,7 +66,7 @@ enum PackagedComparison {
         evalDataDirectory.appendingPathComponent("comparison", isDirectory: true)
     }
 
-    /// Every suite's file, newest suite first. The engine pin reads the first that has one.
+    /// Every suite's file, newest suite first. Only `serverSuiteFile` uses it, to find the only suite.
     static func files(in evalDataDirectory: URL) -> [URL] {
         let suites = (try? FileManager.default.contentsOfDirectory(
             at: comparisonDirectory(in: evalDataDirectory), includingPropertiesForKeys: nil

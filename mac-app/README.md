@@ -72,7 +72,7 @@ make package
 
 The script builds `--configuration release`, assembles `Sotto.app/Contents` around the
 `SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, renders
-the app icon into `Contents/Resources/Sotto.icns`, stages the sidecar into
+the committed app icon `Resources/AppIcon.icns` into `Contents/Resources/AppIcon.icns`, stages the sidecar into
 `Contents/MacOS` and the orchestrator folder into `Contents/Resources/sotto-orchestrator`,
 signs the orchestrator inside out first (`stage-orchestrator.sh`), then the sidecar, then the
 bundle (so a nested file does not invalidate the signature), and wraps it in a `UDZO`
@@ -80,21 +80,24 @@ bundle (so a nested file does not invalidate the signature), and wraps it in a `
 
 ### App icon
 
-The icon is generated from source, not committed as binary exports. `AppIcon.swift` in
-the `Packaging` library defines the artwork as fractions of the canvas: the five-bar Sotto
-waveform mark (the same signature the menu-bar `WaveformGlyph` draws, frozen at rest) in
-amber on a near-black rounded tile, matching the palette in
-[`../CLAUDE.md`](../CLAUDE.md). `package.sh` renders it to every macOS slot:
+The icon is the committed `Resources/AppIcon.icns`, a build asset regenerated from the
+commissioned logo in [`../brand/`](../brand/) with `brand/build-icons.sh`. `package.sh` copies
+it to `Contents/Resources/AppIcon.icns`, and `CFBundleIconFile` names `AppIcon`. There is no
+asset catalog: a SwiftPM build has no `actool` step, so an `.icns` is the portable form here.
+The menu-bar item is not the icon: it stays the live `WaveformGlyph`, a health signal.
 
-```bash
-swift run sotto-package iconset --output dist/Sotto.iconset
-iconutil --convert icns dist/Sotto.iconset --output Sotto.icns
-```
+### Evaluation data
 
-One definition covers 16pt through 512pt at 1x and 2x, so no slot can drift from the
-others, and a palette change is a one-line edit rather than ten re-exported PNGs.
-`CFBundleIconFile` names the resulting `Sotto` resource. There is no asset catalog: a
-SwiftPM build has no `actool` step, so an `.icns` is the portable form here.
+The bundle carries the evaluation data the orchestrator and the first-run Model step read.
+`package.sh` stages `server/orchestrator/eval/comparison/<suite>/comparison.json` at
+`Contents/Resources/EvalData/comparison/<suite>/comparison.json` and writes the suite name to
+`EvalData/suite_version`. That marker is the one source for which suite the app reads (the
+recommended model and the engine pin) and which one the frozen orchestrator reads
+(`SOTTO_EVAL_DATA_DIR` is set from the bundle). The suite name comes from
+`orchestrator.eval.baseline.SUITE_VERSION`, probed with `uv run --locked`, and the probe is
+fatal. A missing `comparison.json` fails the build: without it every model reads "Not
+evaluated" and none is recommended. The scorecards ship separately at
+`Contents/Resources/EvalBaselines`.
 
 ### Bundled native service helpers
 
@@ -237,17 +240,79 @@ staple offline, pull the network first: a stapled build launches without contact
 #### Automated releases (CI)
 
 Once the manual build works, you never have to export those variables or run the script by
-hand again. `.github/workflows/release.yml` runs the same `package.sh` on a version tag (the
-one `version-bump.yml` pushes when a `version:*` PR merges to `main`), builds the signed,
-notarized `.dmg`, and attaches it to a GitHub Release. `workflow_dispatch` rebuilds an
-existing tag on demand.
+hand again. `.github/workflows/release.yml` runs the same `package.sh`, builds the signed,
+notarized `.dmg` and the signed APK, and creates one draft GitHub Release holding both.
 
-The signing key never enters GitHub. The job runs only on the self-hosted macOS runner that
-carries the signing material, selected by a `sotto-release` runner label, and reads that
-material from the runner itself: the Developer ID identity from the login keychain and the
-notary key from a file on disk. The four `SOTTO_*` values are not secret once the `.p8` stays
-local, so they live in `~/.config/sotto/release.env` on that runner, never in repository
-secrets:
+A release starts from `version-bump.yml`. When a `version:*` PR merges to `main`, that workflow
+pushes the `vX.Y.Z` tag and dispatches `release.yml` with it. The bump commit carries
+`[skip ci]`, so the tag push alone never fires anything, and `release.yml` has no push trigger.
+When the bump logs "could not dispatch release.yml" (an expired `RELEASE_TOKEN` is the usual
+cause), run it by hand: `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. It must be
+dispatched from `main`, with a tag that matches `vX.Y.Z` and is an ancestor of `origin/main`;
+each job checks both before it does anything else.
+
+The build jobs hold `contents: read` and their checkouts keep no credentials, so no build step
+can read a write token. A small `publish` job, which runs no repository code, holds
+`contents: write`. It downloads the two artifacts and creates the release once, as a draft.
+You publish the draft yourself after checking it. A failed build job therefore never leaves a
+half-published release.
+
+The first job, `resolve`, and the `publish` job run in the GitHub environment `release`, so you
+approve twice per release: before any signing starts, and again before the draft is created. `resolve` checks
+the tag, requires `VERSION` to equal the tag without the `v`, requires the tag's commit to be an
+ancestor of `origin/main`, reads the `release` environment and fails if it has no required
+reviewer or is not limited to `main`, and resolves the tag to one commit SHA. `dmg` and `apk`
+check out that SHA. `publish` refuses a release that is already published and never overwrites
+its assets; it creates a draft only when no release exists.
+
+The `if: github.ref == 'refs/heads/main'` guards, the tag checks and the environment preflight
+in the file are consistency guards, not a security boundary. `gh workflow run release.yml --ref
+<branch>` runs the copy of the file on that branch, and an edited copy can drop every check.
+The real boundary is the owner setup below. The workflow creates neither piece.
+
+Owner setup, once:
+
+1. Restrict the signing runner to the workflow on `main`. Settings -> Actions -> Runner groups
+   (organization level, or the repository's runners page for a personal account): put the
+   `sotto-release` runner in its own group, set Workflow access to "Selected workflows", and add
+   `doyled-it/sotto/.github/workflows/release.yml@refs/heads/main`. A branch copy of any
+   workflow then never receives the signing runner. A personal repository has no runner groups;
+   in that case keep the runner registered only while a release runs, or move it to an
+   organization.
+2. Create the `release` environment: Settings -> Environments -> New environment. Add yourself
+   as a required reviewer, set Deployment branches and tags to "Selected branches and tags" with
+   only `main`, and leave "Prevent self-review" off (the bump's dispatch runs as you, and you
+   could not approve your own release otherwise). Reading these rules needs
+   Administration: read, which the job's own token lacks: add a fine-grained token with only that
+   one permission on this repository as an environment secret on `release` (not a repository
+   secret, which any branch workflow could read), or the check fails closed:
+   `gh secret set RELEASE_ENV_READ_TOKEN --env release`. The environment can also be made
+   through the API:
+
+   ```bash
+   gh api -X PUT repos/doyled-it/sotto/environments/release --input - <<'JSON'
+   {"reviewers": [{"type": "User", "id": <your numeric user id>}],
+    "prevent_self_review": false,
+    "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+   JSON
+   gh api -X POST repos/doyled-it/sotto/environments/release/deployment-branch-policies \
+     -f name=main -f type=branch
+   ```
+
+`resolve` re-checks step 2 on every run and fails closed: if the token cannot read the
+environment, it stops and names the manual check. Step 1 it cannot see; verify it yourself.
+`publish` also fails if the tag now points at a different commit than the one that was built.
+A tag protection rule on `v*` (Settings -> Rules) is an optional extra that stops a pushed tag
+from being moved.
+
+The signing key never enters GitHub. The jobs run only on the self-hosted macOS runner that
+carries the signing material, selected by a `sotto-release` runner label, and read their
+settings from the runner itself, in `~/.config/sotto/release.env`, never in repository
+secrets. The signing identity comes from one place: the Developer ID `.p12` below. The job
+builds a throwaway keychain from it and deletes it afterwards. The runner's login keychain is
+never read or changed, so an identity that exists only there is not enough. Of the six keys
+below, only the identity name and the three notary values go job-wide. The `.p12` path and its
+password reach the keychain step alone.
 
 ```bash
 # On the release runner, once:
@@ -278,6 +343,8 @@ Runner requirements:
 - `uv` must be installed on the runner, with network access the first time: the job runs
   `uv python install 3.13` so the orchestrator build has the interpreter CI tests, and uv
   downloads it into its own data directory if it is missing.
+- `uv` and `gh` must be on the PATH of the launchd runner service (it does not read your shell
+  profile). The apk job adds only `JAVA_HOME/bin`.
 - `openssl` (system default) for the ephemeral keychain password. No login-keychain unlock is
   needed anymore: the job creates, unlocks, uses, and deletes its own signing keychain, so the
   interactive `security set-key-partition-list` workaround is no longer required.
@@ -346,12 +413,14 @@ Then:
   pre-release with `app/scripts/fetch-wake-models.sh` (checksums in `app/wakeword-models.sha256`)
   and fails before the build if one is missing or altered. It uses the GitHub CLI (`gh`) on the
   runner (the publish steps need it too) and the workflow's own token, so there is nothing else to
-  set up. That token carries the workflow's `contents: write`; the script is repo code from the
-  tagged checkout and installs nothing before every hash verifies.
-- The GitHub Release goes public as soon as the first of the two jobs (`.dmg`, APK) creates
-  it, so for a short while it can hold one asset. If one job fails, the release stays public
-  with the other asset. Your approval of a release is the `version:*` label on the PR, which
-  is what pushes the tag; there is no later gate.
+  set up. That token is read-only, and the script installs nothing before every hash verifies.
+- The release is a draft until you publish it. The `publish` job runs only when both the
+  `.dmg` and the APK jobs succeeded, and only after you approve the `release` environment, so
+  there is never a public release with one asset.
+- `scripts/fetch-sherpa-models.sh` checks the sherpa AAR and every model archive against
+  `scripts/sherpa-models.sha256` before use and fails on a mismatch or an HTTP error. The
+  committed hashes are first-seen: compare them with the upstream release assets when you bump
+  a version, and update them in the same change. `sentencepiece` is pinned.
 
 ## Why a native supervisor, not just Docker
 

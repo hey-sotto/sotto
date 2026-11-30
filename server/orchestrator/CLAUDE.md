@@ -182,7 +182,6 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   before any write) creates its chat hidden. Every stored user message calls `main.record_user_turn`
   (counts the turn, moves `last_activity_at`, promotes a hidden chat on a turn without the header
   or on its third, `PROMOTE_AFTER_USER_TURNS`). The fused `/v1/voice/turn` records an app turn.
-- `chats.notes_block` is a deferred column: only `get_chat` reads it, so a listing opens no sealed block.
 - **Store lock order and SQLite.** A new store path must keep the SQL store's lock order (project
   row first; `sql_store` module docstring). On SQLite it must take the write lock before its first
   read (`sql_store._hold_sqlite_write_lock`), because pysqlite opens its transaction only at the
@@ -195,7 +194,6 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   write, then one `ChatStore.record_local_turn` transaction: claim `(peer or "", turn_id)` in
   `local_turns`, messages at the clamped `occurred_at` (reply +1 ms), activity only moves up, never
   `record_user_turn`. A lost claim deletes a chat it created; a chat delete drops `local_turns` rows.
-- Open: a chat with no project (old eager New chat) is `404` on a completion. Recall in the turn note is unmeasured (no eval).
 
 ### Project notes, sessions, extraction
 
@@ -301,10 +299,9 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   newer delete is `409 stale_tool_policy`. A chat-scope `PUT` writes its row directly. With no
   `SOTTO_SIDECAR_SOCKET` writes go straight to `tool_policy`; with one they wait up to 5 s for the
   Mac's id, else `503 sync_starting` having written nothing.
-- **Locked** (panic lock, or an encrypted store with no key): the attach loop keeps running, a new
-  `hello` gets `error {code: internal, message: locked}`, the passes wait and retry, the projection
-  hook stands down. A panic pauses the acceptor through a registered closer; `POST /v1/unlock`
-  resumes it and reruns both passes.
+- **Locked** (panic lock, or an encrypted store with no key): the passes wait and retry and the
+  projection hook stands down. A panic pauses the acceptor through a registered closer; `POST
+  /v1/unlock` resumes it and reruns both passes.
 
 ## Data at rest
 
@@ -334,14 +331,14 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   unmounts. `/v1/unlock` bumps the epoch each call, so the phone sends the key only to a locked Mac.
 - **`panic.is_locked()` is derived:** the panic flag, or encryption on with no key held. A process
   that boots encrypted without `SOTTO_STORE_KEY` is locked from its first request (middleware 503,
-  `/health/ready` 503, sync `hello` answered `locked`, sweepers and background work stand down), so
+  `/health/ready` 503, sync `hello` answered `locked`), so
   the phone's `StoreKeyDeliverer` sees `orchestrator_locked` and sends the key. `POST /v1/unlock`
   with a key clears it. Tests that call `crypto.configure(enabled=True)` without a key are locked;
   call `crypto.reset_for_test()` after.
 - **The store can fail closed.** `SOTTO_STORE_REQUIRE_EXISTING` (off by default) arms
   `db.preflight_store`, which aborts when the SQLite store file is absent, so an unmounted relocated
   volume cannot make a fresh store on the boot disk. It checks the file, not the parent dir. Run
-  once with the flag off, then arm it (config-and-secrets.md 8.1).
+  (config-and-secrets.md 8.1).
 - **Unlock proves the key (`unlock_check.prove_offered_key`, from `POST /v1/unlock` before
   `panic.unlock`, only when encryption is on and a key is offered).** The canary is one row in
   `store_canary` (id 1, plain `Text`, made with `crypto.encrypt_with_key`, so it reads while locked;
@@ -388,13 +385,12 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   rotation_in_progress` before it proves a key, and its hold runs under `key_switch_lock` against the
   generation read at its start, so a key proved before the commit is never put back after it
   (`/v1/lock` stays reachable). After the commit `_switch_key_after_commit` (skipped under a panic
-  lock, re-locked if one raced it) then `panic.bump_epoch`; a failed bump is logged, the answer stays `200`.
+  lock, re-locked if one raced it) then `panic.bump_epoch`.
 - **SQLite copy `<store>.pre-rotation`** (`VACUUM INTO`, `0600`, sealed with the OLD key) is made before
   the transaction, replaced by a later rotation, removed on failure. It must not outlive a proven
   rotation: `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not lock-exempt; the held key AND
   the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens
   the canary deletes it. `{"probe": true}` (strict bool; the body forbids extra fields) runs the same checks, never deletes, answers `verified`. A restart changes nothing and every start warns while it exists. Never a
   symlink. Postgres: no copy. Any unlock with the new key (restart, lock) deletes the copy before
-  the backup if the phone has not confirmed: until the new key is backed up the phone's Keystore
-  holds the only key. A second phone keeps the old key and fails closed with `key_mismatch` until
-  it restores from phone A's backup (config-and-secrets.md 8.2).
+  the backup if the phone has not confirmed. A second phone fails closed with `key_mismatch`
+  until it restores from phone A's backup (config-and-secrets.md 8.2).

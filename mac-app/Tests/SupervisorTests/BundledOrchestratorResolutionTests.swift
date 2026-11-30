@@ -65,6 +65,20 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
         XCTAssertEqual(locator.locate("sotto-sidecar")?.path, sidecar.path)
     }
 
+    func testTheTrustedListIncludesTheOfficialOllamaAppFolder() {
+        let paths = ProcessServiceRunner.trustedDirectories(forBundleAt: root.appendingPathComponent("Sotto.app"))
+            .map(\.path)
+        XCTAssertTrue(paths.contains(ProcessServiceRunner.ollamaAppDirectory.path))
+        XCTAssertEqual(ProcessServiceRunner.ollamaAppDirectory.path, "/Applications/Ollama.app/Contents/Resources")
+    }
+
+    func testALocatorFindsOllamaInAFakeOfficialAppFolder() throws {
+        let fakeApp = root.appendingPathComponent("Ollama.app/Contents/Resources", isDirectory: true)
+        let ollama = try makeExecutable("ollama", in: fakeApp)
+        let locator = ExecutableLocator(trustedDirectories: [root.appendingPathComponent("empty"), fakeApp])
+        XCTAssertEqual(locator.locate("ollama")?.path, ollama.path)
+    }
+
     func testTheDefaultListLeadsWithTheMainBundlesResourcesFolder() {
         XCTAssertEqual(
             ProcessServiceRunner.defaultTrustedDirectories.first?.lastPathComponent,

@@ -159,17 +159,15 @@ fi
 # generated on the reference host (docs/benchmarks/model-tiers.md, "Sotto Evaluation
 # baselines"), one per measured model. They ship at Contents/Resources/EvalBaselines
 # so PackagedBaselines.swift can read them with no network and no live model. The suite
-# version is derived from orchestrator.eval.baseline.SUITE_VERSION (best-effort, via uv)
-# so the two cannot drift silently; a packaging box with no uv/orchestrator env falls back
-# to the last-known "v1" rather than failing the whole package build over baseline staging.
+# version is derived from orchestrator.eval.baseline.SUITE_VERSION via uv, which
+# build-orchestrator.sh already requires. The probe is fatal: the bundle's EvalData marker and
+# comparison.json must name the suite the frozen orchestrator reads, so a guessed fallback could
+# ship an app whose first run recommends one model while the server recommends none.
 orchestrator_dir="$mac_app_dir/../server/orchestrator"
-eval_suite_version="$(
-    cd "$orchestrator_dir" 2>/dev/null \
-        && uv run python -c 'from orchestrator.eval.baseline import SUITE_VERSION; print(SUITE_VERSION)' 2>/dev/null
-)"
-if [[ -z "$eval_suite_version" ]]; then
-    echo "==> Could not derive eval suite version from orchestrator.eval.baseline; falling back to v1"
-    eval_suite_version="v1"
+if ! eval_suite_version="$(cd "$orchestrator_dir" && uv run --locked python -c 'from orchestrator.eval.baseline import SUITE_VERSION; print(SUITE_VERSION)')" \
+    || [[ -z "$eval_suite_version" ]]; then
+    echo "package.sh: could not derive the eval suite version from orchestrator.eval.baseline (is uv installed and uv.lock current?)" >&2
+    exit 1
 fi
 eval_baselines_src="$mac_app_dir/../server/orchestrator/eval/baselines/$eval_suite_version"
 eval_baselines_dest="$contents_dir/Resources/EvalBaselines"

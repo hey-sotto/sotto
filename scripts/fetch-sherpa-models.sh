@@ -11,13 +11,29 @@ LIBS="$ROOT/app/app/libs"
 ASSETS="$ROOT/app/app/src/main/assets"
 V="1.13.3"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+MANIFEST="$ROOT/scripts/sherpa-models.sha256"
+sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+# fetch URL DEST: download with --fail, then check the file against its line in the manifest
+# (keyed by the URL's file name) before anything uses it. A missing line or a wrong hash aborts.
+fetch() {
+  local url="$1" dest="$2" name want got
+  name="${url##*/}"
+  want="$(awk -v n="$name" '$2 == n { print $1 }' "$MANIFEST")"
+  if [ -z "$want" ]; then echo "error: $name has no sha256 in $MANIFEST." >&2; exit 1; fi
+  curl --fail -sSL -o "$dest" "$url"
+  got="$(sha256_of "$dest")"
+  if [ "$got" != "$want" ]; then
+    rm -f "$dest"
+    echo "error: $name sha256 is $got, expected $want. Nothing was installed from it." >&2
+    exit 1
+  fi
+}
 mkdir -p "$LIBS" "$ASSETS/stt-en" "$ASSETS/punct-en" "$ASSETS/case-en" "$ASSETS/tts-en"
 
-echo "AAR…";   curl -L -o "$LIBS/sherpa-onnx-${V}.aar" \
-  "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${V}/sherpa-onnx-${V}.aar"
+echo "AAR…";   fetch "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${V}/sherpa-onnx-${V}.aar" "$TMP/aar"
+mv "$TMP/aar" "$LIBS/sherpa-onnx-${V}.aar"
 
-echo "STT…";   curl -L -o "$TMP/stt.tar.bz2" \
-  "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-21.tar.bz2"
+echo "STT…";   fetch "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-21.tar.bz2" "$TMP/stt.tar.bz2"
 tar xjf "$TMP/stt.tar.bz2" -C "$TMP"
 S="$TMP/sherpa-onnx-streaming-zipformer-en-2023-06-21"
 cp "$S"/encoder-epoch-99-avg-1.int8.onnx "$S"/decoder-epoch-99-avg-1.int8.onnx \
@@ -36,9 +52,8 @@ cp "$S"/encoder-epoch-99-avg-1.int8.onnx "$S"/decoder-epoch-99-avg-1.int8.onnx \
 STT_BPE_MODEL_URL="https://huggingface.co/marcoyang/icefall-libri-giga-pruned-transducer-stateless7-streaming-2023-04-04/resolve/df8a1ee67abb67244b87d8011ec64ba46c6e97c0/data/lang_bpe_500/bpe.model"
 STT_BPE_MODEL_SHA256="c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5"
 STT_BPE_VOCAB_SHA256="f191a4935f668fa8cd8e607bcd378404f948321cd3134a5ea13d324ba921673d"
-sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 STT_VOCAB_MISSING=""
-echo "STT bpe.vocab…"; curl -L -o "$TMP/stt-bpe.model" "$STT_BPE_MODEL_URL"
+echo "STT bpe.vocab…"; curl --fail -sSL -o "$TMP/stt-bpe.model" "$STT_BPE_MODEL_URL"
 if [ "$(sha256_of "$TMP/stt-bpe.model")" != "$STT_BPE_MODEL_SHA256" ]; then
   echo "error: the STT bpe.model does not match its pinned sha256 ($STT_BPE_MODEL_SHA256)." >&2
   exit 1
@@ -65,16 +80,14 @@ else
 fi
 
 # Punctuation placement: CT-Transformer (zh-en), for good sentence boundaries.
-echo "Punct…"; curl -L -o "$TMP/punct.tar.bz2" \
-  "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2"
+echo "Punct…"; fetch "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2" "$TMP/punct.tar.bz2"
 tar xjf "$TMP/punct.tar.bz2" -C "$TMP"
 P="$TMP/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8"
 rm -f "$ASSETS/punct-en"/*
 cp "$P"/model.int8.onnx "$ASSETS/punct-en/"
 
 # Truecasing: the online CNN-BiLSTM punct model, used only to recover proper-noun casing.
-echo "Case…";  curl -L -o "$TMP/case.tar.bz2" \
-  "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-online-punct-en-2024-08-06.tar.bz2"
+echo "Case…";  fetch "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-online-punct-en-2024-08-06.tar.bz2" "$TMP/case.tar.bz2"
 tar xjf "$TMP/case.tar.bz2" -C "$TMP"
 C="$TMP/sherpa-onnx-online-punct-en-2024-08-06"
 rm -f "$ASSETS/case-en"/*
@@ -82,8 +95,7 @@ cp "$C"/model.int8.onnx "$C"/bpe.vocab "$ASSETS/case-en/"
 
 # On-device TTS: Kokoro (English) via sherpa OfflineTts. espeak-ng-data is bundled and
 # unpacked to the app's filesDir at runtime (espeak needs a real filesystem path).
-echo "TTS…";   curl -L -o "$TMP/tts.tar.bz2" \
-  "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2"
+echo "TTS…";   fetch "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2" "$TMP/tts.tar.bz2"
 tar xjf "$TMP/tts.tar.bz2" -C "$TMP"
 K="$TMP/kokoro-en-v0_19"
 rm -rf "$ASSETS/tts-en"; mkdir -p "$ASSETS/tts-en"
@@ -97,8 +109,7 @@ find "$ASSETS/tts-en/espeak-ng-data" -maxdepth 1 -name '*_dict' ! -name 'en_dict
 # service. It is an open-vocabulary keyword spotter, so the phrase is a line of BPE tokens in
 # keywords.txt rather than a per-phrase trained model, and it is ~100x smaller than the
 # dictation recognizer, which is what makes always-listening affordable on battery.
-echo "KWS…";   curl -L -o "$TMP/kws.tar.bz2" \
-  "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
+echo "KWS…";   fetch "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2" "$TMP/kws.tar.bz2"
 tar xjf "$TMP/kws.tar.bz2" -C "$TMP"
 W="$TMP/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 rm -rf "$ASSETS/kws-en"; mkdir -p "$ASSETS/kws-en"
@@ -116,7 +127,7 @@ KEYWORD_TOKENS="▁HE Y ▁SO T T O"
 printf '%s\n' "$KEYWORD_TOKENS" > "$ASSETS/kws-en/keywords.txt"
 # Write first, then verify: a half-populated kws-en (models but no keywords) would build fine
 # and only fail at runtime, so an unavailable tokenizer must not abort between the two.
-if DERIVED="$(cd "$W" && uv run --quiet --with sentencepiece python -c "
+if DERIVED="$(cd "$W" && uv run --quiet --no-project --python 3.12 --with sentencepiece==0.2.2 python -I -c "
 import sentencepiece as spm
 sp = spm.SentencePieceProcessor()
 sp.load('bpe.model')
