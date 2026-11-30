@@ -72,9 +72,10 @@ make package
 
 The script builds `--configuration release`, assembles `Sotto.app/Contents` around the
 `SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, renders
-the app icon into `Contents/Resources/Sotto.icns`, stages the native service helpers the
-supervisor launches into `Contents/MacOS`, signs the staged helpers bottom-up and then the
-bundle (so a nested helper does not invalidate the signature), and wraps it in a `UDZO`
+the app icon into `Contents/Resources/Sotto.icns`, stages the sidecar into
+`Contents/MacOS` and the orchestrator folder into `Contents/Resources/sotto-orchestrator`,
+signs the orchestrator inside out first (`stage-orchestrator.sh`), then the sidecar, then the
+bundle (so a nested file does not invalidate the signature), and wraps it in a `UDZO`
 `.dmg`. The version comes from the top-level [`../VERSION`](../VERSION).
 
 ### App icon
@@ -98,12 +99,15 @@ SwiftPM build has no `actool` step, so an `.icns` is the portable form here.
 ### Bundled native service helpers
 
 The supervisor resolves each service executable inside the bundle first
-(`Contents/MacOS`), then the standard package-manager and system locations, never
-`PATH`. `package.sh` stages the helpers it can build reproducibly:
+(`Contents/Resources/sotto-orchestrator`, then `Contents/MacOS`), then the standard
+package-manager and system locations, never `PATH`. `package.sh` stages the helpers it can
+build reproducibly:
 
 - the Rust iroh sidecar (`sotto-sidecar`), built from [`../sidecar`](../sidecar).
-- the orchestrator (`sotto-orchestrator`), copied from `SOTTO_ORCHESTRATOR_BIN` when set
-  (a self-contained build produced separately).
+- the orchestrator (`sotto-orchestrator`), a PyInstaller onedir folder built by
+  `scripts/build-orchestrator.sh` and staged whole at `Contents/Resources/sotto-orchestrator/`
+  (not `Contents/Helpers`, which codesign treats as nested code). Set `SOTTO_ORCHESTRATOR_BIN`
+  to a prebuilt folder or single binary to skip the build (a dev override).
 
 Ollama is not vendored (it is a large, separately-pinned third-party binary the runner
 resolves from `/opt/homebrew/bin`, `/usr/local/bin`, or an install path an installer
@@ -271,6 +275,9 @@ Runner requirements:
 
 - Xcode (for `codesign`, `notarytool`, `stapler`), Swift, and cargo must be installed on the
   runner. The macOS CI runner already has them.
+- `uv` must be installed on the runner, with network access the first time: the job runs
+  `uv python install 3.13` so the orchestrator build has the interpreter CI tests, and uv
+  downloads it into its own data directory if it is missing.
 - `openssl` (system default) for the ephemeral keychain password. No login-keychain unlock is
   needed anymore: the job creates, unlocks, uses, and deletes its own signing keychain, so the
   interactive `security set-key-partition-list` workaround is no longer required.

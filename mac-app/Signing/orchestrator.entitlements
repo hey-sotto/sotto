@@ -5,8 +5,8 @@
 
   Hardened-runtime entitlements for the bundled orchestrator helper only.
 
-  The orchestrator is a self-contained Python build (PyInstaller, staged when
-  SOTTO_ORCHESTRATOR_BIN is set). An embedded CPython allocates writable-then-
+  The orchestrator is a self-contained Python build (a PyInstaller onedir
+  folder staged at Contents/Resources/sotto-orchestrator). An embedded CPython allocates writable-then-
   executable memory and loads its own extension modules, which the hardened
   runtime forbids by default, so a Developer-ID-signed, notarized build of it
   needs these three exceptions or it crashes on launch under Gatekeeper.
