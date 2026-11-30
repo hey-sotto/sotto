@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -40,9 +41,10 @@ from typing import Any
 
 REPO = "doyled-it/sotto"
 STATE_PATH = Path(__file__).resolve().parent / "STATE.json"
-# Only these logins may declare a dependency in an issue comment. A public repo lets anyone
-# comment, so an untrusted "Depends on" line must never gate or unblock work.
-ALLOWED_DEP_AUTHORS: tuple[str, ...] = (REPO.split("/")[0],)
+# Only trusted logins may declare a dependency in an issue comment. A public repo lets anyone
+# comment, so an untrusted "Depends on" line must never gate or unblock work. The set is
+# resolved lazily (never at import) by allowed_dep_authors().
+_dep_authors_cache: frozenset[str] | None = None
 
 _RESERVED = {"status:needs-human", "status:in-progress", "status:done"}
 _REF = re.compile(r"#(\d+)")
@@ -52,6 +54,46 @@ _PHASE = re.compile(r"[Pp]hase\s+(\d+)")
 def _gh_json(args: list[str]) -> Any:
     out = subprocess.run(["gh", *args], capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
+
+
+def _reset_dep_authors() -> None:
+    """Forget the resolved author set (tests)."""
+    global _dep_authors_cache
+    _dep_authors_cache = None
+
+
+def allowed_dep_authors() -> frozenset[str]:
+    """Lowercase logins whose issue comments may declare dependencies.
+
+    Order: the ``SOTTO_DEP_AUTHORS`` env var (comma list); else the authenticated ``gh`` user
+    plus the repo's collaborators with write access; else the repo owner's login. An empty
+    result means every comment is ignored (never fail open), with one warning on stderr.
+    Resolved on first use and cached, so importing the module touches no network.
+    """
+    global _dep_authors_cache
+    if _dep_authors_cache is not None:
+        return _dep_authors_cache
+    raw = os.environ.get("SOTTO_DEP_AUTHORS")
+    if raw is not None:
+        logins = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    else:
+        try:
+            logins = {str(_gh_json(["api", "user"])["login"]).lower()}
+            collaborators = _gh_json(["api", f"repos/{REPO}/collaborators?per_page=100"])
+            logins |= {
+                str(c["login"]).lower()
+                for c in collaborators
+                if (c.get("permissions") or {}).get("push")
+            }
+        except Exception:  # noqa: BLE001 - any gh failure falls back to the owner
+            logins = {REPO.split("/")[0].lower()}
+    if not logins:
+        print(
+            "warning: no trusted dependency authors; comment 'Depends on' lines are ignored",
+            file=sys.stderr,
+        )
+    _dep_authors_cache = frozenset(logins)
+    return _dep_authors_cache
 
 
 def read_state() -> dict[str, Any]:
@@ -91,7 +133,7 @@ def parse_deps(number: int, body: str) -> set[int]:
         ).get("comments", [])
         for comment in comments:
             login = (comment.get("author") or {}).get("login")
-            if login not in ALLOWED_DEP_AUTHORS:
+            if not login or login.lower() not in allowed_dep_authors():
                 continue
             for line in comment.get("body", "").splitlines():
                 if line.strip().lower().startswith("depends on"):
