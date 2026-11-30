@@ -296,9 +296,9 @@ keytool -genkeypair -v -keystore ~/.config/sotto/sotto-release.jks -alias sotto 
   -keyalg RSA -keysize 4096 -validity 10000
 chmod 600 ~/.config/sotto/sotto-release.jks
 
-# The passphrase you just chose, in a mode 600 file. Keep it off the command line.
-umask 077
-printf '%s\n' '<the passphrase>' > ~/.config/sotto/android-keystore.pass
+# The passphrase you just chose, in a mode 600 file. Type it at the silent prompt, so it
+# never reaches your shell history. The subshell keeps the umask to this one command.
+( umask 077; IFS= read -rs pass; printf '%s\n' "$pass" > ~/.config/sotto/android-keystore.pass )
 chmod 600 ~/.config/sotto/android-keystore.pass
 ```
 
@@ -310,9 +310,17 @@ SOTTO_ANDROID_KEY_ALIAS=sotto
 SOTTO_ANDROID_KEYSTORE_PASS_FILE=/Users/you/.config/sotto/android-keystore.pass
 # Only if the key has its own passphrase, different from the keystore's:
 # SOTTO_ANDROID_KEY_PASS_FILE=/Users/you/.config/sotto/android-key.pass
+# The toolchain. A launchd-run runner has none of these in its environment, so this file is
+# where the SDK path is set (the job forwards these keys and no others from it):
+ANDROID_HOME=/Users/you/Library/Android/sdk
+ANDROID_SDK_ROOT=/Users/you/Library/Android/sdk
+JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home
 # The NDK the sidecar library is cross-compiled with (scripts/build-android-sidecar.sh):
 ANDROID_NDK_HOME=/opt/homebrew/share/android-ndk
 ```
+
+Write each line as `KEY=value` with no `export`. Quotes around a value, CRLF line endings
+and a missing final newline are tolerated. Only the keys named in this section are read.
 
 Then:
 
@@ -323,9 +331,18 @@ Then:
   `keytool -list -v -keystore ~/.config/sotto/sotto-release.jks -alias sotto`. Publish it with
   the release notes. Anyone can then check a downloaded APK:
   `apksigner verify --print-certs sotto-<version>.apk` must print the same digest.
-- The runner needs a JDK 17, the Android SDK with `build-tools` (zipalign and apksigner are
-  found under `ANDROID_HOME` or `ANDROID_SDK_ROOT`, newest build-tools wins), the NDK,
-  `cargo-ndk`, and the `aarch64-linux-android` rustup target.
+- The runner needs a JDK 17 (`JAVA_HOME` above, checked before the build), the Android SDK with
+  `build-tools` (zipalign and apksigner are found under `ANDROID_HOME` or `ANDROID_SDK_ROOT`,
+  newest stable build-tools wins), the NDK, `cargo-ndk`, and the `aarch64-linux-android` rustup
+  target.
+- The wake-word models are not committed. The job downloads them from the `wake-models-v1`
+  pre-release with `app/scripts/fetch-wake-models.sh` (checksums in `app/wakeword-models.sha256`)
+  and fails before the build if one is missing or altered. Nothing to set up on the runner
+  beyond the workflow's own token.
+- The GitHub Release goes public as soon as the first of the two jobs (`.dmg`, APK) creates
+  it, so for a short while it can hold one asset. If one job fails, the release stays public
+  with the other asset. Your approval of a release is the `version:*` label on the PR, which
+  is what pushes the tag; there is no later gate.
 
 ## Why a native supervisor, not just Docker
 

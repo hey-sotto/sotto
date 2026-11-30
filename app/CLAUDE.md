@@ -22,17 +22,16 @@ actions. The root `CLAUDE.md` still applies. Code lives under
   Framed sync and control `receive()` close the stream when cancelled; a receive that finishes
   leaves it open. `TunnelingStoreRotationClient` closes itself from its own watchdog.
 - REST clients throw `RestHttpException` (status plus error envelope) for a refusal and a plain
-  `IllegalStateException` for a transport fault. Tell them apart by type, never by message.
+  `IllegalStateException` for a transport fault or a reply with no status line. Tell them apart by
+  type, never by message.
 - Decorators over `ChatCompletionsClient` (alerting, unlocking, fallback, pairing-aware) must forward
   every argument, binding and turn id included: `stream(messages, voice, turnId, binding)` is the one
   abstract method so no implementation can drop the ids.
-- Gate: `./gradlew ktlintCheck detekt test`. JVM tests use software Keystore keys and fake audio,
-  so several traps below only show on a device. Loop a flaky test with `--no-build-cache`.
-- Release signing is not in Gradle: `buildTypes.release` has no `signingConfig`, so Gradle emits
-  `app-release-unsigned.apk`, and the `apk` job in `release.yml` (`sotto-release` runner) runs
-  `scripts/sign-apk.sh` (`zipalign`, `apksigner` with `file:` passphrases from mode 600 files named
-  in `~/.config/sotto/release.env`). Never add a signingConfig, a passphrase argument or a key to
-  the repo or GitHub secrets. Losing the keystore strands phones. Runbook: `mac-app/README.md`.
+- Gate: `./gradlew ktlintCheck detekt test`. JVM tests pass on software Keystore keys and fake audio,
+  so several traps below only show on a device. Gradle's build cache replays a passed test task, so
+  loop a flaky test with `--no-build-cache` (and `cleanTestDebugUnitTest`).
+- Release signing is not in Gradle (no `signingConfig`, never add one): the `apk` job in `release.yml`
+  signs `app-release-unsigned.apk` with `app/scripts/sign-apk.sh`. Runbook: `mac-app/README.md`.
 
 ## Voice
 
@@ -121,8 +120,9 @@ Voice, wake word, overlay and spoken confirmation: read
   `tool:global:*` record and applies a mirror record that beats the store. Every reconcile runs under
   the store's policy lock with a compare-and-set, so a tap is never undone by a sync. The first sync
   is the union of both sides ("on if on anywhere").
-- DataStore must stay at 1.3.0 or newer: older `data` collectors could go stale on an edit during
-  the first read (`ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it).
+- DataStore must stay at 1.3.0 or newer: in 1.1.x and 1.2.x a `data` collector could stay stale when an
+  edit landed during its first read, freezing `ToolPolicyStore.toggles` and the `isEnabled` veto
+  (`ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it).
 - Erase records an off for every stored toggle and cached catalog tool and keeps them until they sync
   to the next paired Mac (it unpairs first), so that Mac's older "on" rows cannot re-enable tools.
 - Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still
@@ -195,9 +195,9 @@ Voice, wake word, overlay and spoken confirmation: read
 
 ## Onboarding, settings, notifications
 
-- Onboarding (`ui/onboarding/`): welcome, microphone, `POST_NOTIFICATIONS` (not below Android 13),
-  notification-listener access, optional Shizuku, optional store-key restore, then pairing. Every
-  grant step is skippable. `OnboardingViewModel` is a JVM state machine with OS reads behind
+- Onboarding (`ui/onboarding/`): welcome, microphone, `POST_NOTIFICATIONS` (dropped below Android
+  13), notification-listener access, optional Shizuku, optional store-key restore, then pairing.
+  Every grant step is skippable. `OnboardingViewModel` is a JVM state machine with OS reads behind
   `OnboardingGrantProbe` / `ShizukuGrantRequest` / `OnboardingCompletion`. Completion is one
   SharedPreferences boolean (`OnboardingCompletionStore`) read synchronously, since it picks the
   `SottoNavHost` start destination. The step rides a `SavedStateHandle` (two steps leave the app).

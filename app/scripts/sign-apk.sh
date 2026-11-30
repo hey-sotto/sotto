@@ -7,7 +7,7 @@
 # Usage: app/scripts/sign-apk.sh <unsigned.apk> <signed-output.apk>
 #        app/scripts/sign-apk.sh --check
 #
-# --check validates the signing setup (env keys, keystore, pass files, SDK tools, java)
+# --check validates the signing setup (env keys, keystore, pass files, SDK tools, JDK 17)
 # and exits, so the workflow can fail before a long build rather than after it.
 #
 # Gradle never sees the key or its passphrase. The signing material comes from
@@ -19,8 +19,8 @@
 # Passphrases are read by apksigner from those files, never from the command line, the
 # environment, or this script's output.
 #
-# zipalign and apksigner come from the newest build-tools under ANDROID_HOME or
-# ANDROID_SDK_ROOT. On success the signing certificate SHA-256 is printed and, when
+# zipalign and apksigner come from the newest stable build-tools under ANDROID_HOME or
+# ANDROID_SDK_ROOT (a preview is used only when no stable version is installed). On success the signing certificate SHA-256 is printed and, when
 # GITHUB_STEP_SUMMARY is set, appended to the job summary.
 set -euo pipefail
 
@@ -53,12 +53,15 @@ key_pass_file="${SOTTO_ANDROID_KEY_PASS_FILE:-}"
 
 [[ -f "$keystore" ]] || fail "keystore not found at SOTTO_ANDROID_KEYSTORE: $keystore. Create it with keytool (see mac-app/README.md)."
 
+# GNU stat first: on Linux `stat -f` means --file-system and prints filesystem info to stdout.
+# BSD stat rejects -c and prints nothing to stdout, so the fallback is clean.
 mode_of() {
-    stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"
+    stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
 }
 
 check_pass_file() {
     local name="$1" path="$2"
+    [[ ! -L "$path" ]] || fail "$name ($path) is a symlink. Point it at the real file, not a link."
     [[ -f "$path" ]] || fail "$name does not point at a file: $path"
     local mode
     mode="$(mode_of "$path")"
@@ -81,15 +84,22 @@ for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
     fi
 done
 [[ -n "$sdk" ]] || fail "no Android SDK build-tools found. Set ANDROID_HOME or ANDROID_SDK_ROOT to an SDK that has build-tools/ (install with sdkmanager \"build-tools;35.0.0\")."
-build_tools="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-[[ -n "$build_tools" ]] || fail "$sdk/build-tools is empty. Install build-tools with sdkmanager \"build-tools;35.0.0\"."
+# Newest stable build-tools. sort -V puts "35.0.0-rc1" after "35.0.0", so previews are only used
+# when no stable version is installed.
+versions="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort -V)"
+stable="$(printf '%s\n' "$versions" | grep -Ev -- '-(rc|preview|alpha|beta)' | tail -n 1 || true)"
+newest="${stable:-$(printf '%s\n' "$versions" | tail -n 1)}"
+[[ -n "$newest" ]] || fail "$sdk/build-tools is empty. Install build-tools with sdkmanager \"build-tools;35.0.0\"."
+build_tools="$sdk/build-tools/$newest"
 zipalign="$build_tools/zipalign"
 apksigner="$build_tools/apksigner"
 [[ -x "$zipalign" ]] || fail "zipalign missing from $build_tools"
 [[ -x "$apksigner" ]] || fail "apksigner missing from $build_tools"
-java -version >/dev/null 2>&1 || fail "no working java (apksigner needs a JDK; set JAVA_HOME or put java on PATH)."
+java_out="$(java -version 2>&1)" || fail "no working java (apksigner needs a JDK; set JAVA_HOME in ~/.config/sotto/release.env or put java on PATH)."
 
 if [[ "$check_only" -eq 1 ]]; then
+    major="$(printf '%s\n' "$java_out" | sed -nE 's/.*version "([0-9]+).*/\1/p' | head -n 1)"
+    [[ "$major" == "17" ]] || fail "the release build needs JDK 17, found ${major:-an unreadable java version}. Set JAVA_HOME to a JDK 17 in ~/.config/sotto/release.env."
     echo "Signing setup OK (build-tools: $build_tools)"
     exit 0
 fi
@@ -100,7 +110,10 @@ trap 'rm -rf "$work"' EXIT
 # 16 KB page alignment for native libraries where this zipalign supports it.
 align_flags=(-f -p)
 check_flags=(-c -p)
-if "$zipalign" 2>&1 | grep -q -- '-P <pagesize_kb>'; then
+# zipalign with no arguments exits nonzero, so capture its usage first: a pipe into grep would
+# fail under pipefail even when the flag is listed.
+usage="$("$zipalign" 2>&1 || true)"
+if [[ "$usage" == *'-P <pagesize_kb>'* ]]; then
     align_flags=(-f -P 16)
     check_flags=(-c -P 16)
 fi

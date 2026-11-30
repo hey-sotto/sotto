@@ -1,0 +1,8 @@
+# Wake-word models for assets/oww, published as assets of a GitHub pre-release.
+# Read by app/scripts/fetch-wake-models.sh. Format: "release-tag <tag>", then "<sha256>  <file>".
+release-tag wake-models-v1
+c0aea21eb84a4ce90a08c870da41b7a7173b45269e6a3207c71d67c40f3a59d8  embedding_model.tflite
+368a81d0b2f1fbf128215f8a70412c7bf250fd178536ec79ebd5ad27756ee7da  hey_sotto_speaker.tflite
+d752410e599d0efc807f685ac911e7b61c78c561c843c1a3a6bab63a8da9f71c  hey_sotto.tflite
+96fa0adccb6e8cf95cb14465409a1a2898ee4a96a85bb9ed3c7eb0e68bf163e8  melspectrogram.tflite
+75bb6d67c333d3412bd1c7a41244381e8638893558c0d70c761792bb363687cd  voicematch_refs.bin

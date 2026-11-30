@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+#
+# Read named keys from the release runner's ~/.config/sotto/release.env. Release workflow
+# steps use it so each step sees only the keys it needs (the Gradle build never gets the
+# Android keystore paths).
+#
+# Usage: scripts/release-env.sh print KEY...           print KEY=value for each named key present
+#        scripts/release-env.sh run KEY[,KEY...] -- CMD...   run CMD with those keys in its environment
+#
+# The file is read from $SOTTO_RELEASE_ENV, default ~/.config/sotto/release.env. Parsing is
+# deliberately forgiving: CRLF line endings, a last line with no newline, a leading `export `,
+# and one pair of surrounding quotes are all accepted. Only the named keys are returned; every
+# other line is ignored. The first `=` splits key from value. `print` writes values to stdout,
+# so only aim it at $GITHUB_ENV for non-secret keys. Works with the macOS system bash 3.2.
+set -euo pipefail
+
+env_file="${SOTTO_RELEASE_ENV:-$HOME/.config/sotto/release.env}"
+
+fail() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+# Print KEY=value for every wanted key found in the file, in file order (a later duplicate wins
+# wherever the output is applied). Written for bash 3.2, the macOS system bash.
+emit() {
+    local wanted=" $* " key value
+    local dq='^"(.*)"$' sq="^'(.*)'\$"
+    while IFS='=' read -r key value || [[ -n "$key" ]]; do
+        key="${key%$'\r'}"
+        value="${value%$'\r'}"
+        key="${key#export }"
+        [[ "$wanted" == *" $key "* ]] || continue
+        if [[ "$value" =~ $dq ]] || [[ "$value" =~ $sq ]]; then
+            value="${BASH_REMATCH[1]}"
+        fi
+        printf '%s=%s\n' "$key" "$value"
+    done < "$env_file"
+}
+
+[[ -f "$env_file" ]] || fail "$env_file not found on this runner."
+
+case "${1:-}" in
+    print)
+        shift
+        emit "$@"
+        ;;
+    run)
+        [[ $# -ge 4 && "$3" == "--" ]] || fail "usage: release-env.sh run KEY[,KEY...] -- CMD..."
+        keys="${2//,/ }"
+        shift 3
+        pairs=()
+        # shellcheck disable=SC2086
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && pairs+=("$line")
+        done < <(emit $keys)
+        exec env ${pairs[@]+"${pairs[@]}"} "$@"
+        ;;
+    *)
+        fail "usage: release-env.sh print KEY... | run KEY[,KEY...] -- CMD..."
+        ;;
+esac

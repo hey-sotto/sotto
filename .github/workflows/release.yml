@@ -5,16 +5,20 @@ name: Release
 #
 # Fires on the version tag that version-bump.yml pushes when a labeled PR merges
 # to main, so a release is: merge a version:* PR -> tag is pushed -> this builds
-# the distributable disk image. workflow_dispatch allows a manual rebuild of an
-# existing tag.
+# the distributable disk image and the phone APK. The release goes public when the
+# first of the two jobs creates it, and the owner's approval is the version:* label
+# on the PR. workflow_dispatch allows a manual rebuild of an existing tag.
 #
 # Signing stays private. This runs only on the self-hosted macOS runner that
 # holds the signing material (the sotto-release label), and reads that material
 # from the runner itself: the Developer ID Application identity from the login
-# keychain, and the App Store Connect notary key from a file on disk. The private
-# key never enters GitHub. All package.sh needs are the four SOTTO_* values, none
-# of them a secret once the .p8 stays local, so they live in a file on the runner
-# (~/.config/sotto/release.env), not in repository secrets. See mac-app/README.md.
+# keychain, the App Store Connect notary key from a file on disk, and the Android
+# release keystore and its mode 600 passphrase file. The private keys never enter
+# GitHub. The settings are plain SOTTO_* values (the .dmg ones, and the
+# SOTTO_ANDROID_* ones for the APK, which are paths and an alias), none of them a
+# secret, so they live in a file on the runner (~/.config/sotto/release.env), not
+# in repository secrets. scripts/release-env.sh reads it, handing each step only
+# the keys it needs. See mac-app/README.md.
 
 on:
   push:
@@ -26,7 +30,7 @@ on:
         required: true
 
 permissions:
-  contents: write # create the release and upload the .dmg asset
+  contents: write # create the release and upload the .dmg and .apk assets
 
 concurrency:
   group: release-${{ github.ref }}
@@ -57,12 +61,8 @@ jobs:
             exit 1
           fi
           # Forward only the expected keys into the job environment.
-          while IFS='=' read -r key value; do
-            case "$key" in
-              SOTTO_CODESIGN_IDENTITY|SOTTO_NOTARY_KEY|SOTTO_NOTARY_KEY_ID|SOTTO_NOTARY_ISSUER|SOTTO_SIGN_P12|SOTTO_SIGN_P12_PASSWORD)
-                printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV" ;;
-            esac
-          done < "$env_file"
+          scripts/release-env.sh print SOTTO_CODESIGN_IDENTITY SOTTO_NOTARY_KEY \
+            SOTTO_NOTARY_KEY_ID SOTTO_NOTARY_ISSUER SOTTO_SIGN_P12 SOTTO_SIGN_P12_PASSWORD >> "$GITHUB_ENV"
           echo "Loaded signing config for identity: ${SOTTO_CODESIGN_IDENTITY:-<unset>}"
 
       - name: Prepare a dedicated signing keychain
@@ -148,7 +148,10 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
-      - name: Load the runner-local Android signing config
+      - name: Load the runner-local build config
+        # Only the toolchain and model paths go job-wide. The signing keys are read
+        # again, by the check and sign steps alone, so the model fetch, the cargo
+        # build and Gradle never see the keystore or pass file paths.
         run: |
           set -euo pipefail
           env_file="$HOME/.config/sotto/release.env"
@@ -158,18 +161,30 @@ jobs:
             echo "SOTTO_ANDROID_KEYSTORE_PASS_FILE (see the Android section of mac-app/README.md)." >&2
             exit 1
           fi
-          # Forward only the expected keys into the job environment.
-          while IFS='=' read -r key value; do
-            case "$key" in
-              SOTTO_ANDROID_KEYSTORE|SOTTO_ANDROID_KEY_ALIAS|SOTTO_ANDROID_KEYSTORE_PASS_FILE|SOTTO_ANDROID_KEY_PASS_FILE|ANDROID_NDK_HOME)
-                printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV" ;;
-            esac
-          done < "$env_file"
+          scripts/release-env.sh print ANDROID_HOME ANDROID_SDK_ROOT JAVA_HOME ANDROID_NDK_HOME >> "$GITHUB_ENV"
+          # A launchd runner has no JDK on PATH; put the configured one first for later steps.
+          java_home="$(scripts/release-env.sh print JAVA_HOME | sed 's/^JAVA_HOME=//')"
+          if [[ -n "$java_home" ]]; then
+            echo "$java_home/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Check the signing setup before building
         # Fails fast with an actionable message: missing release.env key, missing
-        # keystore or pass file, pass file not mode 600, or no SDK build-tools.
-        run: app/scripts/sign-apk.sh --check
+        # keystore or pass file, pass file not mode 600, no SDK build-tools, or a
+        # JDK that is not 17. The signing keys exist only in this step's environment.
+        run: |
+          scripts/release-env.sh run \
+            SOTTO_ANDROID_KEYSTORE,SOTTO_ANDROID_KEY_ALIAS,SOTTO_ANDROID_KEYSTORE_PASS_FILE,SOTTO_ANDROID_KEY_PASS_FILE \
+            -- app/scripts/sign-apk.sh --check
+
+      - name: Fetch the wake-word models
+        # The gitignored assets/oww models are assets of the wake-models-* GitHub
+        # pre-release named in app/wakeword-models.sha256. The script verifies every
+        # SHA-256 and fails, naming the file, before the build if one is missing or
+        # altered. GH_TOKEN is set for this step only.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: app/scripts/fetch-wake-models.sh
 
       - name: Fetch the on-device voice models
         run: scripts/fetch-sherpa-models.sh
@@ -182,6 +197,24 @@ jobs:
             exit 1
           fi
           scripts/build-android-sidecar.sh
+
+      - name: Validate the Gradle wrapper
+        # ci.yml validates the wrapper with gradle/actions/wrapper-validation. This job
+        # holds the signing runner, so check the jar in shell instead of adding an
+        # action. The pin is the sha256 of the committed app/gradle/wrapper/gradle-wrapper.jar,
+        # which is the upstream wrapper jar published for Gradle 8.12 and 8.12.1
+        # (https://services.gradle.org/distributions/gradle-8.12-wrapper.jar.sha256). The
+        # distributionUrl in gradle-wrapper.properties names 8.13, whose own wrapper jar has a
+        # different hash; update the pin together with the jar when it is regenerated.
+        run: |
+          set -euo pipefail
+          expected="2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046"
+          actual="$(shasum -a 256 app/gradle/wrapper/gradle-wrapper.jar | cut -d' ' -f1)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::app/gradle/wrapper/gradle-wrapper.jar sha256 is $actual, expected $expected." >&2
+            echo "A tampered wrapper must not run on the signing runner. If the jar was regenerated on purpose, update the pin in release.yml." >&2
+            exit 1
+          fi
 
       - name: Build the unsigned release APK
         working-directory: app
@@ -198,7 +231,9 @@ jobs:
             exit 1
           fi
           apk="app/dist/sotto-${version}.apk"
-          app/scripts/sign-apk.sh "$unsigned" "$apk"
+          scripts/release-env.sh run \
+            SOTTO_ANDROID_KEYSTORE,SOTTO_ANDROID_KEY_ALIAS,SOTTO_ANDROID_KEYSTORE_PASS_FILE,SOTTO_ANDROID_KEY_PASS_FILE \
+            -- app/scripts/sign-apk.sh "$unsigned" "$apk"
           echo "apk=$apk" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -208,8 +243,8 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          # Same release the .dmg job uses. Whichever job gets here first creates it;
-          # the other falls back to the existing one.
+          # Same release the .dmg job uses. Whichever job gets here first creates it
+          # (and so makes it public); the other falls back to the existing one.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "Sotto ${{ steps.sign.outputs.version }}" --generate-notes \
               || gh release view "$TAG" >/dev/null
