@@ -13,7 +13,8 @@ state lives in GitHub and git, so any run resumes where the last one left off.
 - **`next_issue.py`** is the deterministic selector. It reads `STATE.json`, then
   classifies the milestone's open issues into ready / blocked / reserved by parsing
   their dependency notes and checking whether each dependency is closed or
-  `status:done`. It never picks a `status:needs-human` or in-flight issue.
+  `status:done`. Comment-borne dependency notes count only from the repo owner
+  (`ALLOWED_DEP_AUTHORS`). It never picks a `status:needs-human` or in-flight issue.
 - **`playbook.md`** is the exact per-issue procedure (claim, TDD, review, gate, PR,
   auto-merge into the integration branch, log, unblock).
 

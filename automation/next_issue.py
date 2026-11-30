@@ -23,7 +23,8 @@ Usage:
     python automation/next_issue.py --sync-labels  # fix blocked/status:ready labels
 
 Dependency notes are parsed from either a "## Depends on" body section or a
-comment line beginning with "Depends on:", both referencing issues by number.
+comment line beginning with "Depends on:", both referencing issues by number. Comment
+lines count only from ALLOWED_DEP_AUTHORS (the repo owner by default); body lines always count.
 A dependency is satisfied when that issue is closed or carries status:done.
 """
 
@@ -39,6 +40,9 @@ from typing import Any
 
 REPO = "doyled-it/sotto"
 STATE_PATH = Path(__file__).resolve().parent / "STATE.json"
+# Only these logins may declare a dependency in an issue comment. A public repo lets anyone
+# comment, so an untrusted "Depends on" line must never gate or unblock work.
+ALLOWED_DEP_AUTHORS: tuple[str, ...] = (REPO.split("/")[0],)
 
 _RESERVED = {"status:needs-human", "status:in-progress", "status:done"}
 _REF = re.compile(r"#(\d+)")
@@ -86,6 +90,9 @@ def parse_deps(number: int, body: str) -> set[int]:
             ["issue", "view", str(number), "--repo", REPO, "--json", "comments"]
         ).get("comments", [])
         for comment in comments:
+            login = (comment.get("author") or {}).get("login")
+            if login not in ALLOWED_DEP_AUTHORS:
+                continue
             for line in comment.get("body", "").splitlines():
                 if line.strip().lower().startswith("depends on"):
                     deps |= {int(n) for n in _REF.findall(line)}

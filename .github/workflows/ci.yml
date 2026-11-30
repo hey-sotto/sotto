@@ -46,8 +46,8 @@ jobs:
       docs: ${{ steps.filter.outputs.docs }}
       relay: ${{ steps.filter.outputs.relay }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
           filters: |
@@ -107,10 +107,10 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           enable-cache: true
 
@@ -140,15 +140,15 @@ jobs:
       run:
         working-directory: sidecar
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: sidecar
 
@@ -180,10 +180,10 @@ jobs:
     # fixture skips at runtime when no binary is built; here we build it and set
     # SOTTO_SIDECAR_BIN so the marked tests run for real.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           enable-cache: true
 
@@ -191,10 +191,10 @@ jobs:
         run: uv python install 3.13
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: sidecar
 
@@ -231,7 +231,7 @@ jobs:
       COMPOSE_PROJECT_NAME: sotto-relay-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE: docker compose -f deploy/compose.linux-nvidia.yml -f deploy/compose.relay-ci.yml
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       # The relay self-reports health via a compose healthcheck that probes
       # /healthz over container loopback (see the relay service in the compose
@@ -271,22 +271,22 @@ jobs:
     # assembles the debug APK to prove a clean checkout builds. The Android SDK is
     # provisioned by the setup-android action; no local.properties is committed.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       # Verify the committed gradle-wrapper.jar matches a known-good release
       # checksum before running it, so a tampered wrapper cannot execute in CI
       # (app/README.md: "Wrapper committed; validated in CI").
       - name: Validate Gradle wrapper
-        uses: gradle/actions/wrapper-validation@v4
+        uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         with:
           # The action's default also installs the legacy `tools` package, which the SDK
           # repository no longer serves, so sdkmanager exits 1 and fails the gate before any
@@ -294,7 +294,7 @@ jobs:
           packages: platform-tools
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
       # The sherpa-onnx AAR is a compile dependency but is not committed (it is large
       # and reproduced locally by scripts/fetch-sherpa-models.sh). Fetch just the AAR
@@ -337,7 +337,7 @@ jobs:
     # proves a clean checkout builds and tests on macOS. swiftformat and swiftlint
     # are installed via Homebrew; the Swift toolchain ships with the runner's Xcode.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Install SwiftFormat and SwiftLint
         run: brew install swiftformat swiftlint
@@ -367,7 +367,7 @@ jobs:
     # mandatory-VPN or Tailscale dependency outside its fenced historical note,
     # and stays linked from the published design page (issue #17).
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Doc-lint (networking guidance)
         run: scripts/lint-docs.sh
