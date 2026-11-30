@@ -77,6 +77,7 @@ public struct ServiceDetail: View {
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: 440, alignment: .leading)
             }
+            EngineNote(status: service.engine)
             Text(ServiceGuide.summary(forID: service.id))
                 .font(SottoFont.body(size: 13))
                 .foregroundStyle(SottoColor.mint)

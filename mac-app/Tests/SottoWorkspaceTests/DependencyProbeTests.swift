@@ -123,3 +123,75 @@ struct DependencyProbeTests {
         }
     }
 }
+
+@Suite("Dependency probe engine status")
+struct DependencyProbeEngineTests {
+    private func makeProbe(
+        engine: EngineStatus?,
+        ollamaInstalled: Bool = true
+    ) throws -> (probe: NativeDependencyProbe, directory: URL) {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("sotto-deps-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var names = ["sotto-orchestrator", "sotto-sidecar"]
+        if ollamaInstalled {
+            names.append("ollama")
+        }
+        for name in names {
+            let path = directory.appendingPathComponent(name)
+            try Data().write(to: path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
+        }
+        let probe = NativeDependencyProbe(
+            locator: ExecutableLocator(trustedDirectories: [directory]),
+            installedModels: { ["gemma4:26b"] },
+            engineStatus: engine.map { status in { status } }
+        )
+        return (probe, directory)
+    }
+
+    @Test("the engine row carries the comparison with the pin")
+    func carriesStatus() async throws {
+        let differs = EngineStatus.differs(
+            running: EngineVersion(text: "9.9.0"), pinned: EngineVersion(text: "9.9.9")
+        )
+        let (probe, directory) = try makeProbe(engine: differs)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let report = await probe.probe()
+
+        #expect(report.check(.ollama)?.engine == differs)
+        #expect(report.check(.ollama)?.status == .satisfied)
+        #expect(report.check(.orchestrator)?.engine == nil)
+    }
+
+    @Test("a mismatch never blocks Continue")
+    func mismatchDoesNotBlock() async throws {
+        let differs = EngineStatus.differs(
+            running: EngineVersion(text: "9.9.0"), pinned: EngineVersion(text: "9.9.9")
+        )
+        let (probe, directory) = try makeProbe(engine: differs)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        #expect(await probe.probe().blocking.isEmpty)
+    }
+
+    @Test("a missing binary still blocks, and the row carries the pinned guide")
+    func absentKeepsBlocking() async throws {
+        let absent = EngineStatus.absent(pinned: EngineVersion(text: "9.9.9"))
+        let (probe, directory) = try makeProbe(engine: absent, ollamaInstalled: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let report = await probe.probe()
+
+        #expect(report.blocking.map(\.id) == [.ollama])
+        #expect(report.check(.ollama)?.engine?.guide?.label == "Get Ollama 9.9.9")
+    }
+
+    @Test("with no engine reader the row carries no status")
+    func noReader() async throws {
+        let (probe, directory) = try makeProbe(engine: nil)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(await probe.probe().check(.ollama)?.engine == nil)
+    }
+}

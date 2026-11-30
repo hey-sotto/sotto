@@ -17,6 +17,9 @@ public struct PanelService: Identifiable, Equatable {
     /// outside Sotto), so it reports no telemetry and the UI can say where it came
     /// from rather than leaving the blank readings unexplained (issue #380).
     public let isExternal: Bool
+    /// How the model engine compares with the version Sotto is tested with. Only the
+    /// Ollama row carries one; every other service leaves it nil.
+    public let engine: EngineStatus?
 
     /// Creates a panel row model.
     ///
@@ -26,18 +29,21 @@ public struct PanelService: Identifiable, Equatable {
     ///   - state: The lifecycle state.
     ///   - telemetry: The live process readings. Defaults to none.
     ///   - isExternal: Whether the service is an adopted external instance. Defaults to false.
+    ///   - engine: The engine version comparison (Ollama only). Defaults to none.
     public init(
         id: String,
         name: String,
         state: ServiceState,
         telemetry: ServiceTelemetry? = nil,
-        isExternal: Bool = false
+        isExternal: Bool = false,
+        engine: EngineStatus? = nil
     ) {
         self.id = id
         self.name = name
         self.state = state
         self.telemetry = telemetry
         self.isExternal = isExternal
+        self.engine = engine
     }
 }
 

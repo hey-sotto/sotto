@@ -79,6 +79,16 @@ extension OnboardingView {
     }
 
     func dependencyRow(_ check: DependencyCheck) -> some View {
+        // The note sits outside the combined row element so its button stays reachable
+        // by VoiceOver.
+        VStack(alignment: .leading, spacing: 8) {
+            dependencySummary(check)
+            EngineNote(status: check.engine)
+                .padding(.leading, 28)
+        }
+    }
+
+    private func dependencySummary(_ check: DependencyCheck) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol(for: check.status))
                 .foregroundStyle(tint(for: check.status))
