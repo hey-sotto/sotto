@@ -21,11 +21,13 @@
     }
 
     /// The waiting stage: this device is confirmed and the other device has not answered yet.
-    /// Cancel stays reachable. The text is a live region so VoiceOver announces it once; the
-    /// spinner is decorative so it never re-announces.
+    /// There is no Cancel: the sidecar cannot retract a sent decision, so the wait ends when
+    /// the other device confirms or its window closes. The text is announced once by
+    /// VoiceOver; the spinner is decorative so it never re-announces.
     struct PairingWaitingStage: View {
-        let onCancel: () -> Void
-        static let waitingText = "Confirmed on this device. Waiting for the other device..."
+        static let waitingText =
+            "Confirmed on this device. Waiting for the other device. "
+                + "Pairing finishes when it confirms too, or ends when its window closes."
 
         var body: some View {
             VStack(spacing: 14) {
@@ -41,8 +43,6 @@
                         // macOS has no live-region trait; post the announcement once.
                         AccessibilityNotification.Announcement(Self.waitingText).post()
                     }
-                Button("Cancel", role: .cancel, action: onCancel)
-                    .keyboardShortcut(.cancelAction)
             }
             .frame(maxHeight: .infinity)
         }
@@ -230,7 +230,7 @@
 
     #Preview("Waiting for the other device") {
         PairingPreviewWindow {
-            PairingWaitingStage(onCancel: {})
+            PairingWaitingStage()
         }
     }
 

@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.ui.pairing
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -64,6 +65,9 @@ fun PairingScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // Leaving mid-decision is not supported: the sidecar cannot retract a sent confirm, and the
+    // wait ends with the Mac's own window. Hold system Back until the answer lands.
+    BackHandler(enabled = state.leaveBlocked) {}
     LaunchedEffect(state.phase) {
         // Bring the tool link up the moment pairing succeeds, so it does not wait for the next
         // app launch. start() is idempotent and gated on the pairing this flow just saved.
@@ -75,7 +79,7 @@ fun PairingScreen(
             TopAppBar(
                 title = { Text("Pair with your Mac") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, enabled = !state.leaveBlocked) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -99,7 +103,8 @@ fun PairingScreen(
                     PairingPhase.EnterTicket -> EnterTicket(state, viewModel)
                     PairingPhase.Connecting -> Connecting()
                     PairingPhase.Confirming -> Confirm(state, viewModel)
-                    PairingPhase.WaitingForPeer -> WaitingForPeer(viewModel::cancelWaiting)
+                    PairingPhase.WaitingForPeer -> WaitingForPeer()
+                    PairingPhase.Rejecting -> Rejecting()
                     PairingPhase.Failed -> PairingFailed(state.error, viewModel::retry)
                     PairingPhase.Paired -> Paired(onDone)
                 }
@@ -197,12 +202,13 @@ private fun Confirm(
 }
 
 /**
- * This phone is confirmed; the Mac has not answered yet. The progress ring is decorative so it
+ * This phone is confirmed; the Mac has not answered yet. There is no Cancel: a sent confirm cannot
+ * be retracted. The progress ring is decorative so it
  * never re-announces, and the line below it is a live region read once. Neutral colours only:
  * this is a wait, not an error.
  */
 @Composable
-private fun WaitingForPeer(onCancel: () -> Unit) {
+private fun WaitingForPeer() {
     CircularProgressIndicator(modifier = Modifier.decorative())
     Text(
         WAITING_TEXT,
@@ -210,9 +216,18 @@ private fun WaitingForPeer(onCancel: () -> Unit) {
         textAlign = TextAlign.Center,
         modifier = Modifier.announces(WAITING_TEXT),
     )
-    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
-        Text("Cancel")
-    }
+}
+
+/** The "no" is in flight. Neutral, with no buttons, so a second tap cannot send a second call. */
+@Composable
+private fun Rejecting() {
+    CircularProgressIndicator(modifier = Modifier.decorative())
+    Text(
+        "Telling the other device.",
+        style = MaterialTheme.typography.bodyLarge,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.announces("Telling the other device."),
+    )
 }
 
 /** The wait ended without trust: a plain reason and a way back to the start. */
@@ -242,7 +257,10 @@ private fun PairingFailed(
     }
 }
 
-private const val WAITING_TEXT = "Confirmed on this device. Waiting for the other device..."
+// Literals, like every other string on this screen (wording is pinned in code, see SpokenText).
+private const val WAITING_TEXT =
+    "Confirmed on this device. Waiting for the other device. " +
+        "Pairing finishes when it confirms too, or ends when its window closes."
 
 @Composable
 private fun Paired(onBack: () -> Unit) {

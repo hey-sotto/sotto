@@ -221,9 +221,23 @@ class PairingViewModelTest {
         }
 
     @Test
-    fun anExpiredWindowLeavesWaitingWithAPlainMessage() =
+    fun aPeerWindowThatEndsReachesUsAsMismatchAndReadsAsATimeoutToo() =
         runTest(dispatcher) {
-            val model = confirming(ScriptedConnector(ACCEPTED, REJECTED))
+            // The sidecar maps a silent peer's window end to pairing_mismatch (the peer's expiry
+            // timer drops its confirm slot and its run_confirm sends REJECT).
+            val model = confirming(ScriptedConnector(ACCEPTED, MISMATCH))
+
+            model.confirm(matched = true)
+            advanceUntilIdle()
+
+            assertEquals(PairingPhase.Failed, model.state.value.phase)
+            assertEquals(true, model.state.value.error!!.contains("in time"))
+        }
+
+    @Test
+    fun aLateConfirmAfterOurOwnWindowEndedReadsAsExpired() =
+        runTest(dispatcher) {
+            val model = confirming(ScriptedConnector(ACCEPTED, BAD_PARAMS))
 
             model.confirm(matched = true)
             advanceUntilIdle()
@@ -233,7 +247,7 @@ class PairingViewModelTest {
         }
 
     @Test
-    fun aTransportErrorLeavesWaitingWithTheReason() =
+    fun aTransportErrorShowsAFixedPlainLineNotTheRawReason() =
         runTest(dispatcher) {
             // No scripted answer: the sidecar hangs up during pair.confirm.
             val model = confirming(ScriptedConnector(ACCEPTED))
@@ -242,25 +256,116 @@ class PairingViewModelTest {
             advanceUntilIdle()
 
             assertEquals(PairingPhase.Failed, model.state.value.phase)
-            assertEquals("sidecar closed the connection during pair.confirm", model.state.value.error)
+            assertEquals(PairingViewModel.LOST_CONTACT, model.state.value.error)
         }
 
     @Test
-    fun cancelWhileWaitingAbortsThePairingAndALateAnswerDoesNotRevertIt() =
+    fun aSecondNoTapWhileTheRejectIsInFlightSendsNothing() =
         runTest(dispatcher) {
-            val store = macPeerStore()
-            val connector = ScriptedConnector(ACCEPTED, CONFIRMED, CANCELLED)
-            val model = confirming(connector, store)
+            val connector = ScriptedConnector(ACCEPTED, MISMATCH)
+            val model = confirming(connector)
 
+            model.confirm(matched = false)
+            assertEquals(PairingPhase.Rejecting, model.state.value.phase)
+            model.confirm(matched = false)
             model.confirm(matched = true)
-            model.cancelWaiting()
             advanceUntilIdle()
 
+            // One accept and one confirm, nothing more.
+            assertEquals(2, connector.requests.size)
             assertEquals(PairingPhase.EnterTicket, model.state.value.phase)
-            assertNull(model.state.value.error)
-            assertNull(store.load())
-            assertEquals(true, connector.requests.any { it.contains("pair.cancel") })
         }
+
+    /**
+     * `pair.cancel` after `pair.confirm` retracts nothing, so Back is held while waiting and a late
+     * answer lands as paired. The confirm read is parked on a real IO thread so the request is
+     * really written and the answer really arrives late.
+     */
+    @Test
+    fun backIsHeldWhileWaitingAndALateAnswerLandsAsPaired() =
+        runTest(dispatcher) {
+            val store = macPeerStore()
+            val parked = ParkedConfirmConnector(ACCEPTED)
+            val model =
+                PairingViewModel(
+                    SidecarPairingClient(parked, ioDispatcher = Dispatchers.IO),
+                    store,
+                )
+            model.onTicketScanned(TICKET)
+            pumpUntil { model.state.value.phase == PairingPhase.Confirming }
+
+            model.confirm(matched = true)
+            pumpUntil { parked.confirmWritten.count == 0L }
+
+            assertEquals(PairingPhase.WaitingForPeer, model.state.value.phase)
+            assertEquals(true, model.state.value.leaveBlocked)
+            assertEquals(true, parked.confirmRequest().contains("\"pair.confirm\""))
+            assertEquals(true, parked.confirmRequest().contains("\"match\":true"))
+
+            parked.answer(CONFIRMED)
+            pumpUntil { model.state.value.phase == PairingPhase.Paired }
+
+            assertEquals(false, model.state.value.leaveBlocked)
+            assertEquals(TICKET_NODE_ID, store.load()?.nodeId)
+            assertEquals(false, parked.requests.any { it.contains("pair.cancel") })
+        }
+
+    private fun kotlinx.coroutines.test.TestScope.pumpUntil(done: () -> Boolean) {
+        repeat(500) {
+            advanceUntilIdle()
+            if (done()) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("condition never reached")
+    }
+
+    /** First open answers [first] at once; the second parks its read until [answer] is called. */
+    private class ParkedConfirmConnector(private val first: String) : SidecarConnector {
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val confirmWritten = java.util.concurrent.CountDownLatch(1)
+        private val answers = java.util.concurrent.LinkedBlockingQueue<String>()
+        private var opens = 0
+
+        fun answer(line: String) {
+            answers.put(line)
+        }
+
+        fun confirmRequest(): String = requests.first { it.contains("pair.confirm") }
+
+        override suspend fun open(): DuplexStream {
+            val out = ByteArrayOutputStream()
+            val index = requests.size
+            requests += ""
+            val input =
+                if (opens++ == 0) {
+                    ByteArrayInputStream((first + "\n").toByteArray())
+                } else {
+                    object : java.io.InputStream() {
+                        private var buffer: ByteArray? = null
+                        private var pos = 0
+
+                        override fun read(): Int {
+                            if (buffer == null) buffer = (answers.take() + "\n").toByteArray()
+                            val b = buffer!!
+                            return if (pos < b.size) b[pos++].toInt() and 0xff else -1
+                        }
+                    }
+                }
+            return DuplexStream(
+                input,
+                object : java.io.OutputStream() {
+                    override fun write(b: Int) {
+                        out.write(b)
+                        requests[index] = out.toString()
+                    }
+
+                    override fun flush() {
+                        if (requests[index].contains("pair.confirm")) confirmWritten.countDown()
+                    }
+                },
+            )
+        }
+    }
 
     @Test
     fun tryAgainAfterAFailureReturnsToEntry() =
@@ -300,10 +405,11 @@ class PairingViewModelTest {
         const val TICKET_NODE_ID = "5660d5c84571639dddf3f692262f183f0842ab0c36f246bf1deaecec7d8bf7de"
         const val ACCEPTED = """{"id":"1","ok":true,"result":{"sas":"481920","peer_node_id":"5660d5c8"}}"""
         const val CONFIRMED = """{"id":"1","ok":true,"result":{"trusted_node_id":"5660d5c8"}}"""
-        const val CANCELLED = """{"id":"1","ok":true,"result":{"cancelled":true}}"""
         const val MISMATCH =
             """{"id":"1","ok":false,"error":{"code":"pairing_mismatch","message":"the codes did not match"}}"""
         const val REJECTED =
             """{"id":"1","ok":false,"error":{"code":"pairing_expired","message":"pairing window expired"}}"""
+        const val BAD_PARAMS =
+            """{"id":"1","ok":false,"error":{"code":"bad_params","message":"no pairing is awaiting confirmation"}}"""
     }
 }

@@ -59,14 +59,6 @@ class SidecarPairingClient(
         call("pair.confirm", buildJsonObject { put("match", matched) })
     }
 
-    /**
-     * Abort the pairing in flight: drops an open offer, or ends one that is waiting on the peer.
-     * Safe to call when nothing is pending.
-     */
-    suspend fun cancel() {
-        call("pair.cancel", buildJsonObject { })
-    }
-
     private val rpc = SidecarRpc(connector, json, ioDispatcher)
 
     private suspend fun call(

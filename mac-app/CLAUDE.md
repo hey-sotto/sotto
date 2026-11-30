@@ -15,11 +15,14 @@ native macOS runner (no Xcode on Linux).
 - `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness
   checks, telemetry, `LockController`.
 - `Sources/TransportClient`: sidecar control-socket client (pairing, trust, identity).
-- Pair window (`Sources/Pairing`): `PairingState.confirming` is the explicit "Confirmed on this device.
-  Waiting for the other device..." phase while `driver.confirm(match: true)` is in flight, with
-  Cancel (`PairingModel.cancel()`, a late answer never reverts it). `pairing_mismatch` and
-  `pairing_expired` become plain messages and `failed` offers Try again. VoiceOver gets the waiting
-  line as one announcement on appear (macOS has no live-region trait); coral (`peach`) is for failed only.
+- Pair window (`Sources/Pairing`): `PairingState.confirming` is the waiting phase ("Confirmed on this
+  device. Waiting for the other device. ...") while `driver.confirm(match: true)` is in flight;
+  `rejecting` is the separate phase for "numbers don't match". Neither has a Cancel: `pair.cancel`
+  after `pair.confirm` retracts nothing (both sides still commit if the peer confirms), so
+  `PairingModel.cancel()` is inert then and Esc and window close do nothing. A peer window end arrives as
+  `pairing_mismatch` (one message covers it and a "no"), `bad_params` means our own window ended,
+  transport faults show a fixed line (raw text is logged). An attempt counter drops stale results.
+  VoiceOver gets the waiting line once on appear (no live-region trait); coral is for failed only.
 - `Sources/SottoMenuBar`: the menu-bar app, `AppDelegate`, panic hot key.
 - `Sources/SottoDesign`: tokens, fonts, shared components. `Sources/Updater`, `Sources/Packaging`,
   `Sources/sotto-package`: self-update and the release-side CLI.

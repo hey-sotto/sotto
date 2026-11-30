@@ -53,7 +53,9 @@
                     onReject: { Task { await model.reject() } }
                 )
             case .confirming:
-                PairingWaitingStage(onCancel: { model.cancel() })
+                PairingWaitingStage()
+            case .rejecting:
+                PairingProgress(caption: "Telling the other device...")
             case let .paired(nodeId):
                 PairingResult(
                     symbol: "checkmark.seal.fill",

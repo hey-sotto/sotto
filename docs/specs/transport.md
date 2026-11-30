@@ -293,7 +293,7 @@ mac-app (listener)                          app (dialer)
 
 Both sides must call `pair.confirm` with `match:true`. Either side sending `match:false` (or `pair.cancel`) aborts and adds nothing to either trust store; the sidecar returns `error.code="pairing_mismatch"` to the peer's pending confirm.
 
-Trust must land on both sides or neither: an outcome where one store admits the peer and the other reports `pairing_mismatch` is a bug, not a tolerable race. On the wire the two sidecars exchange their decision bytes and then a one-byte acknowledgement before either closes the pairing connection, because closing a QUIC connection discards stream data the peer has received but not yet read. A side sends its ack only after reading the peer's decision, so waiting for the peer's ack proves the peer already holds ours. Losing the ack itself is harmless and its read is bounded. The wait for the peer's decision is bounded too: a side that has confirmed and hears nothing for the offer window (120 seconds) returns `pairing_expired` from its `pair.confirm` and adds nothing to its trust store.
+Trust must land on both sides or neither: an outcome where one store admits the peer and the other reports `pairing_mismatch` is a bug, not a tolerable race. On the wire the two sidecars exchange their decision bytes and then a one-byte acknowledgement before either closes the pairing connection, because closing a QUIC connection discards stream data the peer has received but not yet read. A side sends its ack only after reading the peer's decision, so waiting for the peer's ack proves the peer already holds ours. Losing the ack itself is harmless and its read is bounded.
 
 ### 4.3 The SAS derivation (must match exactly on both sides)
 
