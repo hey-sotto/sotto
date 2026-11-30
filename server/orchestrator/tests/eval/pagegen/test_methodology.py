@@ -139,10 +139,10 @@ def test_recommendation_rule(make_row, make_comparison):
     )
     text = render_recommendation_rule(c)
     for needle in (
-        "ollama 0.32.5",
+        "ollama 0.40.19",
         f"<code>{verdict.DEFAULT_RECOMMENDED}</code> stays recommended",
         "Today it is <code>gemma4:31b-mlx</code>",
-        "ollama#17823",
+        "measured again on the pinned one",
         "3 points",
         "unrounded",
     ):

@@ -29,8 +29,8 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
 - The sidecar is a separately built binary (`sidecar/target/release/sotto-sidecar`), while the
   orchestrator follows the main checkout's venv. **Rebuild and restart the sidecar before
   updating the orchestrator**, or the sync acceptor refuses to attach and logs one error.
-- Do not upgrade the mini's Ollama past 0.32.5 casually: later builds break Gemma `think: false`
-  (ollama/ollama#17823). An `*-mlx` model tag also needs an MLX-capable build (0.30.11 or later).
+- The mini's Ollama is pinned to 0.40.19. Do not move it without re-measuring Gemma with thinking
+  off: 0.32.14 broke `think: false` (ollama/ollama#17823). An `*-mlx` model tag also needs an MLX-capable build (0.30.11 or later).
 - The mini's local config and hand-patched plists are not in the repo. Check the mini's real state
   before assuming a plist here matches it.
 - Operator half is human and stays open (#148): `pmset` power settings, auto-login, the backup

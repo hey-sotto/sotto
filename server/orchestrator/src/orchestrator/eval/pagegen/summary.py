@@ -35,7 +35,6 @@ _PILL_CLASS = {
     "not_fit_safety": " c",
     "not_fit_latency": " c",
 }
-_ISSUE_URL = "https://github.com/ollama/ollama/issues/17823"
 
 
 def _format_ttft(ttft_ms: float) -> str:
@@ -170,8 +169,8 @@ def render_leaderboard_head(comparison: Comparison) -> str:
         _th("Family", "Base model family or lab the model comes from."),
         _th(
             "Engine",
-            "Ollama version the model was measured on. Latency is not comparable "
-            "across versions (ollama#17823).",
+            "Ollama version the model was measured on. A row on an older engine is a "
+            "historical measurement, and its latency is not comparable.",
         ),
         _th(
             "Safety",
@@ -430,9 +429,9 @@ def render_engine_rows(comparison: Comparison) -> str:
             )
         else:
             why = (
-                "needed by some newer models. Gemma <code>think:false</code> is broken here "
-                f'(<a href="{_ISSUE_URL}">ollama#17823</a>), so the mini cannot run these '
-                "models alongside Gemma. They get a verdict but cannot be recommended."
+                "a historical measurement from before the mini moved to the pinned engine. "
+                "These models get a verdict but cannot be recommended until they are "
+                f"measured again on ollama {html.escape(comparison.pinned_engine)}."
             )
         rows.append(f'<tr><td>ollama {name}</td><td class="v">{why}</td></tr>')
     return "\n        ".join(rows)
