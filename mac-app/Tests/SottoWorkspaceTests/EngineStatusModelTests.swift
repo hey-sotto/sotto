@@ -179,6 +179,23 @@ struct EngineStatusModelTests {
         #expect(model.status == .matches)
     }
 
+    @Test("a read in flight is dropped when the engine switches to an adopted one that is not up")
+    func staleResultDroppedOnAdoptedNotUp() async {
+        let gate = Gate()
+        let model = EngineStatusModel { _ in
+            await gate.wait()
+            return .unknown
+        }
+        let first = Task { await model.refresh(isExternal: false, isUp: true) }
+        while await !gate.arrived {
+            await Task.yield()
+        }
+        await model.refresh(isExternal: true, isUp: false)
+        await gate.release()
+        await first.value
+        #expect(model.status == nil)
+    }
+
     @Test("the supervisor snapshot decides the source and whether the engine is up")
     func snapshotMapping() async {
         let recorder = Recorder()

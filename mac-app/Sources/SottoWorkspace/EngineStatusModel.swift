@@ -68,6 +68,10 @@ public final class EngineStatusModel: ObservableObject {
         let source: EngineChecker.Source = isExternal ? .adopted : .launched
         let cameUp = isUp && !wasUp
         wasUp = isUp
+        if source != lastSource {
+            // A read still in flight belongs to the other source, so it must not land.
+            generation += 1
+        }
         if isExternal, !isUp {
             return
         }
