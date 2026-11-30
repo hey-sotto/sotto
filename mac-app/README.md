@@ -269,54 +269,76 @@ hand again. The release workflow runs the same `package.sh`, builds the signed, 
 
 The workflow lives in the private ops repo `sotto-ops` (`.github/workflows/release.yml`), not in
 this repository. This repository is public and has no self-hosted job: a runner serves private
-repositories only, and that default is never overridden. The ops repo runs the workflow on the
-owner's signing runner, checks this repository out at one commit SHA, and publishes the draft
-release back here with a fine-grained token (`SOTTO_RELEASES_TOKEN`, contents: write on this
-repository only). The ops repo's README is the owner runbook for the repo, the runners, the
-`release` environment and both tokens.
+repositories only, and that default is never overridden. The ops repo runs the build jobs on
+the owner's signing runner, checks this repository out at one commit SHA, and publishes the
+draft release back here with a fine-grained token (`SOTTO_RELEASES_TOKEN`, contents: write on
+this repository only, 30 days at most). The ops repo's README is the owner runbook for the
+repo, the runners, the runner user and both tokens.
+
+This guide and `mac-app/CLAUDE.md` write your GitHub organization as an angle-bracketed
+placeholder. Replace it once, when the organization is chosen. The command builds the token
+from two halves, so it cannot rewrite its own text, and it is safe to run twice:
+
+```bash
+t="<""org"">"
+for f in mac-app/README.md mac-app/CLAUDE.md; do sed -i '' "s/$t/your-org/g" "$f"; done
+```
 
 A release starts from `version-bump.yml`. When a `version:*` PR merges to `main`, that workflow
 pushes the `vX.Y.Z` tag. It cannot start the release: this repository's token holds nothing on
-`sotto-ops`, and that is intended. Start it yourself in the ops repo, from `main`, with that
-tag: Actions -> Release -> Run workflow, or
-`gh workflow run release.yml --repo <org>/sotto-ops --ref main -f tag=vX.Y.Z`. The tag must
-match `vX.Y.Z` and be an ancestor of this repository's `main`; each job checks both before it
-does anything else.
+`sotto-ops`, and that is intended. You start it, as the only writer of the ops repo, from
+`main` with that tag: Actions -> Release -> Run workflow, or
+`gh workflow run release.yml --repo <org>/sotto-ops --ref main -f tag=vX.Y.Z`. Your dispatch is
+the approval. There is no second gate, because `sotto-ops` is a single-writer private repo.
+The tag must match `vX.Y.Z` and be an ancestor of this repository's `main`; each job checks
+both before it does anything else.
 
 The jobs hold `contents: read` on the ops repo only, and their checkouts of this repository
-keep no credentials, so no build step can read a write token. A small `publish` job, which
-runs no repository code, holds the one write credential, in a single step. It downloads the two
-artifacts and creates the release once, as a draft. You publish the draft yourself after
-checking it. A failed build job therefore never leaves a half-published release.
+keep no credentials, so no build step can read a write token. The `resolve` and `publish` jobs
+run on GitHub-hosted runners, never on the signing machine, so no token of any kind ever sits
+there. `publish` runs no repository code and holds the one write credential, in a single step.
+It downloads the two artifacts and creates the release once, as a draft. You publish the draft
+yourself after checking it. A failed build job therefore never leaves a half-published release.
 
-The first job, `resolve`, and the `publish` job run in the ops repo's GitHub environment
-`release`, so you approve twice per release: before any signing starts, and again before the
-draft is created. `resolve` checks the tag, requires `VERSION` to equal the tag without the `v`,
-requires the tag's commit to be an ancestor of `origin/main`, reads the `release` environment
-and fails if it has no required reviewer or is not limited to `main`, and resolves the tag to
-one commit SHA. `dmg` and `apk` check out that SHA. `publish` refuses a release that is already
-published and never overwrites its assets; it creates a draft only when no release exists, and
-fails if the tag now points at a different commit than the one that was built.
+The first job, `resolve`, fails closed unless the ops repo is still single-writer: exactly one
+user with write access (the one who started the run), no outside collaborator, no pending
+invitation and no fork. It also requires an active `v*` tag ruleset on this repository, with no
+bypass actor, that forbids deleting, moving and updating those tags (owner step below). Then it
+checks the tag, requires `VERSION` to equal the tag without the `v`, requires the tag's commit
+to be an ancestor of `origin/main`, and resolves the tag to one commit SHA. `dmg` and `apk`
+check out that SHA. `publish` refuses a release that is already published and never overwrites
+its assets; it creates a draft only when no release exists, and fails if the tag now points at
+a different commit than the one that was built. A token call that answers 401 stops the run
+with a message that the token has expired.
 
-The `if: github.ref == 'refs/heads/main'` guards, the tag checks and the environment preflight
-in the file are consistency guards, not a security boundary. `gh workflow run release.yml --ref
-<branch>` runs the copy of the file on that branch, and an edited copy can drop every check.
-The real boundary is the owner setup in the ops repo's README: a signing runner registered to
-that private repo alone (with a runner group limited to
+The `if: github.ref == 'refs/heads/main'` guards, the tag checks and the preflight in the file
+are consistency guards, not a security boundary. `gh workflow run release.yml --ref <branch>`
+runs the copy of the file on that branch, and an edited copy can drop every check. The real
+boundary is the owner setup in the ops repo's README: a single-writer private repo, a signing
+runner registered to it alone (with a runner group limited to
 `<org>/sotto-ops/.github/workflows/release.yml@refs/heads/main` where the organization has
-groups), the `release` environment (required reviewer, main only, Prevent self-review off), and
-the two environment secrets, `RELEASE_ENV_READ_TOKEN` and `SOTTO_RELEASES_TOKEN`. The
-workflow creates none of it. `resolve` re-checks the environment on every run and fails closed;
-the runner side it cannot see, so verify it yourself.
+groups), the runner service running as a dedicated macOS user, and the two repository secrets,
+`RELEASE_AUDIT_TOKEN` and `SOTTO_RELEASES_TOKEN`, each a fine-grained token that expires in at
+most 30 days. Plus one step in this repository, the required `v*` tag ruleset (owner runbook
+step 4 below). The workflow creates none of it. `resolve` re-checks the repository and the
+ruleset on every run and fails closed; the runner side it cannot see, so verify it yourself.
 
-The signing key never enters GitHub. The jobs run only on the self-hosted macOS runner that
-carries the signing material, selected by a `sotto-release` runner label, and read their
+The signing key never enters GitHub. The `dmg` and `apk` jobs run only on the self-hosted
+macOS runner that carries the signing material, selected by a `sotto-release` runner label, and read their
 settings from the runner itself, in `~/.config/sotto/release.env`, never in repository
 secrets. The signing identity comes from one place: the Developer ID `.p12` below. The job
 builds a throwaway keychain from it and deletes it afterwards. The runner's login keychain is
 never read or changed, so an identity that exists only there is not enough. Of the eight keys
-below, only the identity name, the three notary values and the two update values go job-wide. The `.p12` path and its
-password reach the keychain step alone.
+below, only the identity name, the three notary values and the two update values go job-wide.
+The `.p12` path and its password reach the keychain step alone.
+
+The residual risk, stated plainly: a build step on this machine can read what its user can
+read. `release-env.sh run` limits which environment variables a step sees, not the
+filesystem, so a build input (a Gradle plugin, a crate, a wheel) that runs code during the
+build could read `release.env` and the files it names. The runner service therefore runs as a
+dedicated macOS user that owns the signing files in its own home (mode 600) and nothing else.
+That keeps the owner's home and the offline update key out of reach. It does not hide the
+signing files from the build. A later round splits build from signing into two users.
 
 ```bash
 # On the release runner, once:
@@ -366,8 +388,9 @@ old runner).
 The same release run also builds the phone app and attaches `sotto-<version>.apk` to the
 same GitHub Release as the `.dmg`. The `apk` job runs `./gradlew --no-daemon assembleRelease`,
 then signs outside Gradle with `app/scripts/sign-apk.sh` (`zipalign`, then `apksigner sign`,
-then `apksigner verify`). Gradle never sees the key or its passphrase, and nothing goes in
-repository secrets. The job fails before the build, with the missing piece named, when
+then `apksigner verify`). The key and its passphrase are not passed to Gradle and nothing goes
+in repository secrets, but they sit on the runner, and a build step can read what the runner
+user can read (see "Automated releases (CI)"). The job fails before the build, with the missing piece named, when
 `release.env` lacks a key, the keystore or a pass file is missing, a pass file is not mode
 600, or the runner has no Android SDK build-tools. It prints the signing certificate SHA-256
 in the job summary.
@@ -421,11 +444,10 @@ Then:
 - The wake-word models are not committed. The job downloads them from the `wake-models-v1`
   pre-release with `app/scripts/fetch-wake-models.sh` (checksums in `app/wakeword-models.sha256`)
   and fails before the build if one is missing or altered. It uses the GitHub CLI (`gh`) on the
-  runner (the publish steps need it too) and the workflow's own token, so there is nothing else to
+  runner and the workflow's own token, so there is nothing else to
   set up. That token is read-only, and the script installs nothing before every hash verifies.
 - The release is a draft until you publish it. The `publish` job runs only when both the
-  `.dmg` and the APK jobs succeeded, and only after you approve the `release` environment, so
-  there is never a public release with one asset.
+  `.dmg` and the APK jobs succeeded, so there is never a public release with one asset.
 - `scripts/fetch-sherpa-models.sh` checks the sherpa AAR and every model archive against
   `scripts/sherpa-models.sha256` before use and fails on a mismatch or an HTTP error. The
   committed hashes are first-seen: compare them with the upstream release assets when you bump
@@ -473,20 +495,34 @@ pre-release, which is not the app.
    back it up offline. Put the public half
    and `SOTTO_UPDATE_FEED_URL=https://sotto.doyled-it.com/appcast.xml` into `release.env`.
    Without both, the release job fails before it builds.
-4. **Environment and runner.** Complete the "Owner setup, once" section of the `sotto-ops` README:
-   the private repo, the runner registered to it with the `sotto-release` label, the `release`
-   environment with a required reviewer, and both environment secrets
-   (`gh secret set RELEASE_ENV_READ_TOKEN --env release --repo <org>/sotto-ops`, and the same
-   for `SOTTO_RELEASES_TOKEN`). Check that `uv` and `gh` are on the
-   PATH of the launchd runner service (see "Runner requirements"). Confirm with
-   `launchctl print gui/$(id -u)/<the runner's label> | grep -i path`, or run
-   `command -v uv gh` from a workflow step on that runner.
-5. **D. Run the release into a draft.** Merge a release PR (or this one) labeled `version:minor`. The
-   bump pushes the tag. Then start the release from the ops repo:
-   `gh workflow run release.yml --repo <org>/sotto-ops --ref main -f tag=vX.Y.Z`. Approve the
-   `release` environment twice (`resolve`, then `publish`). When it finishes, `gh release view vX.Y.Z`
-   shows a draft on this repository with the `.dmg` and the `.apk`. The job summary prints the APK
-   certificate SHA-256; write it down.
+4. **Ops repo, runner and tag lock.** Complete the "Owner setup" section of the `sotto-ops`
+   README: the private single-writer repo, the signing runner registered to it with the
+   `sotto-release` label and running as a dedicated macOS user, and both repository secrets
+   (`gh secret set RELEASE_AUDIT_TOKEN --repo <org>/sotto-ops`, and the same for
+   `SOTTO_RELEASES_TOKEN`; fine-grained, 30 days at most). Then lock this repository's tags
+   (required; `resolve` refuses to run without it):
+
+   ```bash
+   gh api -X POST repos/<org>/sotto/rulesets --input - <<'JSON'
+   {"name": "release tags", "target": "tag", "enforcement": "active", "bypass_actors": [],
+    "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+    "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "update"}]}
+   JSON
+   ```
+
+   Verify it: `gh api repos/<org>/sotto/rulesets --jq '.[] | select(.target == "tag") |
+   {id, name, enforcement}'` lists it as `active`, and `gh api repos/<org>/sotto/rulesets/<id>
+   --jq '{bypass_actors, rules: [.rules[].type]}'` shows no bypass actor and the three rule
+   types. The rule leaves tag creation open, so `version-bump.yml` still pushes each new tag.
+   Check that `uv` and `gh` are on the PATH of the launchd runner service (see "Runner
+   requirements"). Confirm with `launchctl print gui/$(id -u)/<the runner's label> | grep -i
+   path`, or run `command -v uv gh` from a workflow step on that runner.
+5. **D. Run the release into a draft.** Merge a release PR (or this one) labeled `version:minor`.
+   The bump pushes the tag. Then start the release from the ops repo, as its only writer:
+   `gh workflow run release.yml --repo <org>/sotto-ops --ref main -f tag=vX.Y.Z`. Your dispatch
+   is the approval and nothing waits on a second one. When it finishes, `gh release view
+   vX.Y.Z` shows a draft on this repository with the `.dmg` and the `.apk`. The job summary
+   prints the APK certificate SHA-256; write it down.
 6. **E. Test on a clean Mac and the real phone.** Use a Mac, or a fresh user account, that has
    never run Sotto. Download the draft's `.dmg` in a browser (Safari), never with `gh`, which
    does not quarantine the file and so skips Gatekeeper. Precondition: this must print a

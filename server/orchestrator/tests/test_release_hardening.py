@@ -157,18 +157,35 @@ def test_the_readme_matches_the_release_pipeline() -> None:
     release = text.split("#### Automated releases (CI)", 1)[1].split(
         "## Why a native supervisor", 1
     )[0]
+    flat = " ".join(release.split())
     assert "sotto-ops" in release
     assert "has no self-hosted job" in release
     assert "version-bump.yml" in release
-    assert "gh workflow run release.yml --repo <org>/sotto-ops --ref main -f tag=vX.Y.Z" in release
+    # The organization is a placeholder with one documented replacement, so match its shape.
+    assert re.search(
+        r"gh workflow run release\.yml --repo \S+/sotto-ops --ref main -f tag=vX\.Y\.Z", release
+    )
+    assert re.search(r"\S+/sotto-ops/\.github/workflows/release\.yml@refs/heads/main", release)
     assert "from the login keychain" not in release
     assert "four `SOTTO_*` values are not secret" not in release
-    assert "environment" in release and "required reviewer" in release
     assert "not a security boundary" in release
-    assert "<org>/sotto-ops/.github/workflows/release.yml@refs/heads/main" in release
-    assert "Prevent self-review" in release
-    assert "RELEASE_ENV_READ_TOKEN" in release and "SOTTO_RELEASES_TOKEN" in release
-    assert "approve twice" in release
+    assert "single-writer" in flat
+    assert "Your dispatch is the approval" in flat
+    assert "RELEASE_AUDIT_TOKEN" in release and "SOTTO_RELEASES_TOKEN" in release
+    assert "30 days" in flat
+    assert "dedicated macOS user" in flat
+    assert "can read what its user can read" in flat
+    assert "tag ruleset" in flat
+    # The old environment gate is gone everywhere in the guide.
+    for stale in (
+        "approve twice",
+        "Prevent self-review",
+        "required reviewer",
+        "RELEASE_ENV_READ_TOKEN",
+        "Gradle never sees",
+        "--env release",
+    ):
+        assert stale not in text, stale
     assert "could not dispatch" not in text
     assert "dispatches `release.yml`" not in text
     assert "Sotto.icns" not in text
@@ -177,12 +194,38 @@ def test_the_readme_matches_the_release_pipeline() -> None:
         assert word in text
 
 
+def test_the_org_placeholder_has_one_replacement_that_survives_itself() -> None:
+    """The guides name the org as a placeholder; one documented command replaces it."""
+    text = README.read_text()
+    assert 't="<""org"">"' in text
+    # The command is written without the placeholder, so running it cannot rewrite itself.
+    command = text.split('t="<""org"">"', 1)[1].split("```", 1)[0]
+    assert "<org>" not in command
+    assert "mac-app/README.md mac-app/CLAUDE.md" in command
+
+
 def test_the_guides_say_the_release_runs_from_sotto_ops() -> None:
     for guide in (README.parent / "CLAUDE.md", REPO_ROOT / "deploy" / "CLAUDE.md"):
         assert "sotto-ops" in guide.read_text(), guide
     assert "sotto-ops" in (REPO_ROOT / "CLAUDE.md").read_text()
     assert not (REPO_ROOT / ".github" / "workflows" / "release.yml").exists()
     assert not (REPO_ROOT / ".github" / "workflows" / "ci-gpu.yml").exists()
+
+
+def test_the_mac_app_guide_describes_the_single_writer_gate() -> None:
+    guide = (README.parent / "CLAUDE.md").read_text()
+    flat = " ".join(guide.split())
+    for stale in ("Prevent self-review", "required reviewer", "Gradle never sees"):
+        assert stale not in flat, stale
+    assert "single-writer" in flat
+    assert "dispatch is the approval" in flat
+    assert "can read what its user can read" in flat
+    assert "hosted" in flat
+    # The release section keeps readable line lengths.
+    section = guide.split("- **Signing and notary material never goes", 1)[1].split(
+        "- The release pipeline's tests live in", 1
+    )[0]
+    assert max(len(line) for line in section.splitlines()) <= 100
 
 
 def test_the_bump_workflow_no_longer_dispatches_the_release() -> None:
@@ -218,7 +261,8 @@ def test_the_owner_runbook_lists_steps_a_to_f_in_order() -> None:
         "make-appcast.sh",
         "gh release edit vX.Y.Z --draft=false",
         "wake-models-v1",
-        "RELEASE_ENV_READ_TOKEN",
+        "RELEASE_AUDIT_TOKEN",
+        "rulesets",
         "apksigner verify --print-certs",
         "bundle-style",
     ):

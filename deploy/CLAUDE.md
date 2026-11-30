@@ -79,9 +79,10 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
   Android gate passes `packages: platform-tools` to `android-actions/setup-android`, because the
   action's default also asks for a legacy `tools` package the SDK repository no longer serves.
 - The release job is separate and is not in this repo: it is `release.yml` in the private
-  `sotto-ops` repo, and runs only on the macOS runner labeled `sotto-release` (registered to that
-  repo) which holds the signing material (see `mac-app/CLAUDE.md`). Never move that material into
-  GitHub secrets.
+  `sotto-ops` repo. Its build jobs run only on the macOS runner labeled `sotto-release`
+  (registered to that repo, run as a dedicated macOS user) which holds the signing material
+  (see `mac-app/CLAUDE.md`); its `resolve` and `publish` jobs run on hosted runners. Never move
+  that material into GitHub secrets.
 - The relay gate uses `compose.relay-ci.yml` (clears the `3340:3340` mapping) and waits with
   `docker compose up --wait` on the container's own `/healthz`. Do not revert to a host-side
   `curl localhost:3340` probe: on the host-network, Docker-out-of-Docker runner it flaked on
