@@ -56,7 +56,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       # Report free disk before the four image builds (whisper.cpp from source, the
-      # Kokoro CPU base, a Rust build). If a run ever fills the disk, this line shows it.
+      # Kokoro CPU base, a Rust build). The same report runs again after the builds, so a
+      # disk-full failure shows both numbers. This job is the likeliest hosted failure; if
+      # the first runs fill the disk, add a cleanup of /usr/share/dotnet, /opt/ghc and
+      # /usr/local/lib/android here.
       - name: Report free disk
         run: df -h /
 
@@ -72,8 +75,8 @@ jobs:
           sbom: false
           load: true
           tags: sotto-orchestrator:ci-${{ github.run_id }}-${{ github.run_attempt }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=orchestrator
+          cache-to: type=gha,scope=orchestrator,mode=max
 
       - name: Build tts image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
@@ -84,8 +87,8 @@ jobs:
           sbom: false
           load: true
           tags: sotto-tts:ci-${{ github.run_id }}-${{ github.run_attempt }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=tts
+          cache-to: type=gha,scope=tts,mode=max
 
       - name: Build stt image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
@@ -96,8 +99,8 @@ jobs:
           sbom: false
           load: true
           tags: sotto-stt:ci-${{ github.run_id }}-${{ github.run_attempt }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=stt
+          cache-to: type=gha,scope=stt,mode=max
 
       - name: Build sidecar image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
@@ -108,8 +111,8 @@ jobs:
           sbom: false
           load: true
           tags: sotto-sidecar:ci-${{ github.run_id }}-${{ github.run_attempt }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=sidecar
+          cache-to: type=gha,scope=sidecar,mode=max
 
       - name: Verify the STT binary links
         # The STT image builds whisper.cpp from source and copies its shared
@@ -134,7 +137,7 @@ jobs:
           host_port=$(docker port "orch-smoke-$RUN_TAG" 8000/tcp | head -n 1 | sed 's/.*://')
           echo "orchestrator published on host port $host_port"
 
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS "http://127.0.0.1:$host_port/health"; then
               echo
               echo "orchestrator /health is healthy"
@@ -146,6 +149,12 @@ jobs:
           echo "orchestrator /health did not become healthy" >&2
           docker logs "orch-smoke-$RUN_TAG"
           exit 1
+
+      - name: Report free disk after the builds
+        if: always()
+        run: |
+          df -h /
+          docker system df
 
       - name: Tear down the smoke container and this run's images
         if: always()

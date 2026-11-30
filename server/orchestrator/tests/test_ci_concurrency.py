@@ -25,7 +25,9 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-WORKFLOWS = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+WORKFLOWS = sorted(
+    p for p in (REPO_ROOT / ".github" / "workflows").iterdir() if p.suffix in {".yml", ".yaml"}
+)
 
 # A published port with an explicit host side: "5432:5432", "127.0.0.1:80:80".
 FIXED_HOST_PORT = re.compile(r"^(?:[\d.]+:)?\d+:\d+(?:/\w+)?$")

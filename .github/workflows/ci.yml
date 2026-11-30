@@ -8,8 +8,7 @@ name: CI
 # Cost controls: CI runs on pull requests and on pushes to main only (pushes to
 # milestone branches are already covered by their open PR, so they are not run
 # twice). A path filter runs each component gate only when its files change; the
-# Python gate always runs because it is the required merge check. The macOS
-# supervisor gate runs on a GitHub-hosted macOS runner. Every job runs on a
+# Python gate always runs because it is the required merge check. Every job runs on a
 # GitHub-hosted runner (ubuntu-latest, macos-latest); this repository has no
 # self-hosted job.
 
@@ -354,11 +353,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL -o swiftformat.zip \
+          curl -fsSL --retry 3 --retry-delay 2 -o swiftformat.zip \
             "https://github.com/nicklockwood/SwiftFormat/releases/download/${SWIFTFORMAT_VERSION}/swiftformat.zip"
           echo "${SWIFTFORMAT_SHA256}  swiftformat.zip" | shasum -a 256 -c -
           unzip -q -o swiftformat.zip -d "$RUNNER_TEMP/bin"
-          curl -fsSL -o swiftlint.zip \
+          curl -fsSL --retry 3 --retry-delay 2 -o swiftlint.zip \
             "https://github.com/realm/SwiftLint/releases/download/${SWIFTLINT_VERSION}/portable_swiftlint.zip"
           echo "${SWIFTLINT_SHA256}  swiftlint.zip" | shasum -a 256 -c -
           unzip -q -o swiftlint.zip -d "$RUNNER_TEMP/bin"
