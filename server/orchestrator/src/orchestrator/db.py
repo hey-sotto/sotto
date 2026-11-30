@@ -24,7 +24,24 @@ from sqlalchemy import Engine, create_engine, event
 # config and the migration scripts live here, so a startup migration can find
 # them no matter the process working directory.
 _COMPONENT_ROOT = Path(__file__).resolve().parents[2]
-ALEMBIC_INI = _COMPONENT_ROOT / "migrations" / "alembic.ini"
+
+
+def alembic_ini_path() -> Path:
+    """Locate ``alembic.ini`` for a source checkout or a frozen (PyInstaller) build.
+
+    A frozen build has no ``src/`` layout: the packaging spec ships ``migrations/`` as
+    data at the root of the bundle (``sys._MEIPASS``), so the source-relative path
+    would point outside it.
+
+    Returns:
+        The path to ``migrations/alembic.ini``.
+    """
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", "")) / "migrations" / "alembic.ini"
+    return _COMPONENT_ROOT / "migrations" / "alembic.ini"
+
+
+ALEMBIC_INI = alembic_ini_path()
 
 # Async SQLAlchemy drivers mapped onto their synchronous equivalents. The
 # ChatStore contract is synchronous, so the store always drives a sync engine
@@ -251,7 +268,7 @@ def run_migrations(db_url: str, *, require_existing: bool | None = None) -> None
         if path:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
 
-    config = Config(str(ALEMBIC_INI))
+    config = Config(str(alembic_ini_path()))
     config.set_main_option("sqlalchemy.url", db_url)
     previous = os.environ.get("DATABASE_URL")
     os.environ["DATABASE_URL"] = db_url

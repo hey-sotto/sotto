@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
+#
+# Build the self-contained orchestrator (PyInstaller onedir) for the .dmg.
+#
+# Runs from server/orchestrator with the build-only `packaging` extra (never `dev`) and
+# writes the folder to <output-dir>/sotto-orchestrator/ (the executable plus _internal).
+# Nothing is installed on the machine: uv keeps its environment inside the checkout.
+#
+# Usage:
+#   ./scripts/build-orchestrator.sh [output-dir]      (default: mac-app/dist/orchestrator-build)
+set -euo pipefail
+
+mac_app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+orchestrator_dir="$mac_app_dir/../server/orchestrator"
+output_dir="${1:-$mac_app_dir/dist/orchestrator-build}"
+
+mkdir -p "$output_dir"
+output_dir="$(cd "$output_dir" && pwd)"
+work_dir="$output_dir/.work"
+
+cd "$orchestrator_dir"
+echo "==> Building the orchestrator with PyInstaller (onedir) into $output_dir"
+# A private environment under the output folder: the dev venv may hold test-only packages
+# (psycopg binary, numpy) that must never be frozen into the shipped app.
+UV_PROJECT_ENVIRONMENT="$output_dir/.venv" uv run --extra packaging pyinstaller \
+    --noconfirm --clean \
+    --distpath "$output_dir" \
+    --workpath "$work_dir" \
+    packaging/orchestrator.spec
+rm -rf "$work_dir" "$output_dir/.venv"
+
+built="$output_dir/sotto-orchestrator"
+if [[ ! -x "$built/sotto-orchestrator" || ! -d "$built/_internal" ]]; then
+    echo "build-orchestrator.sh: PyInstaller did not produce $built/sotto-orchestrator" >&2
+    exit 1
+fi
+echo "==> Built $built"
