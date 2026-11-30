@@ -49,6 +49,11 @@ dev = [
     # (the runtime extra below); this only affects the dev/test environment.
     "psycopg[binary]>=3.2",
 ]
+# Build-only: freezes the orchestrator into the self-contained folder the Mac app bundles
+# (mac-app/scripts/build-orchestrator.sh). Not a runtime dependency and not part of dev.
+packaging = [
+    "pyinstaller>=6.11",
+]
 # The container variant talks to Postgres through the synchronous psycopg driver.
 # The store is synchronous (data-and-rest spec section 5.1), so the documented
 # ``postgresql+asyncpg`` URL is normalized to ``postgresql+psycopg`` at startup;

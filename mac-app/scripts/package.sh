@@ -18,12 +18,13 @@
 # Contents/Resources/AppIcon.icns, which CFBundleIconFile names.
 #
 # Bundled service helpers. The supervisor resolves each service executable inside the
-# bundle first (Contents/MacOS), then the standard package-manager and system
-# locations, never PATH (see ProcessServiceRunner). This script stages the helpers it
+# bundle first (Contents/Resources/sotto-orchestrator for the orchestrator, then
+# Contents/MacOS), then the standard package-manager and system locations, never PATH (see ProcessServiceRunner). This script stages the helpers it
 # can build reproducibly:
 #   - the Rust iroh sidecar (sotto-sidecar), built from ../../sidecar with cargo.
-#   - the orchestrator (sotto-orchestrator), copied from SOTTO_ORCHESTRATOR_BIN when
-#     set (a self-contained build produced separately, for example with PyInstaller).
+#   - the orchestrator (sotto-orchestrator), a PyInstaller onedir folder built by
+#     build-orchestrator.sh and staged at Contents/Resources/sotto-orchestrator/, which the
+#     supervisor resolves ahead of Contents/MacOS. SOTTO_ORCHESTRATOR_BIN overrides it.
 # Ollama is not vendored: it is a large, separately-pinned third party binary the
 # runner resolves from its standard install location (/opt/homebrew/bin, /usr/local/bin)
 # or from an install path an installer provisions. The Mac speech services (Kokoro,
@@ -54,8 +55,9 @@
 #   SOTTO_UPDATE_FEED_URL     HTTPS appcast URL stamped into Info.plist (optional).
 #   SOTTO_UPDATE_PUBLIC_KEY   base64 Ed25519 public key releases are signed with
 #                             (optional, required together with the feed URL).
-#   SOTTO_ORCHESTRATOR_BIN   Path to a prebuilt, self-contained orchestrator binary to
-#                            stage as sotto-orchestrator (default: unset, not staged).
+#   SOTTO_ORCHESTRATOR_BIN   Dev override: a prebuilt orchestrator binary (staged in
+#                            Contents/MacOS) or folder (staged in Contents/Resources)
+#                            used instead of building one (default: unset, build).
 set -euo pipefail
 
 mac_app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -133,19 +135,15 @@ fi
 cp "$sidecar_bin" "$contents_dir/MacOS/sotto-sidecar"
 staged_helpers+=("$contents_dir/MacOS/sotto-sidecar")
 
-orchestrator_bin="${SOTTO_ORCHESTRATOR_BIN:-}"
-if [[ -n "$orchestrator_bin" ]]; then
-    if [[ ! -x "$orchestrator_bin" ]]; then
-        echo "package.sh: SOTTO_ORCHESTRATOR_BIN is not an executable file: $orchestrator_bin" >&2
-        exit 1
-    fi
-    echo "==> Staging the orchestrator (sotto-orchestrator) from $orchestrator_bin"
-    cp "$orchestrator_bin" "$contents_dir/MacOS/sotto-orchestrator"
-    staged_helpers+=("$contents_dir/MacOS/sotto-orchestrator")
-else
-    echo "==> Skipping orchestrator staging (set SOTTO_ORCHESTRATOR_BIN to bundle it)"
-    echo "    The supervisor will resolve sotto-orchestrator from an install path instead."
-fi
+# The orchestrator. By default it is built here as a self-contained PyInstaller onedir
+# folder and staged whole at Contents/Resources/sotto-orchestrator/, signed inside out by
+# stage-orchestrator.sh. A failed build fails the package. SOTTO_ORCHESTRATOR_BIN is a dev
+# override naming a prebuilt single binary or folder, staged instead of building.
+orchestrator_entitlements="$mac_app_dir/Signing/orchestrator.entitlements"
+# Built (or taken from the override) and staged and signed in one step, before the sidecar
+# and the outer bundle are signed below.
+SOTTO_CODESIGN_IDENTITY="$identity" "$mac_app_dir/scripts/prepare-orchestrator.sh" \
+    "$dist_dir" "$contents_dir" "$orchestrator_entitlements"
 
 # The app icon (Dock + Finder). CFBundleIconFile in the rendered plist names AppIcon, so
 # the .icns must land at Contents/Resources/AppIcon.icns. It is a committed build asset
@@ -215,16 +213,10 @@ else
     echo "==> Signing with Developer ID: $identity"
     codesign_args+=(--options runtime --timestamp --sign "$identity")
 fi
-# The bundled Python orchestrator needs its own hardened-runtime exceptions
-# (embedded CPython uses JIT/writable-executable memory); every other executable
-# is signed with the plain hardened runtime. See Signing/orchestrator.entitlements.
-orchestrator_entitlements="$mac_app_dir/Signing/orchestrator.entitlements"
+# The orchestrator was already signed inside out by stage-orchestrator.sh (it alone gets
+# Signing/orchestrator.entitlements); only the sidecar is signed here.
 for helper in "${staged_helpers[@]}"; do
-    if [[ "$(basename "$helper")" == "sotto-orchestrator" && "$identity" != "-" ]]; then
-        codesign "${codesign_args[@]}" --entitlements "$orchestrator_entitlements" "$helper"
-    else
-        codesign "${codesign_args[@]}" "$helper"
-    fi
+    codesign "${codesign_args[@]}" "$helper"
 done
 codesign "${codesign_args[@]}" "$app_dir"
 
