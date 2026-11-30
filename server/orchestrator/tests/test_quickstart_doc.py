@@ -108,3 +108,60 @@ def test_completion_example_uses_the_sotto_model(quickstart: str) -> None:
 def test_no_em_dashes(quickstart: str) -> None:
     # Project prose rule (CLAUDE.md): no em dashes anywhere.
     assert "—" not in quickstart
+
+
+def _release_path(quickstart: str) -> str:
+    return quickstart.split("## Install from the release", 1)[1].split("## 0.", 1)[0]
+
+
+def test_the_release_path_comes_before_the_clone_paths(quickstart: str) -> None:
+    assert quickstart.index("## Install from the release") < quickstart.index("## 0.")
+    assert quickstart.index("## Install from the release") < quickstart.index("git clone")
+
+
+def test_the_release_path_covers_each_step_for_someone_who_never_cloned(quickstart: str) -> None:
+    text = _release_path(quickstart)
+    for needle in (
+        ".dmg",
+        "Applications",
+        "notarized",
+        "Ollama",
+        "recommended model",
+        "Dependencies",
+        ".apk",
+        "apksigner verify --print-certs",
+        "six",
+    ):
+        assert needle in text, needle
+    assert "git clone" not in text
+    assert "docker" not in text.lower()
+
+
+def test_the_release_path_names_no_model_tag(quickstart: str) -> None:
+    # The recommended model is named only in comparison.json; this path says "the recommended
+    # model". The one test-guarded copy stays in the clone path's pull command.
+    text = _release_path(quickstart)
+    assert recommended_tag(load_comparison()) not in text
+    assert not re.search(r"\b[a-z][a-z0-9]*\d[a-z0-9]*:[0-9a-z]+(-[a-z0-9]+)*\b", text)
+
+
+def test_the_release_path_names_the_apk_digest_sources(quickstart: str) -> None:
+    text = _release_path(quickstart)
+    assert "APK signing certificate SHA-256" in text
+    assert "release notes" in text
+    assert "### APK signing certificate digest" in quickstart
+    assert "filled in when the release is published" in " ".join(quickstart.split())
+
+
+def test_the_release_path_verifies_the_apk_before_installing_it(quickstart: str) -> None:
+    text = _release_path(quickstart)
+    assert text.index("apksigner verify --print-certs") < text.index("Install it")
+    assert "uninstall" in text
+
+
+def test_the_release_path_follows_the_first_run_order(quickstart: str) -> None:
+    text = _release_path(quickstart)
+    order = [text.index(w) for w in ("Dependencies", "Model", "Always on", "Start all", "QR code")]
+    assert order == sorted(order)
+    assert "Click Download" in text
+    assert "Tap Download" not in text

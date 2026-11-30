@@ -335,9 +335,23 @@ native macOS runner (no Xcode on Linux).
   `persist-credentials: false`. Only `publish` (`needs: [resolve, dmg, apk]`, `contents: write`,
   no repository code) writes. It fills a draft and creates one only when no release exists; it
   fails on a published release and never overwrites its assets.
+- The `dmg` job forwards `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY` from `release.env`
+  (both public) to `package.sh`, and a step before the build fails the job when either is missing or
+  the URL is not HTTPS. Nothing in the repo defaults a feed URL; the documented value is
+  `https://sotto.doyled-it.com/appcast.xml` (README, `release.env`), served from `docs/appcast.xml`.
+  `release_hardening` tests pin the key names, the step order and the HTTPS check.
+- `scripts/make-appcast.sh` is the owner's offline glue: `sotto-package sign` then `appcast` over the
+  draft's `.dmg`, written to `docs/appcast.xml`. It refuses a key inside any git work tree, a key
+  readable by group or others, a non-HTTPS URL, and a signature that `sotto-package verify` rejects
+  against `--public-key` (or `SOTTO_UPDATE_PUBLIC_KEY`, required). `MakeAppcastScriptTests` runs it with a throwaway key; `PackagingTests` depends on
+  `sotto-package` for that. The owner's ordered steps A to F are in `mac-app/README.md`, "Owner
+  runbook".
+- Step F of the runbook gates publishing on an anonymous `curl -fsSIL` of the enclosure: the repo is
+  private, so a published release 404s for strangers and installed apps until the owner settles hosting.
 - `mac-app/dist/` is git-ignored and `PackagingTests` fails the gate if any `.app`, `.dmg`, or
   `dist/` artifact is tracked.
-- Human-only: Apple enrollment, Developer ID cert, notary key, clean-Mac Gatekeeper verify (#94).
+- Human-only: Apple enrollment, Developer ID cert, notary key, the first notarized `.dmg` with the
+  orchestrator under `Contents/Resources`, the clean-Mac install, and making the draft public (#94, #471).
 
 ## Updater
 

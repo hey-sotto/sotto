@@ -90,7 +90,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PackagingTests",
-            dependencies: ["Packaging"]
+            dependencies: ["Packaging", "Updater", "sotto-package"]
         ),
         .testTarget(
             name: "UpdaterTests",

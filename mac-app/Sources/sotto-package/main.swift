@@ -19,6 +19,8 @@ import Updater
 //                 [--summary <text>]                prints the release feed to stdout
 //   sotto-package keygen                          prints a new signing key pair
 //   sotto-package sign --key <file> --file <dmg>  prints the release's base64 signature
+//   sotto-package verify --public-key <b64> --signature <b64> --file <dmg>"
+//                                                 exits 0 when the signature verifies
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("sotto-package: \(message)\n".utf8))
@@ -128,12 +130,26 @@ case "sign":
     } catch {
         fail("could not sign \(filePath): \(error)")
     }
+case "verify":
+    guard let publicKey = value(of: "--public-key", in: arguments), !publicKey.isEmpty,
+          let signature = value(of: "--signature", in: arguments), !signature.isEmpty,
+          let filePath = value(of: "--file", in: arguments), !filePath.isEmpty
+    else {
+        fail("verify needs --public-key, --signature and --file")
+    }
+    guard let payload = try? Data(contentsOf: URL(fileURLWithPath: filePath)) else {
+        fail("could not read \(filePath)")
+    }
+    guard UpdateSignature.isValid(signature, for: payload, publicKey: publicKey) else {
+        fail("the signature does not match the public key")
+    }
 default:
     fail(
         "usage: sotto-package <info-plist --version <x.y.z> [--update-feed <url> --update-key <b64>]"
             + " | app-name | executable-name"
             + " | appcast --version <x.y.z> --url <url> --length <bytes> --signature <b64>"
             + " [--min-system <x.y>] [--notes-url <url>] [--summary <text>]"
-            + " | keygen | sign --key <file> --file <dmg>>"
+            + " | keygen | sign --key <file> --file <dmg>"
+            + " | verify --public-key <b64> --signature <b64> --file <dmg>>"
     )
 }

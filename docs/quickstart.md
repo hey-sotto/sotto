@@ -1,15 +1,19 @@
 # Sotto quickstart: the full stack from a clean machine
 
-This takes you from a freshly cloned repository to a running Sotto server that a
-paired phone can talk to over the private iroh link. It is the operator entry
+This takes you from a clean machine to a running Sotto server that a paired phone
+can talk to over the private iroh link. The shortest route is the signed release
+(next section). The other two start from a cloned repository. It is the operator entry
 point for the whole stack. For the transport link on its own (the Phase 0 iroh
 tunnel and its smoke test), see [`bootstrap.md`](bootstrap.md); for running the
 Python service alone during development, see
 [`../server/orchestrator/README.md`](../server/orchestrator/README.md).
 
-Pick the path that matches your hardware:
+Pick the path that matches you:
 
-- **Mac (recommended, best experience):** the model engine runs natively on Metal
+- **Install from the release (a Mac, no clone):** download the app and the phone
+  APK from GitHub Releases and follow
+  [Install from the release](#install-from-the-release).
+- **Mac (from a clone, best experience for contributors):** the model engine runs natively on Metal
   and only the non-GPU services are containerized, because Docker on macOS cannot
   reach the Apple GPU. This is [Path A](#path-a-mac-native-engine--containers).
 - **Linux with an NVIDIA card:** everything, including the model engine, runs in
@@ -20,6 +24,73 @@ Both paths speak the same configuration contract,
 [`specs/config-and-secrets.md`](specs/config-and-secrets.md). When this guide and
 that spec disagree, the spec wins; fix the spec and mirror it here in the same
 change.
+
+## Install from the release
+
+This route needs no clone and no server setup. You need an Apple silicon Mac
+and an Android phone (GrapheneOS is the one Sotto is built and tested on).
+
+1. **Download the Mac app.** On the
+   [Releases page](https://github.com/doyled-it/sotto/releases) get `Sotto-<version>.dmg`.
+   Open it and drag Sotto to Applications.
+2. **Open Sotto.** The release is signed and notarized by Apple, so macOS opens it
+   with no warning beyond the usual "downloaded from the internet" prompt. If macOS
+   says it cannot check the app for malware, do not open it anyway. That means the
+   download is damaged or is not the official one. Download it again.
+   The first start takes up to two minutes while macOS checks the bundled files.
+3. **Ollama and Dependencies.** Sotto needs Ollama to run the model. If you already run
+   Ollama, Sotto attaches to it. If not, install it from
+   [ollama.com](https://ollama.com/download) and open it once. The Dependencies step
+   lists each helper as ready or missing. Fix anything marked missing, then press Check
+   again. The model row may say missing at this point. That is expected, because you
+   choose it in the next step. Sotto was tested against one Ollama version. If yours
+   differs, you see an amber note with a link to that version. It is a hint, not an
+   error, and you can continue.
+4. **Choose a model.** The Model step marks the recommended model. Click Download and
+   wait. It is a large file, so use a fast connection. You can pick a different
+   model, or add one later in the Models pane.
+5. **Always on.** Choose whether Sotto starts when you log in and whether it opens its
+   window at launch. Both are in Settings later.
+6. **Start the services.** The first-run steps do not start them, and pairing needs them
+   running. Continue through the first run and skip the pairing step (the services are
+   not running yet; you pair in step 9). Press Done, open Services, and press Start all. Wait until each required service shows running.
+7. **Install the phone app, after checking it.** Download `sotto-<version>.apk` from the
+   same Releases page on a computer, not the phone. Compare its signing certificate
+   with the APK signing certificate SHA-256 in the release notes and with the value in
+   [APK signing certificate digest](#apk-signing-certificate-digest) below. They must
+   all agree. With the Android SDK tools:
+
+   ```bash
+   apksigner verify --print-certs sotto-<version>.apk
+   ```
+
+   The printed SHA-256 digest must match both. If it does not, delete the file and do
+   not install it. If it matches, copy the file to the phone and open it. Install it:
+   Android asks you to allow installs from that app (the browser or file manager).
+   Allow it for this one install, then turn it off again. If you ever find the
+   digest was wrong after installing, uninstall the app. Deleting the file does not
+   remove it.
+8. **Set up the phone.** Open Sotto on the phone. Allow the microphone and
+   notifications when Android asks. To use the assist gesture, set Sotto as the
+   digital assistant in Android settings. Save the key backup the app offers.
+9. **Pair.** On the Mac, open Devices and press Pair a device. The Mac shows a QR code.
+   On the phone, start pairing and scan it. Both screens then show the same six
+   digits. Confirm on each device only if the digits match.
+10. **Say something.** Say "Hey Sotto", or hold the assist gesture, and ask a
+    question. The first words of the reply should play while the rest is still being
+    written.
+
+### APK signing certificate digest
+
+The owner fills this in when the release is published, so it is filled in when the
+release is published and not before. Until it holds a value, there is no published
+release to check against.
+
+- Release: not yet published
+- APK signing certificate SHA-256: not yet published
+
+If something fails, the Services tab in the Mac app shows each part and its log.
+The rest of this page is for people who run Sotto from a clone.
 
 ## 0. What you are standing up
 

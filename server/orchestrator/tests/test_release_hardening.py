@@ -534,3 +534,161 @@ def test_the_readme_matches_the_release_pipeline() -> None:
     assert "AppIcon.icns" in text
     for word in ("EvalData", "suite_version", "comparison.json"):
         assert word in text
+
+
+# --- the update feed wiring ----------------------------------------------------------
+
+FEED_KEY = "SOTTO_UPDATE_FEED_URL"
+PUBKEY_KEY = "SOTTO_UPDATE_PUBLIC_KEY"
+DOCUMENTED_FEED = "https://sotto.doyled-it.com/appcast.xml"
+
+
+def test_the_dmg_job_forwards_the_feed_url_and_the_public_key(wf: dict[str, Any]) -> None:
+    printed = _printed(wf["jobs"]["dmg"])
+    assert FEED_KEY in printed
+    assert PUBKEY_KEY in printed
+
+
+def test_the_dmg_job_checks_the_feed_before_it_builds(wf: dict[str, Any]) -> None:
+    steps = wf["jobs"]["dmg"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    check = next(
+        i for i, s in enumerate(steps) if s.get("name", "").startswith("Check the update feed")
+    )
+    build = next(i for i, n in enumerate(names) if n.startswith("Build, sign"))
+    assert check < build
+    code = _code(steps[check]["run"])
+    assert PUBKEY_KEY in code
+    assert "https://" in code
+    assert "::error::" in code
+
+
+def test_the_workflow_never_defaults_a_feed_url(wf: dict[str, Any]) -> None:
+    text = WORKFLOW.read_text()
+    assert "sotto.doyled-it.com" not in text
+    assert "appcast.xml" not in _runs(wf["jobs"]["dmg"])
+
+
+def test_the_documented_feed_url_is_https_and_names_the_workflow_key() -> None:
+    text = README.read_text()
+    assert f"{FEED_KEY}={DOCUMENTED_FEED}" in text
+    assert DOCUMENTED_FEED.startswith("https://")
+    assert "docs/appcast.xml" in text
+    assert PUBKEY_KEY in text.split("#### Automated releases (CI)", 1)[1]
+
+
+def test_the_feed_check_runs_the_real_script(wf: dict[str, Any], tmp_path: Path) -> None:
+    steps = wf["jobs"]["dmg"]["steps"]
+    run = next(s["run"] for s in steps if s.get("name", "").startswith("Check the update feed"))
+    cases = [
+        ({FEED_KEY: DOCUMENTED_FEED, PUBKEY_KEY: "abc="}, 0),
+        ({FEED_KEY: DOCUMENTED_FEED}, 1),
+        ({PUBKEY_KEY: "abc="}, 1),
+        ({FEED_KEY: "http://example.com/appcast.xml", PUBKEY_KEY: "abc="}, 1),
+        ({}, 1),
+    ]
+    for env, status in cases:
+        done = subprocess.run(
+            ["bash", "-c", run],
+            env={"PATH": "/usr/bin:/bin", **env},
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == status, (env, done.stderr)
+
+
+def test_the_owner_runbook_lists_steps_a_to_f_in_order() -> None:
+    text = README.read_text()
+    runbook = text.split("### Owner runbook: the first release", 1)[1].split(
+        "## Why a native supervisor", 1
+    )[0]
+    positions = [runbook.index(f"**{letter}. ") for letter in "ABCDEF"]
+    assert positions == sorted(positions)
+    for needle in (
+        "make-appcast.sh",
+        "gh release edit vX.Y.Z --draft=false",
+        "wake-models-v1",
+        "RELEASE_ENV_READ_TOKEN",
+        "apksigner verify --print-certs",
+        "bundle-style",
+    ):
+        assert needle in runbook, needle
+    assert (REPO_ROOT / "mac-app" / "scripts" / "make-appcast.sh").is_file()
+    assert "—" not in text
+
+
+def _runbook() -> str:
+    text = (
+        README.read_text()
+        .split("### Owner runbook: the first release", 1)[1]
+        .split("## Why a native supervisor", 1)[0]
+    )
+    return " ".join(text.split())
+
+
+def _step(letter: str) -> str:
+    runbook = _runbook()
+    start = runbook.index(f"**{letter}. ")
+    nxt = {"C": "4. **Environment", "E": "7. **F.", "F": "\0"}.get(letter, "\0")
+    end = runbook.find(nxt, start + 1)
+    return runbook[start:] if end < 0 else runbook[start:end]
+
+
+def test_step_f_puts_the_apk_digest_in_the_notes_before_publishing() -> None:
+    f = _step("F")
+    assert "gh release edit vX.Y.Z --notes-file" in f
+    assert "APK signing certificate SHA-256:" in f
+    assert f.index("--notes-file") < f.index("--draft=false")
+    assert "docs/quickstart.md" in f
+
+
+def test_step_f_stops_unless_the_download_works_anonymously() -> None:
+    f = _step("F")
+    assert 'curl -fsSIL "' in f
+    assert "private window" in f
+    assert "repository visibility" in f
+    assert "public assets repository" in f
+    assert f.index("curl -fsSIL") < f.index("--draft=false")
+
+
+def test_step_e_is_a_browser_download_with_a_quarantine_precondition() -> None:
+    e = _step("E")
+    assert "xattr -p com.apple.quarantine" in e
+    assert "gh release download" not in e
+
+
+def test_step_c_writes_the_private_key_straight_to_a_file() -> None:
+    c = _step("C")
+    assert "plain terminal with no agent attached" in c
+
+
+def test_the_runbook_wording_fixes() -> None:
+    runbook = _runbook()
+    assert "only step F makes the app release public" in runbook
+    assert "the tag that `app/wakeword-models.sha256` names (`wake-models-v1`)" in runbook
+    assert "a release PR (or this one) labeled `version:minor`" in runbook
+    assert "[skip claude-md]" in _step("F")
+
+
+def test_publishing_a_release_does_not_print_the_private_key_to_the_terminal() -> None:
+    text = (
+        README.read_text().split("### Publishing a release", 1)[1].split("### Owner runbook", 1)[0]
+    )
+    assert "umask 077" in text
+    assert "sed -n 's/^public: //p'" in text
+    assert "rm ~/.config/sotto/update-key.pair" in text
+    assert "plain terminal with no agent attached" in text
+    assert "in an editor" not in text
+
+
+def test_step_c_removes_a_partial_key_when_keygen_fails() -> None:
+    text = (
+        README.read_text().split("### Publishing a release", 1)[1].split("### Owner runbook", 1)[0]
+    )
+    assert "set -e" in text
+    assert "|| rm -f ~/.config/sotto/update-key" in text
+
+
+def test_quickstart_says_to_skip_the_pairing_step_before_the_services_run() -> None:
+    quickstart = (README.parent.parent / "docs" / "quickstart.md").read_text()
+    assert "skip the pairing step" in quickstart
