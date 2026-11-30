@@ -7,13 +7,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PairingTicketTest {
-    // BASE32_NOPAD of the ticket JSON for a Mac at 192.0.2.11:60900 with a relay.
+    // BASE32_NOPAD of the ticket JSON for a Mac at 192.168.50.10:60900 with a relay.
     private val encoded =
         "PMRG433EMVPWSZBCHIRDKNRWGBSDKYZYGQ2TOMJWGM4WIZDEMYZWMNRZGIZDMMTGGE4DGZRQHA2DEYLC" +
             "GBRTGNTGGI2DMYTGGFSGKYLFMNSWGN3EHBRGMN3EMURCYITSMVWGC6K7OVZGYIR2EJUHI5DQOM5C6L3S" +
-            "MVWGC6JOMV4GC3LQNRSS6IRMEJSGS4TFMN2F6YLEMRZGK43TMVZSEOS3EIYTSMROGAXDELRRGE5DMMBZ" +
-            "GAYCEXJMEJXG63TDMURDUIRQGAYTCMRSGMZTINBVGU3DMNZXEIWCEZLYOBUXEZLTL5QXIIR2HE4TS" +
-            "HE4TSOJZHE4X2"
+            "MVWGC6JOMV4GC3LQNRSS6IRMEJSGS4TFMN2F6YLEMRZGK43TMVZSEOS3EIYTSMROGE3DQLRVGAXDCMB2" +
+            "GYYDSMBQEJOSYITON5XGGZJCHIRDAMBRGEZDEMZTGQ2DKNJWGY3TOIRMEJSXQ4DJOJSXGX3BOQRDUOJZ" +
+            "HE4TSOJZHE4TS7I"
 
     @Test
     fun decodesTheMacPeerFromATicket() {
@@ -24,6 +24,6 @@ class PairingTicketTest {
             peer.nodeId,
         )
         assertEquals("https://relay.example/", peer.relayUrl)
-        assertEquals(listOf("192.0.2.11:60900"), peer.directAddresses)
+        assertEquals(listOf("192.168.50.10:60900"), peer.directAddresses)
     }
 }
