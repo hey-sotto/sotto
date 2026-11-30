@@ -168,7 +168,21 @@ native macOS runner (no Xcode on Linux).
   (`manageModelEngine`, off by default) turns adoption off; it needs no competing Ollama on the
   port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a proxy. Bundled
   services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to restart.
-- Open (#380): no detection of a non-MLX-capable Ollama, no update prompt.
+- Engine check (#380): `EngineChecker` compares the engine with the pin and yields an
+  `EngineStatus` (`matches`, `differs`, `differsInstalled`, `absent`, `unknown`, `unpinned`). The
+  pin is only `pinned_engine` in the bundled `comparison.json` (`EnginePin`, newest suite by
+  numeric name); never write a version into Swift, tests (use a fake like `9.9.9`), or docs. A dev
+  build has no pin and shows nothing. An adopted engine is read from `GET /api/version`, one Sotto
+  launches from `ollama --version` run with `OLLAMA_HOST` set to Sotto's authority (the command
+  asks a server, so without it a foreign Ollama answers; the `client version is` line wins), first
+  run tries the API then the binary. No model route is ever called, and unreadable is `unknown`,
+  never an error. MLX capability is inferred from the version match only (no direct probe).
+  Any difference, older or newer, is an amber `EngineNote`: "is running" for an engine that
+  answered the API, "is installed" for a binary, plus a button to the `releases/tag/v<pin>` page.
+  It shows on the Ollama detail and the first-run dependency row, not the menu-bar panel, and
+  never blocks or turns coral. Keep `EngineNote` outside a combined accessibility element or its
+  button is unreachable. `EngineStatusModel` re-reads on a source change or when the engine goes
+  from not running to running, and retries `absent`/`unknown` every minute; a stale read is dropped.
 - Readiness is `ReadinessCheck` (`.liveness` / `.http` / `.control`). Orchestrator probes
   `GET /health`, **not** `/health/ready`: that calls the model backend, so a down Ollama would
   restart the wrong service in a loop. Sidecar uses the control-socket `status` and passes only

@@ -26,7 +26,10 @@ private let workspaceWindowID = "workspace"
 @main
 struct SottoMenuBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var model = SupervisorModel(supervisor: SottoMenuBarApp.supervisor)
+    @StateObject private var model = SupervisorModel(
+        supervisor: SottoMenuBarApp.supervisor,
+        engine: SottoMenuBarApp.engineStatusModel
+    )
     @StateObject private var logs = ServiceLogsModel(source: SottoMenuBarApp.logStore)
     @StateObject private var pairing = PairingModel(connect: SottoMenuBarApp.makePairingDriver)
     @StateObject private var chats = ChatsModel(
@@ -82,6 +85,15 @@ struct SottoMenuBarApp: App {
     private static let supervisor = Supervisor(
         specs: ServiceSpec.defaults(configuration: settingsStore.load().serviceConfiguration),
         runner: LaunchdServiceRunner() // durable launchd agents; app is their controller
+    )
+
+    /// Compares the model engine with the version Sotto is tested with. The pin comes from
+    /// the bundled evaluation data, so a development build has none and shows no note.
+    private static let engineStatusModel = EngineStatusModel(
+        checker: EngineChecker(
+            authority: settingsStore.load().serviceConfiguration.ollamaAuthority,
+            pin: EnginePin.read()
+        )
     )
 
     /// Where this Mac's orchestrator listens, from the saved settings.
@@ -255,7 +267,8 @@ struct WorkspaceContent: View {
                     name: service.displayName,
                     state: model.state(of: service),
                     telemetry: model.telemetry(of: service),
-                    isExternal: model.isExternal(of: service)
+                    isExternal: model.isExternal(of: service),
+                    engine: model.engineStatus(of: service)
                 )
             },
             chats: chats,
