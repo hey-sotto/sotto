@@ -36,7 +36,11 @@ struct ModelDownloadRow: View {
                 }
                 .buttonStyle(.plain)
                 .font(SottoFont.body(size: 11))
-                .foregroundStyle(download.isRunning ? SottoColor.peach : SottoColor.amber)
+                // Stopping is a choice, not an error, so it is never coral.
+                .foregroundStyle(SottoColor.amber)
+                .accessibilityLabel(
+                    download.isRunning ? "Stop downloading \(download.tag)" : "Dismiss \(download.tag) download"
+                )
             }
             progressBar
             Text(ModelDownloadRow.statusLine(download))
@@ -57,10 +61,14 @@ struct ModelDownloadRow: View {
             ProgressView(value: value, total: 1)
                 .progressViewStyle(.linear)
                 .tint(ModelDownloadRow.tint(download.state))
+                .accessibilityLabel("Downloading \(download.tag)")
+                .accessibilityValue(ModelDownloadRow.percentLabel(value) ?? "")
         } else {
             ProgressView()
                 .progressViewStyle(.linear)
                 .tint(ModelDownloadRow.tint(download.state))
+                .accessibilityLabel("Downloading \(download.tag)")
+                .accessibilityValue(download.status)
         }
     }
 

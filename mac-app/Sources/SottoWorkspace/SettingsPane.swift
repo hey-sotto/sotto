@@ -98,8 +98,7 @@ public struct SettingsPane: View {
     private var modelEngineGroup: some View {
         group(
             "Model engine",
-            "How the brain reaches Ollama. Leave the proxy empty to talk to Ollama directly; "
-                + "set it to route model traffic through a front (e.g. an observability proxy)."
+            "How the brain reaches Ollama. It talks to Ollama directly unless you turn the proxy on."
         ) {
             toggleRow(
                 "Let Sotto run the model engine",
@@ -109,17 +108,13 @@ public struct SettingsPane: View {
                 isOn: model.draft.manageModelEngine,
                 set: model.setManageModelEngine
             )
-            textRow(
-                "Proxy URL",
-                field: .ollamaHostOverride,
-                placeholder: "direct to Ollama",
-                value: $model.draft.ollamaHostOverride
-            )
-            textRow(
-                "Proxy API key",
-                field: .ollamaApiKey,
-                placeholder: "none",
-                value: $model.draft.ollamaApiKey
+            ProxyFields(
+                isOn: model.draft.routeThroughProxy,
+                setOn: model.setRouteThroughProxy,
+                url: $model.draft.ollamaHostOverride,
+                apiKey: $model.draft.ollamaApiKey,
+                urlIssue: model.draft.routeThroughProxy
+                    ? model.draft.issue(for: .ollamaHostOverride)?.message : nil
             )
         }
     }

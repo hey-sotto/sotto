@@ -57,7 +57,8 @@ struct SottoMenuBarApp: App {
         probe: NativeDependencyProbe.live(
             configuration: SottoMenuBarApp.settingsStore.load().serviceConfiguration
         ),
-        store: UserDefaultsOnboardingStore()
+        store: UserDefaultsOnboardingStore(),
+        choice: ModelChoiceModel.live(configuration: { UserDefaultsSettingsStore().load().serviceConfiguration })
     )
     @StateObject private var lock: LockController
     @StateObject private var devices = DevicesModel(service: SottoMenuBarApp.makeDevicesService())

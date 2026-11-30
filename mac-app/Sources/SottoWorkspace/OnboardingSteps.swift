@@ -4,7 +4,7 @@
 import SottoDesign
 import SwiftUI
 
-/// The five screens of the guided first run.
+/// The six screens of the guided first run.
 ///
 /// Split from `OnboardingView` so the chrome (header, footer, the Continue rule) and the
 /// content of each step read as two separate things.
@@ -13,6 +13,7 @@ extension OnboardingView {
         switch onboarding.step {
         case .welcome: welcomeStep
         case .dependencies: dependenciesStep
+        case .model: modelStep
         case .launch: launchStep
         case .pairing: pairingStep
         case .ready: readyStep
@@ -108,6 +109,19 @@ extension OnboardingView {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder var modelStep: some View {
+        if let choice = onboarding.choice {
+            ModelStepView(
+                choice: choice, settings: settings,
+                onBlockerChange: { onboarding.modelStepBlocker = $0 }
+            )
+        } else {
+            Text("The model engine is not available in this build.")
+                .font(SottoFont.body(size: 12))
+                .foregroundStyle(SottoColor.slate)
+        }
     }
 
     var launchStep: some View {

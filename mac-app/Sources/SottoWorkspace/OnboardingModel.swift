@@ -10,6 +10,8 @@ public enum OnboardingStep: String, Sendable, CaseIterable, Identifiable {
     case welcome
     /// What is installed, what is missing, and how to fix it.
     case dependencies
+    /// Which model Sotto uses, and getting it onto this Mac.
+    case model
     /// Whether the appliance comes up on its own at login.
     case launch
     /// Pairing the phone that will actually talk to it.
@@ -26,6 +28,7 @@ public enum OnboardingStep: String, Sendable, CaseIterable, Identifiable {
         switch self {
         case .welcome: "Welcome to Sotto"
         case .dependencies: "What this Mac needs"
+        case .model: "Choose a model"
         case .launch: "Always on"
         case .pairing: "Pair your phone"
         case .ready: "You are set"
@@ -39,6 +42,8 @@ public enum OnboardingStep: String, Sendable, CaseIterable, Identifiable {
             "This Mac becomes the brain. Nothing you say leaves it, and no third party ever sees it."
         case .dependencies:
             "Sotto runs the model engine, the brain, and the encrypted link as local services."
+        case .model:
+            "Sotto answers with one model that runs on this Mac. The recommended one is ready to go."
         case .launch:
             "The brain answers only while it is running, so most people have it start at login."
         case .pairing:
@@ -106,6 +111,16 @@ public final class OnboardingModel: ObservableObject {
 
     private let probe: DependencyProbing
     private let store: OnboardingStateStore
+    /// The model step's own model (its view reads the engine on appearing), or nil when the
+    /// app has no engine to ask (a preview),
+    /// in which case the step lets the operator through.
+    public let choice: ModelChoiceModel?
+    private var choiceChange: AnyCancellable?
+    /// A reason the model step cannot be left that the model step's view reports, or nil.
+    ///
+    /// The proxy fields live in the settings model; the view hands the walkthrough their
+    /// validation so Continue cannot move past a proxy that would be dropped.
+    @Published public var modelStepBlocker: String?
     /// Set once the operator chooses to move past a dependency they were told about.
     ///
     /// Published even though it is private: `canAdvance` reads it, so the Continue
@@ -117,9 +132,15 @@ public final class OnboardingModel: ObservableObject {
     /// - Parameters:
     ///   - probe: Checks what this Mac has installed.
     ///   - store: Remembers whether the first run is done.
-    public init(probe: DependencyProbing, store: OnboardingStateStore) {
+    ///   - choice: The model step's model, or nil to pass through it.
+    public init(probe: DependencyProbing, store: OnboardingStateStore, choice: ModelChoiceModel? = nil) {
         self.probe = probe
         self.store = store
+        self.choice = choice
+        // The footer's Continue reads `canAdvance`, which depends on the choice model.
+        choiceChange = choice?.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     /// Presents the walkthrough if this Mac has never been through it.
@@ -152,6 +173,7 @@ public final class OnboardingModel: ObservableObject {
         switch step {
         case .ready: false
         case .dependencies: didOverrideDependencies || report?.blocking.isEmpty == true
+        case .model: (choice?.canAdvance ?? true) && modelStepBlocker == nil
         default: true
         }
     }
@@ -159,6 +181,12 @@ public final class OnboardingModel: ObservableObject {
     /// Moves on, if the current step allows it.
     public func advance() {
         guard canAdvance, let next = Self.step(after: step) else {
+            return
+        }
+        // Leaving the model step records the choice where the orchestrator reads it. A
+        // failed write keeps the operator here with the reason, rather than moving on to a
+        // brain that would start on some other model.
+        if step == .model, choice?.commit() == false {
             return
         }
         step = next

@@ -39,6 +39,7 @@ struct SottoSettingsTests {
         settings.relayURL = "https://relay.example.com"
         settings.ollamaHostOverride = "http://localhost:3000/api/proxy"
         settings.ollamaApiKey = "oa-secret"
+        settings.routeThroughProxy = true
         settings.toolsEnabled = false
         settings.searxngURL = "http://127.0.0.1:8888"
 
