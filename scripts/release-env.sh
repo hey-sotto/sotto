@@ -7,7 +7,8 @@
 # Android keystore paths in its environment; the files stay readable to the same user, so
 # the real boundary is the sign phase run as a separate macOS user).
 #
-# Run it as `/bin/bash /abs/path/scripts/release-env.sh ...` from the pinned checkout.
+# Run it as `/usr/bin/env -i HOME=... PATH=... /bin/bash -p /abs/path/scripts/release-env.sh ...`
+# from the pinned checkout. `-p` ignores BASH_ENV, SHELLOPTS and imported functions.
 #
 # Usage: scripts/release-env.sh print KEY...           print KEY=value for each named key present
 #        scripts/release-env.sh run KEY[,KEY...] -- CMD...   run CMD with those keys in its environment
@@ -18,7 +19,13 @@
 # Only the named keys are returned; every other line is ignored. The first `=` splits key from
 # value, and a trailing `=` in a value is kept. `print` writes values to stdout,
 # so only aim it at $GITHUB_ENV for non-secret keys. Works with the macOS system bash 3.2.
-set -euo pipefail
+# Drop imported shell functions first: this script holds the signing keys.
+builtin unset -f unset set 2>/dev/null || true
+for imported_function in $(builtin compgen -A function); do
+    builtin unset -f "$imported_function"
+done
+builtin unset imported_function
+builtin set -euo pipefail
 
 # Fix PATH before anything else runs: this script holds the signing keys, so it never finds
 # `env` or any other tool through the caller's PATH.

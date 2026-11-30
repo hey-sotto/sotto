@@ -90,8 +90,9 @@
 #   SOTTO_NOTARY_ISSUER       signing; omit all three to sign without notarizing.
 # Nothing below may run an external command, or find a tool through PATH, until the sign phase
 # has fixed its environment. The launching job should still start this script with a clean
-# environment (`env -i`); the purge is defense in depth, because an exported function named
-# like a builtin could run during it.
+# environment (`env -i ... /bin/bash -p`); the purge is defense in depth, because an exported
+# function named `builtin` could still run during it. `-p` ignores BASH_ENV, SHELLOPTS and
+# imported functions altogether.
 builtin unset -f unset set 2>/dev/null || true
 for imported_function in $(builtin compgen -A function); do
     builtin unset -f "$imported_function"
@@ -128,6 +129,8 @@ script_dir="${script_path%/*}"
 [[ "$script_dir" != "$script_path" ]] || script_dir="."
 mac_app_dir="$(cd "$script_dir/.." && pwd)"
 cd "$mac_app_dir"
+# Absolute, so the no-mode build child still finds this file after the cd above.
+script_path="$mac_app_dir/scripts/${script_path##*/}"
 
 dist_dir="${SOTTO_DIST_DIR:-dist}"
 unsigned_dir="$dist_dir/unsigned"
@@ -350,11 +353,18 @@ build_phase() {
 }
 
 # The test tool folder replaces every system tool, so it must never run beside real signing
-# material. It is allowed only with the ad-hoc identity or an identity named "Sotto Test Identity".
+# material. It is allowed only with the ad-hoc identity (no notary credentials) or an identity named
+# "Sotto Test Identity" (notary key, if any, inside the tool folder).
 refuse_test_seam_in_a_real_run() {
     [[ -n "${SOTTO_TEST_TOOL_DIR:-}" ]] || return 0
     case "${SOTTO_CODESIGN_IDENTITY:--}" in
-    "Sotto Test Identity"*) return 0 ;;
+    "Sotto Test Identity"*)
+        # Real notary credentials must not reach a fake xcrun: the key has to sit in the tool folder.
+        [[ -z "${SOTTO_NOTARY_KEY:-}${SOTTO_NOTARY_KEY_ID:-}${SOTTO_NOTARY_ISSUER:-}" ]] && return 0
+        case "${SOTTO_NOTARY_KEY:-}" in
+        "$SOTTO_TEST_TOOL_DIR"/*) return 0 ;;
+        esac
+        ;;
     -) [[ -z "${SOTTO_NOTARY_KEY:-}${SOTTO_NOTARY_KEY_ID:-}${SOTTO_NOTARY_ISSUER:-}" ]] && return 0 ;;
     esac
     echo "package.sh: SOTTO_TEST_TOOL_DIR is set but a real identity or notary credentials are too; refusing to sign with test tools" >&2

@@ -83,6 +83,28 @@ extension SignPhaseHardeningTests {
         }
     }
 
+    func testATestIdentityRefusesNotaryCredentialsOutsideTheToolFolder() throws {
+        let stubs = try makeSignStubs()
+        let input = try makeUnsignedTar()
+        let key = root.appendingPathComponent("AuthKey.p8")
+        try write("not a key", to: key)
+        let result = try run(
+            ["sign", "--input", input.tar.path, "--sha256", input.sha], path: stubs.path,
+            environment: [
+                "SOTTO_CODESIGN_IDENTITY": "Sotto Test Identity: Test (ABCDE12345)",
+                "SOTTO_NOTARY_KEY": key.path, "SOTTO_NOTARY_KEY_ID": "K", "SOTTO_NOTARY_ISSUER": "I",
+            ]
+        )
+        XCTAssertNotEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("SOTTO_TEST_TOOL_DIR"), result.output)
+        XCTAssertFalse(files.fileExists(atPath: stubs.log.path), "a signing tool ran")
+    }
+
+    func testTheNoModeBuildChildIsLaunchedByAbsolutePath() throws {
+        let text = try String(contentsOf: packageSh, encoding: .utf8)
+        XCTAssertTrue(text.contains("script_path=\"$mac_app_dir/scripts/${script_path##*/}\""), "relative script_path")
+    }
+
     func testImportedUnsetAndCompgenFunctionsAreNotRunByThePurge() throws {
         let stubs = try makeSignStubs()
         let input = try makeUnsignedTar()

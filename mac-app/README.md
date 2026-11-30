@@ -89,15 +89,17 @@ The ops call form, for each sign step:
 
 ```sh
 /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-  /bin/bash /abs/checkout/scripts/release-env.sh run SOTTO_ANDROID_KEYSTORE,... -- \
-  /bin/bash /abs/checkout/app/scripts/sign-apk.sh --sha256 <hex> unsigned.apk signed.apk
+  /bin/bash -p /abs/checkout/scripts/release-env.sh run \
+  SOTTO_ANDROID_KEYSTORE,...,ANDROID_HOME,JAVA_HOME -- \
+  /bin/bash -p /abs/checkout/app/scripts/sign-apk.sh --sha256 <hex> unsigned.apk signed.apk
 /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin SOTTO_CODESIGN_IDENTITY=... \
-  /bin/bash /abs/checkout/mac-app/scripts/package.sh sign --input in.tar --sha256 <hex>
+  SOTTO_NOTARY_KEY=... SOTTO_NOTARY_KEY_ID=... SOTTO_NOTARY_ISSUER=... \
+  /bin/bash -p /abs/checkout/mac-app/scripts/package.sh sign --input in.tar --sha256 <hex>
 ```
 
 Script paths are absolute and inside the sign user's pinned checkout. The pin check
 (`print-signing-hashes.sh`) and the sign step must read that same checkout, and the build user
-must not be able to write to it. Every script runs under `/bin/bash` with a clean PATH. The
+must not be able to write to it. Every script runs under `/bin/bash -p` (privileged mode ignores `BASH_ENV`, `SHELLOPTS` and imported functions) with a clean PATH. `ANDROID_HOME` is required by `sign-apk.sh`; omit the three notary variables only for a build that is not notarized. The
 sign phase drops `DEVELOPER_DIR`, `TMPDIR` and the proxy variables, so Xcode comes from
 `xcode-select`, and timestamping and notarization need direct network access. The test tool
 folder `SOTTO_TEST_TOOL_DIR` is refused next to a real identity or notary credentials. Until that lands, no-mode

@@ -98,7 +98,7 @@ final class PackageModesTests: PackagingScriptTestCase {
     func testTheSignPhaseNotarizesWhenSignedForDistributionWithCredentials() throws {
         let stubs = try makeSignStubs()
         let input = try makeUnsignedTar()
-        let key = root.appendingPathComponent("AuthKey.p8")
+        let key = stubs.path.appendingPathComponent("AuthKey.p8")
         try write("not a key", to: key)
         let result = try run(
             ["sign", "--input", input.tar.path, "--sha256", input.sha], path: stubs.path,

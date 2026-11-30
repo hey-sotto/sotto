@@ -956,9 +956,37 @@ def test_release_env_run_never_runs_env_or_bash_found_through_path(tmp_path: Pat
         (planted / name).chmod(0o755)
     env_file = tmp_path / "release.env"
     env_file.write_text("SOTTO_ANDROID_KEYSTORE=/secret/release.jks\n")
+    caller_path = f"{planted}:/usr/bin:/bin"
     result = subprocess.run(
-        ["/bin/bash", str(RELEASE_ENV), "run", "SOTTO_ANDROID_KEYSTORE", "--", "/usr/bin/true"],
-        env={"PATH": f"{planted}:/usr/bin:/bin", "SOTTO_RELEASE_ENV": str(env_file)},
+        [
+            str(RELEASE_ENV),
+            "run",
+            "SOTTO_ANDROID_KEYSTORE",
+            "--",
+            "/bin/sh",
+            "-c",
+            'echo "path=$PATH"; echo "key=$SOTTO_ANDROID_KEYSTORE"',
+        ],
+        env={"PATH": caller_path, "SOTTO_RELEASE_ENV": str(env_file)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not marker.exists(), marker.read_text()
+    assert f"path={caller_path}" in result.stdout.splitlines()
+    assert "key=/secret/release.jks" in result.stdout.splitlines()
+
+
+def test_release_env_purges_imported_functions(tmp_path: Path) -> None:
+    marker = tmp_path / "func.log"
+    env_file = tmp_path / "release.env"
+    env_file.write_text("SOTTO_ANDROID_KEYSTORE=/secret/release.jks\n")
+    env = {"PATH": "/usr/bin:/bin", "SOTTO_RELEASE_ENV": str(env_file)}
+    for name in ("set", "export", "exec"):
+        env[f"BASH_FUNC_{name}%%"] = f'() {{ echo {name} >> "{marker}"; builtin {name} "$@"; }}'
+    result = subprocess.run(
+        [str(RELEASE_ENV), "run", "SOTTO_ANDROID_KEYSTORE", "--", "/usr/bin/true"],
+        env=env,
         capture_output=True,
         text=True,
     )
