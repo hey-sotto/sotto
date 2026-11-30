@@ -54,8 +54,6 @@
                 )
             case .confirming:
                 PairingWaitingStage()
-            case .rejecting:
-                PairingProgress(caption: "Telling the other device...")
             case let .paired(nodeId):
                 PairingResult(
                     symbol: "checkmark.seal.fill",

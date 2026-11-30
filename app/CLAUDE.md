@@ -45,12 +45,13 @@ Voice, wake word, overlay and spoken confirmation: read
   ViewModel outlives the trip to the pairing screen. There is no dev peer and no seeded trust.
 - Unpair calls the sidecar's `trust.revoke`, it does not delete `trust.json`: the sidecar holds that
   file in memory and rewrites it whole on the next pairing, which would resurrect the old Mac.
-- Pairing (`ui/pairing/`): after "yes" the phase is WaitingForPeer, after "no" Rejecting, until
-  `pair.confirm` returns. Back (top bar and system) is held then (`leaveBlocked`) and there is no
-  Cancel: `pair.cancel` after `pair.confirm` retracts nothing, both sides still commit if the peer
-  confirms. A peer's window end arrives as `pairing_mismatch`, our own as `bad_params`; transport
-  faults show one fixed line and are logged. Open gap: a late success after process death leaves the
-  sidecar trusting the Mac with no `MacPeerStore` record.
+- Pairing (`ui/pairing/`): after "yes" the phase is WaitingForPeer until `pair.confirm` returns. Back
+  (top bar and system, via `requestLeave()`) is held then (`leaveBlocked`) and there is no Cancel:
+  `pair.cancel` after `pair.confirm` retracts nothing, both sides still commit if the peer confirms. A
+  "no" is safe: it returns to entry at once and the reject call finishes in the background (result
+  only logged). A peer's window end arrives as `pairing_mismatch`, our own as `bad_params`; accept and
+  confirm faults show fixed lines (raw text logged), "may or may not have finished" after a sent
+  confirm. Open gap: a late success after process death leaves the sidecar trusting the Mac with no `MacPeerStore` record.
 - `ProbingLinkStatusSource` dials a tunnel and calls the peer-exempt `GET /health`
   (`SidecarHealthProbe`). Backoff 2 s to 60 s while offline, no polling while online, `recheck()` on
   demand (a recheck that cuts a wait short does not advance the ladder), 15 s per probe, never for

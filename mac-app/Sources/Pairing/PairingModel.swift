@@ -20,8 +20,6 @@ public enum PairingState: Sendable, Equatable {
     /// decision and the trust commit. Leaves on `paired` or `failed`. Not cancellable: the
     /// sidecar cannot retract a sent decision, so both sides still commit if the peer confirms.
     case confirming
-    /// The human said the numbers do not match and the reject call is in flight.
-    case rejecting
     /// The peer is now trusted.
     case paired(nodeId: String)
     /// The human aborted the pairing.
@@ -47,8 +45,6 @@ public final class PairingModel: ObservableObject {
     private let connect: @Sendable () async throws -> PairingDriver
     private var driver: PairingDriver?
     private(set) var pairingTask: Task<Void, Never>?
-    /// Bumped on every attempt boundary so a stale await cannot land in a newer attempt.
-    private var attempt = 0
 
     /// Creates a model over a driver factory.
     ///
@@ -68,7 +64,6 @@ public final class PairingModel: ObservableObject {
         guard canStart else {
             return
         }
-        attempt += 1
         state = .connecting
         pairingTask = Task { [weak self] in
             await self?.runPairing(label: label)
@@ -81,19 +76,14 @@ public final class PairingModel: ObservableObject {
             return
         }
         state = .confirming
-        let mine = attempt
+        // Nothing can change the state while this awaits: begin() is refused and cancel() is
+        // inert while confirming, and reject() needs awaitingConfirmation. So no stale guard.
         do {
             let peer = try await driver.confirm(match: true)
-            guard attempt == mine, state == .confirming else {
-                return
-            }
             state = .paired(nodeId: peer.trustedNodeId)
         } catch {
-            guard attempt == mine, state == .confirming else {
-                return
-            }
             Self.log(error)
-            state = .failed(message: Self.describeConfirmFailure(error))
+            state = .failed(message: Self.describe(error, afterConfirmSent: true))
         }
     }
 
@@ -107,23 +97,34 @@ public final class PairingModel: ObservableObject {
     /// Shown for any transport fault; the raw text is logged, never displayed.
     public static let lostContactMessage = "Lost contact with the pairing service. Try again."
 
-    /// Plain wording for a confirm that did not end in trust.
-    private static func describeConfirmFailure(_ error: Error) -> String {
+    /// Shown when another pairing already holds the sidecar.
+    public static let alreadyPairingMessage =
+        "A pairing is already open. Wait for it to end, then try again."
+    /// Shown for a transport fault after the confirm was sent: the peer may have committed.
+    public static let mayHaveFinishedMessage =
+        "The pairing may or may not have finished. Check Devices before trying again."
+
+    /// Plain wording for a failure; the sidecar's own text and connection reasons are logged,
+    /// never shown. `afterConfirmSent` picks the softer line for a fault the peer could have
+    /// outlived.
+    private static func describe(_ error: Error, afterConfirmSent: Bool) -> String {
         if case let SidecarError.rpc(code, _) = error {
             switch code {
             case "pairing_mismatch":
                 return peerDidNotConfirmMessage
             case "pairing_expired", "bad_params":
                 return expiredMessage
+            case "already_pairing":
+                return alreadyPairingMessage
             default:
                 break
             }
         }
-        return lostContactMessage
+        return afterConfirmSent ? mayHaveFinishedMessage : lostContactMessage
     }
 
     private static func log(_ error: Error) {
-        FileHandle.standardError.write(Data("pairing confirm failed: \(error)\n".utf8))
+        FileHandle.standardError.write(Data("pairing failed: \(error)\n".utf8))
     }
 
     /// Aborts an in-flight pairing: stops the attempt, tells the sidecar to cancel, and
@@ -136,7 +137,7 @@ public final class PairingModel: ObservableObject {
     /// answers `cancelled:true` and both sides commit if the peer confirms), so leaving
     /// mid-wait is not supported. The wait ends with the peer's own window.
     public func cancel() {
-        guard !canStart, state != .confirming, state != .rejecting else {
+        guard !canStart, state != .confirming else {
             return
         }
         pairingTask?.cancel()
@@ -150,36 +151,26 @@ public final class PairingModel: ObservableObject {
 
     /// Rejects the pairing when the human sees the SAS does not match: tells the sidecar
     /// the codes differ so it aborts and adds nothing to either trust store (transport.md
-    /// section 4.2), then settles on `cancelled`. Only valid while awaiting confirmation.
+    /// section 4.2). Only valid while awaiting confirmation.
     ///
-    /// The sidecar answers a `match: false` confirm with `pairing_mismatch`; that is the
-    /// expected abort, not a failure.
+    /// A "no" is irrevocable and safe, so the state settles on `cancelled` at once and a new
+    /// `begin()` works. The `match: false` call can run until the peer's window ends; it is
+    /// awaited here but writes no state afterwards, so a late result never lands in a newer
+    /// attempt. The sidecar answers it with `pairing_mismatch`; that is the expected abort.
     public func reject() async {
         guard case .awaitingConfirmation = state, let driver else {
             return
         }
         self.driver = nil
-        attempt += 1
-        let mine = attempt
-        state = .rejecting
-        do {
-            _ = try await driver.confirm(match: false)
-        } catch let SidecarError.rpc(code, _) where code == "pairing_mismatch" {
-            // Expected: the sidecar aborts and stores nothing.
-        } catch {
-            // Best effort; we are aborting regardless of how the sidecar answers.
-        }
-        guard attempt == mine, state == .rejecting else {
-            return
-        }
         state = .cancelled
+        _ = try? await driver.confirm(match: false)
     }
 
     private var canStart: Bool {
         switch state {
         case .idle, .paired, .cancelled, .failed:
             true
-        case .connecting, .awaitingScan, .awaitingConfirmation, .confirming, .rejecting:
+        case .connecting, .awaitingScan, .awaitingConfirmation, .confirming:
             false
         }
     }
@@ -211,18 +202,8 @@ public final class PairingModel: ObservableObject {
             if Task.isCancelled {
                 return
             }
-            state = .failed(message: Self.describe(error))
+            Self.log(error)
+            state = .failed(message: Self.describe(error, afterConfirmSent: false))
         }
-    }
-
-    /// Renders an error into UI-safe text, preferring the sidecar's own message.
-    private static func describe(_ error: Error) -> String {
-        if case let SidecarError.rpc(_, message) = error, !message.isEmpty {
-            return message
-        }
-        if case let SidecarError.connectionFailed(reason) = error {
-            return reason
-        }
-        return (error as? LocalizedError)?.errorDescription ?? "\(error)"
     }
 }

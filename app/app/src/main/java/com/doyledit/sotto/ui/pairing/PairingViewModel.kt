@@ -38,8 +38,6 @@ enum class PairingPhase {
      */
     WaitingForPeer,
 
-    /** The user said "no" and the reject call is in flight, so a second tap cannot send another. */
-    Rejecting,
     Paired,
 
     /** The wait ended without trust: the peer rejected, the window expired, or the link failed. */
@@ -60,9 +58,12 @@ data class PairingUiState(
     val sas: String? = null,
     val error: String? = null,
 ) {
-    /** True while a decision is in flight: Back (top bar and system) must do nothing. */
+    /**
+     * True only while a "yes" is in flight: Back (top bar and system) must do nothing. A "no" is
+     * irrevocable and safe, so it never holds the user.
+     */
     val leaveBlocked: Boolean
-        get() = phase == PairingPhase.WaitingForPeer || phase == PairingPhase.Rejecting
+        get() = phase == PairingPhase.WaitingForPeer
 }
 
 /**
@@ -78,6 +79,13 @@ class PairingViewModel(
     val state: StateFlow<PairingUiState> = _state.asStateFlow()
 
     private var pendingPeer: MacPeer? = null
+
+    /**
+     * The one place the Back decision lives, so the screen only forwards it and a JVM test covers
+     * it. Returns true when leaving is allowed (and the caller should leave), false while a "yes"
+     * is in flight.
+     */
+    fun requestLeave(): Boolean = !_state.value.leaveBlocked
 
     fun onTicketChanged(ticket: String) {
         _state.update { it.copy(ticket = ticket, error = null) }
@@ -116,47 +124,53 @@ class PairingViewModel(
                     _state.update { it.copy(phase = PairingPhase.Confirming, sas = accepted.sas) }
                 }
                 .onFailure { cause ->
+                    if (cause is CancellationException) throw cause
+                    log("pairing accept failed: ${cause.message}")
                     _state.update {
-                        it.copy(phase = PairingPhase.EnterTicket, error = cause.message)
+                        it.copy(phase = PairingPhase.EnterTicket, error = describe(cause, afterConfirmSent = false))
                     }
                 }
         }
     }
 
     /**
-     * Record whether the SAS matched. A match moves to [PairingPhase.WaitingForPeer] and a "no" to
-     * [PairingPhase.Rejecting], both at once and until the call returns, because the sidecar answers
-     * only after the Mac's decision lands. The job is never cancelled, so a late success after the
-     * user is still on the screen saves the Mac.
+     * Record whether the SAS matched. A "yes" moves to [PairingPhase.WaitingForPeer] until the call
+     * returns, because the sidecar answers only after the Mac's decision lands. The job is never
+     * cancelled, so a late success after the user is still on the screen saves the Mac.
+     *
+     * A "no" is irrevocable and safe: it returns to the entry at once and the reject call finishes
+     * in the background (it can run until the peer's window ends). Its result is only logged, so it
+     * can never land in a later attempt.
      *
      * Open gap: if the process dies mid-wait and the Mac confirms late, the sidecar trusts the Mac
      * but [MacPeerStore] has no record. No reconciliation exists.
      */
     fun confirm(matched: Boolean) {
         if (_state.value.phase != PairingPhase.Confirming) return
-        val inFlight = if (matched) PairingPhase.WaitingForPeer else PairingPhase.Rejecting
-        _state.update { it.copy(phase = inFlight, error = null) }
-        viewModelScope.launch {
-            runCatching { pairingClient.confirm(matched) }
-                .onSuccess {
-                    if (matched) {
-                        pendingPeer?.let(macPeerStore::save)
-                        _state.update { it.copy(phase = PairingPhase.Paired) }
-                    } else {
-                        resetToEntry()
+        if (!matched) {
+            resetToEntry()
+            viewModelScope.launch {
+                runCatching { pairingClient.confirm(false) }
+                    .onFailure { cause ->
+                        if (cause is CancellationException) throw cause
+                        // pairing_mismatch is the expected answer to a "no"; nothing to show.
+                        log("pairing reject finished: ${cause.message}")
                     }
+            }
+            return
+        }
+        _state.update { it.copy(phase = PairingPhase.WaitingForPeer, error = null) }
+        viewModelScope.launch {
+            runCatching { pairingClient.confirm(true) }
+                .onSuccess {
+                    pendingPeer?.let(macPeerStore::save)
+                    _state.update { it.copy(phase = PairingPhase.Paired) }
                 }
                 .onFailure { cause ->
                     if (cause is CancellationException) throw cause
-                    when {
-                        // The sidecar answers a "no" with pairing_mismatch: expected, not a fault.
-                        !matched && (cause as? PairingException)?.code == MISMATCH -> resetToEntry()
-                        else -> {
-                            log("pairing confirm failed: ${cause.message}")
-                            _state.update {
-                                it.copy(phase = PairingPhase.Failed, error = describe(cause))
-                            }
-                        }
+                    log("pairing confirm failed: ${cause.message}")
+                    _state.update {
+                        it.copy(phase = PairingPhase.Failed, error = describe(cause, afterConfirmSent = true))
                     }
                 }
         }
@@ -173,11 +187,15 @@ class PairingViewModel(
         _state.update { PairingUiState() }
     }
 
-    private fun describe(cause: Throwable): String =
+    private fun describe(
+        cause: Throwable,
+        afterConfirmSent: Boolean,
+    ): String =
         when ((cause as? PairingException)?.code) {
             MISMATCH -> PEER_DID_NOT_CONFIRM
             EXPIRED, BAD_PARAMS -> PAIRING_EXPIRED
-            else -> LOST_CONTACT
+            ALREADY_PAIRING -> ALREADY_PAIRING_MESSAGE
+            else -> if (afterConfirmSent) MAY_HAVE_FINISHED else LOST_CONTACT
         }
 
     private fun log(message: String) {
@@ -189,6 +207,7 @@ class PairingViewModel(
         private const val MISMATCH = "pairing_mismatch"
         private const val EXPIRED = "pairing_expired"
         private const val BAD_PARAMS = "bad_params"
+        private const val ALREADY_PAIRING = "already_pairing"
 
         /**
          * Shown when the Mac said no, said the numbers differ, or its window ended. The sidecar
@@ -201,8 +220,15 @@ class PairingViewModel(
         /** Shown when this phone's own pairing window ended (`bad_params`, `pairing_expired`). */
         const val PAIRING_EXPIRED = "The pairing window ended. Start pairing again."
 
-        /** Shown for any transport fault; the raw text is logged, never displayed. */
+        /** Shown when another pairing already holds the sidecar. */
+        const val ALREADY_PAIRING_MESSAGE = "A pairing is already open. Wait for it to end, then try again."
+
+        /** Shown for a transport fault before this phone confirmed; the raw text is logged only. */
         const val LOST_CONTACT = "Lost contact with the pairing service. Try again."
+
+        /** Shown for a fault after the confirm was sent: the Mac may have committed. */
+        const val MAY_HAVE_FINISHED =
+            "The pairing may or may not have finished. Check Settings before trying again."
 
         fun factory(context: Context): ViewModelProvider.Factory =
             viewModelFactory {
