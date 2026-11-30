@@ -62,18 +62,29 @@ public struct NativeDependencyProbe: DependencyProbing {
         let checker = EngineChecker(
             locator: locator, authority: configuration.ollamaAuthority, pin: pin
         )
-        let url = URL(string: "http://\(configuration.ollamaAuthority)/api/tags")
         return NativeDependencyProbe(
             locator: locator,
-            installedModels: {
-                guard let url else {
-                    return []
-                }
-                let (data, _) = try await session.data(from: url)
-                return try JSONDecoder().decode(OllamaTagList.self, from: data).models.map(\.name)
-            },
+            installedModels: liveInstalledModels(configuration: configuration, session: session),
             engineStatus: { await checker.check(.firstRun) }
         )
+    }
+
+    /// Reads the tags the engine has pulled from its own `GET /api/tags`.
+    ///
+    /// Shared by the dependency probe and the first-run model step. Throws when the engine
+    /// does not answer, which callers read as unknown rather than as "no models".
+    public static func liveInstalledModels(
+        configuration: ServiceConfiguration = .defaults,
+        session: URLSession = .shared
+    ) -> @Sendable () async throws -> [String] {
+        let url = URL(string: "http://\(configuration.ollamaAuthority)/api/tags")
+        return {
+            guard let url else {
+                return []
+            }
+            let (data, _) = try await session.data(from: url)
+            return try JSONDecoder().decode(OllamaTagList.self, from: data).models.map(\.name)
+        }
     }
 
     public func probe() async -> DependencyReport {

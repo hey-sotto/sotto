@@ -148,9 +148,36 @@ native macOS runner (no Xcode on Linux).
   `GET /v1/tools/policy`, so the pane shows the store, not an echo. A `404` shows "the brain is
   older than this app" instead of all-off toggles. `SOTTO_SEARXNG_URL` empty means no
   `web_search`; an enabled-but-withheld switch says "needs a SearXNG URL".
-- First run is a sheet whose dependency check resolves helpers with `ExecutableLocator`, the same
-  trusted-directory rule the runner launches by. Unreachable engine is `unknown`, not "no
-  models". Only a definitely-missing dependency blocks Continue.
+- First run is a sheet (`welcome, dependencies, model, launch, pairing, ready`) whose dependency
+  check resolves helpers with `ExecutableLocator`, the same trusted-directory rule the runner
+  launches by. Unreachable engine is `unknown`, not "no models". Only a definitely-missing
+  dependency blocks Continue.
+- **Model step** (`ModelChoiceModel`, `ModelStepView`). The recommended tag is `recommended` in the
+  bundled `comparison.json` (`ModelRecommendation`, same file and newest-suite rule as
+  `EnginePin`); no tag is named in Swift, tests (use `fake-model:1b`) or docs, and a dev build has
+  none, so the step lists what is pulled and preselects nothing. It reads the engine's own
+  `GET /api/tags` (the brain is not up yet) and preselects the pick on file, else the recommended
+  model, when pulled. Continue is blocked only when the engine answered and no pulled model is
+  selected and no download started or finished; an unreachable engine is unknown and never
+  blocks. A selection is required when models are pulled but the recommended one is not, or the
+  brain would start on a model it cannot load.
+- **Download** is an explicit tap, never on step entry or Continue. It goes straight to Ollama's
+  `POST /api/pull` (`OllamaEnginePuller`, `EnginePulling`), because `/v1/models/pull` needs the
+  orchestrator and the sidecar peer identity, neither up during a first run. It always targets
+  Sotto's own engine authority, never the proxy. Same rule as the Models pane: finished only on the
+  terminal `success` line; a stream that stops is a failed, partial download. Never call it in tests.
+- **Persistence** reuses the orchestrator's prefs file: `FileModelPickStore` writes
+  `{"active": <tag or null>}` to `~/Library/Application Support/SOTTO/model_prefs.json` (the app
+  sets no `SOTTO_MODEL_PREFS_FILE`), atomically via a temp file, default file mode like the
+  server's writer. Choosing the recommended model writes nothing, except `null` to clear a stale
+  different pick. The pick is committed on leaving the step; a failed write keeps the operator
+  there. Never invent a fallback tag in the orchestrator.
+- **Observability proxy** (`routeThroughProxy`, off by default) is a switch above
+  `ollamaHostOverride` and `ollamaApiKey` (`ProxyFields`, shared by the step and Settings -> Model
+  engine; the key is a `SecureField`). Off keeps the typed values but `serviceConfiguration`
+  applies none of them; on applies them only when the URL is a valid http(s) URL. A saved
+  configuration from before the flag loads as on when it already named a proxy. The first run
+  saves only the proxy fields (`saveProxyPreferences`), like the launch toggles.
 
 ## Supervision
 

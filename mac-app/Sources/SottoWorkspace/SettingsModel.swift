@@ -103,6 +103,12 @@ public final class SettingsModel: ObservableObject {
         markEdited()
     }
 
+    /// Sets whether model traffic goes through the proxy. Off keeps the typed URL and key.
+    public func setRouteThroughProxy(_ enabled: Bool) {
+        draft.routeThroughProxy = enabled
+        markEdited()
+    }
+
     /// Sets whether the orchestrator dispatches tools at all.
     public func setToolsEnabled(_ enabled: Bool) {
         draft.toolsEnabled = enabled
@@ -149,6 +155,25 @@ public final class SettingsModel: ObservableObject {
         var clean = saved
         clean.startAtLogin = draft.startAtLogin
         clean.openWindowAtLaunch = draft.openWindowAtLaunch
+        guard clean != saved else {
+            return
+        }
+        let previous = saved
+        store.save(clean)
+        saved = clean
+        await applyEffects(of: clean, replacing: previous)
+    }
+
+    /// Persists only the proxy toggle and its two fields, for the first-run model step.
+    ///
+    /// Like `saveLaunchPreferences`, this leaves the rest of the draft alone, since the
+    /// Settings pane behind the sheet may hold an edit nobody pressed Save on.
+    public func saveProxyPreferences() async {
+        var clean = saved
+        clean.routeThroughProxy = draft.routeThroughProxy
+        clean.ollamaHostOverride = draft.ollamaHostOverride
+        clean.ollamaApiKey = draft.ollamaApiKey
+        clean = clean.sanitized()
         guard clean != saved else {
             return
         }

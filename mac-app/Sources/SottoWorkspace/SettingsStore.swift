@@ -43,6 +43,7 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
 
     public func load() -> SottoSettings {
         let fallback = SottoSettings()
+        let override = defaults.string(forKey: Keys.ollamaHostOverride) ?? fallback.ollamaHostOverride
         return SottoSettings(
             startAtLogin: bool(Keys.startAtLogin, fallback.startAtLogin),
             openWindowAtLaunch: bool(Keys.openWindowAtLaunch, fallback.openWindowAtLaunch),
@@ -50,8 +51,11 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
             ollamaPort: int(Keys.ollamaPort, fallback.ollamaPort),
             irohBindPort: int(Keys.irohBindPort, fallback.irohBindPort),
             relayURL: defaults.string(forKey: Keys.relayURL) ?? fallback.relayURL,
-            ollamaHostOverride: defaults.string(forKey: Keys.ollamaHostOverride) ?? fallback.ollamaHostOverride,
+            ollamaHostOverride: override,
             ollamaApiKey: defaults.string(forKey: Keys.ollamaApiKey) ?? fallback.ollamaApiKey,
+            // A configuration saved before the toggle existed keeps routing through the
+            // proxy it already named.
+            routeThroughProxy: bool(Keys.routeThroughProxy, !override.isEmpty),
             manageModelEngine: bool(Keys.manageModelEngine, fallback.manageModelEngine),
             toolsEnabled: bool(Keys.toolsEnabled, fallback.toolsEnabled),
             searxngURL: defaults.string(forKey: Keys.searxngURL) ?? fallback.searxngURL
@@ -67,6 +71,7 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         defaults.set(settings.relayURL, forKey: Keys.relayURL)
         defaults.set(settings.ollamaHostOverride, forKey: Keys.ollamaHostOverride)
         defaults.set(settings.ollamaApiKey, forKey: Keys.ollamaApiKey)
+        defaults.set(settings.routeThroughProxy, forKey: Keys.routeThroughProxy)
         defaults.set(settings.manageModelEngine, forKey: Keys.manageModelEngine)
         defaults.set(settings.toolsEnabled, forKey: Keys.toolsEnabled)
         defaults.set(settings.searxngURL, forKey: Keys.searxngURL)
@@ -95,6 +100,7 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         static let relayURL = "relayURL"
         static let ollamaHostOverride = "ollamaHostOverride"
         static let ollamaApiKey = "ollamaApiKey"
+        static let routeThroughProxy = "routeThroughProxy"
         static let manageModelEngine = "manageModelEngine"
         static let toolsEnabled = "toolsEnabled"
         static let searxngURL = "searxngURL"
