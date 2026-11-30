@@ -42,6 +42,16 @@ internal class SidecarRpc(
         method: String,
         params: JsonObject,
         onError: (String) -> Exception,
+    ): JsonObject = callCoded(method, params) { message, _ -> onError(message) }
+
+    /**
+     * Like [call], but the error builder also receives the sidecar's `error.code` (null when the
+     * sidecar hung up or sent none), so a caller can tell failures apart by code, never by message.
+     */
+    suspend fun callCoded(
+        method: String,
+        params: JsonObject,
+        onError: (message: String, code: String?) -> Exception,
     ): JsonObject =
         withContext(ioDispatcher) {
             connector.useConnection { connection ->
@@ -55,12 +65,14 @@ internal class SidecarRpc(
                 connection.output.flush()
                 val line =
                     connection.input.bufferedReader().readLine()
-                        ?: throw onError("sidecar closed the connection during $method")
+                        ?: throw onError("sidecar closed the connection during $method", null)
                 val response = json.parseToJsonElement(line).jsonObject
                 val ok = response["ok"]?.jsonPrimitive?.booleanOrNull ?: false
                 if (!ok) {
-                    val message = response["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                    throw onError(message ?: "$method failed")
+                    val error = response["error"]?.jsonObject
+                    val message = error?.get("message")?.jsonPrimitive?.content
+                    val code = error?.get("code")?.jsonPrimitive?.content
+                    throw onError(message ?: "$method failed", code)
                 }
                 response["result"]?.jsonObject ?: JsonObject(emptyMap())
             }

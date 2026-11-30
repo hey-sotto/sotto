@@ -15,6 +15,15 @@ native macOS runner (no Xcode on Linux).
 - `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness
   checks, telemetry, `LockController`.
 - `Sources/TransportClient`: sidecar control-socket client (pairing, trust, identity).
+- Pair window (`Sources/Pairing`): `PairingState.confirming` is the waiting phase ("Confirmed on this
+  device. Waiting for the other device. ...") while `driver.confirm(match: true)` is in flight. It has
+  no Cancel: `pair.cancel` after `pair.confirm` retracts nothing (both sides still commit if the peer
+  confirms), so `PairingModel.cancel()` is inert then and Esc and window close do nothing. A "no"
+  (`reject()`) settles on `cancelled` at once and the `match: false` call finishes in the background,
+  writing no state, so `begin()` works again. A peer window end arrives as `pairing_mismatch` (one
+  message covers it and a "no"), `bad_params` means our own window ended; every failure shows a fixed
+  line (raw text is logged), "may or may not have finished" after a sent confirm.
+  VoiceOver gets the waiting line once on appear (no live-region trait); coral is for failed only.
 - `Sources/SottoMenuBar`: the menu-bar app, `AppDelegate`, panic hot key.
 - `Sources/SottoDesign`: tokens, fonts, shared components. `Sources/Updater`, `Sources/Packaging`,
   `Sources/sotto-package`: self-update and the release-side CLI.
