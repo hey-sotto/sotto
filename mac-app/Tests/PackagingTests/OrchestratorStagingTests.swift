@@ -279,7 +279,9 @@ final class OrchestratorStagingTests: XCTestCase {
         XCTAssertTrue(result.output.contains("folder"), "the message names the folder: \(result.output)")
         XCTAssertFalse(files.fileExists(atPath: contents.appendingPathComponent("MacOS/sotto-orchestrator").path))
     }
+}
 
+extension OrchestratorStagingTests {
     // MARK: prepare-orchestrator.sh (the package.sh step), driven with stub build and stage scripts
 
     private func makePrepareTree() throws -> (dir: URL, calls: URL) {
