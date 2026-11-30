@@ -9,7 +9,7 @@ import XCTest
 /// logging stub), never a real identity.
 final class OrchestratorStagingTests: XCTestCase {
     private var root: URL!
-    private let fm = FileManager.default
+    private let files = FileManager.default
 
     private var scripts: URL {
         URL(fileURLWithPath: #filePath)
@@ -24,12 +24,12 @@ final class OrchestratorStagingTests: XCTestCase {
     }
 
     override func setUpWithError() throws {
-        root = fm.temporaryDirectory.appendingPathComponent("stage-orch-\(UUID().uuidString)")
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        root = files.temporaryDirectory.appendingPathComponent("stage-orch-\(UUID().uuidString)")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
     override func tearDownWithError() throws {
-        try? fm.removeItem(at: root)
+        try? files.removeItem(at: root)
     }
 
     /// A onedir-shaped folder: the executable, a dylib and an extension module nested at
@@ -38,13 +38,13 @@ final class OrchestratorStagingTests: XCTestCase {
         let folder = root.appendingPathComponent("build/sotto-orchestrator")
         let internalDir = folder.appendingPathComponent("_internal")
         let deep = internalDir.appendingPathComponent("pkg/sub")
-        try fm.createDirectory(at: deep, withIntermediateDirectories: true)
+        try files.createDirectory(at: deep, withIntermediateDirectories: true)
         for url in [
             folder.appendingPathComponent("sotto-orchestrator"),
             internalDir.appendingPathComponent("libpython.dylib"),
             deep.appendingPathComponent("ext.so"),
         ] {
-            try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: url)
+            try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: url)
         }
         try Data("{}".utf8).write(to: internalDir.appendingPathComponent("data.json"))
         return folder
@@ -75,28 +75,28 @@ final class OrchestratorStagingTests: XCTestCase {
         let result = try stage(source: makeFolderBuild(), contents: contents)
         XCTAssertEqual(result.status, 0, result.output)
         let helper = contents.appendingPathComponent("Resources/sotto-orchestrator")
-        XCTAssertTrue(fm.isExecutableFile(atPath: helper.appendingPathComponent("sotto-orchestrator").path))
-        XCTAssertTrue(fm.fileExists(atPath: helper.appendingPathComponent("_internal/libpython.dylib").path))
-        XCTAssertTrue(fm.fileExists(atPath: helper.appendingPathComponent("_internal/pkg/sub/ext.so").path))
-        XCTAssertTrue(fm.fileExists(atPath: helper.appendingPathComponent("_internal/data.json").path))
-        XCTAssertFalse(fm.fileExists(atPath: contents.appendingPathComponent("MacOS/sotto-orchestrator").path))
+        XCTAssertTrue(files.isExecutableFile(atPath: helper.appendingPathComponent("sotto-orchestrator").path))
+        XCTAssertTrue(files.fileExists(atPath: helper.appendingPathComponent("_internal/libpython.dylib").path))
+        XCTAssertTrue(files.fileExists(atPath: helper.appendingPathComponent("_internal/pkg/sub/ext.so").path))
+        XCTAssertTrue(files.fileExists(atPath: helper.appendingPathComponent("_internal/data.json").path))
+        XCTAssertFalse(files.fileExists(atPath: contents.appendingPathComponent("MacOS/sotto-orchestrator").path))
         XCTAssertTrue(result.output.contains("folder build"), "the output says which source it staged")
     }
 
     func testASingleBinaryOverrideKeepsTheMacOSLocation() throws {
         let binary = root.appendingPathComponent("prebuilt-orchestrator")
-        try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: binary)
+        try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: binary)
         let contents = root.appendingPathComponent("Sotto.app/Contents")
         let result = try stage(source: binary, contents: contents)
         XCTAssertEqual(result.status, 0, result.output)
-        XCTAssertTrue(fm.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/sotto-orchestrator").path))
-        XCTAssertFalse(fm.fileExists(atPath: contents.appendingPathComponent("Resources").path))
+        XCTAssertTrue(files.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/sotto-orchestrator").path))
+        XCTAssertFalse(files.fileExists(atPath: contents.appendingPathComponent("Resources").path))
         XCTAssertTrue(result.output.contains("single binary"), "the output says which source it staged")
     }
 
     func testAFolderWithoutTheExecutableFailsLoudly() throws {
         let empty = root.appendingPathComponent("empty")
-        try fm.createDirectory(at: empty, withIntermediateDirectories: true)
+        try files.createDirectory(at: empty, withIntermediateDirectories: true)
         let result = try stage(source: empty, contents: root.appendingPathComponent("Contents"))
         XCTAssertNotEqual(result.status, 0)
         XCTAssertTrue(result.output.contains("sotto-orchestrator"))
@@ -106,7 +106,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let log = root.appendingPathComponent("codesign.log")
         let stub = root.appendingPathComponent("codesign-stub.sh")
         try Data("#!/bin/bash\necho \"$*\" >> \"\(log.path)\"\n".utf8).write(to: stub)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
 
         let contents = root.appendingPathComponent("Sotto.app/Contents")
         let result = try stage(
@@ -135,7 +135,8 @@ final class OrchestratorStagingTests: XCTestCase {
         let result = try stage(source: makeFolderBuild(), contents: contents)
         XCTAssertEqual(result.status, 0, result.output)
         let main = contents.appendingPathComponent("Resources/sotto-orchestrator/sotto-orchestrator").path
-        for path in [main, contents.appendingPathComponent("Resources/sotto-orchestrator/_internal/libpython.dylib").path] {
+        let dylibPath = contents.appendingPathComponent("Resources/sotto-orchestrator/_internal/libpython.dylib").path
+        for path in [main, dylibPath] {
             let verify = try run("/usr/bin/codesign", ["--verify", "--strict", path])
             XCTAssertEqual(verify.status, 0, verify.output)
         }
@@ -147,10 +148,7 @@ final class OrchestratorStagingTests: XCTestCase {
         ] {
             XCTAssertTrue(shown.output.contains(key), "missing \(key)")
         }
-        let dylib = try run(
-            "/usr/bin/codesign",
-            ["-d", "--entitlements", "-", contents.appendingPathComponent("Resources/sotto-orchestrator/_internal/libpython.dylib").path]
-        )
+        let dylib = try run("/usr/bin/codesign", ["-d", "--entitlements", "-", dylibPath])
         XCTAssertFalse(dylib.output.contains("allow-jit"), "nothing but the main executable gets entitlements")
     }
 
