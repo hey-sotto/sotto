@@ -282,7 +282,10 @@ Owner setup, once:
 2. Create the `release` environment: Settings -> Environments -> New environment. Add yourself
    as a required reviewer, set Deployment branches and tags to "Selected branches and tags" with
    only `main`, and leave "Prevent self-review" off (the bump's dispatch runs as you, and you
-   could not approve your own release otherwise). The same through the API:
+   could not approve your own release otherwise). Reading these rules needs
+   Administration: read, which the job's own token lacks: add a fine-grained token with only that
+   one permission on this repository as the repository secret `RELEASE_ENV_READ_TOKEN`, or the
+   check fails closed. The same through the API:
 
    ```bash
    gh api -X PUT repos/doyled-it/sotto/environments/release --input - <<'JSON'

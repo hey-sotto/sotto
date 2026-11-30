@@ -94,7 +94,10 @@ jobs:
         # Fails closed before anything signs. GitHub creates a referenced environment with no
         # reviewers and no branch rule, so a missed owner step would otherwise go unnoticed.
         env:
-          GH_TOKEN: ${{ github.token }}
+          # The job token cannot read an environment's protection rules (that needs
+          # Administration: read). RELEASE_ENV_READ_TOKEN is a fine-grained token with only that
+          # one read permission; with neither working, the step fails closed.
+          GH_TOKEN: ${{ secrets.RELEASE_ENV_READ_TOKEN || github.token }}
         run: |
           set -euo pipefail
           manual="Check it by hand: Settings -> Environments -> release needs a required reviewer, deployment branches limited to main, and Prevent self-review off."
