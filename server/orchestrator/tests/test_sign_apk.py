@@ -540,6 +540,12 @@ def test_the_wrapper_is_checked_by_hash_before_gradle(release: dict[str, Any]) -
     assert script.index(digest) < script.index("./gradlew")
 
 
+def test_the_gradle_distribution_is_pinned_by_hash() -> None:
+    props = (REPO_ROOT / "app" / "gradle" / "wrapper" / "gradle-wrapper.properties").read_text()
+    assert re.search(r"^distributionSha256Sum=[0-9a-f]{64}$", props, re.M)
+    assert "gradle-8.13-bin.zip" in props
+
+
 def test_the_wake_models_are_fetched_before_the_build(release: dict[str, Any]) -> None:
     job = release["jobs"]["apk"]
     script = _all_runs(job)
@@ -576,6 +582,28 @@ def test_release_env_strips_quotes_cr_and_export_and_keeps_an_unterminated_last_
     result = _release_env(tmp_path, content, "print", "A", "B", "C", "D")
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["A=/x y.jks", "B=single", "C=a=b=c", "D=last"]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (b"A=b=\n", "A=b="),
+        (b'A="q"  \n', "A=q"),
+        (b"  A=x\n", "A=x"),
+        (b"\tA=x\n", "A=x"),
+        (b"A=x   \n", "A=x"),
+        (b"A =  x  \n", "A=x"),
+        (b'A= "a b" \n', "A=a b"),
+        (b"  export A=x\n", "A=x"),
+        (b"A=\n", "A="),
+    ],
+)
+def test_release_env_trims_whitespace_and_keeps_a_trailing_equals(
+    tmp_path: Path, line: bytes, expected: str
+) -> None:
+    result = _release_env(tmp_path, line, "print", "A")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [expected]
 
 
 def test_release_env_returns_only_the_named_keys(tmp_path: Path) -> None:
@@ -677,6 +705,55 @@ def test_fetch_wake_models_names_an_altered_file_and_installs_nothing(wake: dict
     result = _fetch_wake(wake)
     assert result.returncode != 0
     assert "melspectrogram.tflite has sha256" in result.stderr
+    assert not wake["dest"].exists()
+
+
+def _rewrite_list(wake: dict[str, Any], edit: Any) -> None:
+    listing = Path(wake["env"]["SOTTO_WAKE_MODELS_LIST"])
+    listing.write_bytes(edit(listing.read_bytes()))
+
+
+def test_fetch_wake_models_reads_a_list_with_no_final_newline(wake: dict[str, Any]) -> None:
+    _rewrite_list(wake, lambda raw: raw.rstrip(b"\n"))
+    result = _fetch_wake(wake)
+    assert result.returncode == 0, result.stderr
+    assert (wake["dest"] / "voicematch_refs.bin").read_bytes() == WAKE_FILES["voicematch_refs.bin"]
+    assert "Installed 5 " in result.stdout
+
+
+def test_fetch_wake_models_needs_all_five_names_in_the_list(wake: dict[str, Any]) -> None:
+    def drop_last(raw: bytes) -> bytes:
+        return b"\n".join(raw.rstrip(b"\n").split(b"\n")[:-1]) + b"\n"
+
+    _rewrite_list(wake, drop_last)
+    result = _fetch_wake(wake)
+    assert result.returncode != 0
+    assert "voicematch_refs.bin" in result.stderr
+    assert not wake["dest"].exists()
+
+
+def test_fetch_wake_models_rejects_a_hostile_name(wake: dict[str, Any]) -> None:
+    _rewrite_list(wake, lambda raw: raw + b"0" * 64 + b"  ../escape\n")
+    result = _fetch_wake(wake)
+    assert result.returncode != 0
+    assert "invalid file name" in result.stderr
+    assert not wake["dest"].exists()
+    assert not (wake["dest"].parent.parent / "escape").exists()
+
+
+def test_fetch_wake_models_downloads_only_the_listed_files(wake: dict[str, Any]) -> None:
+    assert _fetch_wake(wake).returncode == 0
+    log = wake["log"].read_text()
+    for name in WAKE_FILES:
+        assert f"--pattern {name}" in log
+
+
+def test_fetch_wake_models_ignores_the_list_override_in_actions(wake: dict[str, Any]) -> None:
+    wake["env"]["GITHUB_ACTIONS"] = "true"
+    result = _fetch_wake(wake)
+    assert result.returncode != 0
+    assert "wake-models-v1" in wake["log"].read_text()
+    assert "wake-models-test" not in wake["log"].read_text()
     assert not wake["dest"].exists()
 
 

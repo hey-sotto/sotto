@@ -181,7 +181,10 @@ jobs:
         # The gitignored assets/oww models are assets of the wake-models-* GitHub
         # pre-release named in app/wakeword-models.sha256. The script verifies every
         # SHA-256 and fails, naming the file, before the build if one is missing or
-        # altered. GH_TOKEN is set for this step only.
+        # altered. GH_TOKEN is set for this step only. Accepted trade-off: the workflow-level
+        # `contents: write` (the publish steps need it) makes this a write token, but the
+        # script is repo code from the tagged checkout and installs nothing before it
+        # has verified every hash.
         env:
           GH_TOKEN: ${{ github.token }}
         run: app/scripts/fetch-wake-models.sh

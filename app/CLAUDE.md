@@ -14,13 +14,14 @@ actions. The root `CLAUDE.md` still applies. Code lives under
 - Data-plane clients reuse `transport/SidecarDataPlane` (`hello` + `tunnel.open`, framing). REST
   clients use `chat/SidecarHttpExchange`; `TunnelingChatCompletionsClient` keeps its own SSE copy.
 - **Every blocking tunnel read closes its socket on cancellation.** A socket read ignores coroutine
-  cancellation, so a `withTimeout` bounds nothing unless the socket is closed. Open connections with
-  `SidecarConnector.useConnection { }` and wrap any other `DuplexStream` read in `closeOnCancel { }`
-  (`transport/SidecarConnector.kt`); a direct `connector.open().use` reintroduces the hang.
-  `DuplexStream.close` is idempotent and shuts the socket's input and output first
+  cancellation, so a `withTimeout` (the 15 s chat load, the link probe) bounds nothing unless the
+  socket is closed. Open connections with `SidecarConnector.useConnection { }` and wrap any other
+  read of a `DuplexStream` in `closeOnCancel { }` (`transport/SidecarConnector.kt`). A new client
+  that calls `connector.open().use` directly reintroduces the hang. `DuplexStream.close` is
+  idempotent. The production close shuts down the socket's input and output first
   (`closeWakingReaders`), because a bare close of a Unix socket fd does not wake a blocked reader.
   Framed sync and control `receive()` close the stream when cancelled; a receive that finishes
-  leaves it open. `TunnelingStoreRotationClient` closes itself from its own watchdog.
+  leaves it open. `TunnelingStoreRotationClient` is the exception: its own watchdog closes it.
 - REST clients throw `RestHttpException` (status plus error envelope) for a refusal and a plain
   `IllegalStateException` for a transport fault or a reply with no status line. Tell them apart by
   type, never by message.
@@ -30,8 +31,7 @@ actions. The root `CLAUDE.md` still applies. Code lives under
 - Gate: `./gradlew ktlintCheck detekt test`. JVM tests pass on software Keystore keys and fake audio,
   so several traps below only show on a device. Gradle's build cache replays a passed test task, so
   loop a flaky test with `--no-build-cache` (and `cleanTestDebugUnitTest`).
-- Release signing is not in Gradle (no `signingConfig`, never add one): the `apk` job in `release.yml`
-  signs `app-release-unsigned.apk` with `app/scripts/sign-apk.sh`. Runbook: `mac-app/README.md`.
+- Release signing is outside Gradle (no `signingConfig`): `release.yml` runs `app/scripts/sign-apk.sh`. See `mac-app/README.md`.
 
 ## Voice
 

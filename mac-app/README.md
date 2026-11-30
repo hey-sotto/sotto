@@ -319,8 +319,8 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home
 ANDROID_NDK_HOME=/opt/homebrew/share/android-ndk
 ```
 
-Write each line as `KEY=value` with no `export`. Quotes around a value, CRLF line endings
-and a missing final newline are tolerated. Only the keys named in this section are read.
+Write each line as `KEY=value` with no `export`. Quotes around a value, whitespace around the
+key and value, CRLF line endings and a missing final newline are tolerated. Only the keys named in this section are read.
 
 Then:
 
@@ -333,12 +333,14 @@ Then:
   `apksigner verify --print-certs sotto-<version>.apk` must print the same digest.
 - The runner needs a JDK 17 (`JAVA_HOME` above, checked before the build), the Android SDK with
   `build-tools` (zipalign and apksigner are found under `ANDROID_HOME` or `ANDROID_SDK_ROOT`,
-  newest stable build-tools wins), the NDK, `cargo-ndk`, and the `aarch64-linux-android` rustup
+  newest stable build-tools wins), the GitHub CLI (`gh`), the NDK, `cargo-ndk`, and the `aarch64-linux-android` rustup
   target.
 - The wake-word models are not committed. The job downloads them from the `wake-models-v1`
   pre-release with `app/scripts/fetch-wake-models.sh` (checksums in `app/wakeword-models.sha256`)
-  and fails before the build if one is missing or altered. Nothing to set up on the runner
-  beyond the workflow's own token.
+  and fails before the build if one is missing or altered. It uses the GitHub CLI (`gh`) on the
+  runner (the publish steps need it too) and the workflow's own token, so there is nothing else to
+  set up. That token carries the workflow's `contents: write`; the script is repo code from the
+  tagged checkout and installs nothing before every hash verifies.
 - The GitHub Release goes public as soon as the first of the two jobs (`.dmg`, APK) creates
   it, so for a short while it can hold one asset. If one job fails, the release stays public
   with the other asset. Your approval of a release is the `version:*` label on the PR, which

@@ -11,8 +11,9 @@
 #
 # The file is read from $SOTTO_RELEASE_ENV, default ~/.config/sotto/release.env. Parsing is
 # deliberately forgiving: CRLF line endings, a last line with no newline, a leading `export `,
-# and one pair of surrounding quotes are all accepted. Only the named keys are returned; every
-# other line is ignored. The first `=` splits key from value. `print` writes values to stdout,
+# whitespace around the key and the value, and one pair of surrounding quotes are all accepted.
+# Only the named keys are returned; every other line is ignored. The first `=` splits key from
+# value, and a trailing `=` in a value is kept. `print` writes values to stdout,
 # so only aim it at $GITHUB_ENV for non-secret keys. Works with the macOS system bash 3.2.
 set -euo pipefail
 
@@ -26,18 +27,30 @@ fail() {
 # Print KEY=value for every wanted key found in the file, in file order (a later duplicate wins
 # wherever the output is applied). Written for bash 3.2, the macOS system bash.
 emit() {
-    local wanted=" $* " key value
+    local wanted=" $* " line key value
     local dq='^"(.*)"$' sq="^'(.*)'\$"
-    while IFS='=' read -r key value || [[ -n "$key" ]]; do
-        key="${key%$'\r'}"
-        value="${value%$'\r'}"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" == *=* ]] || continue
+        key="${line%%=*}"
+        value="${line#*=}"
+        key="$(trim "${key%$'\r'}")"
+        value="$(trim "${value%$'\r'}")"
         key="${key#export }"
+        key="$(trim "$key")"
         [[ "$wanted" == *" $key "* ]] || continue
         if [[ "$value" =~ $dq ]] || [[ "$value" =~ $sq ]]; then
             value="${BASH_REMATCH[1]}"
         fi
         printf '%s=%s\n' "$key" "$value"
     done < "$env_file"
+}
+
+# Strip leading and trailing whitespace (spaces and tabs).
+trim() {
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
 }
 
 [[ -f "$env_file" ]] || fail "$env_file not found on this runner."
