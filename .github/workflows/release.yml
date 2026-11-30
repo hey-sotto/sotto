@@ -1,6 +1,7 @@
 name: Release
 
-# Build the signed, notarized macOS .dmg and attach it to a GitHub Release.
+# Build the signed, notarized macOS .dmg and the signed Android .apk, and attach
+# both to a GitHub Release.
 #
 # Fires on the version tag that version-bump.yml pushes when a labeled PR merges
 # to main, so a release is: merge a version:* PR -> tag is pushed -> this builds
@@ -127,8 +128,90 @@ jobs:
         run: |
           set -euo pipefail
           # Create the release if it does not exist yet, then attach the .dmg,
-          # replacing an asset of the same name so a rebuild is idempotent.
+          # replacing an asset of the same name so a rebuild is idempotent. The apk
+          # job does the same, so a lost creation race falls back to the release the
+          # other job just made.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Sotto ${{ steps.artifact.outputs.version }}" --generate-notes
+            gh release create "$TAG" --title "Sotto ${{ steps.artifact.outputs.version }}" --generate-notes \
+              || gh release view "$TAG" >/dev/null
           fi
           gh release upload "$TAG" "${{ steps.artifact.outputs.dmg }}" --clobber
+
+  apk:
+    name: Signed release APK
+    # The same runner as the .dmg: it holds the Android release keystore. Signing
+    # happens outside Gradle (app/scripts/sign-apk.sh), so Gradle never sees the key.
+    runs-on: [self-hosted, macOS, sotto-release]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Load the runner-local Android signing config
+        run: |
+          set -euo pipefail
+          env_file="$HOME/.config/sotto/release.env"
+          if [[ ! -f "$env_file" ]]; then
+            echo "::error::$env_file not found on this runner." >&2
+            echo "Create it with SOTTO_ANDROID_KEYSTORE, SOTTO_ANDROID_KEY_ALIAS, and" >&2
+            echo "SOTTO_ANDROID_KEYSTORE_PASS_FILE (see the Android section of mac-app/README.md)." >&2
+            exit 1
+          fi
+          # Forward only the expected keys into the job environment.
+          while IFS='=' read -r key value; do
+            case "$key" in
+              SOTTO_ANDROID_KEYSTORE|SOTTO_ANDROID_KEY_ALIAS|SOTTO_ANDROID_KEYSTORE_PASS_FILE|SOTTO_ANDROID_KEY_PASS_FILE|ANDROID_NDK_HOME)
+                printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV" ;;
+            esac
+          done < "$env_file"
+
+      - name: Check the signing setup before building
+        # Fails fast with an actionable message: missing release.env key, missing
+        # keystore or pass file, pass file not mode 600, or no SDK build-tools.
+        run: app/scripts/sign-apk.sh --check
+
+      - name: Fetch the on-device voice models
+        run: scripts/fetch-sherpa-models.sh
+
+      - name: Build the iroh sidecar library
+        run: |
+          set -euo pipefail
+          if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
+            echo "::error::ANDROID_NDK_HOME is not set. Add it to ~/.config/sotto/release.env on the runner." >&2
+            exit 1
+          fi
+          scripts/build-android-sidecar.sh
+
+      - name: Build the unsigned release APK
+        working-directory: app
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Align, sign, and verify
+        id: sign
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          unsigned="app/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [[ ! -f "$unsigned" ]]; then
+            echo "::error::expected $unsigned but Gradle did not produce it" >&2
+            exit 1
+          fi
+          apk="app/dist/sotto-${version}.apk"
+          app/scripts/sign-apk.sh "$unsigned" "$apk"
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Same release the .dmg job uses. Whichever job gets here first creates it;
+          # the other falls back to the existing one.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Sotto ${{ steps.sign.outputs.version }}" --generate-notes \
+              || gh release view "$TAG" >/dev/null
+          fi
+          gh release upload "$TAG" "${{ steps.sign.outputs.apk }}" --clobber

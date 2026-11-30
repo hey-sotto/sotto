@@ -217,7 +217,8 @@ native macOS runner (no Xcode on Linux).
   else gets special entitlements. Runbook: `mac-app/README.md`.
 - **Signing and notary material never goes in repository secrets or the repo** (config-and-secrets.md
   section 5). `.github/workflows/release.yml` runs only on the self-hosted macOS runner labeled
-  `sotto-release`, reads `SOTTO_*` from `~/.config/sotto/release.env`, and signs from a throwaway
+  `sotto-release`, reads `SOTTO_*` from `~/.config/sotto/release.env` (the `apk` job there adds the
+  Android keystore keys, see `app/CLAUDE.md`), and signs from a throwaway
   keychain built from a local `.p12` (`SOTTO_SIGN_P12`) and deleted after. The login keychain is
   unreliable for headless `codesign` (`errSecInternalComponent`), and the job never touches it.
 - Release triggers: the bump commit carries `[skip ci]`, which GitHub applies to the tag push too,

@@ -278,6 +278,55 @@ Runner requirements:
 To move releases to a different Mac later, put the cert and `.p8` on it, create its
 `release.env`, and move the `sotto-release` label to that runner.
 
+### Android release APK
+
+The same `release.yml` run also builds the phone app and attaches `sotto-<version>.apk` to the
+same GitHub Release as the `.dmg`. The `apk` job runs `./gradlew --no-daemon assembleRelease`,
+then signs outside Gradle with `app/scripts/sign-apk.sh` (`zipalign`, then `apksigner sign`,
+then `apksigner verify`). Gradle never sees the key or its passphrase, and nothing goes in
+repository secrets. The job fails before the build, with the missing piece named, when
+`release.env` lacks a key, the keystore or a pass file is missing, a pass file is not mode
+600, or the runner has no Android SDK build-tools. It prints the signing certificate SHA-256
+in the job summary.
+
+Create the release key once, on the release runner. Keep it outside the repo:
+
+```bash
+keytool -genkeypair -v -keystore ~/.config/sotto/sotto-release.jks -alias sotto \
+  -keyalg RSA -keysize 4096 -validity 10000
+chmod 600 ~/.config/sotto/sotto-release.jks
+
+# The passphrase you just chose, in a mode 600 file. Keep it off the command line.
+umask 077
+printf '%s\n' '<the passphrase>' > ~/.config/sotto/android-keystore.pass
+chmod 600 ~/.config/sotto/android-keystore.pass
+```
+
+Add these lines to `~/.config/sotto/release.env` (keep it mode 600):
+
+```bash
+SOTTO_ANDROID_KEYSTORE=/Users/you/.config/sotto/sotto-release.jks
+SOTTO_ANDROID_KEY_ALIAS=sotto
+SOTTO_ANDROID_KEYSTORE_PASS_FILE=/Users/you/.config/sotto/android-keystore.pass
+# Only if the key has its own passphrase, different from the keystore's:
+# SOTTO_ANDROID_KEY_PASS_FILE=/Users/you/.config/sotto/android-key.pass
+# The NDK the sidecar library is cross-compiled with (scripts/build-android-sidecar.sh):
+ANDROID_NDK_HOME=/opt/homebrew/share/android-ndk
+```
+
+Then:
+
+- Back up the keystore and its passphrase offline, in at least two places. Android refuses to
+  update an installed app that is signed by a different key, so losing the keystore means
+  every installed phone must uninstall and reinstall.
+- Record the signing certificate SHA-256 once, from the first release's job summary or with
+  `keytool -list -v -keystore ~/.config/sotto/sotto-release.jks -alias sotto`. Publish it with
+  the release notes. Anyone can then check a downloaded APK:
+  `apksigner verify --print-certs sotto-<version>.apk` must print the same digest.
+- The runner needs a JDK 17, the Android SDK with `build-tools` (zipalign and apksigner are
+  found under `ANDROID_HOME` or `ANDROID_SDK_ROOT`, newest build-tools wins), the NDK,
+  `cargo-ndk`, and the `aarch64-linux-android` rustup target.
+
 ## Why a native supervisor, not just Docker
 
 Docker on macOS cannot access the Apple GPU (a Hypervisor.framework limitation), so

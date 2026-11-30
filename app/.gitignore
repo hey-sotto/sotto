@@ -26,3 +26,4 @@ app/src/main/assets/kws-en/
 # fetched, and the trained "Hey Sotto" classifier is produced by the livekit-wakeword
 # pipeline (see scripts/wakeword). Not committed.
 app/src/main/assets/oww/
+/dist/
