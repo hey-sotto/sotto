@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 SOTTO contributors
 
+import Combine
 @testable import Pairing
 import TransportClient
 import XCTest
@@ -90,10 +91,10 @@ final class PairingModelTests: XCTestCase {
         guard case let .failed(message) = model.state else {
             return XCTFail("expected a failed state, got \(model.state)")
         }
-        XCTAssertEqual(message, "no socket at path")
+        XCTAssertEqual(message, PairingModel.lostContactMessage)
     }
 
-    func testRpcErrorSurfacesTheSidecarMessage() async {
+    func testAnAlreadyPairingErrorShowsAFixedLine() async {
         let driver = FakePairingDriver(
             offer: PairOffer(ticket: "t", windowS: 120, nonce: "n"),
             sas: PairingSas(digits: "0", peerNodeId: "p"),
@@ -105,7 +106,22 @@ final class PairingModelTests: XCTestCase {
         model.begin()
         await model.pairingTask?.value
 
-        XCTAssertEqual(model.state, .failed(message: "a pairing session is already active"))
+        XCTAssertEqual(model.state, .failed(message: PairingModel.alreadyPairingMessage))
+    }
+
+    func testADialTimeoutShowsAFixedReachLine() async {
+        let driver = FakePairingDriver(
+            offer: PairOffer(ticket: "t", windowS: 120, nonce: "n"),
+            sas: PairingSas(digits: "0", peerNodeId: "p"),
+            confirmed: TrustedPeer(trustedNodeId: "p"),
+            offerError: SidecarError.rpc(code: "dial_timeout", message: "dial timed out")
+        )
+        let model = PairingModel { driver }
+
+        model.begin()
+        await model.pairingTask?.value
+
+        XCTAssertEqual(model.state, .failed(message: PairingModel.couldNotReachMessage))
     }
 
     func testASecondBeginWhileInFlightIsIgnored() async {
@@ -144,6 +160,141 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(cancelled)
     }
 
+    // MARK: Waiting for the other device (confirm in flight)
+
+    func testWaitingStateShowsWhileConfirmIsInFlightThenPaired() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+        // No result has landed, so the screen is in the explicit waiting phase.
+        XCTAssertEqual(model.state, .confirming)
+
+        await driver.finishConfirm(.success(TrustedPeer(trustedNodeId: "a91c7f")))
+        await confirming.value
+        XCTAssertEqual(model.state, .paired(nodeId: "a91c7f"))
+    }
+
+    func testPeerRejectingLeavesWaitingWithAPlainMessage() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+
+        await driver.finishConfirm(.failure(SidecarError.rpc(
+            code: "pairing_mismatch",
+            message: "the short-auth-string did not match on both sides"
+        )))
+        await confirming.value
+
+        XCTAssertEqual(model.state, .failed(message: PairingModel.peerDidNotConfirmMessage))
+    }
+
+    /// A silent peer's window end reaches the waiting side as `pairing_mismatch`, so the
+    /// same line covers a timeout and a "no".
+    func testPeerWindowEndArrivesAsMismatchAndReadsAsATimeoutToo() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+
+        await driver.finishConfirm(.failure(SidecarError.rpc(code: "pairing_mismatch", message: "window ended")))
+        await confirming.value
+
+        guard case let .failed(message) = model.state else {
+            return XCTFail("expected failed, got \(model.state)")
+        }
+        XCTAssertTrue(message.contains("in time"))
+    }
+
+    func testOwnWindowEndedBadParamsReadsAsExpired() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+
+        await driver.finishConfirm(.failure(SidecarError.rpc(
+            code: "bad_params",
+            message: "no pairing is awaiting confirmation"
+        )))
+        await confirming.value
+
+        XCTAssertEqual(model.state, .failed(message: PairingModel.expiredMessage))
+    }
+
+    func testTransportErrorShowsAFixedPlainLineNotTheRawReason() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+
+        await driver.finishConfirm(.failure(SidecarError.connectionFailed("socket closed")))
+        await confirming.value
+
+        XCTAssertEqual(model.state, .failed(message: PairingModel.mayHaveFinishedMessage))
+    }
+
+    /// `pair.cancel` after `pair.confirm` retracts nothing, so cancel (Esc, window close) is
+    /// inert while waiting: no `pair.cancel` is sent and a late answer still lands.
+    func testCancelWhileWaitingIsInertAndALateAnswerLandsAsPaired() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+
+        model.cancel()
+        XCTAssertEqual(model.state, .confirming)
+        await driver.finishConfirm(.success(TrustedPeer(trustedNodeId: "a91c7f")))
+        await confirming.value
+
+        XCTAssertEqual(model.state, .paired(nodeId: "a91c7f"))
+        for _ in 0 ..< 50 {
+            await Task.yield()
+        }
+        let cancelled = await driver.wasCancelled
+        XCTAssertFalse(cancelled)
+    }
+
+    func testRetryAfterAFailedWaitStartsAFreshAttempt() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+        await driver.finishConfirm(.failure(SidecarError.rpc(code: "pairing_mismatch", message: "x")))
+        await confirming.value
+
+        model.begin()
+        await model.pairingTask?.value
+
+        let offers = await driver.offerCount
+        XCTAssertEqual(offers, 2)
+        guard case .awaitingConfirmation = model.state else {
+            return XCTFail("expected a fresh awaitingConfirmation, got \(model.state)")
+        }
+    }
+
+    func awaitingConfirmation(_ driver: GatedConfirmDriver) async -> PairingModel {
+        let model = PairingModel { driver }
+        model.begin()
+        await model.pairingTask?.value
+        return model
+    }
+
+    func waitUntil(
+        _ model: PairingModel,
+        _ what: String,
+        _ predicate: (PairingState) -> Bool
+    ) async {
+        for _ in 0 ..< 2000 {
+            if predicate(model.state) {
+                return
+            }
+            await Task.yield()
+        }
+        XCTFail("never reached \(what); state is \(model.state)")
+    }
+
     private func waitUntilAwaitingScan(_ model: PairingModel) async {
         for _ in 0 ..< 1000 {
             if case .awaitingScan = model.state {
@@ -152,89 +303,5 @@ final class PairingModelTests: XCTestCase {
             await Task.yield()
         }
         XCTFail("never reached awaitingScan; state is \(model.state)")
-    }
-}
-
-/// A scripted pairing driver that records what the model asked of it.
-actor FakePairingDriver: PairingDriver {
-    private let offerResult: PairOffer
-    private let sasResult: PairingSas
-    private let confirmResult: TrustedPeer
-    private let offerError: Error?
-
-    private(set) var offeredLabel: String?
-    private(set) var confirmedMatch: Bool?
-    private(set) var wasCancelled = false
-    private(set) var offerCount = 0
-
-    init(
-        offer: PairOffer,
-        sas: PairingSas,
-        confirmed: TrustedPeer,
-        offerError: Error? = nil
-    ) {
-        offerResult = offer
-        sasResult = sas
-        confirmResult = confirmed
-        self.offerError = offerError
-    }
-
-    func offer(label: String?) async throws -> PairOffer {
-        offerCount += 1
-        offeredLabel = label
-        if let offerError {
-            throw offerError
-        }
-        return offerResult
-    }
-
-    func awaitSas() async throws -> PairingSas {
-        sasResult
-    }
-
-    func confirm(match: Bool) async throws -> TrustedPeer {
-        confirmedMatch = match
-        if !match {
-            // Mirror the sidecar: a match:false confirm aborts with pairing_mismatch and
-            // returns no trusted peer (transport.md section 4.2).
-            throw SidecarError.rpc(code: "pairing_mismatch", message: "the codes did not match")
-        }
-        return confirmResult
-    }
-
-    func cancel() async throws {
-        wasCancelled = true
-    }
-}
-
-/// A driver that parks in `awaitSas` until `cancel()` unblocks it, so the cancel path
-/// (and its no-revert guarantee) can be tested deterministically.
-actor ParkingPairingDriver: PairingDriver {
-    private let offerResult: PairOffer
-    private var sasContinuation: CheckedContinuation<PairingSas, Error>?
-    private(set) var wasCancelled = false
-
-    init(offer: PairOffer) {
-        offerResult = offer
-    }
-
-    func offer(label _: String?) async throws -> PairOffer {
-        offerResult
-    }
-
-    func awaitSas() async throws -> PairingSas {
-        try await withCheckedThrowingContinuation { continuation in
-            sasContinuation = continuation
-        }
-    }
-
-    func confirm(match _: Bool) async throws -> TrustedPeer {
-        TrustedPeer(trustedNodeId: "unused")
-    }
-
-    func cancel() async throws {
-        wasCancelled = true
-        sasContinuation?.resume(throwing: SidecarError.closed)
-        sasContinuation = nil
     }
 }
