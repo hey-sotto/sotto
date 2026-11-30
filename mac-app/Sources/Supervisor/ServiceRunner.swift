@@ -162,18 +162,33 @@ public struct ProcessServiceRunner: ServiceRunner {
         return resolved
     }
 
-    /// The default trusted resolution directories, app bundle first.
-    ///
-    /// Bundled helpers ship inside the signed app once packaging lands, so the
-    /// bundle's executable and resource directories take precedence over the standard
-    /// system and package-manager locations that host Ollama today.
+    /// The `Contents` subdirectory holding the orchestrator's PyInstaller onedir build
+    /// (the `sotto-orchestrator` executable beside its `_internal` libraries). It is under
+    /// Resources, not Helpers: codesign treats every entry in `Contents/Helpers` as nested
+    /// code, so the folder's data files would fail the outer app signature.
+    public static let bundledOrchestratorDirectory = "Contents/Resources/sotto-orchestrator"
+
+    /// The default trusted resolution directories for the running app, bundle first.
     public static var defaultTrustedDirectories: [URL] {
+        trustedDirectories(forBundleAt: Bundle.main.bundleURL, resourceURL: Bundle.main.resourceURL)
+    }
+
+    /// The trusted resolution directories for an app bundle, in priority order.
+    ///
+    /// The orchestrator's folder build comes first, so a stray copy elsewhere cannot
+    /// shadow it. `Contents/MacOS` (the sidecar) and `Contents/Resources` follow, then the
+    /// standard system and package-manager locations that host Ollama.
+    ///
+    /// - Parameters:
+    ///   - bundleURL: The `.app` bundle directory.
+    ///   - resourceURL: The bundle's resources directory. Defaults to `Contents/Resources`.
+    /// - Returns: The directories to search, never including `PATH`.
+    public static func trustedDirectories(forBundleAt bundleURL: URL, resourceURL: URL? = nil) -> [URL] {
         var directories: [URL] = [
-            Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS"),
+            bundleURL.appendingPathComponent(bundledOrchestratorDirectory),
+            bundleURL.appendingPathComponent("Contents/MacOS"),
+            resourceURL ?? bundleURL.appendingPathComponent("Contents/Resources"),
         ]
-        if let resourceURL = Bundle.main.resourceURL {
-            directories.append(resourceURL)
-        }
         for path in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
             directories.append(URL(fileURLWithPath: path))
         }

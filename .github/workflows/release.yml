@@ -44,6 +44,11 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      - name: Set up Python
+        # The orchestrator build pins this interpreter (--python in build-orchestrator.sh);
+        # uv downloads it once if the runner lacks it. Same version the CI gate tests.
+        run: uv python install 3.13
+
       - name: Load the runner-local signing config
         run: |
           set -euo pipefail
