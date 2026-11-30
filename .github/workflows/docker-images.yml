@@ -41,18 +41,24 @@ permissions:
 jobs:
   build:
     name: Build service images
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       # Keep build attestations, summaries and record uploads off: nothing here is published.
       DOCKER_BUILD_SUMMARY: false
       DOCKER_BUILD_RECORD_UPLOAD: false
-      # Two Linux runners share one Docker daemon, so image tags and the smoke
-      # container are named per run. A fixed `:ci` tag would let a concurrent run
-      # smoke-test (or delete) the other run's image. The suffix is the same for
-      # every step of this run and unique across runs and re-run attempts.
+      # Image tags and the smoke container are named per run. A hosted runner is one
+      # job per VM, so a clash is impossible there, but a unique name keeps the job
+      # safe on any shared daemon. The suffix is the same for every step of this run
+      # and unique across runs and re-run attempts.
       RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      # Report free disk before the four image builds (whisper.cpp from source, the
+      # Kokoro CPU base, a Rust build). If a run ever fills the disk, this line shows it.
+      - name: Report free disk
+        run: df -h /
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0

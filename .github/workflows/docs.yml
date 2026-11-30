@@ -40,7 +40,8 @@ concurrency:
 jobs:
   build:
     name: Build and validate
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -67,7 +68,8 @@ jobs:
     # live site; this guard is belt-and-suspenders over the main-only push
     # trigger.
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       pages: write
       id-token: write

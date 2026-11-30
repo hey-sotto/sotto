@@ -30,7 +30,8 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: deploy/sitrep

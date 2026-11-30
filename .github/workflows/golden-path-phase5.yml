@@ -35,7 +35,7 @@ permissions:
 jobs:
   golden-path:
     name: Full-stack compose bring-up
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       # A throwaway CI value injected as the interpolated secret the base compose
@@ -44,10 +44,9 @@ jobs:
       # is discarded when the stack is torn down. The compose files themselves never
       # bake a literal in; only this ephemeral CI run supplies one.
       POSTGRES_PASSWORD: sotto-golden-path-ci
-      # A project name unique to this run, so two runs on one shared Docker daemon
-      # (two Linux runners) never share containers, networks, or volumes, and so
-      # the teardown can deterministically assert that nothing for this run
-      # survives.
+      # A project name unique to this run, so the teardown can deterministically
+      # assert that nothing for this run survives (and two runs on a shared daemon
+      # would never share containers, networks, or volumes).
       COMPOSE_PROJECT_NAME: sotto-golden-path-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE: docker compose -f server/docker-compose.yml -f server/docker-compose.ci.yml
     steps:

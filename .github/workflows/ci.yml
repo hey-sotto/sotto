@@ -9,7 +9,9 @@ name: CI
 # milestone branches are already covered by their open PR, so they are not run
 # twice). A path filter runs each component gate only when its files change; the
 # Python gate always runs because it is the required merge check. The macOS
-# supervisor gate runs on the self-hosted Mac runner, not a billed macos-14 runner.
+# supervisor gate runs on a GitHub-hosted macOS runner. Every job runs on a
+# GitHub-hosted runner (ubuntu-latest, macos-latest); this repository has no
+# self-hosted job.
 
 on:
   push:
@@ -32,9 +34,8 @@ jobs:
   # no component code still reports a green required status.
   changes:
     name: Detect changed areas
-    # Every gate does `needs: changes`, so this must run on an always-available runner
-    # for the flip-to-GitHub-hosted default to work; it only runs paths-filter (#225).
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -77,14 +78,15 @@ jobs:
 
   orchestrator:
     name: Orchestrator (Python)
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: server/orchestrator
     # Ephemeral Postgres so the dialect-neutral migrations are exercised on both
     # SQLite and Postgres. SOTTO_TEST_PG_URL points the marked migration tests at
     # it; without that variable those tests skip (local runs). Service containers
-    # need a Linux runner, which CI_RUNNER_LINUX provides (#225).
+    # need a Linux runner, which ubuntu-latest is.
     services:
       postgres:
         # pgvector/pgvector is stock Postgres 16 plus the pgvector extension the
@@ -96,9 +98,9 @@ jobs:
           POSTGRES_USER: sotto
           POSTGRES_PASSWORD: sotto
           POSTGRES_DB: sotto
-        # Container port only: the runner picks a free host port, so two runs on
-        # one shared Docker daemon (two Linux runners) never fight over 5432. The
-        # test step reads the mapped port back from job.services.
+        # Container port only: the runner picks a free host port and the test step
+        # reads the mapped port back from job.services. A hosted runner is one job
+        # per VM, so a fixed port would not collide, but this form stays portable.
         ports:
           - 5432
         options: >-
@@ -135,7 +137,8 @@ jobs:
     name: Sidecar (Rust)
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: sidecar
@@ -173,7 +176,8 @@ jobs:
     name: Data-plane integration (Rust + Python)
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.python == 'true' }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     # The Phase 0 data-plane slice (issue #12) drives the real sotto-sidecar
     # binary bridging a live orchestrator on loopback, so this job needs both
     # toolchains. The default orchestrator job collects these tests but their
@@ -216,16 +220,17 @@ jobs:
     name: Relay (iroh-relay container)
     needs: changes
     if: ${{ needs.changes.outputs.relay == 'true' }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Brings up only the self-hostable relay from the Linux/NVIDIA compose stack
     # and asserts it becomes healthy (issue #15). The relay runs in --dev mode
     # (plain HTTP on 3340) so this needs no TLS and no GPU. POSTGRES_PASSWORD is
     # set only to satisfy the compose file's interpolation for the other,
     # unstarted services; the relay itself does not use it.
     #
-    # Two Linux runners share one Docker daemon, so the stack must be safe to
-    # bring up twice at once: the project name is unique per run and the CI
-    # override publishes no host port (the base file maps 3340:3340).
+    # The project name is unique per run and the CI override publishes no host
+    # port (the base file maps 3340:3340). A hosted runner is one job per VM, so
+    # neither is needed there, but both are harmless and keep the stack portable.
     env:
       POSTGRES_PASSWORD: ci-not-used
       COMPOSE_PROJECT_NAME: sotto-relay-${{ github.run_id }}-${{ github.run_attempt }}
@@ -236,13 +241,10 @@ jobs:
       # The relay self-reports health via a compose healthcheck that probes
       # /healthz over container loopback (see the relay service in the compose
       # file). `up --wait` blocks until the container is healthy and exits nonzero
-      # if it never is, so this gate no longer depends on the runner reaching a
-      # published host port. That host-port probe (`curl localhost:3340`) was
-      # fragile under the self-hosted runner's host-networking plus
-      # Docker-out-of-Docker topology and made this gate fail even while the relay
-      # was healthy (issue #274). `--wait-timeout` is a backstop so a container
-      # that never settles cannot pin the self-hosted runner until the job's
-      # global timeout. Dump logs on failure for diagnosis.
+      # if it never is, so this gate does not depend on a published host port. Do
+      # not go back to a host-side `curl localhost:3340` probe (issue #274).
+      # `--wait-timeout` is a backstop so a container that never settles fails
+      # fast. Dump logs on failure for diagnosis.
       - name: Start the relay and wait for it to become healthy
         run: |
           $COMPOSE up -d --wait --wait-timeout 120 relay || {
@@ -260,9 +262,11 @@ jobs:
     name: App (Android)
     needs: changes
     if: ${{ needs.changes.outputs.android == 'true' }}
-    # Android SDK build-tools fail on ARM64 Linux (obsolete `tools` package), so
-    # this job runs on the macOS mini where the Android toolchain works on ARM64.
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_MACOS || '["macos-latest"]') }}
+    # ubuntu-latest is x86_64, where the Android build-tools run (they fail on ARM64
+    # Linux). The gate builds and unit-tests only; there is no emulator, so no KVM
+    # is needed. Gradle fetches the platform and build-tools it needs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: app
@@ -322,25 +326,46 @@ jobs:
     name: Mac app (Swift)
     needs: changes
     if: ${{ needs.changes.outputs.swift == 'true' }}
-    # Runs on the self-hosted Mac runner (the SOTTO mini) rather than a billed
-    # macos-14 runner. macOS minutes bill at 10x on GitHub-hosted runners; the mini
-    # already hosts the GPU suite, so this gate is free there. If the mini is
-    # offline this job stays pending, which is fine because it is not a required
-    # check (the Python gate is). A label subset match means the gpu-labelled runner
-    # also serves this job.
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_MACOS || '["macos-latest"]') }}
+    # GitHub-hosted macOS (arm64). Minutes on public repositories are free. Package.swift
+    # needs macOS 14 and swift-tools 5.9, which macos-latest's Xcode satisfies.
+    runs-on: macos-latest
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: mac-app
     # The menu-bar supervisor's SwiftPM skeleton (issue #78). The gate mirrors the
     # mac-app component gate in CLAUDE.md (swiftformat, swiftlint, swift test) and
     # proves a clean checkout builds and tests on macOS. swiftformat and swiftlint
-    # are installed via Homebrew; the Swift toolchain ships with the runner's Xcode.
+    # are pinned release binaries (version and sha256 below), not Homebrew, so the
+    # lint result does not drift with the runner image; the Swift toolchain ships
+    # with the runner's Xcode.
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
+      # Universal (arm64 + x86_64) release binaries, checked against a pinned sha256
+      # before use. To bump one, change the version and the checksum together.
       - name: Install SwiftFormat and SwiftLint
-        run: brew install swiftformat swiftlint
+        working-directory: ${{ runner.temp }}
+        env:
+          SWIFTFORMAT_VERSION: 0.64.7
+          SWIFTFORMAT_SHA256: e82e224325cbd3403fc7b68caf6c917926dc106de3af875fca4b87e3c4634038
+          SWIFTLINT_VERSION: 0.65.1
+          SWIFTLINT_SHA256: c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o swiftformat.zip \
+            "https://github.com/nicklockwood/SwiftFormat/releases/download/${SWIFTFORMAT_VERSION}/swiftformat.zip"
+          echo "${SWIFTFORMAT_SHA256}  swiftformat.zip" | shasum -a 256 -c -
+          unzip -q -o swiftformat.zip -d "$RUNNER_TEMP/bin"
+          curl -fsSL -o swiftlint.zip \
+            "https://github.com/realm/SwiftLint/releases/download/${SWIFTLINT_VERSION}/portable_swiftlint.zip"
+          echo "${SWIFTLINT_SHA256}  swiftlint.zip" | shasum -a 256 -c -
+          unzip -q -o swiftlint.zip -d "$RUNNER_TEMP/bin"
+          chmod +x "$RUNNER_TEMP/bin/swiftformat" "$RUNNER_TEMP/bin/swiftlint"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/swiftformat" --version
+          "$RUNNER_TEMP/bin/swiftlint" version
 
       - name: Format check (swiftformat)
         run: swiftformat --lint .
@@ -361,7 +386,8 @@ jobs:
     name: Docs (prose lint)
     needs: changes
     if: ${{ needs.changes.outputs.docs == 'true' }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Text-only gate over docs/: asserts the networking guidance exists with its
     # required headings and phrasing, uses no em dashes, does not reintroduce a
     # mandatory-VPN or Tailscale dependency outside its fenced historical note,
@@ -387,7 +413,8 @@ jobs:
     # sidecar/deploy/ci.yml skips it, which counts as a pass here.
     needs: [changes, orchestrator, sidecar, integration, relay, app, mac-app, docs]
     if: always()
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Require every triggered gate to have passed
         env:

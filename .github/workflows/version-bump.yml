@@ -25,7 +25,8 @@ concurrency:
 jobs:
   bump:
     if: github.event.pull_request.merged == true
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       actions: write
@@ -99,7 +100,7 @@ jobs:
           # Keep the orchestrator package version in sync with the repo version.
           ABOUT="server/orchestrator/src/orchestrator/__about__.py"
           if [ -f "$ABOUT" ]; then
-            # Portable in-place edit: BSD sed (the self-hosted macOS runner, #224) requires
+            # Portable in-place edit: BSD sed (macOS, where a maintainer may run this by hand) requires
             # a backup-suffix argument for -i, so use -i.bak (accepted by both BSD and GNU)
             # and delete the backup. Plain `sed -i` is GNU-only and fails on macOS.
             sed -i.bak "s/__version__: str = \".*\"/__version__: str = \"${NEW_VERSION}\"/" "$ABOUT"

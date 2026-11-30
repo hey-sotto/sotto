@@ -1,11 +1,13 @@
 # Self-hosted CI runners
 
-Sotto's CI (`.github/workflows/ci.yml`) runs on self-hosted runners, selected by
-the repo variables `CI_RUNNER_LINUX` (`["self-hosted","Linux","sotto-ci"]`) and
-`CI_RUNNER_MACOS` (`["self-hosted","macOS","ARM64"]`). If no runner carries the
-required labels, a PR's jobs sit queued and look like a hang. Two checks are
-required to merge to `main`: the aggregate **`CI gate`** (which only passes when
-every triggered component gate passed or was skipped) and **`CLAUDE.md updated`**.
+Pull-request CI (`.github/workflows/ci.yml` and the other PR workflows) runs on
+GitHub-hosted runners (`ubuntu-latest`, `macos-latest`) and never reads a runner
+variable. This pool serves only the post-merge self-hosted tier (the GPU suite and
+the signed release), which lives in the sotto-ops repo. The older instructions below
+refer to the variables `CI_RUNNER_LINUX` and `CI_RUNNER_MACOS`, which no workflow reads
+any more, so register runners by the labels the post-merge workflows ask for. Two
+checks are required to merge to `main`: the aggregate **`CI gate`** and
+**`CLAUDE.md updated`**.
 
 There are two kinds of runner, because one machine image cannot serve both.
 
