@@ -66,12 +66,21 @@ struct EngineStatusTests {
         #expect(EngineStatus.absent(pin: nil) == .unpinned)
     }
 
-    @Test("only a mismatch or absence is a warning")
-    func warning() {
-        #expect(EngineStatus.assess(running: EngineVersion(text: "1.0.0"), pin: pin).isWarning)
-        #expect(EngineStatus.absent(pin: pin).isWarning)
-        #expect(!EngineStatus.matches.isWarning)
-        #expect(!EngineStatus.unknown.isWarning)
-        #expect(!EngineStatus.unpinned.isWarning)
+    @Test("a binary that differs says installed, not running, and names both versions")
+    func installedDiffers() throws {
+        let older = EngineStatus.assess(installed: EngineVersion(text: "9.9.1"), pin: pin)
+        #expect(older == .differsInstalled(installed: EngineVersion(text: "9.9.1"), pinned: pin))
+        #expect(older.note == "Model engine 9.9.1 is installed; Sotto is tested with 9.9.9.")
+        let newer = EngineStatus.assess(installed: EngineVersion(text: "10.0.0"), pin: pin)
+        #expect(newer.note == "Model engine 10.0.0 is installed; Sotto is tested with 9.9.9.")
+        let guide = try #require(older.guide)
+        #expect(guide.url.absoluteString == "https://github.com/ollama/ollama/releases/tag/v9.9.9")
+    }
+
+    @Test("an installed binary at the pin matches, and unreadable or unpinned say nothing")
+    func installedOthers() {
+        #expect(EngineStatus.assess(installed: EngineVersion(text: "9.9.9"), pin: pin) == .matches)
+        #expect(EngineStatus.assess(installed: nil, pin: pin) == .unknown)
+        #expect(EngineStatus.assess(installed: EngineVersion(text: "1.0.0"), pin: nil) == .unpinned)
     }
 }

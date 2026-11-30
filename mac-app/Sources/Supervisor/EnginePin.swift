@@ -23,8 +23,11 @@ public enum EnginePin {
         let suites = (try? FileManager.default.contentsOfDirectory(
             at: comparison, includingPropertiesForKeys: nil
         )) ?? []
-        // Newest suite name first, so a bundle carrying two suites follows the later one.
-        for suite in suites.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+        // Newest suite first, compared numerically so `v10` outranks `v9`.
+        let newestFirst = suites.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedDescending
+        }
+        for suite in newestFirst {
             if let version = pin(inFile: suite.appendingPathComponent("comparison.json")) {
                 return version
             }

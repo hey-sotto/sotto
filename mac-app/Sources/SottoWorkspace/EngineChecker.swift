@@ -13,9 +13,10 @@ public protocol EngineProcessRunning: Sendable {
     /// - Parameters:
     ///   - executable: The binary to run.
     ///   - arguments: Its arguments.
+    ///   - environment: Variables to set on top of the app's own environment.
     /// - Returns: Standard output and error combined, or nil when it could not run, did
     ///   not finish in time, or exited with a failure.
-    func output(of executable: URL, arguments: [String]) async -> String?
+    func output(of executable: URL, arguments: [String], environment: [String: String]) async -> String?
 }
 
 /// The real runner: a short-lived child process with a hard timeout.
@@ -29,13 +30,17 @@ public struct FoundationEngineProcess: EngineProcessRunning {
         self.timeout = timeout
     }
 
-    public func output(of executable: URL, arguments: [String]) async -> String? {
+    public func output(
+        of executable: URL, arguments: [String], environment: [String: String]
+    ) async -> String? {
         let timeout = timeout
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()
                 process.executableURL = executable
                 process.arguments = arguments
+                process.environment = ProcessInfo.processInfo.environment
+                    .merging(environment) { _, new in new }
                 let pipe = Pipe()
                 process.standardOutput = pipe
                 process.standardError = pipe
@@ -127,8 +132,13 @@ public struct EngineChecker: Sendable {
         guard let binary = locator.locate("ollama") else {
             return .absent(pin: pin)
         }
-        let output = await process.output(of: binary, arguments: ["--version"])
-        return EngineStatus.assess(running: output.flatMap { EngineVersion(parsing: $0) }, pin: pin)
+        // The version command is a client call to the server at OLLAMA_HOST, so point it at
+        // the address Sotto's own engine serves, not whatever else answers on the default.
+        let output = await process.output(
+            of: binary, arguments: ["--version"], environment: ["OLLAMA_HOST": authority]
+        )
+        let installed = output.flatMap { EngineVersion(parsingClientOutput: $0) }
+        return EngineStatus.assess(installed: installed, pin: pin)
     }
 
     private func apiVersion() async -> EngineVersion? {

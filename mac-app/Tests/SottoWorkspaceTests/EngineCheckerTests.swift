@@ -48,13 +48,15 @@ private final class VersionTransport: HTTPTransport, @unchecked Sendable {
 private final class FakeProcess: EngineProcessRunning, @unchecked Sendable {
     let output: String?
     private(set) var calls: [(URL, [String])] = []
+    private(set) var environments: [[String: String]] = []
 
     init(output: String?) {
         self.output = output
     }
 
-    func output(of executable: URL, arguments: [String]) async -> String? {
+    func output(of executable: URL, arguments: [String], environment: [String: String]) async -> String? {
         calls.append((executable, arguments))
+        environments.append(environment)
         return output
     }
 }
@@ -112,7 +114,7 @@ struct EngineCheckerTests {
             defer { try? FileManager.default.removeItem(at: dir) }
             let status = await checker.check(.adopted)
             #expect(status == .unknown)
-            #expect(!status.isWarning)
+            #expect(status.note == nil)
         }
     }
 
@@ -127,6 +129,24 @@ struct EngineCheckerTests {
         #expect(process.calls.map(\.1) == [["--version"]])
         #expect(process.calls.first?.0.lastPathComponent == "ollama")
         #expect(transport.urls.isEmpty)
+    }
+
+    @Test("the binary is asked at Sotto's own address, so a foreign server cannot answer for it")
+    func childGetsOllamaHost() async throws {
+        let process = FakeProcess(output: "ollama version is 9.9.9\n")
+        let (checker, dir) = try makeChecker(process: process)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = await checker.check(.launched)
+        #expect(process.environments.first?["OLLAMA_HOST"] == "127.0.0.1:1")
+    }
+
+    @Test("a foreign server's version in the output is ignored for the binary")
+    func clientVersionWins() async throws {
+        let process = FakeProcess(output: "ollama version is 9.9.0\nWarning: client version is 9.9.9\n")
+        let (checker, dir) = try makeChecker(process: process)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(await checker.check(.launched) == .matches)
     }
 
     @Test("a launched engine with unparseable output is unknown")
@@ -160,7 +180,8 @@ struct EngineCheckerTests {
     func firstRunFallback() async throws {
         let (withBinary, dirA) = try makeChecker(process: FakeProcess(output: "ollama version is 9.9.0"))
         defer { try? FileManager.default.removeItem(at: dirA) }
-        #expect(await withBinary.check(.firstRun) == .differs(running: EngineVersion(text: "9.9.0"), pinned: pin))
+        let installed = EngineVersion(text: "9.9.0")
+        #expect(await withBinary.check(.firstRun) == .differsInstalled(installed: installed, pinned: pin))
 
         let (without, dirB) = try makeChecker(installed: false)
         defer { try? FileManager.default.removeItem(at: dirB) }

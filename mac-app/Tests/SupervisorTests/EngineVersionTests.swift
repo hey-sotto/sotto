@@ -35,6 +35,30 @@ struct EngineVersionTests {
         #expect(release != EngineVersion(parsing: "9.9.9"))
     }
 
+    @Test("a sentence-ending period after a pre-release is not part of the version")
+    func trailingPeriod() {
+        #expect(EngineVersion(parsing: "the engine is 9.9.9-rc1.")?.text == "9.9.9-rc1")
+        #expect(EngineVersion(parsing: "9.9.9-rc.1.")?.text == "9.9.9-rc.1")
+    }
+
+    @Test("build metadata is dropped, so it equals the release")
+    func buildMetadata() {
+        #expect(EngineVersion(parsing: "9.9.9+build") == EngineVersion(parsing: "9.9.9"))
+    }
+
+    @Test("client output prefers the client version line over the server's")
+    func clientOutput() {
+        let output = "ollama version is 9.9.0\nWarning: client version is 9.9.9\n"
+        #expect(EngineVersion(parsingClientOutput: output)?.text == "9.9.9")
+        #expect(EngineVersion(parsing: output)?.text == "9.9.0")
+    }
+
+    @Test("client output with one line, or no client line, uses the first match")
+    func clientOutputFallback() {
+        #expect(EngineVersion(parsingClientOutput: "ollama version is 9.9.9\n")?.text == "9.9.9")
+        #expect(EngineVersion(parsingClientOutput: "nope") == nil)
+    }
+
     @Test("unparseable text is nil")
     func garbage() {
         #expect(EngineVersion(parsing: "") == nil)

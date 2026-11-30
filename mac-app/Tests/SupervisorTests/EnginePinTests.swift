@@ -45,4 +45,51 @@ struct EnginePinTests {
         try stage(#"{"pinned_engine": "garbage"}"#, in: root)
         #expect(EnginePin.read(evalDataDirectory: root) == nil)
     }
+
+    @Test("the newest suite wins by number, so v10 beats v9")
+    func numericSuiteOrder() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try stage(#"{"pinned_engine": "9.9.1"}"#, suite: "v9", in: root)
+        try stage(#"{"pinned_engine": "9.9.2"}"#, suite: "v10", in: root)
+        #expect(EnginePin.read(evalDataDirectory: root) == EngineVersion(text: "9.9.2"))
+    }
+
+    @Test("it reads the pin from the real bundle layout, Contents/Resources/EvalData")
+    func readsFromBundle() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("Sotto.app", isDirectory: true)
+        let contents = app.appendingPathComponent("Contents", isDirectory: true)
+        let resources = contents.appendingPathComponent("Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "com.doyled-it.sotto.pin-tests",
+            "CFBundleExecutable": "Sotto",
+            "CFBundlePackageType": "APPL",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+        try stage(
+            #"{"pinned_engine": "9.9.9"}"#,
+            in: resources.appendingPathComponent(ServiceSpec.evalDataDirectoryName, isDirectory: true)
+        )
+        let bundle = try #require(Bundle(url: app))
+        #expect(EnginePin.read(in: bundle) == EngineVersion(text: "9.9.9"))
+    }
+
+    @Test("a bundle without eval data has no pin")
+    func bundleWithoutEvalData() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("Bare.app/Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "x.y", "CFBundleExecutable": "B", "CFBundlePackageType": "APPL",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: root.appendingPathComponent("Bare.app/Contents/Info.plist"))
+        let bundle = try #require(Bundle(url: root.appendingPathComponent("Bare.app")))
+        #expect(EnginePin.read(in: bundle) == nil)
+    }
 }

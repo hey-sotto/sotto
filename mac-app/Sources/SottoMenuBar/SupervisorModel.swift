@@ -142,10 +142,7 @@ final class SupervisorModel: ObservableObject {
         telemetry = readings
         external = adopted
         if let engine {
-            await engine.refresh(
-                isExternal: adopted.contains(.ollama),
-                isUp: snapshot[.ollama] == .running
-            )
+            await engine.refresh(states: snapshot, adopted: adopted)
             engineStatus = engine.status
         }
     }

@@ -32,5 +32,24 @@ public struct EngineVersion: Sendable, Equatable, Hashable {
         text = String(match.output)
     }
 
-    private static let pattern = #/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/#
+    /// Parses the output of `ollama --version` run as a client.
+    ///
+    /// The command asks the server at `OLLAMA_HOST` for its version and prints that, and adds
+    /// `client version is X` only when the binary differs from the server. The binary's own
+    /// version is the client line when present, else the first match.
+    ///
+    /// - Parameter output: The combined output of `ollama --version`.
+    /// - Returns: The binary's version, or nil when none is found.
+    public init?(parsingClientOutput output: String) {
+        let clientLine = output.split(whereSeparator: \.isNewline).first {
+            $0.localizedCaseInsensitiveContains("client version")
+        }
+        if let clientLine, let version = EngineVersion(parsing: String(clientLine)) {
+            self = version
+            return
+        }
+        self.init(parsing: output)
+    }
+
+    private static let pattern = #/\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?/#
 }
