@@ -11,16 +11,32 @@ name: Release
 # `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. There is no pull_request trigger
 # and none may be added: this runs on the signing runner.
 #
-# Every job first checks the tag: it must look like vX.Y.Z, and the commit it names must be
-# an ancestor of origin/main. The jobs run only when dispatched from main.
+# The first job, `resolve`, runs behind the `release` environment, so the owner approves
+# before any signing job starts. It validates the tag (vX.Y.Z), requires the tag's commit to be
+# an ancestor of origin/main and VERSION to equal the tag without the v, checks that the
+# `release` environment really has a required reviewer and a main-only branch policy, and
+# resolves the tag to one commit SHA. `dmg` and `apk` need it and check out that SHA, so a tag
+# moved mid-run cannot put two commits in one release.
+#
+# What this file can and cannot do. The `if: github.ref == 'refs/heads/main'` guards, the tag
+# and ancestor checks and the environment preflight are consistency guards. They are not a
+# security boundary against someone who can push a branch: `gh workflow run release.yml --ref
+# <branch>` runs the copy of this file on that branch, and an edited copy can drop every check.
+# The real boundary is owner setup outside the file (mac-app/README.md, "Owner setup"):
+#   1. A runner group that holds the sotto-release label, restricted to the selected workflow
+#      doyled-it/sotto/.github/workflows/release.yml@refs/heads/main, so a branch copy never
+#      gets the signing runner.
+#   2. The `release` environment with a required reviewer, deployment branches limited to main,
+#      and "Prevent self-review" off (the bump's dispatch runs as the owner).
 #
 # Least privilege. The dmg and apk jobs hold `contents: read` and check out with
 # persist-credentials: false, so no step of a build (Gradle, cargo, PyInstaller, uv) can read a
 # write token. Only the small publish job holds `contents: write`. It runs no repository
 # code: it downloads the two artifacts and creates the release once, as a draft, so a failed
-# job never leaves a half-published release. It sits behind the `release` environment. The
-# owner creates that environment and adds themself as a required reviewer (mac-app/README.md),
-# so nothing is published without approval. Publishing the draft is the owner's last step.
+# job never leaves a half-published release. It refuses a release that is already public and
+# never overwrites its assets. `resolve` and `publish` sit behind the `release` environment, so
+# nothing is signed or published without the owner's approval. Publishing the draft is the
+# owner's last step.
 #
 # Signing stays private. The jobs run only on the self-hosted macOS runner that holds the
 # signing material (the sotto-release label) and read their settings from the runner itself,
@@ -54,11 +70,89 @@ env:
   TAG: ${{ github.event.inputs.tag }}
 
 jobs:
+  resolve:
+    name: Approve and resolve the tag
+    # Holds no signing material and runs no repository code. It exists so the owner approves
+    # (the `release` environment) before dmg and apk sign anything, and so the tag is resolved
+    # to one SHA that both build jobs then check out.
+    if: github.ref == 'refs/heads/main'
+    environment: release
+    runs-on: [self-hosted, macOS, sotto-release]
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Check the tag
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '$TAG' is not of the form vX.Y.Z" >&2
+            exit 1
+          fi
+
+      - name: Check the release environment is locked down
+        # Fails closed before anything signs. GitHub creates a referenced environment with no
+        # reviewers and no branch rule, so a missed owner step would otherwise go unnoticed.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          manual="Check it by hand: Settings -> Environments -> release needs a required reviewer, deployment branches limited to main, and Prevent self-review off."
+          env_api="repos/$GITHUB_REPOSITORY/environments/release"
+          if ! reviewers="$(gh api "$env_api" --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length')"; then
+            echo "::error::could not read the release environment with this token. $manual" >&2
+            exit 1
+          fi
+          if [[ "$reviewers" -lt 1 ]]; then
+            echo "::error::the release environment has no required reviewer. $manual" >&2
+            exit 1
+          fi
+          self="$(gh api "$env_api" --jq '[.protection_rules[]? | select(.type == "required_reviewers" and .prevent_self_review == true)] | length')"
+          if [[ "$self" -ne 0 ]]; then
+            echo "::error::the release environment has Prevent self-review on; the dispatch runs as the owner, who could never approve. $manual" >&2
+            exit 1
+          fi
+          custom="$(gh api "$env_api" --jq '.deployment_branch_policy.custom_branch_policies // false')"
+          if [[ "$custom" != "true" ]]; then
+            echo "::error::the release environment does not use selected branches. $manual" >&2
+            exit 1
+          fi
+          if ! branches="$(gh api "$env_api/deployment-branch-policies" --jq '[.branch_policies[].name] | sort | join(",")')"; then
+            echo "::error::could not read the release environment branch policies. $manual" >&2
+            exit 1
+          fi
+          if [[ "$branches" != "main" ]]; then
+            echo "::error::the release environment allows '$branches'; it must allow only main. $manual" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: refs/tags/${{ github.event.inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the tag to one commit
+        id: resolve
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG is not an ancestor of origin/main; refusing to sign it." >&2
+            exit 1
+          fi
+          version="$(tr -d '[:space:]' < VERSION)"
+          if [[ "$version" != "${TAG#v}" ]]; then
+            echo "::error::VERSION is '$version' but the tag is $TAG; they must match." >&2
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   dmg:
     name: Signed, notarized .dmg
     # Only the machine that carries the Developer ID identity and the notary key.
     # It is a native macOS runner (Xcode's codesign/notarytool/stapler, Swift),
     # not shareable with the Linux gates.
+    needs: resolve
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, sotto-release]
     timeout-minutes: 60
@@ -73,17 +167,9 @@ jobs:
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: refs/tags/${{ github.event.inputs.tag }}
+          ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Require the tag to be on main
-        run: |
-          set -euo pipefail
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::$TAG is not an ancestor of origin/main; refusing to sign it." >&2
-            exit 1
-          fi
 
       - name: Set up Python
         # The orchestrator build pins this interpreter (--python in build-orchestrator.sh);
@@ -180,6 +266,7 @@ jobs:
     name: Signed release APK
     # The same runner as the .dmg: it holds the Android release keystore. Signing
     # happens outside Gradle (app/scripts/sign-apk.sh), so Gradle never sees the key.
+    needs: resolve
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, sotto-release]
     timeout-minutes: 60
@@ -194,17 +281,9 @@ jobs:
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: refs/tags/${{ github.event.inputs.tag }}
+          ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Require the tag to be on main
-        run: |
-          set -euo pipefail
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::$TAG is not an ancestor of origin/main; refusing to sign it." >&2
-            exit 1
-          fi
 
       - name: Load the runner-local build config
         # Only the toolchain and model paths go job-wide. The signing keys are read
@@ -306,10 +385,10 @@ jobs:
 
   publish:
     name: Publish the draft release
-    needs: [dmg, apk]
+    needs: [resolve, dmg, apk]
     if: github.ref == 'refs/heads/main'
-    # Approval gate: the owner creates the `release` environment and adds themself as a
-    # required reviewer (mac-app/README.md). Nothing below runs before that approval.
+    # Approval gate: the owner creates the `release` environment with a required reviewer
+    # (mac-app/README.md). Nothing below runs before that approval.
     environment: release
     runs-on: [self-hosted, macOS, sotto-release]
     timeout-minutes: 15
@@ -329,15 +408,24 @@ jobs:
         with:
           path: release-assets
 
-      - name: Create the draft release
+      - name: Create or fill the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # --verify-tag: version-bump.yml already pushed the tag, and this job must never
-          # create one. The release stays a draft until the owner publishes it.
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
+          # A published release is never touched. Assets go only into a draft, and a draft is
+          # created only when no release exists. --verify-tag: version-bump.yml already pushed
+          # the tag, and this job must never create one.
+          if view="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>&1)"; then
+            if [[ "$view" != "true" ]]; then
+              echo "::error::release $TAG is already published; refusing to change its assets." >&2
+              exit 1
+            fi
+          elif [[ "$view" == *"release not found"* ]]; then
             gh release create "$TAG" --draft --verify-tag --title "Sotto ${TAG#v}" --generate-notes
+          else
+            echo "::error::could not read release $TAG: $view" >&2
+            exit 1
           fi
           gh release upload "$TAG" release-assets/dmg/* release-assets/apk/* --clobber

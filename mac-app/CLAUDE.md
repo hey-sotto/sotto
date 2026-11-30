@@ -224,7 +224,8 @@ native macOS runner (no Xcode on Linux).
 - Engine check (#380): `EngineChecker` compares the engine with the pin and yields an
   `EngineStatus` (`matches`, `differs`, `differsInstalled`, `absent`, `unknown`, `unpinned`). The
   pin is only `pinned_engine` in the bundled `comparison.json` (`EnginePin`, the suite named by
-  `suite_version`, read through the same helper as `ModelRecommendation`); never write a version into Swift, tests (use a fake like `9.9.9`), or docs. A dev
+  `suite_version`, read through the same helper as `ModelRecommendation`); never write a version
+  into Swift, tests (use a fake like `9.9.9`), or docs. A dev
   build has no pin and shows nothing. An adopted engine is read from `GET /api/version`, one Sotto
   launches from `ollama --version` run with `OLLAMA_HOST` set to Sotto's authority (the command
   asks a server, so without it a foreign Ollama answers; the `client version is` line wins), first
@@ -291,7 +292,8 @@ native macOS runner (no Xcode on Linux).
   fails only at the point it is used. The smoke is the stub-engine run in `mac-app/README.md`.
 - The orchestrator needs eval data at runtime. `package.sh` stages
   `eval/comparison/<suite>/comparison.json` into `Contents/Resources/EvalData` and fails if it is
-  missing. The suite name is probed with `uv run --locked` and the probe is fatal (no `v1` fallback); the orchestrator spec sets `SOTTO_EVAL_DATA_DIR` from the bundle
+  missing. The suite name is probed with `uv run --locked` and the probe is fatal (no `v1`
+  fallback); the orchestrator spec sets `SOTTO_EVAL_DATA_DIR` from the bundle
   (`ServiceSpec.bundledEvalDataDirectory`, unset for a dev build). Without it every model reads
   "Not evaluated" and none is recommended.
 - The icon is the committed `mac-app/Resources/AppIcon.icns` (regenerate from `brand/` with
@@ -313,16 +315,26 @@ native macOS runner (no Xcode on Linux).
   upload), using a keystore and mode-600 pass files named in `release.env`; the keys reach only the
   preflight and sign steps. Wake-word models come from `app/scripts/fetch-wake-models.sh` (hashes in
   `app/wakeword-models.sha256`); the sherpa AAR and model archives from
-  `scripts/fetch-sherpa-models.sh`, which checks each against `scripts/sherpa-models.sha256`. Runbook: `mac-app/README.md`, "Android release APK".
+  `scripts/fetch-sherpa-models.sh`, which checks each against `scripts/sherpa-models.sha256`.
+  Runbook: `mac-app/README.md`, "Android release APK".
 - Release triggers: `workflow_dispatch` only, no push or `pull_request` trigger (never add one: it
   runs on the signing runner). The bump commit carries `[skip ci]`, which GitHub applies to the tag
   push too, so `version-bump.yml` dispatches it (`gh workflow run`, `RELEASE_TOKEN`); a failed
-  dispatch only warns, and the owner runs it by hand. Every job first requires the tag to match
-  `vX.Y.Z` and be an ancestor of `origin/main`, and runs only from `main`.
-- Release privilege: the `dmg` and `apk` jobs hold `contents: read` and check out with
-  `persist-credentials: false`. Only the `publish` job (`needs: [dmg, apk]`, `environment: release`,
-  `contents: write`, no repository code) creates the draft release, once. The owner creates the
-  environment and its required reviewer; the workflow does not.
+  dispatch only warns, and the owner runs it by hand. Only `resolve` and `publish` use the
+  `release` environment; `resolve` runs first, behind the owner's approval.
+- Release `resolve` job: requires the tag to match `vX.Y.Z`, `VERSION` to equal it, its commit to
+  be an ancestor of `origin/main`, and the `release` environment to hold a required reviewer, a
+  main-only branch policy and Prevent self-review off (fail closed if unreadable). It outputs one
+  SHA; `dmg` and `apk` check out that SHA.
+- The in-file `if`, tag checks and preflight are consistency guards, not a boundary against
+  someone who can push a branch (`--ref <branch>` runs that branch's copy of the file). The real
+  boundary is owner setup: a runner group holding `sotto-release` limited to
+  `doyled-it/sotto/.github/workflows/release.yml@refs/heads/main`, and the `release` environment
+  (required reviewer, main only, Prevent self-review off). Steps in `mac-app/README.md`.
+- Release privilege: the `resolve`, `dmg` and `apk` jobs hold `contents: read` and check out with
+  `persist-credentials: false`. Only `publish` (`needs: [resolve, dmg, apk]`, `contents: write`,
+  no repository code) writes. It fills a draft and creates one only when no release exists; it
+  fails on a published release and never overwrites its assets.
 - `mac-app/dist/` is git-ignored and `PackagingTests` fails the gate if any `.app`, `.dmg`, or
   `dist/` artifact is tracked.
 - Human-only: Apple enrollment, Developer ID cert, notary key, clean-Mac Gatekeeper verify (#94).

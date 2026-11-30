@@ -257,10 +257,45 @@ can read a write token. A small `publish` job, which runs no repository code, ho
 You publish the draft yourself after checking it. A failed build job therefore never leaves a
 half-published release.
 
-The `publish` job runs in the GitHub environment `release`. Create it once under Settings ->
-Environments, add yourself as a required reviewer, and limit deployment to the `main` branch.
-Each release then waits for your approval before anything is published. The workflow does not
-create the environment.
+The first job, `resolve`, and the `publish` job run in the GitHub environment `release`, so you
+approve once before any signing starts and once before anything is published. `resolve` checks
+the tag, requires `VERSION` to equal the tag without the `v`, requires the tag's commit to be an
+ancestor of `origin/main`, reads the `release` environment and fails if it has no required
+reviewer or is not limited to `main`, and resolves the tag to one commit SHA. `dmg` and `apk`
+check out that SHA. `publish` refuses a release that is already published and never overwrites
+its assets; it creates a draft only when no release exists.
+
+The `if: github.ref == 'refs/heads/main'` guards, the tag checks and the environment preflight
+in the file are consistency guards, not a security boundary. `gh workflow run release.yml --ref
+<branch>` runs the copy of the file on that branch, and an edited copy can drop every check.
+The real boundary is the owner setup below. The workflow creates neither piece.
+
+Owner setup, once:
+
+1. Restrict the signing runner to the workflow on `main`. Settings -> Actions -> Runner groups
+   (organization level, or the repository's runners page for a personal account): put the
+   `sotto-release` runner in its own group, set Workflow access to "Selected workflows", and add
+   `doyled-it/sotto/.github/workflows/release.yml@refs/heads/main`. A branch copy of any
+   workflow then never receives the signing runner. A personal repository has no runner groups;
+   in that case keep the runner registered only while a release runs, or move it to an
+   organization.
+2. Create the `release` environment: Settings -> Environments -> New environment. Add yourself
+   as a required reviewer, set Deployment branches and tags to "Selected branches and tags" with
+   only `main`, and leave "Prevent self-review" off (the bump's dispatch runs as you, and you
+   could not approve your own release otherwise). The same through the API:
+
+   ```bash
+   gh api -X PUT repos/doyled-it/sotto/environments/release --input - <<'JSON'
+   {"reviewers": [{"type": "User", "id": <your numeric user id>}],
+    "prevent_self_review": false,
+    "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+   JSON
+   gh api -X POST repos/doyled-it/sotto/environments/release/deployment-branch-policies \
+     -f name=main -f type=branch
+   ```
+
+`resolve` re-checks step 2 on every run and fails closed: if the token cannot read the
+environment, it stops and names the manual check. Step 1 it cannot see; verify it yourself.
 
 The signing key never enters GitHub. The jobs run only on the self-hosted macOS runner that
 carries the signing material, selected by a `sotto-release` runner label, and read their

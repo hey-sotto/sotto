@@ -1,7 +1,10 @@
 # SHA-256 of every archive scripts/fetch-sherpa-models.sh downloads, verified before any file
 # is extracted or copied into the app. Format: "<sha256>  <file name>".
-# These are first-seen hashes, recorded from one download on 2026-11-30. Compare them with
-# upstream (k2-fsa/sherpa-onnx release assets) when changing a version, and update them with it.
+# Recorded from one download on 2026-11-30. Three were cross-checked against the digest GitHub
+# publishes for the release asset: sherpa-onnx-1.13.3.aar, the punct-ct-transformer int8 archive
+# and kokoro-en-v0_19. The other three (streaming-zipformer-en, online-punct-en, kws-zipformer)
+# have no published digest and are first-seen only. Compare them with upstream (k2-fsa/sherpa-onnx
+# release assets) when changing a version, and update them with it.
 243ad797a3b6e75ebbeaf7a2ab4aec0777e7d71b730685abb762a120940b07b6  sherpa-onnx-1.13.3.aar
 455f40e556aa2b20ac9d3bffd603b58002075c1193b4070938540c11efe0a4da  sherpa-onnx-streaming-zipformer-en-2023-06-21.tar.bz2
 c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1  sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2
