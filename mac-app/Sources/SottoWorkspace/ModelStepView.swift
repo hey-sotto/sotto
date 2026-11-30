@@ -63,6 +63,11 @@ struct ModelStepView: View {
         .task { await choice.load() }
         .onChange(of: settings.proxyBlockingIssue, initial: true) { _, issue in onBlockerChange(issue) }
         .onChange(of: choice.download) { _, download in announce(download) }
+        .onChange(of: choice.stoppedTag) { _, tag in
+            if let tag {
+                AccessibilityNotification.Announcement(DownloadAnnouncer.stopped(tag)).post()
+            }
+        }
         .onChange(of: choice.errorMessage) { _, _ in announce(choice.download) }
         // Saved on leaving the step, like the launch toggles. Only the proxy fields are
         // written: the Settings pane behind this sheet may hold an edit nobody saved.

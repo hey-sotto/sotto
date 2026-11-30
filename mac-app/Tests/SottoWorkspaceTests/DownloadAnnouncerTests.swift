@@ -34,6 +34,32 @@ struct DownloadAnnouncerTests {
         #expect(announcer.next(for: running(5), errorMessage: nil, now: start + 30) == nil)
     }
 
+    @Test("a smaller layer after the big one does not repeat the milestones")
+    func smallLayerSilent() {
+        var announcer = DownloadAnnouncer()
+        let first = announcer.next(for: running(300, of: 1000), errorMessage: nil, now: start)
+        #expect(first?.contains("25 percent") == true)
+        let second = announcer.next(for: running(900, of: 1000), errorMessage: nil, now: start + 20)
+        #expect(second?.contains("75 percent") == true)
+        // A 10 byte layer runs through every quarter later on: none of it is overall progress.
+        #expect(announcer.next(for: running(3, of: 10), errorMessage: nil, now: start + 40) == nil)
+        #expect(announcer.next(for: running(6, of: 10), errorMessage: nil, now: start + 60) == nil)
+        #expect(announcer.next(for: running(10, of: 10), errorMessage: nil, now: start + 80) == nil)
+    }
+
+    @Test("a small layer first does not stop the big one being announced")
+    func bigLayerAfterSmall() {
+        var announcer = DownloadAnnouncer()
+        _ = announcer.next(for: running(3, of: 10), errorMessage: nil, now: start)
+        let words = announcer.next(for: running(600, of: 1000), errorMessage: nil, now: start + 20)
+        #expect(words?.contains("50 percent") == true)
+    }
+
+    @Test("stopping is spoken with the tag")
+    func stoppedWords() {
+        #expect(DownloadAnnouncer.stopped("fake-model:1b") == "The download of fake-model:1b was stopped.")
+    }
+
     @Test("a finished download is announced once")
     func finishedOnce() {
         var announcer = DownloadAnnouncer()

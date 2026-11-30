@@ -22,6 +22,10 @@ public final class ModelChoiceModel: ObservableObject {
     @Published public private(set) var download: ModelDownload?
     /// The last failure, in words safe to show, or nil.
     @Published public private(set) var errorMessage: String?
+    /// The tag of a download the operator just stopped, for a spoken confirmation, or nil.
+    ///
+    /// A stopped download leaves no row, so nothing else tells a screen reader it worked.
+    @Published public private(set) var stoppedTag: String?
     /// Whether a first read of the engine has finished.
     @Published public private(set) var hasLoaded = false
     /// Whether the brain was answering when the engine was last read.
@@ -207,6 +211,7 @@ public final class ModelChoiceModel: ObservableObject {
             return
         }
         errorMessage = nil
+        stoppedTag = nil
         download = ModelDownload(tag: recommended)
         selection = recommended
         downloadTask = Task { [weak self] in
@@ -295,6 +300,7 @@ public final class ModelChoiceModel: ObservableObject {
     }
 
     private func cancelled() {
+        stoppedTag = download?.tag
         download = nil
         selection = nil
     }

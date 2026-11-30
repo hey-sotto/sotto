@@ -16,6 +16,14 @@ struct DownloadAnnouncer {
     private var announcedOutcome = false
     private var lastQuarter = 0
     private var lastProgressAt: Date?
+    /// The biggest layer seen. Only it counts as overall progress: a pull is a few large
+    /// layers and several tiny ones, and a tiny one would repeat every quarter.
+    private var largestTotal: Int64 = 0
+
+    /// What to say when the operator stops a download.
+    static func stopped(_ tag: String) -> String {
+        "The download of \(tag) was stopped."
+    }
 
     /// What to say now, or nil for nothing.
     ///
@@ -38,7 +46,7 @@ struct DownloadAnnouncer {
             let reason = errorMessage.map { " \($0)" } ?? ""
             return outcome("The download of \(download.tag) failed.\(reason)")
         case .cancelled:
-            return outcome("The download of \(download.tag) was stopped.")
+            return outcome(Self.stopped(download.tag))
         }
     }
 
@@ -49,12 +57,20 @@ struct DownloadAnnouncer {
         announcedOutcome = true
         lastQuarter = 0
         lastProgressAt = nil
+        largestTotal = 0
         return words
     }
 
     private mutating func progress(_ download: ModelDownload, now: Date) -> String? {
-        guard let fraction = download.fraction else {
+        guard let fraction = download.fraction, let total = download.total else {
             return nil
+        }
+        if total < largestTotal {
+            return nil
+        }
+        if total > largestTotal {
+            largestTotal = total
+            lastQuarter = 0
         }
         let quarter = min(3, Int(fraction * 4))
         // A new layer starts the count again; that is not progress to announce.

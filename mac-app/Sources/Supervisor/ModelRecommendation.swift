@@ -25,6 +25,10 @@ public enum ModelTag {
 /// the tag spelled the way the engine lists it. No model tag is named anywhere in the app,
 /// so a new recommendation reaches the first run with the data, not with a code change. A
 /// development build has no bundle and so no recommendation.
+///
+/// Where the server would fall back to its built-in default (a marker that names a suite
+/// that is not there, or a missing or unreadable file), the app answers nil: it names no
+/// model, so the step lists what is pulled and writes any choice as an explicit pick.
 public enum ModelRecommendation {
     /// The file `package.sh` writes beside `comparison/`, naming the suite the orchestrator reads.
     public static let suiteMarkerName = "suite_version"
@@ -78,12 +82,15 @@ enum PackagedComparison {
     static func serverSuiteFile(in evalDataDirectory: URL) -> URL? {
         let marker = evalDataDirectory.appendingPathComponent(ModelRecommendation.suiteMarkerName)
         if let text = try? String(contentsOf: marker, encoding: .utf8) {
+            // The server reads the suite it was built for and nothing else, so a marker is
+            // followed or the answer is none: never a different suite found by guessing.
             let suite = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !suite.isEmpty, !suite.contains("/") {
-                return comparisonDirectory(in: evalDataDirectory)
-                    .appendingPathComponent(suite, isDirectory: true)
-                    .appendingPathComponent("comparison.json")
+            guard !suite.isEmpty, !suite.contains("/") else {
+                return nil
             }
+            return comparisonDirectory(in: evalDataDirectory)
+                .appendingPathComponent(suite, isDirectory: true)
+                .appendingPathComponent("comparison.json")
         }
         let all = files(in: evalDataDirectory)
         return all.count == 1 ? all[0] : nil

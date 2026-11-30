@@ -155,7 +155,8 @@ native macOS runner (no Xcode on Linux).
 - **Model step** (`ModelChoiceModel`, `ModelStepView`). The recommended tag is `recommended` in the
   bundled `comparison.json`, read by the server's rule (`ModelRecommendation`): the one suite
   `package.sh` names in `EvalData/suite_version` (the only suite when there is no marker, none when
-  two), a file with both `recommended` and `rows`, a bare name spelled `:latest` (`ModelTag`). No tag
+  two, none when the marker is empty or names a missing suite: the server's built-in default is
+  never named in Swift), a file with both `recommended` and `rows`, a bare name spelled `:latest` (`ModelTag`). No tag
   is named in Swift, tests (use `fake-model:1b`) or docs, and a dev build has none, so the step lists
   what is pulled and preselects nothing. It reads the engine's own `GET /api/tags` (the brain is not
   up yet), once per appearance of the view and on "Check again" (the model does not read on step
@@ -169,8 +170,10 @@ native macOS runner (no Xcode on Linux).
   orchestrator and the sidecar peer identity, neither up during a first run. It always targets
   Sotto's own engine authority, never the proxy. Same rule as the Models pane: finished only on the
   terminal `success` line; a stream that stops is a failed, partial download. A non-200 answer fails
-  with the engine's own `{"error"}` text. Never call it in tests. VoiceOver hears quarter milestones
-  (at most every 10 s) and the outcome once (`DownloadAnnouncer`); Stop is amber, never coral.
+  with the engine's own `{"error"}` text. Never call it in tests. VoiceOver hears quarter milestones of
+  the largest layer only (at most every 10 s), the outcome once, and "stopped" when Stop is pressed
+  (`DownloadAnnouncer`, `stoppedTag`); Stop is amber, never coral. An engine refusal shows the
+  engine's own text (`describeWorkspaceError`).
 - **Persistence** reuses the orchestrator's prefs file: `FileModelPickStore` writes
   `{"active": <tag or null>}` to `~/Library/Application Support/SOTTO/model_prefs.json` (the app
   sets no `SOTTO_MODEL_PREFS_FILE`) with `.atomic` (a unique temp, never the server's

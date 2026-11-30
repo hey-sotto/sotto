@@ -78,4 +78,25 @@ struct ModelRecommendationTests {
         #expect(ModelTag.canonical("localhost:5000/org/fake") == "localhost:5000/org/fake:latest")
         #expect(ModelTag.canonical("org/fake:2b") == "org/fake:2b")
     }
+
+    @Test("a marker naming a missing suite gives nothing, never the only suite there is")
+    func markerNamesMissingSuite() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try stage(#"{"recommended": "fake-model:9b", "rows": []}"#, suite: "v9", in: root)
+        try Data("v10\n".utf8).write(to: root.appendingPathComponent(ModelRecommendation.suiteMarkerName))
+        #expect(ModelRecommendation.read(evalDataDirectory: root) == nil)
+    }
+
+    @Test("a marker that is empty or not a suite name gives nothing, never a guess")
+    func unusableMarker() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try stage(#"{"recommended": "fake-model:9b", "rows": []}"#, suite: "v9", in: root)
+        let marker = root.appendingPathComponent(ModelRecommendation.suiteMarkerName)
+        for text in ["", "  \n", "../v9\n", "a/b"] {
+            try Data(text.utf8).write(to: marker)
+            #expect(ModelRecommendation.read(evalDataDirectory: root) == nil, "marker \(text.debugDescription)")
+        }
+    }
 }

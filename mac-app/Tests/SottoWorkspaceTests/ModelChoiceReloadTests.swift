@@ -150,4 +150,42 @@ struct ModelChoiceReloadTests {
         await rig.model.load()
         #expect(rig.model.continueHint?.contains("Check again") == true)
     }
+
+    private func settleDownload(_ model: ModelChoiceModel) async {
+        for _ in 0 ..< 200 where model.download?.isRunning != false {
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    @Test("an engine refusal shows the engine's own words, not a type name")
+    func engineRefusalShowsItsText() async {
+        let rig = makeHarness(installed: [])
+        rig.puller.failure = EnginePullError(message: "pull model manifest: file does not exist")
+        await rig.model.load()
+
+        rig.model.startDownload()
+        await settleDownload(rig.model)
+
+        #expect(rig.model.errorMessage == "pull model manifest: file does not exist")
+    }
+
+    @Test("stopping a download records which one, so the step can say so aloud")
+    func stopRecordsTag() async {
+        let rig = makeHarness(installed: [])
+        rig.puller.parks = true
+        await rig.model.load()
+        rig.model.startDownload()
+        await Task.yield()
+        #expect(rig.model.stoppedTag == nil)
+
+        rig.model.cancelDownload()
+        await settleDownload(rig.model)
+
+        #expect(rig.model.stoppedTag == recommended)
+        rig.puller.parks = false
+        rig.puller.script = [ModelPullProgress(status: "success")]
+        rig.model.startDownload()
+        #expect(rig.model.stoppedTag == nil)
+    }
 }
