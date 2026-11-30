@@ -46,13 +46,23 @@ struct EnginePinTests {
         #expect(EnginePin.read(evalDataDirectory: root) == nil)
     }
 
-    @Test("the newest suite wins by number, so v10 beats v9")
-    func numericSuiteOrder() throws {
+    @Test("the suite named in the suite_version marker wins, even when it is not the newest")
+    func markerNamesTheSuite() throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         try stage(#"{"pinned_engine": "9.9.1"}"#, suite: "v9", in: root)
         try stage(#"{"pinned_engine": "9.9.2"}"#, suite: "v10", in: root)
-        #expect(EnginePin.read(evalDataDirectory: root) == EngineVersion(text: "9.9.2"))
+        try Data("v9\n".utf8).write(to: root.appendingPathComponent("suite_version"))
+        #expect(EnginePin.read(evalDataDirectory: root) == EngineVersion(text: "9.9.1"))
+    }
+
+    @Test("two suites and no marker name no pin, the way the recommendation names none")
+    func ambiguousWithoutMarker() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try stage(#"{"pinned_engine": "9.9.1"}"#, suite: "v9", in: root)
+        try stage(#"{"pinned_engine": "9.9.2"}"#, suite: "v10", in: root)
+        #expect(EnginePin.read(evalDataDirectory: root) == nil)
     }
 
     @Test("it reads the pin from the real bundle layout, Contents/Resources/EvalData")

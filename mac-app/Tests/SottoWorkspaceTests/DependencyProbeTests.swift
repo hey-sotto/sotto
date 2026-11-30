@@ -80,7 +80,7 @@ struct DependencyProbeTests {
         #expect(report.check(.ollama)?.detail.contains(directory.path) == true)
     }
 
-    @Test("no models pulled is a blocking check, not a green one")
+    @Test("no models pulled is reported, but never blocks: the next step downloads one")
     func noModelsInstalled() async throws {
         let (probe, directory) = try makeProbe(
             installed: ["ollama", "sotto-orchestrator", "sotto-sidecar"],
@@ -91,7 +91,9 @@ struct DependencyProbeTests {
         let report = await probe.probe()
 
         #expect(report.check(.model)?.status == .missing)
-        #expect(report.blocking.map(\.id) == [.model])
+        #expect(report.blocking.isEmpty)
+        #expect(DependencyID.model.remedy == "Choose and download one in the next step.")
+        #expect(!DependencyID.model.remedy.contains(":"))
     }
 
     @Test("an unreachable model engine leaves the model check unknown rather than green")

@@ -1,40 +1,57 @@
 name: Release
 
-# Build the signed, notarized macOS .dmg and the signed Android .apk, and attach
-# both to a GitHub Release.
+# Build the signed, notarized macOS .dmg and the signed Android .apk, then publish both
+# as one draft GitHub Release.
 #
-# Fires on the version tag that version-bump.yml pushes when a labeled PR merges
-# to main, so a release is: merge a version:* PR -> tag is pushed -> this builds
-# the distributable disk image and the phone APK. The release goes public when the
-# first of the two jobs creates it, and the owner's approval is the version:* label
-# on the PR. workflow_dispatch allows a manual rebuild of an existing tag.
+# A release starts from version-bump.yml. When a labeled version:* PR merges to main it
+# pushes the vX.Y.Z tag and dispatches this workflow with that tag (the bump commit
+# carries [skip ci], so the tag push alone never fires anything, and this workflow has no
+# push trigger). When the bump logs "could not dispatch release.yml", run this workflow by
+# hand for that tag: Actions -> Release -> Run workflow, or
+# `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. There is no pull_request trigger
+# and none may be added: this runs on the signing runner.
 #
-# Signing stays private. This runs only on the self-hosted macOS runner that
-# holds the signing material (the sotto-release label), and reads that material
-# from the runner itself: the Developer ID Application identity from the login
-# keychain, the App Store Connect notary key from a file on disk, and the Android
-# release keystore and its mode 600 passphrase file. The private keys never enter
-# GitHub. The settings are plain SOTTO_* values (the .dmg ones, and the
-# SOTTO_ANDROID_* ones for the APK, which are paths and an alias), none of them a
-# secret, so they live in a file on the runner (~/.config/sotto/release.env), not
-# in repository secrets. scripts/release-env.sh reads it, handing each step only
-# the keys it needs. See mac-app/README.md.
+# Every job first checks the tag: it must look like vX.Y.Z, and the commit it names must be
+# an ancestor of origin/main. The jobs run only when dispatched from main.
+#
+# Least privilege. The dmg and apk jobs hold `contents: read` and check out with
+# persist-credentials: false, so no step of a build (Gradle, cargo, PyInstaller, uv) can read a
+# write token. Only the small publish job holds `contents: write`. It runs no repository
+# code: it downloads the two artifacts and creates the release once, as a draft, so a failed
+# job never leaves a half-published release. It sits behind the `release` environment. The
+# owner creates that environment and adds themself as a required reviewer (mac-app/README.md),
+# so nothing is published without approval. Publishing the draft is the owner's last step.
+#
+# Signing stays private. The jobs run only on the self-hosted macOS runner that holds the
+# signing material (the sotto-release label) and read their settings from the runner itself,
+# in ~/.config/sotto/release.env (never in repository secrets):
+#   .dmg: the Developer ID .p12 and its export password, from which the job builds a
+#         throwaway keychain (the only supported identity source; the login keychain is never
+#         touched), the App Store Connect notary key from a file, and the identity name.
+#   .apk: the Android release keystore and its mode 600 passphrase file (the
+#         SOTTO_ANDROID_* keys).
+# Only the non-secret keys (the identity name, the notary key path, key id and issuer, and the
+# toolchain paths) go job-wide. The .p12 path and its password reach only the keychain step,
+# and the keystore keys reach only the check and sign steps, through scripts/release-env.sh
+# run. See mac-app/README.md.
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to (re)build, e.g. v0.15.0"
+        description: "Release tag to build, e.g. v0.15.0"
         required: true
 
 permissions:
-  contents: write # create the release and upload the .dmg and .apk assets
+  contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  # One group per tag, so two version PRs landing close together each get their release.
+  group: release-${{ github.event.inputs.tag || github.ref }}
   cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.inputs.tag }}
 
 jobs:
   dmg:
@@ -42,12 +59,31 @@ jobs:
     # Only the machine that carries the Developer ID identity and the notary key.
     # It is a native macOS runner (Xcode's codesign/notarytool/stapler, Swift),
     # not shareable with the Linux gates.
+    if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, sotto-release]
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
+      - name: Check the tag
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '$TAG' is not of the form vX.Y.Z" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: refs/tags/${{ github.event.inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require the tag to be on main
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG is not an ancestor of origin/main; refusing to sign it." >&2
+            exit 1
+          fi
 
       - name: Set up Python
         # The orchestrator build pins this interpreter (--python in build-orchestrator.sh);
@@ -62,41 +98,48 @@ jobs:
             echo "::error::$env_file not found on this runner." >&2
             echo "The release runner supplies the signing config locally, not from GitHub." >&2
             echo "Create it with SOTTO_CODESIGN_IDENTITY, SOTTO_NOTARY_KEY, SOTTO_NOTARY_KEY_ID," >&2
-            echo "and SOTTO_NOTARY_ISSUER (see mac-app/README.md)." >&2
+            echo "SOTTO_NOTARY_ISSUER, SOTTO_SIGN_P12 and SOTTO_SIGN_P12_PASSWORD (see mac-app/README.md)." >&2
             exit 1
           fi
-          # Forward only the expected keys into the job environment.
+          # Forward only the non-secret keys job-wide. The .p12 path and its password go to
+          # the keychain step alone, through release-env.sh run.
           scripts/release-env.sh print SOTTO_CODESIGN_IDENTITY SOTTO_NOTARY_KEY \
-            SOTTO_NOTARY_KEY_ID SOTTO_NOTARY_ISSUER SOTTO_SIGN_P12 SOTTO_SIGN_P12_PASSWORD >> "$GITHUB_ENV"
+            SOTTO_NOTARY_KEY_ID SOTTO_NOTARY_ISSUER >> "$GITHUB_ENV"
           echo "Loaded signing config for identity: ${SOTTO_CODESIGN_IDENTITY:-<unset>}"
 
       - name: Prepare a dedicated signing keychain
         # The login keychain is not reliably usable by codesign in a headless CI
         # session (errSecInternalComponent), so sign from a throwaway keychain this
-        # job fully controls. Populated from the Developer ID .p12 the runner holds
-        # locally (SOTTO_SIGN_P12); the login keychain is never touched. Skipped when
-        # no .p12 is configured, so an ad-hoc build path is unaffected.
-        if: env.SOTTO_SIGN_P12 != ''
+        # job fully controls, built from the Developer ID .p12 the runner holds locally.
+        # The login keychain is never touched. The .p12 path and password exist only in
+        # this step's environment. With no .p12 configured the step is a no-op, so an
+        # ad-hoc build path is unaffected.
         run: |
-          set -euo pipefail
-          if [[ ! -f "$SOTTO_SIGN_P12" ]]; then
-            echo "::error::SOTTO_SIGN_P12 does not point at a file: $SOTTO_SIGN_P12" >&2
-            exit 1
-          fi
-          kc="$RUNNER_TEMP/sotto-signing.keychain-db"
-          pass="$(openssl rand -hex 24)"
-          echo "SIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"
-          security create-keychain -p "$pass" "$kc"
-          security set-keychain-settings -lut 21600 "$kc"
-          security unlock-keychain -p "$pass" "$kc"
-          security import "$SOTTO_SIGN_P12" -k "$kc" -P "$SOTTO_SIGN_P12_PASSWORD" \
-            -T /usr/bin/codesign -T /usr/bin/security
-          # Let codesign use the imported key without an interactive prompt.
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$kc" >/dev/null
-          # Search the signing keychain first (so the identity resolves), keep login too.
-          security list-keychains -d user -s "$kc" "$HOME/Library/Keychains/login.keychain-db"
-          security default-keychain -s "$kc"
-          echo "signing keychain ready"
+          scripts/release-env.sh run SOTTO_SIGN_P12,SOTTO_SIGN_P12_PASSWORD -- bash -c '
+            set -euo pipefail
+            if [[ -z "${SOTTO_SIGN_P12:-}" ]]; then
+              echo "no SOTTO_SIGN_P12 configured; skipping the signing keychain"
+              exit 0
+            fi
+            if [[ ! -f "$SOTTO_SIGN_P12" ]]; then
+              echo "::error::SOTTO_SIGN_P12 does not point at a file: $SOTTO_SIGN_P12" >&2
+              exit 1
+            fi
+            kc="$RUNNER_TEMP/sotto-signing.keychain-db"
+            pass="$(openssl rand -hex 24)"
+            echo "SIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+            security create-keychain -p "$pass" "$kc"
+            security set-keychain-settings -lut 21600 "$kc"
+            security unlock-keychain -p "$pass" "$kc"
+            security import "$SOTTO_SIGN_P12" -k "$kc" -P "${SOTTO_SIGN_P12_PASSWORD:-}" \
+              -T /usr/bin/codesign -T /usr/bin/security
+            # Let codesign use the imported key without an interactive prompt.
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$kc" >/dev/null
+            # Search the signing keychain first (so the identity resolves), keep login too.
+            security list-keychains -d user -s "$kc" "$HOME/Library/Keychains/login.keychain-db"
+            security default-keychain -s "$kc"
+            echo "signing keychain ready"
+          '
 
       - name: Build, sign, notarize, and staple
         run: |
@@ -126,32 +169,42 @@ jobs:
           echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Publish the GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          # Create the release if it does not exist yet, then attach the .dmg,
-          # replacing an asset of the same name so a rebuild is idempotent. The apk
-          # job does the same, so a lost creation race falls back to the release the
-          # other job just made.
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Sotto ${{ steps.artifact.outputs.version }}" --generate-notes \
-              || gh release view "$TAG" >/dev/null
-          fi
-          gh release upload "$TAG" "${{ steps.artifact.outputs.dmg }}" --clobber
+      - name: Hand the .dmg to the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dmg
+          path: ${{ steps.artifact.outputs.dmg }}
+          if-no-files-found: error
 
   apk:
     name: Signed release APK
     # The same runner as the .dmg: it holds the Android release keystore. Signing
     # happens outside Gradle (app/scripts/sign-apk.sh), so Gradle never sees the key.
+    if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, sotto-release]
     timeout-minutes: 60
     steps:
+      - name: Check the tag
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '$TAG' is not of the form vX.Y.Z" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: refs/tags/${{ github.event.inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require the tag to be on main
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG is not an ancestor of origin/main; refusing to sign it." >&2
+            exit 1
+          fi
 
       - name: Load the runner-local build config
         # Only the toolchain and model paths go job-wide. The signing keys are read
@@ -186,15 +239,14 @@ jobs:
         # The gitignored assets/oww models are assets of the wake-models-* GitHub
         # pre-release named in app/wakeword-models.sha256. The script verifies every
         # SHA-256 and fails, naming the file, before the build if one is missing or
-        # altered. GH_TOKEN is set for this step only. Accepted trade-off: the workflow-level
-        # `contents: write` (the publish steps need it) makes this a write token, but the
-        # script is repo code from the tagged checkout and installs nothing before it
-        # has verified every hash.
+        # altered. GH_TOKEN is set for this step only and is a read token.
         env:
           GH_TOKEN: ${{ github.token }}
         run: app/scripts/fetch-wake-models.sh
 
       - name: Fetch the on-device voice models
+        # The sherpa AAR and every model archive are checked against
+        # scripts/sherpa-models.sha256 before use; sentencepiece is pinned.
         run: scripts/fetch-sherpa-models.sh
 
       - name: Build the iroh sidecar library
@@ -245,16 +297,47 @@ jobs:
           echo "apk=$apk" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Publish the GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      - name: Hand the APK to the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: apk
+          path: ${{ steps.sign.outputs.apk }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish the draft release
+    needs: [dmg, apk]
+    if: github.ref == 'refs/heads/main'
+    # Approval gate: the owner creates the `release` environment and adds themself as a
+    # required reviewer (mac-app/README.md). Nothing below runs before that approval.
+    environment: release
+    runs-on: [self-hosted, macOS, sotto-release]
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release and upload the assets; no other job holds it
+    steps:
+      - name: Check the tag
         run: |
           set -euo pipefail
-          # Same release the .dmg job uses. Whichever job gets here first creates it
-          # (and so makes it public); the other falls back to the existing one.
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Sotto ${{ steps.sign.outputs.version }}" --generate-notes \
-              || gh release view "$TAG" >/dev/null
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '$TAG' is not of the form vX.Y.Z" >&2
+            exit 1
           fi
-          gh release upload "$TAG" "${{ steps.sign.outputs.apk }}" --clobber
+
+      - name: Download the built files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: release-assets
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # --verify-tag: version-bump.yml already pushed the tag, and this job must never
+          # create one. The release stays a draft until the owner publishes it.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "Sotto ${TAG#v}" --generate-notes
+          fi
+          gh release upload "$TAG" release-assets/dmg/* release-assets/apk/* --clobber

@@ -389,12 +389,5 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   its old-key copy on the next rotate, and that copy is the only data the owner's backup can still
   open. A `confirmOwed` owed to a Mac that is no longer paired (`owedPeer != peerId()`) does not
   refuse (`confirmHolds()`), so a re-pair never traps the owner; `backupOwed` refuses whichever Mac
-  is paired. Multi-phone: a second phone keeps the old key after the first rotates and fails closed
-  with `key_mismatch` until it restores from the first phone's backup.
+  is paired.
 - Open gap: a recovery phrase instead of a file.
-
-## Keeping this file current
-
-Edit this file in the same PR as the code it describes. Replace stale lines rather than appending
-new ones. Record current behavior and traps, not history, and keep the file under 400 lines. Put
-interface detail in `docs/specs/` and link to it. Other components' detail goes in their guides.

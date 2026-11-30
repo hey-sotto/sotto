@@ -182,7 +182,6 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   before any write) creates its chat hidden. Every stored user message calls `main.record_user_turn`
   (counts the turn, moves `last_activity_at`, promotes a hidden chat on a turn without the header
   or on its third, `PROMOTE_AFTER_USER_TURNS`). The fused `/v1/voice/turn` records an app turn.
-- `chats.notes_block` is a deferred column: only `get_chat` reads it, so a listing opens no sealed block.
 - **Store lock order and SQLite.** A new store path must keep the SQL store's lock order (project
   row first; `sql_store` module docstring). On SQLite it must take the write lock before its first
   read (`sql_store._hold_sqlite_write_lock`), because pysqlite opens its transaction only at the
@@ -195,7 +194,6 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   write, then one `ChatStore.record_local_turn` transaction: claim `(peer or "", turn_id)` in
   `local_turns`, messages at the clamped `occurred_at` (reply +1 ms), activity only moves up, never
   `record_user_turn`. A lost claim deletes a chat it created; a chat delete drops `local_turns` rows.
-- Open: a chat with no project (old eager New chat) is `404` on a completion. Recall in the turn note is unmeasured (no eval).
 
 ### Project notes, sessions, extraction
 
@@ -301,10 +299,9 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   newer delete is `409 stale_tool_policy`. A chat-scope `PUT` writes its row directly. With no
   `SOTTO_SIDECAR_SOCKET` writes go straight to `tool_policy`; with one they wait up to 5 s for the
   Mac's id, else `503 sync_starting` having written nothing.
-- **Locked** (panic lock, or an encrypted store with no key): the attach loop keeps running, a new
-  `hello` gets `error {code: internal, message: locked}`, the passes wait and retry, the projection
-  hook stands down. A panic pauses the acceptor through a registered closer; `POST /v1/unlock`
-  resumes it and reruns both passes.
+- **Locked** (panic lock, or an encrypted store with no key): the passes wait and retry and the
+  projection hook stands down. A panic pauses the acceptor through a registered closer; `POST
+  /v1/unlock` resumes it and reruns both passes.
 
 ## Data at rest
 
