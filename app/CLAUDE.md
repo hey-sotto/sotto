@@ -11,9 +11,8 @@ actions. The root `CLAUDE.md` still applies. Code lives under
   separate channel. The voice loop is an explicit state machine (Idle, Listening, Transcribe,
   Thinking, Speaking, Executing) whose active states own a coroutine scope, so a barge-in tears it
   down and returns to Idle.
-- A client that speaks the data plane reuses `transport/SidecarDataPlane` (`hello` + `tunnel.open`
-  handshake, request framing). REST clients go through `chat/SidecarHttpExchange`;
-  `TunnelingChatCompletionsClient` still carries its own copy for the SSE path.
+- A data-plane client reuses `transport/SidecarDataPlane` (`hello` + `tunnel.open`, framing). REST
+  clients use `chat/SidecarHttpExchange`; `TunnelingChatCompletionsClient` keeps its own SSE copy.
 - **Every blocking tunnel read closes its socket on cancellation.** A socket read ignores coroutine
   cancellation, so a `withTimeout` (the 15 s chat load, the link probe) bounds nothing unless the
   socket is closed. Open connections with `SidecarConnector.useConnection { }` and wrap any other
@@ -29,9 +28,9 @@ actions. The root `CLAUDE.md` still applies. Code lives under
 - Decorators over `ChatCompletionsClient` (alerting, unlocking, fallback, pairing-aware) must forward
   every argument, binding and turn id included: `stream(messages, voice, turnId, binding)` is the one
   abstract method so no implementation can drop the ids.
-- Gate: `./gradlew ktlintCheck detekt test`. JVM tests pass on software Keystore keys and fake audio,
-  so several traps below only show on a device. Gradle's build cache replays a passed test task, so
-  loop a flaky test with `--no-build-cache` (and `cleanTestDebugUnitTest`).
+- Gate: `./gradlew ktlintCheck detekt test`. JVM tests use software Keystore keys and fake audio, so
+  several traps only show on a device. The build cache replays a passed test task: loop a flaky test
+  with `--no-build-cache` (and `cleanTestDebugUnitTest`).
 
 ## Voice
 
@@ -46,6 +45,13 @@ Voice, wake word, overlay and spoken confirmation: read
   ViewModel outlives the trip to the pairing screen. There is no dev peer and no seeded trust.
 - Unpair calls the sidecar's `trust.revoke`, it does not delete `trust.json`: the sidecar holds that
   file in memory and rewrites it whole on the next pairing, which would resurrect the old Mac.
+- Pairing (`ui/pairing/`): `PairingPhase` is EnterTicket, Connecting, Confirming, WaitingForPeer,
+  Paired, Failed. A "match" tap enters WaitingForPeer at once and stays while `pair.confirm` is in
+  flight (the sidecar answers after the Mac's decision lands and trust commits). Peer reject
+  (`pairing_mismatch`) and expiry (`pairing_expired`) read the sidecar's `error.code` through
+  `PairingException.code` (`SidecarRpc.callCoded`), never the message, and land in Failed with a
+  Try again. Cancel calls `pair.cancel` and drops back to entry; a late answer cannot revert it.
+  A "no" answered `pairing_mismatch` is expected, not an error.
 - `ProbingLinkStatusSource` dials a tunnel and calls the peer-exempt `GET /health`
   (`SidecarHealthProbe`). Backoff 2 s to 60 s while offline, no polling while online, `recheck()` on
   demand (a recheck that cuts a wait short does not advance the ladder), 15 s per probe, never for
@@ -56,17 +62,17 @@ Voice, wake word, overlay and spoken confirmation: read
 - **Binding.** `ConversationUiState.binding` (`ChatBinding`: chat id plus project id) rides every
   turn as `X-Sotto-Chat-Id` and `X-Sotto-Project-Id` headers only. Never also as body fields
   (`400 id_conflict`). Send both ids: a chat outside the resolved project is `404 chat_not_found`.
-- `StreamEvent.Routed` carries the echoed ids before any SSE event. An unbound conversation adopts them
-  at once; a bound one never rebinds on a different echo.
+- `StreamEvent.Routed` carries the echoed ids first. An unbound conversation adopts them; a bound one
+  never rebinds on a different echo.
 - **New chat is lazy**: it binds to nothing and the first send creates the chat. The Mac auto-titles
   (api.md 7.6); the phone calls `ChatManager.refresh()` once per turn the Mac finished.
 - `404 chat_not_found` / `project_not_found` on a bound chat is `chat_gone`: unbind, clear, restore
   the unsent message to the composer (unless a newer draft exists), banner with no Retry
   (`canRetry`), refresh the drawer. **Never resend by itself**: it would carry the dead chat's
   transcript into a new one. A new chat in a gone project gives `PROJECT_GONE_NOTICE`.
-- Only the wake overlay's `ConversationViewModel` (`transportFactory(appContext, origin =
-  ChatOrigin.WAKE)`) sends `X-Sotto-Origin: wake`. Each wake is a new hidden chat; the session's
-  follow-ups share it. The phone still resends its whole transcript as `messages`.
+- Only the wake overlay's `ConversationViewModel` (`origin = ChatOrigin.WAKE`) sends
+  `X-Sotto-Origin: wake`. Each wake is a new hidden chat its follow-ups share; the whole transcript
+  is still resent as `messages`.
 
 ### Drawer, projects, notes
 
@@ -111,20 +117,19 @@ Voice, wake word, overlay and spoken confirmation: read
   the control stream next opens. Restarts: `MainActivity.onStart` and pairing. `ToolLoopManifestTest`
   pins the types (`WakeWordService` stays `microphone`).
 - The Tools screen renders the Mac's `GET /v1/tools` catalog (`ToolCatalogClient`,
-  `ToolsListViewModel`) grouped by risk, cached in a DataStore (`ToolCatalogSource`) so it renders
-  offline, and refetched once per drained sync session (`CatalogRefreshingListener`). The permission
-  requested on enable comes from the catalog's `capability` key.
+  `ToolsListViewModel`) grouped by risk, cached in a DataStore (`ToolCatalogSource`) for offline, and
+  refetched per drained sync session (`CatalogRefreshingListener`). Enabling asks for the catalog's
+  `capability` permission.
 - Toggles persist in a DataStore-backed `ToolPolicyStore` (the loop's veto and the Tools screen share
   one instance), each with its own `updated_at` and `confirm`. They sync both ways as `tool_toggle`
   records (sync.md 7.4): after each drain the phone seeds every stored toggle that beats the mirror's
   `tool:global:*` record and applies a mirror record that beats the store. Every reconcile runs under
   the store's policy lock with a compare-and-set, so a tap is never undone by a sync. The first sync
   is the union of both sides ("on if on anywhere").
-- DataStore must stay at 1.3.0 or newer: in 1.1.x and 1.2.x a `data` collector could stay stale when an
-  edit landed during its first read, freezing `ToolPolicyStore.toggles` and the `isEnabled` veto
-  (`ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it).
-- Erase records an off for every stored toggle and cached catalog tool and keeps them until they sync
-  to the next paired Mac (it unpairs first), so that Mac's older "on" rows cannot re-enable tools.
+- DataStore must stay at 1.3.0 or newer: older ones could freeze `ToolPolicyStore.toggles` when an
+  edit landed during the first read (`ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot`).
+- Erase records an off for every stored toggle and cached catalog tool until they sync to the next
+  paired Mac (it unpairs first), so older "on" rows cannot re-enable tools.
 - Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still
   reports them granted, so an enabled one resolves `unavailable` at dispatch. The Mac's compose-time
   caps gate has no live caller yet (exposure is policy-only).
@@ -180,8 +185,7 @@ Voice, wake word, overlay and spoken confirmation: read
 - Push rules: chunks of at most 500 changes, the next chunk only after the previous `push_ack`, accept
   only the ack for the push in flight, and a `stale` winner moves the cursor only when its seq is
   `cursor + 1` (sync.md 5.6), so it never jumps past a live change in flight.
-- Open gap: the mirror is in-memory and backfills from `cursor = 0` each launch (a Room mirror is a
-  drop-in behind `SyncMirror`).
+- Open gap: the mirror is in-memory and backfills from `cursor = 0` each launch (Room fits `SyncMirror`).
 
 ## Off-network text
 
@@ -207,13 +211,11 @@ Voice, wake word, overlay and spoken confirmation: read
 - Erase (`LocalDataEraser`) empties the live tool-policy and sync stores through their own APIs
   (deleting a DataStore file under a process singleton leaves every enabled tool callable), clears
   every file in `LocalDataEraser.PREFERENCE_FILES` (pinned by a test), deletes `voiceprint.enc`, the
-  store-key blob, `local-turns.enc` and `diagnostics.jsonl`, and keeps `tool_policy.preferences_pb` (the offs must
-  survive a process death). It spares `sidecar/node.key` and the model bundle.
-- Notifications (`notify/`: two channels, `AlertCenter`, `AndroidNotifier`). Rules before adding an
-  alert source: nothing posts while the app is on screen; a standing alert (`SottoAlert.standing`)
-  suppressed in the foreground is deferred, not dropped, and a transient one is forgotten; one row
-  per `AlertSlot`, so a reconnect ladder cannot buzz; a source resolves its own alert when it stops
-  being true. A finished reply notifies nothing, do not add it back.
+  store-key blob, `local-turns.enc` and `diagnostics.jsonl`, and keeps `tool_policy.preferences_pb`. It spares `sidecar/node.key` and the model bundle.
+- Notifications (`notify/`: two channels, `AlertCenter`, `AndroidNotifier`). Before adding an alert
+  source: nothing posts while the app is on screen; a standing alert (`SottoAlert.standing`) hidden
+  in the foreground is deferred, a transient one forgotten; one row per `AlertSlot`; a source
+  resolves its own alert when it stops being true. A finished reply notifies nothing.
 - Sources are decorators over existing seams: `AlertingChatCompletionsClient`, `AlertingToolExecutor`,
   `ToolConfirmationController`, `LinkLossWatcher` (five failed dials; an open dial resolves
   `LINK_PAUSED`). `AlertCenter` holds its lock across the `Notifier` call on purpose: posting outside
@@ -263,22 +265,21 @@ Voice, wake word, overlay and spoken confirmation: read
   keys are `atMillis` plus a counter. The first turn stage is "Mic open delay". The privacy line
   names what is not stored (audio, words, contact names, phone numbers), never "no numbers".
 - Export: `CreateDocument("text/plain")`, `sotto-diagnostics.txt`, no permission. The ViewModel holds
-  the text until the picker answers (never `rememberSaveable`: it overruns the saved-state limit) and
-  rebuilds it after process death. A backed-out picker reports nothing. The write runs on IO.
+  the text until the picker answers (never `rememberSaveable`: saved-state limit) and rebuilds it
+  after process death. A backed-out picker reports nothing. The write runs on IO.
 - Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`; each row and the summary are
-  one `readsAs` node; clear is confirmed. Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`,
-  `diagnostics_prefs` in `PREFERENCE_FILES` and the log in the eraser's live stores. The eraser calls
-  `clear` from the main thread; a test pins the hop.
+  one `readsAs` node; clear is confirmed. Erase: `diagnostics.jsonl` is in `ERASABLE_FILES`,
+  `diagnostics_prefs` in `PREFERENCE_FILES`, the log in the eraser's live stores; a test pins the hop.
 
 ## Accessibility
 
 - TalkBack wording is pinned in `ui/a11y/SpokenText.kt` (pure, unit-tested), attached through
   `ui/a11y/Semantics.kt` (`readsAs`, `decorative`, `sottoHeading`, `announces`, `traversalGroup`).
-- A `contentDescription` on a non-merging container with children is never spoken. Put it on a leaf
-  or a merged node (a markdown reply is grouped, not described).
-- A live region whose description changes every frame (mic level, progress percentage) traps a
-  reader on a node that re-announces forever. Make fast-changing visuals `decorative()` and announce
-  status once from adjacent text. A real TalkBack pass is `test:manual`.
+- A `contentDescription` on a non-merging container with children is never spoken: put it on a leaf
+  or merged node.
+- A live region whose description changes every frame (mic level, progress) traps a reader in
+  re-announcements. Make fast-changing visuals `decorative()` and announce status once from adjacent
+  text. A real TalkBack pass is `test:manual`.
 
 ## Store key (`storekey/`)
 
@@ -328,10 +329,9 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   vault mutex). `KeyBackupController` owns the rules; Settings and onboarding each hold one privately.
   Passphrase fields carry autofill content types, and backing out cancels the autofill session so an
   abandoned passphrase is never offered for saving.
-- Both vaults share `writeAtomically`: seal first, then `fsync` the temp file before the rename. A
-  power cut can otherwise leave a zero-length blob in place of the only copy of the key.
-- A restored key reaches a Mac only while it is locked (the deliverer never sends to an unlocked
-  Mac); Settings offers it right after a restore.
+- Both vaults share `writeAtomically`: seal, `fsync` the temp file, then rename, so a power cut cannot
+  leave a zero-length blob for the only copy of the key.
+- A restored key reaches a Mac only while it is locked; Settings offers it right after a restore.
 - **Rotation (#468, `KeyRotationController`, `StoreRotationClient`).** `KeyVault` keeps a PENDING
   slot (`store-key.enc.pending`, sealed like the active blob): `beginRotation` (refused with no
   active key or one already pending), `promotePending` (one same-directory rename, so a crash leaves

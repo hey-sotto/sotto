@@ -4,13 +4,18 @@
 package com.doyledit.sotto.ui.pairing
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +44,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.ToolLoopService
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.announces
+import com.doyledit.sotto.ui.a11y.decorative
 import com.doyledit.sotto.ui.a11y.readsAs
 
 /**
@@ -76,20 +82,27 @@ fun PairingScreen(
             )
         },
     ) { innerPadding ->
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            when (state.phase) {
-                PairingPhase.EnterTicket -> EnterTicket(state, viewModel)
-                PairingPhase.Connecting -> Connecting()
-                PairingPhase.Confirming -> Confirm(state, viewModel)
-                PairingPhase.Paired -> Paired(onDone)
+        // Scrolls so a 200 percent font never pushes a button (Cancel included) off screen, and
+        // still centres short content: the inner column is at least as tall as the viewport.
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight)
+                        .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                when (state.phase) {
+                    PairingPhase.EnterTicket -> EnterTicket(state, viewModel)
+                    PairingPhase.Connecting -> Connecting()
+                    PairingPhase.Confirming -> Confirm(state, viewModel)
+                    PairingPhase.WaitingForPeer -> WaitingForPeer(viewModel::cancelWaiting)
+                    PairingPhase.Failed -> PairingFailed(state.error, viewModel::retry)
+                    PairingPhase.Paired -> Paired(onDone)
+                }
             }
         }
     }
@@ -182,6 +195,54 @@ private fun Confirm(
         Text("No, cancel")
     }
 }
+
+/**
+ * This phone is confirmed; the Mac has not answered yet. The progress ring is decorative so it
+ * never re-announces, and the line below it is a live region read once. Neutral colours only:
+ * this is a wait, not an error.
+ */
+@Composable
+private fun WaitingForPeer(onCancel: () -> Unit) {
+    CircularProgressIndicator(modifier = Modifier.decorative())
+    Text(
+        WAITING_TEXT,
+        style = MaterialTheme.typography.bodyLarge,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.announces(WAITING_TEXT),
+    )
+    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+        Text("Cancel")
+    }
+}
+
+/** The wait ended without trust: a plain reason and a way back to the start. */
+@Composable
+private fun PairingFailed(
+    message: String?,
+    onRetry: () -> Unit,
+) {
+    Icon(
+        Icons.Filled.Warning,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.error,
+        modifier = Modifier.decorative(),
+    )
+    Text("Pairing did not finish", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+    message?.let {
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.announces(it),
+        )
+    }
+    Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+        Text("Try again")
+    }
+}
+
+private const val WAITING_TEXT = "Confirmed on this device. Waiting for the other device..."
 
 @Composable
 private fun Paired(onBack: () -> Unit) {

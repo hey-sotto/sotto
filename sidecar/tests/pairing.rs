@@ -358,6 +358,27 @@ async fn cancel_aborts_the_peers_pending_confirm() {
 }
 
 #[tokio::test]
+async fn silent_peer_bounds_a_confirm_with_pairing_expired() {
+    let listener = build_node(Role::Listen).await;
+    let dialer = build_node(Role::Dial).await;
+    // The bound is read when the exchange starts, so set it before pairing.
+    listener
+        .sidecar
+        .set_pair_peer_wait(Duration::from_millis(300));
+    let (mut lc, _dc, _ticket, _digits) = drive_to_sas(&listener, &dialer).await;
+
+    // The listener confirms; the dialer's human never answers. The wait for the
+    // peer's decision must end on its own with the existing expiry code.
+    lc.send(json!({"id":"c","method":"pair.confirm","params":{"match":true}}))
+        .await;
+    let resp = tokio::time::timeout(Duration::from_secs(10), lc.response("c"))
+        .await
+        .expect("a silent peer must not hang pair.confirm");
+    assert_eq!(resp["error"]["code"], "pairing_expired");
+    assert!(listener.trust.lock().await.list().is_empty());
+}
+
+#[tokio::test]
 async fn expired_ticket_is_refused() {
     let dialer = build_node(Role::Dial).await;
     let mut dc = Client::connect(&dialer.sidecar, dialer.dir.path()).await;

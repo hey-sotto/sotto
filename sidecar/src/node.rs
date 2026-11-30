@@ -49,6 +49,11 @@ pub(crate) const GRACEFUL_CLOSE: Duration = Duration::from_secs(5);
 /// tearing the connection down, so neither end truncates the other's decision.
 const PAIR_DRAIN: Duration = Duration::from_secs(5);
 
+/// How long a side that has confirmed waits for the peer's decision before giving
+/// up with `pairing_expired`. It matches the offer window, so a silent peer cannot
+/// hold `pair.confirm` (and the screen waiting on it) open forever.
+const PAIR_PEER_WAIT: Duration = Duration::from_secs(DEFAULT_WINDOW_S);
+
 /// Longest the offer driver waits on a single delivered connection's stream setup
 /// and nonce, capped at the offer's remaining life. A legitimate dialer opens its
 /// stream and presents the nonce in milliseconds, so a connection that stalls
@@ -123,6 +128,8 @@ struct PairConn {
 enum PairOutcome {
     /// Both sides confirmed; the peer's NodeId was committed to the trust store.
     Trusted(String),
+    /// This side confirmed but the peer's decision never arrived in time.
+    TimedOut,
     /// One side rejected or cancelled; nothing was added to either store.
     Mismatch,
 }
@@ -327,6 +334,8 @@ pub struct Sidecar {
     pairing: Arc<Mutex<Option<PairingSlot>>>,
     /// Monotonic generation source for pairing sessions.
     next_pairing_gen: AtomicU64,
+    /// Milliseconds a confirmed side waits for the peer's decision.
+    pair_peer_wait_ms: AtomicU64,
     /// Accepted, allowlist-passed inbound app-control streams (tools.md section 3).
     ctrl_streams: AppStreamQueue,
     /// Accepted, allowlist-passed inbound sync streams (sync.md section 2). A
@@ -421,6 +430,7 @@ impl Sidecar {
             next_live_id: AtomicU64::new(0),
             pairing: Arc::new(Mutex::new(None)),
             next_pairing_gen: AtomicU64::new(0),
+            pair_peer_wait_ms: AtomicU64::new(PAIR_PEER_WAIT.as_millis() as u64),
             ctrl_streams: AppStreamQueue::new(),
             sync_streams: AppStreamQueue::new(),
         }))
@@ -1208,6 +1218,7 @@ impl Sidecar {
                 &peer_id,
                 "dialer",
                 &label,
+                self.pair_peer_wait(),
             )
             .await;
             let _ = outcome_tx.send(result);
@@ -1379,6 +1390,7 @@ impl Sidecar {
         // The peer being paired is a listener (transport spec 5.1 `role`).
         let trust = Arc::clone(&self.trust);
         let peer_for_task = peer_id.clone();
+        let peer_wait = self.pair_peer_wait();
         tokio::spawn(async move {
             let result = run_confirm(
                 &trust,
@@ -1389,6 +1401,7 @@ impl Sidecar {
                 &peer_for_task,
                 "listener",
                 &label,
+                peer_wait,
             )
             .await;
             let _ = outcome_tx.send(result);
@@ -1397,12 +1410,29 @@ impl Sidecar {
         Ok(json!({"sas": digits, "peer_node_id": peer_id}))
     }
 
+    /// The bound on waiting for the peer's decision after this side confirmed.
+    fn pair_peer_wait(&self) -> Duration {
+        Duration::from_millis(self.pair_peer_wait_ms.load(Ordering::SeqCst))
+    }
+
+    /// Override the peer-decision wait. Tests use a short bound; production keeps
+    /// the offer window.
+    #[doc(hidden)]
+    pub fn set_pair_peer_wait(&self, wait: Duration) {
+        self.pair_peer_wait_ms
+            .store(wait.as_millis() as u64, Ordering::SeqCst);
+    }
+
     /// Commit or reject the active pairing after the human compared the SAS.
     pub async fn pair_confirm(&self, matched: bool) -> Result<Value, ControlError> {
         let (confirm, outcome) = self.take_confirming().await?;
         let _ = confirm.send(matched);
         match outcome.await {
             Ok(PairOutcome::Trusted(node_id)) => Ok(json!({"trusted_node_id": node_id})),
+            Ok(PairOutcome::TimedOut) => Err(ControlError::new(
+                Code::PairingExpired,
+                "the other device did not confirm in time",
+            )),
             _ => Err(ControlError::new(
                 Code::PairingMismatch,
                 "the short-auth-string did not match on both sides",
@@ -1739,6 +1769,7 @@ async fn run_confirm(
     peer_id: &str,
     peer_role: &str,
     label: &str,
+    peer_wait: Duration,
 ) -> PairOutcome {
     // A dropped confirm channel (session cleared) counts as a rejection.
     let decided = confirm_rx.await.unwrap_or(false);
@@ -1753,7 +1784,13 @@ async fn run_confirm(
     }
 
     let mut peer_byte = [0u8; 1];
-    let peer_ok = recv.read_exact(&mut peer_byte).await.is_ok() && peer_byte[0] == signal::CONFIRM;
+    let peer_read = tokio::time::timeout(peer_wait, recv.read_exact(&mut peer_byte)).await;
+    if peer_read.is_err() {
+        // A silent peer: stop waiting, add nothing, and say so.
+        conn.close(VarInt::from_u32(0), b"pairing timed out");
+        return PairOutcome::TimedOut;
+    }
+    let peer_ok = matches!(peer_read, Ok(Ok(_))) && peer_byte[0] == signal::CONFIRM;
 
     // Acknowledge the peer's decision, then wait for its acknowledgement of ours
     // before letting the connection close (see this function's doc comment). The

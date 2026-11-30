@@ -15,6 +15,11 @@ native macOS runner (no Xcode on Linux).
 - `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness
   checks, telemetry, `LockController`.
 - `Sources/TransportClient`: sidecar control-socket client (pairing, trust, identity).
+- Pair window (`Sources/Pairing`): `PairingState.confirming` is the explicit "Confirmed on this device.
+  Waiting for the other device..." phase while `driver.confirm(match: true)` is in flight, with
+  Cancel (`PairingModel.cancel()`, a late answer never reverts it). `pairing_mismatch` and
+  `pairing_expired` become plain messages and `failed` offers Try again. VoiceOver gets the waiting
+  line as one announcement on appear (macOS has no live-region trait); coral (`peach`) is for failed only.
 - `Sources/SottoMenuBar`: the menu-bar app, `AppDelegate`, panic hot key.
 - `Sources/SottoDesign`: tokens, fonts, shared components. `Sources/Updater`, `Sources/Packaging`,
   `Sources/sotto-package`: self-update and the release-side CLI.

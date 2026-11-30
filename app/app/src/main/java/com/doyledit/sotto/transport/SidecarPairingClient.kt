@@ -59,13 +59,26 @@ class SidecarPairingClient(
         call("pair.confirm", buildJsonObject { put("match", matched) })
     }
 
+    /**
+     * Abort the pairing in flight: drops an open offer, or ends one that is waiting on the peer.
+     * Safe to call when nothing is pending.
+     */
+    suspend fun cancel() {
+        call("pair.cancel", buildJsonObject { })
+    }
+
     private val rpc = SidecarRpc(connector, json, ioDispatcher)
 
     private suspend fun call(
         method: String,
         params: JsonObject,
-    ): JsonObject = rpc.call(method, params, ::PairingException)
+    ): JsonObject = rpc.callCoded(method, params) { message, code -> PairingException(message, code) }
 }
 
-/** A pairing attempt the sidecar rejected. */
-class PairingException(message: String) : Exception(message)
+/**
+ * A pairing attempt the sidecar rejected.
+ *
+ * @property code the sidecar's `error.code` (`pairing_expired`, `pairing_mismatch`), or null for
+ *     a transport fault with no code. Tell failures apart by this, never by [message].
+ */
+class PairingException(message: String, val code: String? = null) : Exception(message)

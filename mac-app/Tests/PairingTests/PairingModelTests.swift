@@ -144,6 +144,122 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(cancelled)
     }
 
+    // MARK: Waiting for the other device (confirm in flight)
+
+    func testWaitingStateShowsWhileConfirmIsInFlightThenPaired() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+        // No result has landed, so the screen is in the explicit waiting phase.
+        XCTAssertEqual(model.state, .confirming)
+
+        await driver.finishConfirm(.success(TrustedPeer(trustedNodeId: "a91c7f")))
+        await confirming.value
+        XCTAssertEqual(model.state, .paired(nodeId: "a91c7f"))
+    }
+
+    func testPeerRejectingLeavesWaitingWithAPlainMessage() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+
+        await driver.finishConfirm(.failure(SidecarError.rpc(
+            code: "pairing_mismatch",
+            message: "the short-auth-string did not match on both sides"
+        )))
+        await confirming.value
+
+        XCTAssertEqual(model.state, .failed(message: PairingModel.peerDidNotConfirmMessage))
+    }
+
+    func testExpiryLeavesWaitingWithAPlainMessage() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+
+        await driver.finishConfirm(.failure(SidecarError.rpc(
+            code: "pairing_expired",
+            message: "the other device did not confirm in time"
+        )))
+        await confirming.value
+
+        XCTAssertEqual(model.state, .failed(message: PairingModel.expiredMessage))
+    }
+
+    func testTransportErrorLeavesWaitingWithTheReason() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+
+        await driver.finishConfirm(.failure(SidecarError.connectionFailed("socket closed")))
+        await confirming.value
+
+        XCTAssertEqual(model.state, .failed(message: "socket closed"))
+    }
+
+    func testCancelWhileWaitingAbortsAndALateResultDoesNotRevertIt() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+
+        model.cancel()
+        XCTAssertEqual(model.state, .cancelled)
+        await driver.finishConfirm(.success(TrustedPeer(trustedNodeId: "a91c7f")))
+        await confirming.value
+
+        XCTAssertEqual(model.state, .cancelled)
+        for _ in 0 ..< 50 {
+            await Task.yield()
+        }
+        let cancelled = await driver.wasCancelled
+        XCTAssertTrue(cancelled)
+    }
+
+    func testRetryAfterAFailedWaitStartsAFreshAttempt() async {
+        let driver = GatedConfirmDriver()
+        let model = await awaitingConfirmation(driver)
+        let confirming = Task { await model.confirm() }
+        await waitUntil(model, "confirming") { $0 == .confirming }
+        await driver.finishConfirm(.failure(SidecarError.rpc(code: "pairing_expired", message: "x")))
+        await confirming.value
+
+        model.begin()
+        await model.pairingTask?.value
+
+        let offers = await driver.offerCount
+        XCTAssertEqual(offers, 2)
+        guard case .awaitingConfirmation = model.state else {
+            return XCTFail("expected a fresh awaitingConfirmation, got \(model.state)")
+        }
+    }
+
+    private func awaitingConfirmation(_ driver: GatedConfirmDriver) async -> PairingModel {
+        let model = PairingModel { driver }
+        model.begin()
+        await model.pairingTask?.value
+        return model
+    }
+
+    private func waitUntil(
+        _ model: PairingModel,
+        _ what: String,
+        _ predicate: (PairingState) -> Bool
+    ) async {
+        for _ in 0 ..< 2000 {
+            if predicate(model.state) {
+                return
+            }
+            await Task.yield()
+        }
+        XCTFail("never reached \(what); state is \(model.state)")
+    }
+
     private func waitUntilAwaitingScan(_ model: PairingModel) async {
         for _ in 0 ..< 1000 {
             if case .awaitingScan = model.state {
@@ -236,5 +352,45 @@ actor ParkingPairingDriver: PairingDriver {
         wasCancelled = true
         sasContinuation?.resume(throwing: SidecarError.closed)
         sasContinuation = nil
+    }
+}
+
+/// A driver whose `confirm(match: true)` parks until the test settles it, so the waiting
+/// phase is observable. Each `offer` hands back a fresh SAS so a retry can be counted.
+actor GatedConfirmDriver: PairingDriver {
+    private var confirmContinuation: CheckedContinuation<TrustedPeer, Error>?
+    private var pendingResult: Result<TrustedPeer, Error>?
+    private(set) var wasCancelled = false
+    private(set) var offerCount = 0
+
+    func offer(label _: String?) async throws -> PairOffer {
+        offerCount += 1
+        return PairOffer(ticket: "t", windowS: 120, nonce: "n")
+    }
+
+    func awaitSas() async throws -> PairingSas {
+        PairingSas(digits: "418 209", peerNodeId: "a91c7f")
+    }
+
+    func confirm(match _: Bool) async throws -> TrustedPeer {
+        if let pendingResult {
+            self.pendingResult = nil
+            return try pendingResult.get()
+        }
+        return try await withCheckedThrowingContinuation { confirmContinuation = $0 }
+    }
+
+    /// Settles the parked confirm, or the next one if none has parked yet.
+    func finishConfirm(_ result: Result<TrustedPeer, Error>) {
+        if let confirmContinuation {
+            self.confirmContinuation = nil
+            confirmContinuation.resume(with: result)
+        } else {
+            pendingResult = result
+        }
+    }
+
+    func cancel() async throws {
+        wasCancelled = true
     }
 }

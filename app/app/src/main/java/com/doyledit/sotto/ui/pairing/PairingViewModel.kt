@@ -12,9 +12,12 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.MacPeerStore
+import com.doyledit.sotto.transport.PairingException
 import com.doyledit.sotto.transport.PairingTicket
 import com.doyledit.sotto.transport.SidecarHost
 import com.doyledit.sotto.transport.SidecarPairingClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +25,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** The step the pairing flow is on. */
-enum class PairingPhase { EnterTicket, Connecting, Confirming, Paired }
+enum class PairingPhase {
+    EnterTicket,
+    Connecting,
+
+    /** The six digits are on screen and the user has not answered yet. */
+    Confirming,
+
+    /** This phone confirmed; the call is in flight until the Mac answers and trust commits. */
+    WaitingForPeer,
+    Paired,
+
+    /** The wait ended without trust: the peer rejected, the window expired, or the link failed. */
+    Failed,
+}
 
 /**
  * The pairing screen state (the MVI shape from CLAUDE.md).
@@ -52,6 +68,7 @@ class PairingViewModel(
     val state: StateFlow<PairingUiState> = _state.asStateFlow()
 
     private var pendingPeer: MacPeer? = null
+    private var confirmJob: Job? = null
 
     fun onTicketChanged(ticket: String) {
         _state.update { it.copy(ticket = ticket, error = null) }
@@ -97,27 +114,79 @@ class PairingViewModel(
         }
     }
 
-    /** Record whether the SAS matched: on a match, finalize trust and save the peer. */
+    /**
+     * Record whether the SAS matched. A match moves to [PairingPhase.WaitingForPeer] at once and
+     * stays there while the confirm call is in flight, because the sidecar answers only after the
+     * Mac's decision lands and trust commits on both sides.
+     */
     fun confirm(matched: Boolean) {
-        viewModelScope.launch {
-            runCatching { pairingClient.confirm(matched) }
-                .onSuccess {
-                    if (matched) {
-                        pendingPeer?.let(macPeerStore::save)
-                        _state.update { it.copy(phase = PairingPhase.Paired) }
-                    } else {
-                        _state.update {
-                            it.copy(phase = PairingPhase.EnterTicket, sas = null, ticket = "")
+        if (_state.value.phase != PairingPhase.Confirming) return
+        if (matched) _state.update { it.copy(phase = PairingPhase.WaitingForPeer, error = null) }
+        confirmJob =
+            viewModelScope.launch {
+                runCatching { pairingClient.confirm(matched) }
+                    .onSuccess {
+                        if (matched) {
+                            pendingPeer?.let(macPeerStore::save)
+                            _state.update { it.copy(phase = PairingPhase.Paired) }
+                        } else {
+                            resetToEntry()
                         }
                     }
-                }
-                .onFailure { cause ->
-                    _state.update { it.copy(phase = PairingPhase.EnterTicket, error = cause.message) }
-                }
-        }
+                    .onFailure { cause ->
+                        if (cause is CancellationException) throw cause
+                        when {
+                            // The sidecar answers a "no" with pairing_mismatch: expected, not a fault.
+                            !matched && (cause as? PairingException)?.code == MISMATCH -> resetToEntry()
+                            else ->
+                                _state.update {
+                                    it.copy(phase = PairingPhase.Failed, error = describe(cause))
+                                }
+                        }
+                    }
+            }
     }
 
+    /**
+     * Cancel while waiting for the Mac: stop waiting, tell the sidecar to abort, and return to
+     * the start. A late answer from the stopped call cannot revert this (the job is cancelled
+     * and the phase is checked).
+     */
+    fun cancelWaiting() {
+        if (_state.value.phase != PairingPhase.WaitingForPeer) return
+        confirmJob?.cancel()
+        resetToEntry()
+        viewModelScope.launch { runCatching { pairingClient.cancel() } }
+    }
+
+    /** Leave a failed attempt and start again from the code entry. */
+    fun retry() {
+        if (_state.value.phase != PairingPhase.Failed) return
+        resetToEntry()
+    }
+
+    private fun resetToEntry() {
+        pendingPeer = null
+        _state.update { PairingUiState() }
+    }
+
+    private fun describe(cause: Throwable): String =
+        when ((cause as? PairingException)?.code) {
+            MISMATCH -> PEER_DID_NOT_CONFIRM
+            EXPIRED -> PAIRING_EXPIRED
+            else -> cause.message ?: "Pairing failed."
+        }
+
     companion object {
+        private const val MISMATCH = "pairing_mismatch"
+        private const val EXPIRED = "pairing_expired"
+
+        /** Shown when the Mac rejected, or its code did not match. */
+        const val PEER_DID_NOT_CONFIRM = "The Mac did not confirm. Check the numbers and try again."
+
+        /** Shown when the pairing window ran out before the Mac answered. */
+        const val PAIRING_EXPIRED = "The Mac did not answer in time. Start pairing again."
+
         fun factory(context: Context): ViewModelProvider.Factory =
             viewModelFactory {
                 initializer {

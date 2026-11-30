@@ -16,7 +16,8 @@ public enum PairingState: Sendable, Equatable {
     case awaitingScan(ticket: String)
     /// Both ends derived the SAS; show the digits and the Confirm button.
     case awaitingConfirmation(ticket: String, sas: String, peerNodeId: String)
-    /// The human confirmed; committing trust.
+    /// This device is confirmed and the call is in flight: waiting for the other device's
+    /// decision and the trust commit. Leaves on `paired`, `failed` or `cancelled`.
     case confirming
     /// The peer is now trusted.
     case paired(nodeId: String)
@@ -76,10 +77,39 @@ public final class PairingModel: ObservableObject {
         state = .confirming
         do {
             let peer = try await driver.confirm(match: true)
+            // A cancel while waiting settles on `cancelled`; a late answer must not revert it.
+            guard state == .confirming else {
+                return
+            }
             state = .paired(nodeId: peer.trustedNodeId)
         } catch {
-            state = .failed(message: Self.describe(error))
+            guard state == .confirming else {
+                return
+            }
+            state = .failed(message: Self.describeConfirmFailure(error))
         }
+    }
+
+    /// Shown when the other device rejected, or its numbers did not match.
+    public static let peerDidNotConfirmMessage =
+        "The other device did not confirm. Check the numbers and try again."
+    /// Shown when the pairing window ran out before the other device answered.
+    public static let expiredMessage =
+        "The other device did not answer in time. Start pairing again."
+
+    /// Plain wording for a confirm that did not end in trust.
+    private static func describeConfirmFailure(_ error: Error) -> String {
+        if case let SidecarError.rpc(code, _) = error {
+            switch code {
+            case "pairing_mismatch":
+                return peerDidNotConfirmMessage
+            case "pairing_expired":
+                return expiredMessage
+            default:
+                break
+            }
+        }
+        return describe(error)
     }
 
     /// Aborts an in-flight pairing: stops the attempt, tells the sidecar to cancel, and
