@@ -2,6 +2,7 @@
 // Copyright (C) 2026 SOTTO contributors
 
 import Foundation
+import Supervisor
 
 /// One thing the appliance needs before it can answer a single turn.
 public enum DependencyID: String, Sendable, CaseIterable, Identifiable {
@@ -79,12 +80,16 @@ public struct DependencyCheck: Sendable, Equatable, Identifiable {
     public let status: DependencyStatus
     /// Where it was found, or why the answer is what it is.
     public let detail: String
+    /// For the model engine only: how its version compares with the one Sotto is tested
+    /// with. Never affects `status`, so a mismatch cannot block first run.
+    public let engine: EngineStatus?
 
     /// Creates a check result.
-    public init(id: DependencyID, status: DependencyStatus, detail: String) {
+    public init(id: DependencyID, status: DependencyStatus, detail: String, engine: EngineStatus? = nil) {
         self.id = id
         self.status = status
         self.detail = detail
+        self.engine = engine
     }
 
     /// The row label.
@@ -95,6 +100,13 @@ public struct DependencyCheck: Sendable, Equatable, Identifiable {
     /// What to do about it when it is missing.
     public var remedy: String {
         id.remedy
+    }
+
+    /// This check with the engine comparison attached.
+    ///
+    /// - Parameter engine: How the engine compares with the pin.
+    func withEngine(_ engine: EngineStatus) -> DependencyCheck {
+        DependencyCheck(id: id, status: status, detail: detail, engine: engine)
     }
 }
 

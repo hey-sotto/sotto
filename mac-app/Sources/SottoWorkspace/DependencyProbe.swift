@@ -24,18 +24,22 @@ public protocol DependencyProbing: Sendable {
 public struct NativeDependencyProbe: DependencyProbing {
     private let locator: ExecutableLocator
     private let installedModels: @Sendable () async throws -> [String]
+    private let engineStatus: (@Sendable () async -> EngineStatus)?
 
     /// Creates a probe.
     ///
     /// - Parameters:
     ///   - locator: Resolves helper binaries. Defaults to the runner's trusted list.
     ///   - installedModels: Lists the model tags the engine has pulled.
+    ///   - engineStatus: Compares the engine with the pinned version, or nil to skip it.
     public init(
         locator: ExecutableLocator = ExecutableLocator(),
-        installedModels: @escaping @Sendable () async throws -> [String]
+        installedModels: @escaping @Sendable () async throws -> [String],
+        engineStatus: (@Sendable () async -> EngineStatus)? = nil
     ) {
         self.locator = locator
         self.installedModels = installedModels
+        self.engineStatus = engineStatus
     }
 
     /// Creates a probe that reads the model list from native Ollama's own API.
@@ -48,24 +52,37 @@ public struct NativeDependencyProbe: DependencyProbing {
     ///   - configuration: Where the engine is, so a moved port still resolves.
     ///   - locator: Resolves helper binaries. Defaults to the runner's trusted list.
     ///   - session: The URL session used for the model list.
+    ///   - pin: The pinned engine version. Defaults to the one in the app bundle, if any.
     public static func live(
         configuration: ServiceConfiguration = .defaults,
         locator: ExecutableLocator = ExecutableLocator(),
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        pin: EngineVersion? = EnginePin.read()
     ) -> NativeDependencyProbe {
+        let checker = EngineChecker(
+            locator: locator, authority: configuration.ollamaAuthority, pin: pin
+        )
         let url = URL(string: "http://\(configuration.ollamaAuthority)/api/tags")
-        return NativeDependencyProbe(locator: locator) {
-            guard let url else {
-                return []
-            }
-            let (data, _) = try await session.data(from: url)
-            return try JSONDecoder().decode(OllamaTagList.self, from: data).models.map(\.name)
-        }
+        return NativeDependencyProbe(
+            locator: locator,
+            installedModels: {
+                guard let url else {
+                    return []
+                }
+                let (data, _) = try await session.data(from: url)
+                return try JSONDecoder().decode(OllamaTagList.self, from: data).models.map(\.name)
+            },
+            engineStatus: { await checker.check(.firstRun) }
+        )
     }
 
     public func probe() async -> DependencyReport {
+        var ollama = binaryCheck(.ollama, executable: "ollama")
+        if let engineStatus {
+            ollama = await ollama.withEngine(engineStatus())
+        }
         var checks = [
-            binaryCheck(.ollama, executable: "ollama"),
+            ollama,
             binaryCheck(.orchestrator, executable: "sotto-orchestrator"),
             binaryCheck(.sidecar, executable: "sotto-sidecar"),
         ]
