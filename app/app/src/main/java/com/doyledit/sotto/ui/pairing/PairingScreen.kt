@@ -66,9 +66,9 @@ fun PairingScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // Leaving mid-decision is not supported: the sidecar cannot retract a sent confirm, and the
-    // wait ends with the Mac's own window. Hold system Back until the answer lands.
-    BackHandler(enabled = state.leaveBlocked) {}
+    // wait ends with the Mac's own window. System Back and the top bar share one decision.
     val leave = { if (viewModel.requestLeave()) onBack() }
+    BackHandler(onBack = leave)
     LaunchedEffect(state.phase) {
         // Bring the tool link up the moment pairing succeeds, so it does not wait for the next
         // app launch. start() is idempotent and gated on the pairing this flow just saved.
@@ -80,7 +80,7 @@ fun PairingScreen(
             TopAppBar(
                 title = { Text("Pair with your Mac") },
                 navigationIcon = {
-                    IconButton(onClick = leave, enabled = !state.leaveBlocked) {
+                    IconButton(onClick = leave) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },

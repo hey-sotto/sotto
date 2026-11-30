@@ -40,6 +40,7 @@ class PairingViewModelTest {
     val temporaryFolder = TemporaryFolder()
 
     private val dispatcher = StandardTestDispatcher()
+    private val io = CountingDispatcher()
 
     @Before
     fun setUp() {
@@ -273,6 +274,18 @@ class PairingViewModelTest {
         }
 
     @Test
+    fun anUnreachableMacOnAcceptShowsAFixedReachLine() =
+        runTest(dispatcher) {
+            val model = viewModel(ScriptedConnector(DIAL_TIMEOUT))
+
+            model.onTicketScanned(TICKET)
+            advanceUntilIdle()
+
+            assertEquals(PairingPhase.EnterTicket, model.state.value.phase)
+            assertEquals(PairingViewModel.COULD_NOT_REACH, model.state.value.error)
+        }
+
+    @Test
     fun aNoReturnsToEntryAtOnceSoASecondTapSendsNothing() =
         runTest(dispatcher) {
             val connector = ScriptedConnector(ACCEPTED, MISMATCH)
@@ -295,7 +308,7 @@ class PairingViewModelTest {
             val parked = ParkedConfirmConnector(ACCEPTED)
             val model =
                 PairingViewModel(
-                    SidecarPairingClient(parked, ioDispatcher = Dispatchers.IO),
+                    SidecarPairingClient(parked, ioDispatcher = io),
                     macPeerStore(),
                 )
             model.onTicketScanned(TICKET)
@@ -311,7 +324,7 @@ class PairingViewModelTest {
             assertEquals(true, parked.confirmRequest().contains("\"match\":false"))
             // Let the parked call finish on Main before the test ends, or it leaks into the next one.
             parked.answer(MISMATCH)
-            Thread.sleep(100)
+            awaitIoIdle()
             advanceUntilIdle()
         }
 
@@ -321,7 +334,7 @@ class PairingViewModelTest {
             val parked = ParkedConfirmConnector(ACCEPTED, ACCEPTED)
             val model =
                 PairingViewModel(
-                    SidecarPairingClient(parked, ioDispatcher = Dispatchers.IO),
+                    SidecarPairingClient(parked, ioDispatcher = io),
                     macPeerStore(),
                 )
             model.onTicketScanned(TICKET)
@@ -335,7 +348,7 @@ class PairingViewModelTest {
             assertEquals("481920", model.state.value.sas)
 
             parked.answer(MISMATCH)
-            Thread.sleep(100)
+            awaitIoIdle()
             advanceUntilIdle()
 
             assertEquals(PairingPhase.Confirming, model.state.value.phase)
@@ -345,7 +358,8 @@ class PairingViewModelTest {
 
     /**
      * `pair.cancel` after `pair.confirm` retracts nothing, so Back is refused while waiting (the
-     * screen forwards its Back to [PairingViewModel.requestLeave]) and a late answer lands as
+     * screen sends system Back and the top bar through [PairingViewModel.requestLeave]; that
+     * wiring has no UI test, the project has no Compose test setup) and a late answer lands as
      * paired. The confirm read is parked on a real IO thread so the request
      * is really written and the answer really arrives late.
      */
@@ -356,7 +370,7 @@ class PairingViewModelTest {
             val parked = ParkedConfirmConnector(ACCEPTED)
             val model =
                 PairingViewModel(
-                    SidecarPairingClient(parked, ioDispatcher = Dispatchers.IO),
+                    SidecarPairingClient(parked, ioDispatcher = io),
                     store,
                 )
             model.onTicketScanned(TICKET)
@@ -380,6 +394,9 @@ class PairingViewModelTest {
             assertEquals(false, parked.requests.any { it.contains("pair.cancel") })
         }
 
+    /** Waits until no IO task is in flight, so a late result has been handed to the test dispatcher. */
+    private fun kotlinx.coroutines.test.TestScope.awaitIoIdle() = pumpUntil { io.inFlight.get() == 0 }
+
     private fun kotlinx.coroutines.test.TestScope.pumpUntil(done: () -> Boolean) {
         repeat(500) {
             advanceUntilIdle()
@@ -387,6 +404,29 @@ class PairingViewModelTest {
             Thread.sleep(10)
         }
         throw AssertionError("condition never reached")
+    }
+
+    /**
+     * Real IO threads that count tasks in flight. A task ends only after its result has been
+     * posted back to the caller's dispatcher, so zero in flight means a late result is queued.
+     */
+    private class CountingDispatcher : kotlinx.coroutines.CoroutineDispatcher() {
+        private val pool = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+        val inFlight = java.util.concurrent.atomic.AtomicInteger()
+
+        override fun dispatch(
+            context: kotlin.coroutines.CoroutineContext,
+            block: Runnable,
+        ) {
+            inFlight.incrementAndGet()
+            pool.execute {
+                try {
+                    block.run()
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+            }
+        }
     }
 
     /**
@@ -486,6 +526,8 @@ class PairingViewModelTest {
             """{"id":"1","ok":false,"error":{"code":"pairing_mismatch","message":"the codes did not match"}}"""
         const val REJECTED =
             """{"id":"1","ok":false,"error":{"code":"pairing_expired","message":"pairing window expired"}}"""
+        const val DIAL_TIMEOUT =
+            """{"id":"1","ok":false,"error":{"code":"dial_timeout","message":"dial timed out"}}"""
         const val BAD_PARAMS =
             """{"id":"1","ok":false,"error":{"code":"bad_params","message":"no pairing is awaiting confirmation"}}"""
     }

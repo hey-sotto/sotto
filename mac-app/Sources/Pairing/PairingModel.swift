@@ -100,6 +100,9 @@ public final class PairingModel: ObservableObject {
     /// Shown when another pairing already holds the sidecar.
     public static let alreadyPairingMessage =
         "A pairing is already open. Wait for it to end, then try again."
+    /// Shown when the other device could not be dialed (`dial_timeout`).
+    public static let couldNotReachMessage =
+        "Could not reach the other device. Check that it is on and nearby, then try again."
     /// Shown for a transport fault after the confirm was sent: the peer may have committed.
     public static let mayHaveFinishedMessage =
         "The pairing may or may not have finished. Check Devices before trying again."
@@ -116,6 +119,8 @@ public final class PairingModel: ObservableObject {
                 return expiredMessage
             case "already_pairing":
                 return alreadyPairingMessage
+            case "dial_timeout":
+                return couldNotReachMessage
             default:
                 break
             }
@@ -132,8 +137,8 @@ public final class PairingModel: ObservableObject {
     ///
     /// A no-op once the attempt has settled (paired, cancelled, failed, or never started),
     /// so wiring it to the window's `onDisappear` cannot clobber a completed `paired`
-    /// state or fire a spurious `pair.cancel`. Also a no-op while `confirming` or
-    /// `rejecting`: `pair.cancel` after `pair.confirm` retracts nothing (the sidecar still
+    /// state or fire a spurious `pair.cancel`. Also a no-op while `confirming`:
+    /// `pair.cancel` after `pair.confirm` retracts nothing (the sidecar still
     /// answers `cancelled:true` and both sides commit if the peer confirms), so leaving
     /// mid-wait is not supported. The wait ends with the peer's own window.
     public func cancel() {

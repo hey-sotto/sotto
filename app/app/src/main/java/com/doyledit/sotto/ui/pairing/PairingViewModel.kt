@@ -81,9 +81,10 @@ class PairingViewModel(
     private var pendingPeer: MacPeer? = null
 
     /**
-     * The one place the Back decision lives, so the screen only forwards it and a JVM test covers
-     * it. Returns true when leaving is allowed (and the caller should leave), false while a "yes"
-     * is in flight.
+     * The one place the Back decision lives. The screen sends both system Back and the top bar
+     * through it, so a JVM test covers the decision. The wiring itself has no UI test (the project
+     * has no Compose test setup). Returns true when leaving is allowed (and the caller should
+     * leave), false while a "yes" is in flight.
      */
     fun requestLeave(): Boolean = !_state.value.leaveBlocked
 
@@ -195,6 +196,7 @@ class PairingViewModel(
             MISMATCH -> PEER_DID_NOT_CONFIRM
             EXPIRED, BAD_PARAMS -> PAIRING_EXPIRED
             ALREADY_PAIRING -> ALREADY_PAIRING_MESSAGE
+            DIAL_TIMEOUT -> COULD_NOT_REACH
             else -> if (afterConfirmSent) MAY_HAVE_FINISHED else LOST_CONTACT
         }
 
@@ -208,6 +210,7 @@ class PairingViewModel(
         private const val EXPIRED = "pairing_expired"
         private const val BAD_PARAMS = "bad_params"
         private const val ALREADY_PAIRING = "already_pairing"
+        private const val DIAL_TIMEOUT = "dial_timeout"
 
         /**
          * Shown when the Mac said no, said the numbers differ, or its window ended. The sidecar
@@ -222,6 +225,10 @@ class PairingViewModel(
 
         /** Shown when another pairing already holds the sidecar. */
         const val ALREADY_PAIRING_MESSAGE = "A pairing is already open. Wait for it to end, then try again."
+
+        /** Shown when the other device could not be dialed (`dial_timeout`). */
+        const val COULD_NOT_REACH =
+            "Could not reach the other device. Check that it is on and nearby, then try again."
 
         /** Shown for a transport fault before this phone confirmed; the raw text is logged only. */
         const val LOST_CONTACT = "Lost contact with the pairing service. Try again."

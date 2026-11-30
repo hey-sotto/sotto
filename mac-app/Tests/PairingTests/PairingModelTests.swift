@@ -94,7 +94,7 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(message, PairingModel.lostContactMessage)
     }
 
-    func testRpcErrorSurfacesTheSidecarMessage() async {
+    func testAnAlreadyPairingErrorShowsAFixedLine() async {
         let driver = FakePairingDriver(
             offer: PairOffer(ticket: "t", windowS: 120, nonce: "n"),
             sas: PairingSas(digits: "0", peerNodeId: "p"),
@@ -107,6 +107,21 @@ final class PairingModelTests: XCTestCase {
         await model.pairingTask?.value
 
         XCTAssertEqual(model.state, .failed(message: PairingModel.alreadyPairingMessage))
+    }
+
+    func testADialTimeoutShowsAFixedReachLine() async {
+        let driver = FakePairingDriver(
+            offer: PairOffer(ticket: "t", windowS: 120, nonce: "n"),
+            sas: PairingSas(digits: "0", peerNodeId: "p"),
+            confirmed: TrustedPeer(trustedNodeId: "p"),
+            offerError: SidecarError.rpc(code: "dial_timeout", message: "dial timed out")
+        )
+        let model = PairingModel { driver }
+
+        model.begin()
+        await model.pairingTask?.value
+
+        XCTAssertEqual(model.state, .failed(message: PairingModel.couldNotReachMessage))
     }
 
     func testASecondBeginWhileInFlightIsIgnored() async {
