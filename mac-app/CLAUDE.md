@@ -298,6 +298,7 @@ native macOS runner (no Xcode on Linux).
 - The install swaps via a detached helper that waits for quit, moves the live bundle aside, and
   rolls back a failed copy. CI asserts the command sequence and rollback script, not the
   relaunch. Real-hardware swap is `test:manual`. No release is published yet, so no feed exists.
+- Async tests wait on the thing itself (a task's `value`, a fake's continuation gate, a `$published.values` loop), never on a fixed count of `Task.yield()` or a sleep. CI runners are loaded and a count that passes locally flakes there.
 
 ## Keeping this file current
 

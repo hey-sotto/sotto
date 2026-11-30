@@ -152,10 +152,7 @@ struct ModelChoiceReloadTests {
     }
 
     private func settleDownload(_ model: ModelChoiceModel) async {
-        for _ in 0 ..< 200 where model.download?.isRunning != false {
-            await Task.yield()
-            try? await Task.sleep(nanoseconds: 2_000_000)
-        }
+        await model.downloadEnded()
     }
 
     @Test("an engine refusal shows the engine's own words, not a type name")
@@ -176,7 +173,7 @@ struct ModelChoiceReloadTests {
         rig.puller.parks = true
         await rig.model.load()
         rig.model.startDownload()
-        await Task.yield()
+        await rig.puller.waitForPull()
         #expect(rig.model.stoppedTag == nil)
 
         rig.model.cancelDownload()

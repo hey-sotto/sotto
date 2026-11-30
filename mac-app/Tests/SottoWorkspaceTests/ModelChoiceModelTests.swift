@@ -38,12 +38,9 @@ struct ModelChoiceModelTests {
         return Harness(model: model, engine: engine, puller: puller, picks: picks)
     }
 
-    /// Waits for a started download to settle.
+    /// Waits for a started download to settle, on the download task itself.
     private func settle(_ model: ModelChoiceModel) async {
-        for _ in 0 ..< 200 where model.download?.isRunning != false {
-            await Task.yield()
-            try? await Task.sleep(nanoseconds: 2_000_000)
-        }
+        await model.downloadEnded()
     }
 
     // MARK: - Continue through the defaults
@@ -153,9 +150,8 @@ struct ModelChoiceModelTests {
         await rig.model.load()
 
         rig.model.startDownload()
-        for _ in 0 ..< 200 where rig.model.download?.fraction == nil {
-            await Task.yield()
-            try? await Task.sleep(nanoseconds: 2_000_000)
+        for await row in rig.model.$download.values where row?.fraction != nil {
+            break
         }
 
         #expect(rig.model.download?.isRunning == true)
@@ -172,7 +168,7 @@ struct ModelChoiceModelTests {
 
         rig.model.startDownload()
         rig.model.startDownload()
-        await Task.yield()
+        await rig.puller.waitForPull()
 
         #expect(rig.puller.pulled.count == 1)
         rig.model.cancelDownload()
@@ -234,7 +230,7 @@ struct ModelChoiceModelTests {
         rig.puller.parks = true
         await rig.model.load()
         rig.model.startDownload()
-        await Task.yield()
+        await rig.puller.waitForPull()
 
         rig.model.cancelDownload()
         await settle(rig.model)
@@ -328,9 +324,7 @@ struct ModelChoiceDismissTests {
         )
         await model.load()
         model.startDownload()
-        for _ in 0 ..< 200 where model.download?.isRunning != false {
-            try? await Task.sleep(nanoseconds: 2_000_000)
-        }
+        await model.downloadEnded()
         #expect(model.download?.state == .failed)
 
         model.dismissDownload()

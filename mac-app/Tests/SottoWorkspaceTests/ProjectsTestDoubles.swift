@@ -59,6 +59,7 @@ final class FakeProjectsService: ProjectsService, @unchecked Sendable {
     private(set) var notesStartedBeforeChatsAnswered = false
 
     private var chatsGate: CheckedContinuation<Void, Never>?
+    private var notesGate: CheckedContinuation<Void, Never>?
     private var nextID = 0
     private let lock = NSLock()
     private var chatRequestList: [String] = []
@@ -106,12 +107,20 @@ final class FakeProjectsService: ProjectsService, @unchecked Sendable {
     func chats(projectID: String) async throws -> [Chat] {
         lock.withLock { chatRequestList.append(projectID) }
         if chatsWaitForNotes {
-            // Bounded, so a model that never reads the notes fails the test instead of
-            // hanging it.
-            var spins = 0
-            while notesRequests.isEmpty, spins < 5000 {
-                spins += 1
-                await Task.yield()
+            // Waits on a gate that `notes(projectID:)` opens, so the order is observed
+            // rather than guessed with a bounded spin. A model that never reads the notes
+            // hangs here, which the test runner reports as a failure.
+            await withCheckedContinuation { continuation in
+                let open = lock.withLock {
+                    let seen = !notesRequestList.isEmpty
+                    if !seen {
+                        notesGate = continuation
+                    }
+                    return seen
+                }
+                if open {
+                    continuation.resume()
+                }
             }
             lock.withLock { notesStartedBeforeChatsAnswered = !notesRequestList.isEmpty }
         }
@@ -175,8 +184,14 @@ final class FakeProjectsService: ProjectsService, @unchecked Sendable {
     }
 
     func notes(projectID: String) async throws -> NotesView {
-        try lock.withLock {
+        let waiting = lock.withLock {
             notesRequestList.append(projectID)
+            let gate = notesGate
+            notesGate = nil
+            return gate
+        }
+        waiting?.resume()
+        return try lock.withLock {
             if let notesFailure {
                 throw notesFailure
             }

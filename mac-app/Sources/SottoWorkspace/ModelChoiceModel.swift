@@ -220,6 +220,11 @@ public final class ModelChoiceModel: ObservableObject {
         }
     }
 
+    /// Suspends until the download task, if any, has ended and its final state is set.
+    func downloadEnded() async {
+        await downloadTask?.value
+    }
+
     /// Stops the running download.
     public func cancelDownload() {
         guard download?.isRunning == true else {
@@ -272,8 +277,11 @@ public final class ModelChoiceModel: ObservableObject {
                     return
                 }
                 if progress.isComplete {
-                    download?.state = .finished
+                    // Reload first, so a row that reads finished always comes with the
+                    // installed list that includes the new model. The row stays running
+                    // (and keeps the selection) until the read lands.
                     await load()
+                    download?.state = .finished
                     return
                 }
             }

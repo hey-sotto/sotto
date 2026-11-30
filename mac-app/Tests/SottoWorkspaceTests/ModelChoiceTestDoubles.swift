@@ -36,10 +36,14 @@ final class FakePuller: EnginePulling, @unchecked Sendable {
     var failure: Error?
     var parks = false
     private(set) var pulled: [String] = []
+    private var pullWaiters: [CheckedContinuation<Void, Never>] = []
     private var continuation: AsyncThrowingStream<ModelPullProgress, Error>.Continuation?
 
     func pull(_ model: String) -> AsyncThrowingStream<ModelPullProgress, Error> {
         pulled.append(model)
+        let waiters = pullWaiters
+        pullWaiters = []
+        waiters.forEach { $0.resume() }
         return AsyncThrowingStream { continuation in
             self.continuation = continuation
             for line in self.script {
@@ -51,6 +55,14 @@ final class FakePuller: EnginePulling, @unchecked Sendable {
                 continuation.finish()
             }
         }
+    }
+
+    /// Suspends until a pull has started, so a test acts on a download that is under way.
+    func waitForPull() async {
+        if !pulled.isEmpty {
+            return
+        }
+        await withCheckedContinuation { pullWaiters.append($0) }
     }
 
     func emit(_ line: ModelPullProgress) {
