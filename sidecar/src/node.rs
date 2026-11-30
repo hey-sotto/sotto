@@ -2358,7 +2358,7 @@ mod tests {
     fn assemble_node_addr_drops_wildcard_dedupes_and_keeps_routable() {
         let wildcard: SocketAddr = "0.0.0.0:60900".parse().unwrap();
         let v6_wildcard: SocketAddr = "[::]:60900".parse().unwrap();
-        let lan: SocketAddr = "192.0.2.13:60900".parse().unwrap();
+        let lan: SocketAddr = "192.168.50.30:60900".parse().unwrap();
         let public: SocketAddr = "203.0.113.7:4433".parse().unwrap();
         let addr = assemble_node_addr(
             "abc".into(),
@@ -2381,9 +2381,9 @@ mod tests {
         // VPN, container bridges, LAN, public, IPv6. With a relay these are optional
         // hints, so the ticket keeps only the top few and stays QR-sparse (#381).
         let all: Vec<String> = [
-            "192.0.2.10:1000",         // private (VPN)
-            "192.0.2.12:1000",    // private (real LAN)
-            "192.0.2.15:1000",    // private (container bridge)
+            "10.8.0.2:1000",         // private (VPN)
+            "192.168.50.20:1000",    // private (real LAN)
+            "192.168.60.3:1000",    // private (container bridge)
             "212.104.215.51:1000",   // public
             "[2600:8801:cb01::1]:1", // IPv6 GUA
         ]
@@ -2398,7 +2398,7 @@ mod tests {
         );
         // Private IPv4 rank first, so the three kept are the private ones (LAN survives).
         assert!(
-            out.contains(&"192.0.2.12:1000".to_string()),
+            out.contains(&"192.168.50.20:1000".to_string()),
             "the real LAN must survive the cap"
         );
         assert!(
@@ -2415,11 +2415,11 @@ mod tests {
     fn ticket_addresses_uncapped_without_relay() {
         // No relay: the directs are the only way in, so every routable one is kept.
         let all: Vec<String> = [
-            "192.0.2.12:1000",
-            "192.0.2.15:1000",
+            "192.168.50.20:1000",
+            "192.168.60.3:1000",
             "212.104.215.51:1000",
             "[2600:8801:cb01::1]:1",
-            "192.0.2.10:1000",
+            "10.8.0.2:1000",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -2439,8 +2439,8 @@ mod tests {
             "[fe80::1]:1000",     // link-local v6 (dropped)
             "0.0.0.0:1000",       // unspecified (dropped)
             "127.0.0.1:1000",     // loopback (kept: same-host path)
-            "192.0.2.12:1000", // routable
-            "192.0.2.12:1000", // duplicate
+            "192.168.50.20:1000", // routable
+            "192.168.50.20:1000", // duplicate
         ]
         .iter()
         .map(|s| s.to_string())
@@ -2450,7 +2450,7 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                "192.0.2.12:1000".to_string(),
+                "192.168.50.20:1000".to_string(),
                 "127.0.0.1:1000".to_string()
             ],
             "drop link-local/unspecified, keep loopback, dedupe"

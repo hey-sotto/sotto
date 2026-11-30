@@ -166,7 +166,7 @@ class PairingViewModelTest {
 
             assertEquals(PairingPhase.Paired, model.state.value.phase)
             assertEquals(TICKET_NODE_ID, store.load()?.nodeId)
-            assertEquals(listOf("192.0.2.11:60900"), store.load()?.directAddresses)
+            assertEquals(listOf("192.168.50.10:60900"), store.load()?.directAddresses)
         }
 
     @Test

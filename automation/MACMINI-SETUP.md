@@ -69,7 +69,7 @@ the mini (home dir, repo path, and the Homebrew PATH).
 cp automation/launchd/com.sotto.engine.plist ~/Library/LaunchAgents/
 
 # rewrite the laptop paths to this machine's (edit USER if different)
-sed -i '' "s#/Users/<you>#$HOME#g" ~/Library/LaunchAgents/com.sotto.engine.plist
+sed -i '' "s#/Users/USERNAME#$HOME#g" ~/Library/LaunchAgents/com.sotto.engine.plist
 
 # load it
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sotto.engine.plist
