@@ -72,9 +72,10 @@ make package
 
 The script builds `--configuration release`, assembles `Sotto.app/Contents` around the
 `SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, renders
-the app icon into `Contents/Resources/Sotto.icns`, stages the native service helpers the
-supervisor launches into `Contents/MacOS`, signs the staged helpers bottom-up and then the
-bundle (so a nested helper does not invalidate the signature), and wraps it in a `UDZO`
+the app icon into `Contents/Resources/Sotto.icns`, stages the sidecar into
+`Contents/MacOS` and the orchestrator folder into `Contents/Resources/sotto-orchestrator`,
+signs the orchestrator inside out first (`stage-orchestrator.sh`), then the sidecar, then the
+bundle (so a nested file does not invalidate the signature), and wraps it in a `UDZO`
 `.dmg`. The version comes from the top-level [`../VERSION`](../VERSION).
 
 ### App icon

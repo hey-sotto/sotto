@@ -139,20 +139,11 @@ staged_helpers+=("$contents_dir/MacOS/sotto-sidecar")
 # folder and staged whole at Contents/Resources/sotto-orchestrator/, signed inside out by
 # stage-orchestrator.sh. A failed build fails the package. SOTTO_ORCHESTRATOR_BIN is a dev
 # override naming a prebuilt single binary or folder, staged instead of building.
-orchestrator_bin="${SOTTO_ORCHESTRATOR_BIN:-}"
-if [[ -n "$orchestrator_bin" ]]; then
-    echo "==> Using the SOTTO_ORCHESTRATOR_BIN override: $orchestrator_bin (not building)"
-    orchestrator_source="$orchestrator_bin"
-else
-    echo "==> Building the orchestrator (PyInstaller onedir)"
-    orchestrator_build_dir="$dist_dir/orchestrator-build"
-    "$mac_app_dir/scripts/build-orchestrator.sh" "$orchestrator_build_dir"
-    orchestrator_source="$orchestrator_build_dir/sotto-orchestrator"
-fi
 orchestrator_entitlements="$mac_app_dir/Signing/orchestrator.entitlements"
-# Staged and signed in one step, before the sidecar and the outer bundle are signed below.
-SOTTO_CODESIGN_IDENTITY="$identity" "$mac_app_dir/scripts/stage-orchestrator.sh" \
-    "$orchestrator_source" "$contents_dir" "$orchestrator_entitlements"
+# Built (or taken from the override) and staged and signed in one step, before the sidecar
+# and the outer bundle are signed below.
+SOTTO_CODESIGN_IDENTITY="$identity" "$mac_app_dir/scripts/prepare-orchestrator.sh" \
+    "$dist_dir" "$contents_dir" "$orchestrator_entitlements"
 
 # The app icon (Dock + Finder). CFBundleIconFile in the rendered plist names AppIcon, so
 # the .icns must land at Contents/Resources/AppIcon.icns. It is a committed build asset

@@ -49,15 +49,50 @@ if [[ -d "$source_path" ]]; then
     cp -R "$source_path" "$dest"
     main="$dest/sotto-orchestrator"
 
-    # Nested Mach-O first, deepest path first; the main executable is signed last.
+    # Every Mach-O under the folder, deepest path first. `file` is matched with [[ ]] (not a
+    # pipe into grep -q) so pipefail cannot misread an early grep exit.
+    macho_files=()
     while IFS= read -r file; do
-        [[ "$file" == "$main" ]] && continue
-        if file -b "$file" | grep -q "Mach-O"; then
-            "$codesign_bin" "${sign_args[@]}" "$file"
+        if [[ "$(file -b "$file")" == *Mach-O* ]]; then
+            macho_files+=("$file")
         fi
     done < <(find "$dest" -type f | awk -F/ '{print NF " " $0}' | sort -rn | cut -d' ' -f2-)
+
+    # Nested Mach-O first, deepest path first; the main executable is signed last.
+    for file in "${macho_files[@]}"; do
+        [[ "$file" == "$main" ]] && continue
+        "$codesign_bin" "${sign_args[@]}" "$file"
+    done
     "$codesign_bin" "${sign_args[@]}" --entitlements "$entitlements" "$main"
+
+    # Verify the result, so a Mach-O that detection missed or signing skipped fails here
+    # and not at Apple's notary scan: a valid signature with the hardened runtime flag on
+    # every file (and, for a real identity, a secure timestamp).
+    failed=0
+    for file in "${macho_files[@]}"; do
+        if ! "$codesign_bin" --verify --strict "$file" >/dev/null 2>&1; then
+            echo "stage-orchestrator.sh: no valid signature: $file" >&2
+            failed=1
+            continue
+        fi
+        details="$("$codesign_bin" -dvv "$file" 2>&1 || true)"
+        if ! grep -Eq "flags=[^ ]*runtime" <<<"$details"; then
+            echo "stage-orchestrator.sh: hardened runtime flag missing: $file" >&2
+            failed=1
+        elif [[ "$identity" != "-" && "$details" != *Timestamp=* ]]; then
+            echo "stage-orchestrator.sh: secure timestamp missing: $file" >&2
+            failed=1
+        fi
+    done
+    if [[ "$failed" -ne 0 ]]; then
+        exit 1
+    fi
 elif [[ -x "$source_path" ]]; then
+    if [[ -d "$(dirname "$source_path")/_internal" ]]; then
+        echo "stage-orchestrator.sh: $source_path sits beside an _internal directory, so it is" \
+            "part of a folder build. Pass the folder $(dirname "$source_path") instead." >&2
+        exit 1
+    fi
     echo "==> Staging the orchestrator (single binary) from $source_path"
     mkdir -p "$contents_dir/MacOS"
     main="$contents_dir/MacOS/sotto-orchestrator"

@@ -9,7 +9,7 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 ## Layout
 
 - REST fixtures (`client`, `isolated_store`, `isolated_memory_store`) live in `tests/conftest.py`, not autouse
-  (opt in with `pytest.mark.usefixtures`). A test counting model calls must expect the title call.
+  (opt in with `pytest.mark.usefixtures`). A test counting model calls must expect the title call (`is_title_request`).
 - Frozen build (`packaging/orchestrator.spec`, `mac-app/CLAUDE.md`): new data files need a spec line; use `db.alembic_ini_path()`.
 
 ## Models and the model client

@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -40,9 +42,18 @@ def test_pyinstaller_is_not_a_runtime_dependency() -> None:
     assert not any("pyinstaller" in dep.lower() for dep in deps)
 
 
-def test_lockfile_records_the_packaging_extra() -> None:
+def test_lockfile_is_current_for_the_packaging_extra() -> None:
+    """A pyproject bump without a relock fails here, not on release day."""
+    result = subprocess.run(
+        ["uv", "lock", "--check", "--offline"],
+        cwd=COMPONENT_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
     lock = (COMPONENT_ROOT / "uv.lock").read_text(encoding="utf-8")
-    assert "pyinstaller" in lock
+    assert 'name = "pyinstaller"' in lock
 
 
 def test_build_script_uses_the_packaging_extra_not_dev() -> None:
@@ -77,3 +88,58 @@ def test_alembic_ini_resolves_inside_the_frozen_bundle(
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert db.alembic_ini_path() == tmp_path / "migrations" / "alembic.ini"
+
+
+def _ci_python_version() -> str:
+    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    versions = set(re.findall(r"uv python install (\S+)", ci))
+    assert len(versions) == 1, f"CI must test exactly one Python: {versions}"
+    return versions.pop()
+
+
+def _run_build_script(tmp_path: Path) -> list[str]:
+    """Run build-orchestrator.sh against a stub uv; return the stub's argument lines."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "uv.log"
+    stub = bin_dir / "uv"
+    stub.write_text(
+        "#!/bin/bash\n"
+        'echo "$*" >> "$UV_LOG"\n'
+        "while [[ $# -gt 0 ]]; do\n"
+        '  if [[ "$1" == "--distpath" ]]; then dist="$2"; fi\n'
+        "  shift\n"
+        "done\n"
+        'mkdir -p "$dist/sotto-orchestrator/_internal"\n'
+        'printf "#!/bin/sh\\n" > "$dist/sotto-orchestrator/sotto-orchestrator"\n'
+        'chmod +x "$dist/sotto-orchestrator/sotto-orchestrator"\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "UV_LOG": str(log), "HOME": str(tmp_path)}
+    result = subprocess.run(
+        ["/bin/bash", str(BUILD_SCRIPT), str(tmp_path / "out")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return log.read_text(encoding="utf-8").splitlines()
+
+
+def test_build_pins_the_python_version_ci_tests(tmp_path: Path) -> None:
+    lines = _run_build_script(tmp_path)
+    assert len(lines) == 1, lines
+    assert f"--python {_ci_python_version()} " in lines[0] + " ", lines[0]
+
+
+def test_build_uses_the_lockfile_as_is(tmp_path: Path) -> None:
+    lines = _run_build_script(tmp_path)
+    assert "--locked" in lines[0].split(), lines[0]
+
+
+def test_spec_leaves_the_freezers_own_dependencies_out_of_the_app() -> None:
+    spec = SPEC.read_text(encoding="utf-8")
+    assert '"setuptools"' in spec
+    assert '"pkg_resources"' in spec

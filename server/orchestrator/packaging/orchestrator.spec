@@ -51,7 +51,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=["tkinter", "pytest", "ruff"],
+    excludes=["tkinter", "pytest", "ruff", "setuptools", "pkg_resources"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

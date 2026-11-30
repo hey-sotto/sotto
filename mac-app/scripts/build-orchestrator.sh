@@ -25,7 +25,12 @@ cd "$orchestrator_dir"
 echo "==> Building the orchestrator with PyInstaller (onedir) into $output_dir"
 # A private environment under the output folder: the dev venv may hold test-only packages
 # (psycopg binary, numpy) that must never be frozen into the shipped app.
-UV_PROJECT_ENVIRONMENT="$output_dir/.venv" uv run --extra packaging pyinstaller \
+# The interpreter is the one the required CI gate tests (ci.yml `uv python install`), so the
+# frozen app never ships a Python the suite did not run on. --locked fails on a stale uv.lock
+# instead of re-resolving during a package build.
+python_version="3.13"
+UV_PROJECT_ENVIRONMENT="$output_dir/.venv" uv run --python "$python_version" --locked \
+    --extra packaging pyinstaller \
     --noconfirm --clean \
     --distpath "$output_dir" \
     --workpath "$work_dir" \
