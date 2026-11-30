@@ -103,7 +103,7 @@ final class PackageModesTests: PackagingScriptTestCase {
         let result = try run(
             ["sign", "--input", input.tar.path, "--sha256", input.sha], path: stubs.path,
             environment: [
-                "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test (ABCDE12345)",
+                "SOTTO_CODESIGN_IDENTITY": "Sotto Test Identity: Test (ABCDE12345)",
                 "SOTTO_NOTARY_KEY": key.path, "SOTTO_NOTARY_KEY_ID": "KEYID", "SOTTO_NOTARY_ISSUER": "ISSUER",
             ]
         )

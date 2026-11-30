@@ -25,7 +25,9 @@
 # The intended release design (the private ops repo, not this repo's release.yml yet) runs this
 # as a separate job under a separate macOS user from the Gradle build, which is the only real
 # boundary. Today release.yml signs in the same job as Gradle, which is not one. The signing
-# material comes from ~/.config/sotto/release.env of the sign user (the workflow forwards it):
+# material comes from ~/.config/sotto/release.env of the sign user (the workflow forwards it
+# with `/bin/bash /abs/scripts/release-env.sh run KEYS -- /bin/bash /abs/app/scripts/sign-apk.sh ...`,
+# both run by absolute path under a clean PATH, see mac-app/README.md):
 #   SOTTO_ANDROID_KEYSTORE            path of the keystore (.jks)
 #   SOTTO_ANDROID_KEY_ALIAS           key alias inside it
 #   SOTTO_ANDROID_KEYSTORE_PASS_FILE  mode 600 file holding the keystore passphrase

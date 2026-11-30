@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 #
@@ -6,6 +6,8 @@
 # steps use it so each step sees only the keys it needs (the Gradle build gets no
 # Android keystore paths in its environment; the files stay readable to the same user, so
 # the real boundary is the sign phase run as a separate macOS user).
+#
+# Run it as `/bin/bash /abs/path/scripts/release-env.sh ...` from the pinned checkout.
 #
 # Usage: scripts/release-env.sh print KEY...           print KEY=value for each named key present
 #        scripts/release-env.sh run KEY[,KEY...] -- CMD...   run CMD with those keys in its environment
@@ -17,6 +19,12 @@
 # value, and a trailing `=` in a value is kept. `print` writes values to stdout,
 # so only aim it at $GITHUB_ENV for non-secret keys. Works with the macOS system bash 3.2.
 set -euo pipefail
+
+# Fix PATH before anything else runs: this script holds the signing keys, so it never finds
+# `env` or any other tool through the caller's PATH.
+caller_path="${PATH:-}"
+PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH
 
 env_file="${SOTTO_RELEASE_ENV:-$HOME/.config/sotto/release.env}"
 
@@ -70,7 +78,8 @@ case "${1:-}" in
         while IFS= read -r line; do
             [[ -n "$line" ]] && pairs+=("$line")
         done < <(emit $keys)
-        exec env ${pairs[@]+"${pairs[@]}"} "$@"
+        # The command keeps the caller's PATH; only this script's own lookups are pinned.
+        exec /usr/bin/env "PATH=$caller_path" ${pairs[@]+"${pairs[@]}"} "$@"
         ;;
     *)
         fail "usage: release-env.sh print KEY... | run KEY[,KEY...] -- CMD..."

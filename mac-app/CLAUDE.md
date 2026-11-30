@@ -295,8 +295,8 @@ native macOS runner (no Xcode on Linux).
 - **The two-user split is the ops repo's design, not this repo's pipeline.** `release-env.sh run`
   hides keys from a step's environment, not its filesystem, and this repo's `release.yml` runs the
   build and sign phases as one user with the signing keychain unlocked, which is no boundary. The
-  ops design: the build user never holds signing files, the sign user runs the pinned scripts as
-  `/bin/bash package.sh sign`, and the SDK, JDK and Xcode developer dir are unwritable by the build
+  ops design: the build user never holds signing files, the sign user runs the pinned scripts by
+  absolute path under `env -i` and `/bin/bash` (README has the call form), and the SDK, JDK and Xcode developer dir are unwritable by the build
   user. `scripts/print-signing-hashes.sh CHECKOUT` hashes the executed files in that tree (a trusted
   copy, never the checkout's own) and refuses symlinks; `PrintSigningHashesTests` fails when a
   sign-path script names or sources a repo file it omits. Owner reviews the output diff.

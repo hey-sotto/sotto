@@ -83,7 +83,24 @@ The two-user split is the ops repo's design, not what this repo's pipeline does 
 design runs the two modes (and `sign-apk.sh` for the APK) as separate jobs under separate macOS
 users: the sign user alone holds the signing files, runs `/bin/bash package.sh sign` with the hash
 the build job reported, and keeps the SDK, JDK and Xcode developer directory (which `xcrun`
-resolves through `xcode-select`) unwritable by the build user. Until that lands, no-mode
+resolves through `xcode-select`) unwritable by the build user.
+
+The ops call form, for each sign step:
+
+```sh
+/usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  /bin/bash /abs/checkout/scripts/release-env.sh run SOTTO_ANDROID_KEYSTORE,... -- \
+  /bin/bash /abs/checkout/app/scripts/sign-apk.sh --sha256 <hex> unsigned.apk signed.apk
+/usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin SOTTO_CODESIGN_IDENTITY=... \
+  /bin/bash /abs/checkout/mac-app/scripts/package.sh sign --input in.tar --sha256 <hex>
+```
+
+Script paths are absolute and inside the sign user's pinned checkout. The pin check
+(`print-signing-hashes.sh`) and the sign step must read that same checkout, and the build user
+must not be able to write to it. Every script runs under `/bin/bash` with a clean PATH. The
+sign phase drops `DEVELOPER_DIR`, `TMPDIR` and the proxy variables, so Xcode comes from
+`xcode-select`, and timestamping and notarization need direct network access. The test tool
+folder `SOTTO_TEST_TOOL_DIR` is refused next to a real identity or notary credentials. Until that lands, no-mode
 `package.sh` and this repo's `release.yml` run both phases as one user with the signing keychain
 unlocked, which is not a boundary (the build child can reach it through `/usr/bin/codesign`). Once
 the ops workflow lands, disable the public release jobs.

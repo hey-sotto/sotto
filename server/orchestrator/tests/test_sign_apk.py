@@ -944,3 +944,63 @@ def test_the_committed_wake_list_names_the_tag_and_all_five_models() -> None:
     assert re.search(r"^release-tag wake-models-v1$", text, re.M)
     for name in WAKE_FILES:
         assert re.search(rf"^[0-9a-f]{{64}}  {re.escape(name)}$", text, re.M), name
+
+
+def test_release_env_run_never_runs_env_or_bash_found_through_path(tmp_path: Path) -> None:
+    """The forwarder holds the keys, so it must not find `env` or `bash` on the caller's PATH."""
+    planted = tmp_path / "planted-bin"
+    planted.mkdir()
+    marker = tmp_path / "planted.log"
+    for name in ("env", "bash", "dirname", "cat"):
+        (planted / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{marker}"\nexit 77\n')
+        (planted / name).chmod(0o755)
+    env_file = tmp_path / "release.env"
+    env_file.write_text("SOTTO_ANDROID_KEYSTORE=/secret/release.jks\n")
+    result = subprocess.run(
+        ["/bin/bash", str(RELEASE_ENV), "run", "SOTTO_ANDROID_KEYSTORE", "--", "/usr/bin/true"],
+        env={"PATH": f"{planted}:/usr/bin:/bin", "SOTTO_RELEASE_ENV": str(env_file)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not marker.exists(), marker.read_text()
+
+
+def test_release_env_has_an_absolute_shebang_and_fixes_path() -> None:
+    text = RELEASE_ENV.read_text()
+    assert text.startswith("#!/bin/bash\n")
+    assert 'PATH="/usr/bin:/bin:/usr/sbin:/sbin"' in text
+    assert "exec /usr/bin/env " in text
+
+
+def test_a_symlinked_build_tools_directory_is_refused(stub: dict[str, Any]) -> None:
+    real = _make_stub_sdk(stub["tmp"] / "real", ("35.0.0",)) / "build-tools" / "35.0.0"
+    sdk = stub["tmp"] / "linked-sdk"
+    (sdk / "build-tools").mkdir(parents=True)
+    (sdk / "build-tools" / "35.0.0").symlink_to(real)
+    result = _stub_sign(stub, ANDROID_HOME=str(sdk))
+    assert result.returncode != 0
+    assert "35.0.0" in result.stderr
+    assert not (stub["tmp"] / "out" / "sotto.apk").exists()
+
+
+def test_jvm_hooks_in_the_environment_never_reach_keytool_or_apksigner(
+    stub: dict[str, Any],
+) -> None:
+    probe = stub["tmp"] / "jvm-env.log"
+    keytool = Path(stub["env"]["JAVA_HOME"]) / "bin" / "keytool"
+    keytool.write_text(
+        "#!/bin/bash\n"
+        "env | /usr/bin/grep -E '^(JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS)='"
+        f" >> '{probe}'\n"
+        "echo 'openjdk version \"17.0.9\" 2024-10-15' >&2\n"
+    )
+    result = _stub_sign(
+        stub,
+        JAVA_TOOL_OPTIONS="-javaagent:/evil.jar",
+        _JAVA_OPTIONS="-javaagent:/evil.jar",
+        JDK_JAVA_OPTIONS="-javaagent:/evil.jar",
+    )
+    assert result.returncode == 0, result.stderr
+    assert probe.exists(), "the probe keytool never ran"
+    assert probe.read_text() == ""

@@ -72,8 +72,8 @@
 #
 # Environment:
 #   SOTTO_DIST_DIR            Output directory (default: dist, relative to mac-app).
-#   SOTTO_TEST_TOOL_DIR       Tests only: a folder searched first for signing tools. The ops
-#                             workflow never sets it.
+#   SOTTO_TEST_TOOL_DIR       Tests only: a folder searched first for signing tools. The sign
+#                             phase refuses it next to a real identity or notary credentials.
 #   build:
 #   SOTTO_UPDATE_FEED_URL     HTTPS appcast URL stamped into Info.plist (optional).
 #   SOTTO_UPDATE_PUBLIC_KEY   base64 Ed25519 public key releases are signed with
@@ -88,17 +88,45 @@
 #   SOTTO_NOTARY_KEY          Path to the App Store Connect API .p8 key file. Set the
 #   SOTTO_NOTARY_KEY_ID       three SOTTO_NOTARY_* together to notarize + staple after
 #   SOTTO_NOTARY_ISSUER       signing; omit all three to sign without notarizing.
-set -euo pipefail
-
-# An inherited exported shell function (BASH_FUNC_...) could shadow a tool. Drop every function
-# before this file defines its own.
-for imported_function in $(compgen -A function); do
-    unset -f "$imported_function"
+# Nothing below may run an external command, or find a tool through PATH, until the sign phase
+# has fixed its environment. The launching job should still start this script with a clean
+# environment (`env -i`); the purge is defense in depth, because an exported function named
+# like a builtin could run during it.
+builtin unset -f unset set 2>/dev/null || true
+for imported_function in $(builtin compgen -A function); do
+    builtin unset -f "$imported_function"
 done
-unset imported_function
+builtin unset imported_function
+builtin set -euo pipefail
 
 invocation_dir="$PWD"
-mac_app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+script_path="${BASH_SOURCE[0]}"
+
+# Drop every variable the sign phase does not need and fix PATH to the system directories, so
+# nothing the build user left in the environment or on PATH runs next to the signing material.
+sanitize_sign_environment() {
+    local var keep=" HOME USER LOGNAME SOTTO_CODESIGN_IDENTITY SOTTO_NOTARY_KEY SOTTO_NOTARY_KEY_ID SOTTO_NOTARY_ISSUER SOTTO_DIST_DIR SOTTO_TEST_TOOL_DIR "
+    for var in $(builtin compgen -e); do
+        case "$keep" in
+        *" $var "*) ;;
+        *) builtin unset "$var" 2>/dev/null || true ;;
+        esac
+    done
+    local path_value="/usr/bin:/bin:/usr/sbin:/sbin"
+    if [[ -n "${SOTTO_TEST_TOOL_DIR:-}" ]]; then
+        path_value="$SOTTO_TEST_TOOL_DIR:$path_value"
+    fi
+    export PATH="$path_value"
+}
+
+# Sign mode fixes its environment before any other statement runs.
+if [[ "${1:-}" == "sign" ]]; then
+    sanitize_sign_environment
+fi
+
+script_dir="${script_path%/*}"
+[[ "$script_dir" != "$script_path" ]] || script_dir="."
+mac_app_dir="$(cd "$script_dir/.." && pwd)"
 cd "$mac_app_dir"
 
 dist_dir="${SOTTO_DIST_DIR:-dist}"
@@ -124,7 +152,7 @@ is_macho() {
 # The variables only the sign phase may hold. The build phase refuses to run with any of them
 # set, and the no-mode build child has them removed.
 signing_variables() {
-    compgen -e | grep -E '^(SOTTO_(CODESIGN|NOTARY|SIGN|ANDROID_KEY)[A-Z0-9_]*|SOTTO_RELEASE_ENV|SIGN_KEYCHAIN)$' || true
+    builtin compgen -e | grep -E '^(SOTTO_(CODESIGN|NOTARY|SIGN|ANDROID_KEY)[A-Z0-9_]*|SOTTO_RELEASE_ENV|SIGN_KEYCHAIN)$' || true
 }
 
 # Make a path absolute against the directory the caller ran this script from.
@@ -321,21 +349,16 @@ build_phase() {
     echo "==> Built $unsigned_dir/$tar_name (manifest: $unsigned_dir/build-manifest.txt)"
 }
 
-# Drop every variable the sign phase does not need and fix PATH to the system directories, so
-# nothing the build user left in the environment or on PATH runs next to the signing material.
-sanitize_sign_environment() {
-    local var keep=" HOME USER LOGNAME SOTTO_CODESIGN_IDENTITY SOTTO_NOTARY_KEY SOTTO_NOTARY_KEY_ID SOTTO_NOTARY_ISSUER SOTTO_DIST_DIR SOTTO_TEST_TOOL_DIR "
-    for var in $(compgen -e); do
-        case "$keep" in
-        *" $var "*) ;;
-        *) unset "$var" 2>/dev/null || true ;;
-        esac
-    done
-    local path_value="/usr/bin:/bin:/usr/sbin:/sbin"
-    if [[ -n "${SOTTO_TEST_TOOL_DIR:-}" ]]; then
-        path_value="$SOTTO_TEST_TOOL_DIR:$path_value"
-    fi
-    export PATH="$path_value"
+# The test tool folder replaces every system tool, so it must never run beside real signing
+# material. It is allowed only with the ad-hoc identity or an identity named "Sotto Test Identity".
+refuse_test_seam_in_a_real_run() {
+    [[ -n "${SOTTO_TEST_TOOL_DIR:-}" ]] || return 0
+    case "${SOTTO_CODESIGN_IDENTITY:--}" in
+    "Sotto Test Identity"*) return 0 ;;
+    -) [[ -z "${SOTTO_NOTARY_KEY:-}${SOTTO_NOTARY_KEY_ID:-}${SOTTO_NOTARY_ISSUER:-}" ]] && return 0 ;;
+    esac
+    echo "package.sh: SOTTO_TEST_TOOL_DIR is set but a real identity or notary credentials are too; refusing to sign with test tools" >&2
+    exit 1
 }
 
 # Refuse a path in the manifest or archive that is absolute or climbs out of the folder.
@@ -369,6 +392,7 @@ sign_phase() {
     fi
 
     sanitize_sign_environment
+    refuse_test_seam_in_a_real_run
     SHASUM="$(sys_tool shasum)"
     FILE_TOOL="$(sys_tool file)"
     local tar_tool plutil_tool codesign_tool ditto_tool xcrun_tool hdiutil_tool spctl_tool
@@ -443,6 +467,11 @@ sign_phase() {
     # The tree is checked again after extraction. Nothing below follows a link, because none
     # is allowed: every path signed later is a regular file inside the work folder.
     local odd
+    odd="$(LC_ALL=C find "$work" -name '*[[:cntrl:]]*' | head -n 1)"
+    if [[ -n "$odd" ]]; then
+        echo "package.sh: refusing archive entry with a control character in its name" >&2
+        exit 1
+    fi
     odd="$(find "$work" ! -type f ! -type d | head -n 1)"
     if [[ -n "$odd" ]]; then
         echo "package.sh: refusing archive entry that unpacked as a link or special file: $odd" >&2
@@ -504,9 +533,13 @@ sign_phase() {
     app_base="${app_bundle%.app}"
     app_dir="$dist_dir/$app_bundle"
     contents_dir="$app_dir/Contents"
+    version="$("$plutil_tool" -extract CFBundleShortVersionString raw -o - "${unpacked[0]}/Contents/Info.plist")"
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "package.sh: refusing the app's version, which is not digits like 1.2.3: $version" >&2
+        exit 1
+    fi
     rm -rf "$app_dir"
     mv "${unpacked[0]}" "$app_dir"
-    version="$("$plutil_tool" -extract CFBundleShortVersionString raw -o - "$contents_dir/Info.plist")"
     dmg_path="$dist_dir/$app_base-$version.dmg"
 
     # Sign bottom-up: the nested helpers first, then the outer bundle. codesign does not
@@ -592,7 +625,7 @@ build_then_sign() {
         for var in $(signing_variables); do
             unset "$var"
         done
-        exec /bin/bash "${BASH_SOURCE[0]}" build
+        exec /bin/bash "$script_path" build
     )
     sign_phase --input "$unsigned_dir/$tar_name" --sha256 "$(hash_of "$unsigned_dir/$tar_name")" \
         --manifest "$unsigned_dir/$manifest_name"
