@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-"""Tests for the release APK signer (``app/scripts/sign-apk.sh``) and its workflow job.
+"""Tests for the release APK signer (``app/scripts/sign-apk.sh``) and its helper scripts.
 
 The script signs outside Gradle with ``zipalign`` and ``apksigner`` from the Android SDK
 build-tools, using a keystore the release runner holds. These tests run it against a
 throwaway keystore generated in a temp dir and a minimal real APK linked with ``aapt2``,
 so no real signing material is ever touched. Those skip where the SDK or ``keytool`` is
 missing. The failure paths and the argument order run everywhere against stub build-tools
-(shell scripts that log their argv). The workflow checks parse ``release.yml`` only; the real
-job cannot run here.
+(shell scripts that log their argv). The release workflow that runs the signer lives in the
+private ``sotto-ops`` repo and is tested there; the real job cannot run here.
 """
 
 from __future__ import annotations
@@ -24,14 +24,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = Path(os.environ.get("SIGN_APK_SCRIPT") or REPO_ROOT / "app" / "scripts" / "sign-apk.sh")
 RELEASE_ENV = REPO_ROOT / "scripts" / "release-env.sh"
 FETCH_WAKE = REPO_ROOT / "app" / "scripts" / "fetch-wake-models.sh"
 WAKE_LIST = REPO_ROOT / "app" / "wakeword-models.sha256"
-RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 PASSPHRASE = "correct-horse-Battery-staple-7731"
 
 
@@ -457,110 +455,26 @@ def test_the_script_is_executable_and_uses_file_passwords() -> None:
     assert "env:" not in text
 
 
-# --- The workflow job -----------------------------------------------------------
+# --- Pins the ops release workflow depends on ---------------------------------------
+
+# The release workflow (release.yml in the private sotto-ops repo) checks the Gradle wrapper jar
+# against this digest before it runs Gradle on the signing runner. Regenerating the jar changes
+# it. When this test fails, update WRAPPER_SHA256 in sotto-ops (tests/test_release_workflow.py)
+# and the `expected=` pin in its release.yml in the same change, then update the value here.
+WRAPPER_JAR_SHA256 = "2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046"
 
 
-@pytest.fixture(scope="module")
-def release() -> dict[str, Any]:
-    return yaml.safe_load(RELEASE_WORKFLOW.read_text())
-
-
-def _all_runs(job: dict[str, Any]) -> str:
-    return "\n".join(step.get("run", "") for step in job["steps"])
-
-
-def test_the_apk_job_runs_on_the_release_runner(release: dict[str, Any]) -> None:
-    job = release["jobs"]["apk"]
-    assert job["runs-on"] == ["self-hosted", "macOS", "sotto-release"]
-
-
-def test_the_apk_job_signs_outside_gradle_with_the_script(release: dict[str, Any]) -> None:
-    script = _all_runs(release["jobs"]["apk"])
-    assert "assembleRelease" in script
-    assert "--no-daemon" in script
-    assert "app/scripts/sign-apk.sh" in script
-    assert "sotto-${version}.apk" in script or "sotto-$version.apk" in script
-
-
-SIGNING_KEYS = (
-    "SOTTO_ANDROID_KEYSTORE",
-    "SOTTO_ANDROID_KEY_ALIAS",
-    "SOTTO_ANDROID_KEYSTORE_PASS_FILE",
-    "SOTTO_ANDROID_KEY_PASS_FILE",
-)
-
-
-def _step(job: dict[str, Any], fragment: str) -> dict[str, Any]:
-    return next(step for step in job["steps"] if fragment in step.get("run", ""))
-
-
-def test_the_apk_job_forwards_only_the_expected_keys(release: dict[str, Any]) -> None:
-    script = _all_runs(release["jobs"]["apk"])
-    for key in SIGNING_KEYS:
-        assert key in script
-    assert "SOTTO_CODESIGN_IDENTITY" not in script
-
-
-def test_signing_keys_are_not_job_wide(release: dict[str, Any]) -> None:
-    # Gradle, the cargo build and the model fetch must never see the keystore or pass paths.
-    job = release["jobs"]["apk"]
-    loader = _step(job, "GITHUB_ENV")["run"]
-    forwarded = " ".join(
-        line for line in loader.replace("\\\n", " ").splitlines() if "release-env.sh print" in line
-    )
-    for key in SIGNING_KEYS:
-        assert key not in forwarded
-    for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "ANDROID_NDK_HOME"):
-        assert key in loader
-    assert "OWW" not in loader
-    for fragment in ("sign-apk.sh --check", 'sign-apk.sh "$unsigned"'):
-        step = _step(job, fragment)["run"]
-        assert "release-env.sh run" in step
-        for key in SIGNING_KEYS:
-            assert key in step
-    assert "env" not in job
-    assert all(
-        "env" not in step or "SOTTO_ANDROID" not in str(step["env"]) for step in job["steps"]
-    )
-
-
-def test_the_dmg_job_reads_release_env_with_the_hardened_parser(release: dict[str, Any]) -> None:
-    script = _all_runs(release["jobs"]["dmg"])
-    assert "scripts/release-env.sh print" in script
-    assert "read -r key value" not in script
-
-
-def test_the_wrapper_is_checked_by_hash_before_gradle(release: dict[str, Any]) -> None:
-    script = _all_runs(release["jobs"]["apk"])
-    jar = REPO_ROOT / "app" / "gradle" / "wrapper" / "gradle-wrapper.jar"
+def test_the_gradle_wrapper_jar_matches_the_pin_in_sotto_ops() -> None:
     import hashlib
 
-    digest = hashlib.sha256(jar.read_bytes()).hexdigest()
-    assert digest in script
-    assert script.index(digest) < script.index("./gradlew")
+    jar = REPO_ROOT / "app" / "gradle" / "wrapper" / "gradle-wrapper.jar"
+    assert hashlib.sha256(jar.read_bytes()).hexdigest() == WRAPPER_JAR_SHA256
 
 
 def test_the_gradle_distribution_is_pinned_by_hash() -> None:
     props = (REPO_ROOT / "app" / "gradle" / "wrapper" / "gradle-wrapper.properties").read_text()
     assert re.search(r"^distributionSha256Sum=[0-9a-f]{64}$", props, re.M)
     assert "gradle-8.13-bin.zip" in props
-
-
-def test_the_wake_models_are_fetched_before_the_build(release: dict[str, Any]) -> None:
-    job = release["jobs"]["apk"]
-    script = _all_runs(job)
-    assert "fetch-wake-models.sh" in script
-    assert script.index("fetch-wake-models.sh") < script.index("assembleRelease")
-    step = _step(job, "fetch-wake-models.sh")
-    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
-    assert "OWW_DIR" not in RELEASE_WORKFLOW.read_text()
-
-
-def test_the_workflow_comments_mention_the_apk() -> None:
-    head = RELEASE_WORKFLOW.read_text().split("\non:\n", 1)[0]
-    assert "Android" in head
-    assert "SOTTO_ANDROID_" in head
-    assert "four SOTTO_* values" not in head
 
 
 # --- release-env.sh: the shared release.env reader --------------------------------

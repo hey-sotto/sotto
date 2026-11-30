@@ -303,43 +303,61 @@ native macOS runner (no Xcode on Linux).
   Store Connect credentials, `package.sh` notarizes and staples the app and `.dmg`, then verifies
   with `codesign`/`spctl`. The bundled Python gets `Signing/orchestrator.entitlements`; nothing
   else gets special entitlements. Runbook: `mac-app/README.md`.
-- **Signing and notary material never goes in repository secrets or the repo** (config-and-secrets.md
-  section 5). `.github/workflows/release.yml` runs only on the self-hosted macOS runner labeled
-  `sotto-release`, reads `SOTTO_*` from `~/.config/sotto/release.env`, and signs from a throwaway
-  keychain built from a local `.p12` (`SOTTO_SIGN_P12`) and deleted after, the only supported
-  identity source. The login keychain is unreliable for headless `codesign`
-  (`errSecInternalComponent`), and the job never touches it. Only non-secret keys go job-wide
-  (`release-env.sh print`); the `.p12` and its password reach the keychain step alone (`run`).
-- The `apk` job in the same workflow builds the phone app (`assembleRelease`, no `signingConfig`)
-  and signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the
-  upload), using a keystore and mode-600 pass files named in `release.env`; the keys reach only the
-  preflight and sign steps. Wake-word models come from `app/scripts/fetch-wake-models.sh` (hashes in
-  `app/wakeword-models.sha256`); the sherpa AAR and model archives from
-  `scripts/fetch-sherpa-models.sh`, which checks each against `scripts/sherpa-models.sha256`.
-  Runbook: `mac-app/README.md`, "Android release APK".
-- Release triggers: `workflow_dispatch` only, no push or `pull_request` trigger (never add one: it
-  runs on the signing runner). The bump commit carries `[skip ci]`, which GitHub applies to the tag
-  push too, so `version-bump.yml` dispatches it (`gh workflow run`, `RELEASE_TOKEN`); a failed
-  dispatch only warns, and the owner runs it by hand. Only `resolve` and `publish` use the
-  `release` environment; `resolve` runs first, behind the owner's approval.
-- Release `resolve` job: requires the tag to match `vX.Y.Z`, `VERSION` to equal it, its commit to
-  be an ancestor of `origin/main`, and the `release` environment to hold a required reviewer, a
-  main-only branch policy and Prevent self-review off (fail closed if unreadable). It outputs one
-  SHA; `dmg` and `apk` check out that SHA.
+- **Signing and notary material never goes in repository secrets or the repo**
+  (config-and-secrets.md section 5). The release workflow is not in this repo: it is
+  `release.yml` in the private `sotto-ops` repo (a public repo has no self-hosted job). Its
+  `dmg` and `apk` jobs run only on the self-hosted macOS runner labeled `sotto-release`,
+  registered to `sotto-ops` alone, which runs as a dedicated macOS user. They read `SOTTO_*`
+  from `~/.config/sotto/release.env` and sign from a throwaway keychain built from a local
+  `.p12` (`SOTTO_SIGN_P12`) and deleted after, the only supported identity source. The login
+  keychain is unreliable for headless `codesign` (`errSecInternalComponent`), and the job
+  never touches it. Only non-secret keys go job-wide (`release-env.sh print`); the `.p12` and
+  its password reach the keychain step alone (`run`). `run` scopes environment variables, not
+  the filesystem: a build step on that machine can read what its user can read, so never
+  describe the key as hidden from the build. Splitting build from sign is a later round.
+- The `apk` job in the same workflow (in `sotto-ops`) builds the phone app (`assembleRelease`,
+  no `signingConfig`) and signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign,
+  apksigner, verify gates the upload), using a keystore and mode-600 pass files named in
+  `release.env`; the keys reach only the preflight and sign steps. Wake-word models come from
+  `app/scripts/fetch-wake-models.sh` (hashes in `app/wakeword-models.sha256`); the sherpa AAR
+  and model archives from `scripts/fetch-sherpa-models.sh`, which checks each against
+  `scripts/sherpa-models.sha256`. Runbook: `mac-app/README.md`, "Android release APK".
+- Release triggers: `workflow_dispatch` only in `sotto-ops`, no push or `pull_request` trigger
+  (never add one: it runs on the signing runner). `version-bump.yml` here only pushes the
+  `vX.Y.Z` tag (its commit carries `[skip ci]`, so the tag push fires nothing) and cannot
+  dispatch across repos. The owner starts a release by dispatching in `sotto-ops`:
+  `gh workflow run release.yml --repo <org>/sotto-ops --ref main -f tag=vX.Y.Z`. That dispatch
+  is the approval: `sotto-ops` is a single-writer private repo with no environment gate (a
+  Free or Team organization has no reviewer gate for a private repo).
+- Release `resolve` job (hosted `ubuntu-latest`): fails closed unless `sotto-ops` has exactly
+  one writer (the dispatcher), no outside collaborator, no pending invitation and no fork, and
+  this repo has an active `v*` tag ruleset with no bypass actor that forbids deleting, moving
+  and updating tags (an owner step in the README, required). It then requires the tag to match
+  `vX.Y.Z`, `VERSION` to equal it, and its commit to be an ancestor of this repo's
+  `origin/main`, and outputs one SHA; `dmg` and `apk` check out that SHA of this repo.
 - The in-file `if`, tag checks and preflight are consistency guards, not a boundary against
-  someone who can push a branch (`--ref <branch>` runs that branch's copy of the file). The real
-  boundary is owner setup: a runner group holding `sotto-release` limited to
-  `doyled-it/sotto/.github/workflows/release.yml@refs/heads/main`, and the `release` environment
-  (required reviewer, main only, Prevent self-review off). Steps in `mac-app/README.md`.
-- Release privilege: the `resolve`, `dmg` and `apk` jobs hold `contents: read` and check out with
-  `persist-credentials: false`. Only `publish` (`needs: [resolve, dmg, apk]`, `contents: write`,
-  no repository code) writes. It fills a draft and creates one only when no release exists; it
-  fails on a published release and never overwrites its assets.
+  someone who can push a branch (`--ref <branch>` runs that branch's copy of the file). The
+  real boundary is owner setup (the `sotto-ops` README): a single-writer private repo, the
+  signing runner registered to it alone (and a runner group limited to
+  `<org>/sotto-ops/.github/workflows/release.yml@refs/heads/main` where groups exist), the
+  dedicated runner user, and two repository secrets that expire in 30 days at most.
+- Release privilege: no job holds a write permission on `sotto-ops`, and every checkout of this
+  repo uses `persist-credentials: false`. `resolve` and `publish` run on hosted runners, so no
+  token ever sits on the signing machine. Only `publish` (`needs: [resolve, dmg, apk]`, no
+  repository code) writes, through `SOTTO_RELEASES_TOKEN` (contents: write on this repo only,
+  a repository secret, read by one step). It fills a draft and creates one only when no
+  release exists; it fails on a published release and never overwrites its assets. A 401 from
+  either token stops the run with a message that the token has expired.
+- The release pipeline's tests live in `sotto-ops` (`uv run pytest` there), not here. Facts that
+  span the two repos: the Gradle wrapper jar's SHA-256 is pinned in the ops `release.yml` (this repo
+  holds a canary test, `test_the_gradle_wrapper_jar_matches_the_pin_in_sotto_ops`, so a regenerated
+  jar fails here and says to update the pin there), and the ops dmg job installs the Python that
+  `ci.yml` tests (canary in `test_packaging.py`).
 - The `dmg` job forwards `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY` from `release.env`
   (both public) to `package.sh`, and a step before the build fails the job when either is missing or
   the URL is not HTTPS. Nothing in the repo defaults a feed URL; the documented value is
   `https://sotto.doyled-it.com/appcast.xml` (README, `release.env`), served from `docs/appcast.xml`.
-  `release_hardening` tests pin the key names, the step order and the HTTPS check.
+  The ops repo's tests pin the key names, the step order and the HTTPS check.
 - `scripts/make-appcast.sh` is the owner's offline glue: `sotto-package sign` then `appcast` over the
   draft's `.dmg`, written to `docs/appcast.xml`. It refuses a key inside any git work tree, a key
   readable by group or others, a non-HTTPS URL, and a signature that `sotto-package verify` rejects
