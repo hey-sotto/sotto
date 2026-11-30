@@ -12,6 +12,9 @@ import SwiftUI
 struct ModelStepView: View {
     @ObservedObject var choice: ModelChoiceModel
     @ObservedObject var settings: SettingsModel
+    /// Tells the walkthrough why Continue must hold (a proxy it would drop), or nil.
+    let onBlockerChange: (String?) -> Void
+    @State private var announcer = DownloadAnnouncer()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -21,6 +24,19 @@ struct ModelStepView: View {
                     .font(SottoFont.body(size: 11))
                     .foregroundStyle(SottoColor.peach)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let hint = choice.continueHint {
+                Text(hint)
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.slate)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if choice.brainIsRunning {
+                note(
+                    "arrow.triangle.2.circlepath",
+                    "Sotto's brain is already running. A model you choose here applies after the model "
+                        + "engine and brain restart. Restart them from Services."
+                )
             }
             HStack {
                 Button("Check again") { Task { await choice.load() } }
@@ -34,14 +50,33 @@ struct ModelStepView: View {
                 setOn: settings.setRouteThroughProxy,
                 url: $settings.draft.ollamaHostOverride,
                 apiKey: $settings.draft.ollamaApiKey,
-                urlIssue: settings.draft.routeThroughProxy
-                    ? settings.draft.issue(for: .ollamaHostOverride)?.message : nil
+                urlIssue: settings.proxyBlockingIssue
             )
+            if settings.proxyBlockingIssue != nil {
+                Text("Continue is held until the proxy URL is complete, or the switch is turned off.")
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.slate)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        // The one place the step reads the engine: appearing, and "Check again".
         .task { await choice.load() }
+        .onChange(of: settings.proxyBlockingIssue, initial: true) { _, issue in onBlockerChange(issue) }
+        .onChange(of: choice.download) { _, download in announce(download) }
+        .onChange(of: choice.errorMessage) { _, _ in announce(choice.download) }
         // Saved on leaving the step, like the launch toggles. Only the proxy fields are
         // written: the Settings pane behind this sheet may hold an edit nobody saved.
-        .onDisappear { Task { await settings.saveProxyPreferences() } }
+        .onDisappear {
+            onBlockerChange(nil)
+            Task { await settings.saveProxyPreferences() }
+        }
+    }
+
+    /// Says milestones and the outcome of a download aloud, which a bar and a label cannot.
+    private func announce(_ download: ModelDownload?) {
+        if let words = announcer.next(for: download, errorMessage: choice.errorMessage, now: Date()) {
+            AccessibilityNotification.Announcement(words).post()
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -98,7 +133,7 @@ struct ModelStepView: View {
         let tags = choice.installed ?? []
         if tags.isEmpty {
             if choice.recommended == nil {
-                note("tray", "No models are downloaded yet.")
+                note("tray", "No models are on this Mac yet. Pull one with Ollama, then choose Check again.")
             }
         } else {
             VStack(alignment: .leading, spacing: 6) {
@@ -123,7 +158,7 @@ struct ModelStepView: View {
                 Text(tag)
                     .font(SottoFont.body(size: 13))
                     .foregroundStyle(SottoColor.mint)
-                if tag == choice.recommended {
+                if choice.isRecommended(tag) {
                     Text("Recommended")
                         .font(SottoFont.body(size: 11))
                         .foregroundStyle(SottoColor.slate)
@@ -136,7 +171,7 @@ struct ModelStepView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(tag == choice.recommended ? "\(tag), recommended" : tag)
+        .accessibilityLabel(choice.isRecommended(tag) ? "\(tag), recommended" : tag)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
     }
 

@@ -18,6 +18,15 @@ public protocol EnginePulling: Sendable {
     func pull(_ model: String) -> AsyncThrowingStream<ModelPullProgress, Error>
 }
 
+/// A refusal the engine explained in its own words.
+struct EnginePullError: LocalizedError {
+    let message: String
+
+    var errorDescription: String? {
+        message
+    }
+}
+
 /// `EnginePulling` over Ollama's own `POST /api/pull`.
 ///
 /// Ollama streams the same NDJSON objects the orchestrator forwards verbatim, so
@@ -64,10 +73,18 @@ public struct OllamaEnginePuller: EnginePulling {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model, "stream": true])
         let response = try await transport.stream(request)
+        let decoder = JSONDecoder()
         guard response.status == 200 else {
+            // Ollama explains a refusal (an unknown tag, say) as `{"error": "..."}`.
+            for try await line in response.lines {
+                let data = Data(line.trimmingCharacters(in: .whitespaces).utf8)
+                let message = (try? decoder.decode(ModelPullProgress.self, from: data))?.error
+                if let message, !message.isEmpty {
+                    throw EnginePullError(message: message)
+                }
+            }
             throw URLError(.badServerResponse)
         }
-        let decoder = JSONDecoder()
         for try await line in response.lines {
             // Blank and unreadable lines are framing or a newer engine; the terminal line
             // the caller keys on is still ahead.

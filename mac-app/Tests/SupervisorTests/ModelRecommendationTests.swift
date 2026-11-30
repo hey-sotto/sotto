@@ -24,7 +24,7 @@ struct ModelRecommendationTests {
     func readsRecommendation() throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        try stage(#"{"recommended": "fake-model:1b", "pinned_engine": "9.9.9"}"#, in: root)
+        try stage(#"{"recommended": "fake-model:1b", "rows": [], "pinned_engine": "9.9.9"}"#, in: root)
         #expect(ModelRecommendation.read(evalDataDirectory: root) == "fake-model:1b")
     }
 
@@ -33,7 +33,7 @@ struct ModelRecommendationTests {
         #expect(ModelRecommendation.read(evalDataDirectory: nil) == nil)
     }
 
-    @Test("a missing file, bad JSON, missing key, or blank value has no recommendation")
+    @Test("a missing file, bad JSON, missing key, blank value, or no rows has no recommendation")
     func unreadable() throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -42,16 +42,40 @@ struct ModelRecommendationTests {
         #expect(ModelRecommendation.read(evalDataDirectory: root) == nil)
         try stage(#"{"rows": []}"#, in: root)
         #expect(ModelRecommendation.read(evalDataDirectory: root) == nil)
-        try stage(#"{"recommended": "  "}"#, in: root)
+        try stage(#"{"recommended": "  ", "rows": []}"#, in: root)
+        #expect(ModelRecommendation.read(evalDataDirectory: root) == nil)
+        // The server drops a file with no rows list, so the app must not name a model the
+        // brain would not.
+        try stage(#"{"recommended": "fake-model:1b"}"#, in: root)
         #expect(ModelRecommendation.read(evalDataDirectory: root) == nil)
     }
 
-    @Test("the newest suite wins by number, so v10 beats v9")
-    func numericSuiteOrder() throws {
+    @Test("the suite the packager names wins, not the newest one")
+    func namedSuiteWins() throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        try stage(#"{"recommended": "fake-model:9b"}"#, suite: "v9", in: root)
-        try stage(#"{"recommended": "fake-model:10b"}"#, suite: "v10", in: root)
-        #expect(ModelRecommendation.read(evalDataDirectory: root) == "fake-model:10b")
+        try stage(#"{"recommended": "fake-model:9b", "rows": []}"#, suite: "v9", in: root)
+        try stage(#"{"recommended": "fake-model:10b", "rows": []}"#, suite: "v10", in: root)
+        try Data("v9\n".utf8).write(to: root.appendingPathComponent(ModelRecommendation.suiteMarkerName))
+        #expect(ModelRecommendation.read(evalDataDirectory: root) == "fake-model:9b")
+    }
+
+    @Test("two suites and no marker is ambiguous, so there is no recommendation")
+    func twoSuitesNoMarker() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try stage(#"{"recommended": "fake-model:9b", "rows": []}"#, suite: "v9", in: root)
+        try stage(#"{"recommended": "fake-model:10b", "rows": []}"#, suite: "v10", in: root)
+        #expect(ModelRecommendation.read(evalDataDirectory: root) == nil)
+    }
+
+    @Test("a bare name gains :latest, the way the server spells it")
+    func bareNameCanonical() throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try stage(#"{"recommended": "fake-model", "rows": []}"#, in: root)
+        #expect(ModelRecommendation.read(evalDataDirectory: root) == "fake-model:latest")
+        #expect(ModelTag.canonical("localhost:5000/org/fake") == "localhost:5000/org/fake:latest")
+        #expect(ModelTag.canonical("org/fake:2b") == "org/fake:2b")
     }
 }

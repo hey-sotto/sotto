@@ -202,6 +202,9 @@ if [[ ! -f "$eval_comparison_src" ]]; then
 fi
 mkdir -p "$eval_data_dest/comparison/$eval_suite_version"
 cp "$eval_comparison_src" "$eval_data_dest/comparison/$eval_suite_version/comparison.json"
+# Names the one suite the orchestrator reads (its SUITE_VERSION), so the app reads the same
+# comparison.json for the first-run recommendation.
+printf '%s\n' "$eval_suite_version" > "$eval_data_dest/suite_version"
 echo "==> Eval comparison staged at $eval_data_dest"
 
 # Sign bottom-up: the nested helpers first, then the outer bundle. codesign does not

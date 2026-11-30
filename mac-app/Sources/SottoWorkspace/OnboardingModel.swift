@@ -111,10 +111,16 @@ public final class OnboardingModel: ObservableObject {
 
     private let probe: DependencyProbing
     private let store: OnboardingStateStore
-    /// The model step's own model, or nil when the app has no engine to ask (a preview),
+    /// The model step's own model (its view reads the engine on appearing), or nil when the
+    /// app has no engine to ask (a preview),
     /// in which case the step lets the operator through.
     public let choice: ModelChoiceModel?
     private var choiceChange: AnyCancellable?
+    /// A reason the model step cannot be left that the model step's view reports, or nil.
+    ///
+    /// The proxy fields live in the settings model; the view hands the walkthrough their
+    /// validation so Continue cannot move past a proxy that would be dropped.
+    @Published public var modelStepBlocker: String?
     /// Set once the operator chooses to move past a dependency they were told about.
     ///
     /// Published even though it is private: `canAdvance` reads it, so the Continue
@@ -167,7 +173,7 @@ public final class OnboardingModel: ObservableObject {
         switch step {
         case .ready: false
         case .dependencies: didOverrideDependencies || report?.blocking.isEmpty == true
-        case .model: choice?.canAdvance ?? true
+        case .model: (choice?.canAdvance ?? true) && modelStepBlocker == nil
         default: true
         }
     }
@@ -184,9 +190,6 @@ public final class OnboardingModel: ObservableObject {
             return
         }
         step = next
-        if next == .model, let choice {
-            Task { await choice.load() }
-        }
     }
 
     /// Goes back a step. The first step has nothing behind it.
@@ -195,9 +198,6 @@ public final class OnboardingModel: ObservableObject {
             return
         }
         step = previous
-        if previous == .model, let choice {
-            Task { await choice.load() }
-        }
     }
 
     /// Moves past the dependency step having read what is missing.

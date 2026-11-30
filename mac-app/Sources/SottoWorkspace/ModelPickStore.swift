@@ -19,8 +19,8 @@ public protocol ModelPickStore: Sendable {
 
 /// `ModelPickStore` over the orchestrator's prefs file.
 ///
-/// Same schema as the server's writer (`{"active": <tag or null>}`) and the same atomic
-/// write: a sibling temp file renamed into place, so a crash cannot leave a half-written
+/// Same schema as the server's writer (`{"active": <tag or null>}`) and an atomic
+/// write (a uniquely named sibling temp file renamed into place), so a crash cannot leave a half-written
 /// file that reads back corrupt. The server sets no explicit file mode, and neither does
 /// this (the data directory is the user's own).
 public struct FileModelPickStore: ModelPickStore {
@@ -57,8 +57,8 @@ public struct FileModelPickStore: ModelPickStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let body: [String: Any] = ["active": tag as Any? ?? NSNull()]
         let data = try JSONSerialization.data(withJSONObject: body)
-        let temporary = directory.appendingPathComponent("\(file.lastPathComponent).tmp")
-        try data.write(to: temporary)
-        _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
+        // `.atomic` writes a uniquely named temp file in the same directory and renames it, so
+        // it never shares a temp name with the server's own writer (`model_prefs.json.tmp`).
+        try data.write(to: file, options: .atomic)
     }
 }

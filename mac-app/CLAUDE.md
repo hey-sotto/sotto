@@ -153,31 +153,42 @@ native macOS runner (no Xcode on Linux).
   launches by. Unreachable engine is `unknown`, not "no models". Only a definitely-missing
   dependency blocks Continue.
 - **Model step** (`ModelChoiceModel`, `ModelStepView`). The recommended tag is `recommended` in the
-  bundled `comparison.json` (`ModelRecommendation`, same file and newest-suite rule as
-  `EnginePin`); no tag is named in Swift, tests (use `fake-model:1b`) or docs, and a dev build has
-  none, so the step lists what is pulled and preselects nothing. It reads the engine's own
-  `GET /api/tags` (the brain is not up yet) and preselects the pick on file, else the recommended
-  model, when pulled. Continue is blocked only when the engine answered and no pulled model is
-  selected and no download started or finished; an unreachable engine is unknown and never
-  blocks. A selection is required when models are pulled but the recommended one is not, or the
-  brain would start on a model it cannot load.
+  bundled `comparison.json`, read by the server's rule (`ModelRecommendation`): the one suite
+  `package.sh` names in `EvalData/suite_version` (the only suite when there is no marker, none when
+  two), a file with both `recommended` and `rows`, a bare name spelled `:latest` (`ModelTag`). No tag
+  is named in Swift, tests (use `fake-model:1b`) or docs, and a dev build has none, so the step lists
+  what is pulled and preselects nothing. It reads the engine's own `GET /api/tags` (the brain is not
+  up yet), once per appearance of the view and on "Check again" (the model does not read on step
+  entry; an overtaken read is dropped by a counter), at the engine address in the saved settings
+  at that moment. It preselects the pick on file, else the recommended model, when pulled. A download
+  in flight or finished stays the selection across a reload. Continue is blocked only when the engine
+  answered and no pulled model is selected and no download started or finished (a line under the list
+  says why); an unreachable engine is unknown and never blocks.
 - **Download** is an explicit tap, never on step entry or Continue. It goes straight to Ollama's
   `POST /api/pull` (`OllamaEnginePuller`, `EnginePulling`), because `/v1/models/pull` needs the
   orchestrator and the sidecar peer identity, neither up during a first run. It always targets
   Sotto's own engine authority, never the proxy. Same rule as the Models pane: finished only on the
-  terminal `success` line; a stream that stops is a failed, partial download. Never call it in tests.
+  terminal `success` line; a stream that stops is a failed, partial download. A non-200 answer fails
+  with the engine's own `{"error"}` text. Never call it in tests. VoiceOver hears quarter milestones
+  (at most every 10 s) and the outcome once (`DownloadAnnouncer`); Stop is amber, never coral.
 - **Persistence** reuses the orchestrator's prefs file: `FileModelPickStore` writes
   `{"active": <tag or null>}` to `~/Library/Application Support/SOTTO/model_prefs.json` (the app
-  sets no `SOTTO_MODEL_PREFS_FILE`), atomically via a temp file, default file mode like the
-  server's writer. Choosing the recommended model writes nothing, except `null` to clear a stale
-  different pick. The pick is committed on leaving the step; a failed write keeps the operator
-  there. Never invent a fallback tag in the orchestrator.
+  sets no `SOTTO_MODEL_PREFS_FILE`) with `.atomic` (a unique temp, never the server's
+  `model_prefs.json.tmp`), default file mode like the server's writer. Choosing the recommended
+  model writes nothing, except `null` to clear a stale different pick. The pick is committed on
+  leaving the step; a failed write keeps the operator there. Never invent a fallback tag in the
+  orchestrator. **Trap:** the orchestrator reads the file once at startup, so a pick written while
+  the brain runs (Run setup again) applies only after the model engine and brain restart. The step
+  shows that note while `/health` answers; there is no restart action (the app has no supervisor
+  seam from the wizard), and the step never claims the model is live.
 - **Observability proxy** (`routeThroughProxy`, off by default) is a switch above
   `ollamaHostOverride` and `ollamaApiKey` (`ProxyFields`, shared by the step and Settings -> Model
   engine; the key is a `SecureField`). Off keeps the typed values but `serviceConfiguration`
   applies none of them; on applies them only when the URL is a valid http(s) URL. A saved
   configuration from before the flag loads as on when it already named a proxy. The first run
-  saves only the proxy fields (`saveProxyPreferences`), like the launch toggles.
+  saves only the proxy fields (`saveProxyPreferences`), like the launch toggles, and saves nothing
+  while the switch is on with a bad URL; the step reports that (`modelStepBlocker`) and holds
+  Continue until the URL is valid or the switch is off.
 
 ## Supervision
 

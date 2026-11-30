@@ -24,11 +24,19 @@ public final class ModelChoiceModel: ObservableObject {
     @Published public private(set) var errorMessage: String?
     /// Whether a first read of the engine has finished.
     @Published public private(set) var hasLoaded = false
+    /// Whether the brain was answering when the engine was last read.
+    ///
+    /// The orchestrator reads the model pick once, at startup. A pick saved while it runs
+    /// applies only after the model engine and brain restart, and the step says so.
+    @Published public private(set) var brainIsRunning = false
 
     /// The recommended tag from the packaged evaluation data, or nil in a development build.
     public let recommended: String?
 
     private let readInstalled: @Sendable () async throws -> [String]
+    private let readBrainRunning: @Sendable () async -> Bool
+    /// Counts reads, so one that was overtaken by a newer read is dropped when it lands.
+    private var loadGeneration = 0
     private let puller: EnginePulling
     private let picks: ModelPickStore
     private var downloadTask: Task<Void, Never>?
@@ -40,14 +48,17 @@ public final class ModelChoiceModel: ObservableObject {
     ///   - installed: Lists the tags the engine has pulled. Throws when it does not answer.
     ///   - puller: Downloads a model into the engine.
     ///   - picks: Where the orchestrator reads the pick from.
+    ///   - brainIsRunning: Whether the brain is answering. Defaults to no.
     public init(
         recommended: String?,
         installed: @escaping @Sendable () async throws -> [String],
         puller: EnginePulling,
-        picks: ModelPickStore
+        picks: ModelPickStore,
+        brainIsRunning: @escaping @Sendable () async -> Bool = { false }
     ) {
         self.recommended = recommended
         readInstalled = installed
+        readBrainRunning = brainIsRunning
         self.puller = puller
         self.picks = picks
     }
@@ -56,13 +67,15 @@ public final class ModelChoiceModel: ObservableObject {
     /// model list and pull route (the brain is not up during a first run), and the
     /// orchestrator's prefs file.
     ///
-    /// - Parameter configuration: Where the engine is, so a moved port still resolves.
-    public static func live(configuration: ServiceConfiguration) -> ModelChoiceModel {
+    /// - Parameter configuration: Where the engine and brain are. Read each time the step
+    ///   asks, so a port changed in Settings after launch is followed.
+    public static func live(configuration: @escaping @Sendable () -> ServiceConfiguration) -> ModelChoiceModel {
         ModelChoiceModel(
             recommended: ModelRecommendation.read(),
-            installed: NativeDependencyProbe.liveInstalledModels(configuration: configuration),
-            puller: OllamaEnginePuller(authority: configuration.ollamaAuthority),
-            picks: FileModelPickStore()
+            installed: { try await NativeDependencyProbe.liveInstalledModels(configuration: configuration())() },
+            puller: CurrentEnginePuller(configuration: configuration),
+            picks: FileModelPickStore(),
+            brainIsRunning: { await BrainHealth.isAnswering(port: configuration().orchestratorPort) }
         )
     }
 
@@ -112,29 +125,67 @@ public final class ModelChoiceModel: ObservableObject {
         return false
     }
 
+    /// Whether a tag is the recommended one, spelled either way.
+    public func isRecommended(_ tag: String) -> Bool {
+        Self.same(tag, recommended)
+    }
+
     // MARK: - Actions
 
     /// Reads what the engine has and settles the preselection.
+    ///
+    /// A read that a newer one overtook is dropped. A download in flight or just finished
+    /// stays the choice across a reload: the operator asked for it, and it is not in the
+    /// engine's list until it lands.
     public func load() async {
+        loadGeneration += 1
+        let generation = loadGeneration
         let tags = try? await readInstalled()
+        let running = await readBrainRunning()
+        guard generation == loadGeneration else {
+            return
+        }
         installed = tags
         hasLoaded = true
+        brainIsRunning = running
         guard let tags else {
             return
         }
-        if let selection, Self.contains(tags, selection) {
+        if let selection, Self.contains(tags, selection) || Self.same(selection, activeDownloadTag) {
             return
         }
-        if download?.state == .finished {
-            selection = recommended
+        if let activeDownloadTag {
+            selection = activeDownloadTag
             return
         }
         selection = nil
-        if let current = picks.current(), Self.contains(tags, current) {
-            selection = current
-        } else if let recommended, Self.contains(tags, recommended) {
-            selection = recommended
+        if let current = picks.current(), let match = Self.match(tags, current) {
+            selection = match
+        } else if let recommended, let match = Self.match(tags, recommended) {
+            selection = match
         }
+    }
+
+    /// The tag being downloaded or just downloaded, or nil.
+    private var activeDownloadTag: String? {
+        guard let download, download.state == .running || download.state == .finished else {
+            return nil
+        }
+        return download.tag
+    }
+
+    /// Why Continue is held, in a line to show under the list, or nil when it is open.
+    public var continueHint: String? {
+        guard hasLoaded, !canAdvance else {
+            return nil
+        }
+        if recommended == nil {
+            if installed?.isEmpty ?? true {
+                return "No models are on this Mac yet. Pull one with Ollama, then choose Check again."
+            }
+            return "Pick a model to continue."
+        }
+        return "Pick a model or download the recommended one to continue."
     }
 
     /// Chooses a model the engine has. A tag it does not have is ignored.
@@ -192,7 +243,7 @@ public final class ModelChoiceModel: ObservableObject {
         guard let selection else {
             return true
         }
-        let target: String? = selection == recommended ? nil : selection
+        let target: String? = Self.same(selection, recommended) ? nil : selection
         guard picks.current() != target else {
             return true
         }
@@ -248,8 +299,21 @@ public final class ModelChoiceModel: ObservableObject {
         selection = nil
     }
 
-    /// Whether a tag is on the engine. A bare name is how Ollama's `:latest` is spelled.
+    /// Whether two tags name one model. A bare name is how Ollama's `:latest` is spelled.
+    private static func same(_ left: String, _ right: String?) -> Bool {
+        guard let right else {
+            return false
+        }
+        return ModelTag.canonical(left) == ModelTag.canonical(right)
+    }
+
+    /// The engine's own spelling of a tag it has, or nil.
+    private static func match(_ tags: [String], _ tag: String) -> String? {
+        tags.first { same($0, tag) }
+    }
+
+    /// Whether a tag is on the engine.
     private static func contains(_ tags: [String], _ tag: String) -> Bool {
-        tags.contains(tag) || (!tag.contains(":") && tags.contains("\(tag):latest"))
+        match(tags, tag) != nil
     }
 }

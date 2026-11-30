@@ -83,6 +83,13 @@ public final class SettingsModel: ObservableObject {
         draft.issue(for: field)
     }
 
+    /// Why the proxy fields cannot be saved, or nil.
+    ///
+    /// Only while the switch is on: a URL typed and then switched off is kept and unchecked.
+    public var proxyBlockingIssue: String? {
+        draft.routeThroughProxy ? draft.issue(for: .ollamaHostOverride)?.message : nil
+    }
+
     // MARK: - Editing
 
     /// Sets "start at login", keeping the window preference that depends on it honest.
@@ -168,7 +175,13 @@ public final class SettingsModel: ObservableObject {
     ///
     /// Like `saveLaunchPreferences`, this leaves the rest of the draft alone, since the
     /// Settings pane behind the sheet may hold an edit nobody pressed Save on.
+    ///
+    /// A switch that is on with a missing or malformed URL is not saved at all: saving it
+    /// would show a proxy that is on while the brain quietly talks to the engine direct.
     public func saveProxyPreferences() async {
+        guard proxyBlockingIssue == nil else {
+            return
+        }
         var clean = saved
         clean.routeThroughProxy = draft.routeThroughProxy
         clean.ollamaHostOverride = draft.ollamaHostOverride

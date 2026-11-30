@@ -91,6 +91,33 @@ struct EnginePullerTests {
         }
     }
 
+    @Test("a non-200 answer carries the engine's own error text")
+    func nonOKKeepsMessage() async {
+        let transport = PullTransport()
+        transport.status = 404
+        transport.lines = [#"{"error":"pull model manifest: file does not exist"}"#]
+        let puller = OllamaEnginePuller(authority: "127.0.0.1:1", transport: transport)
+
+        do {
+            _ = try await collect(puller, "fake-model:1b")
+            Issue.record("expected a failure")
+        } catch {
+            #expect("\(error.localizedDescription)".contains("file does not exist"))
+        }
+    }
+
+    @Test("a non-200 answer with no readable body still fails")
+    func nonOKWithoutBody() async {
+        let transport = PullTransport()
+        transport.status = 502
+        transport.lines = ["<html>bad gateway</html>"]
+        let puller = OllamaEnginePuller(authority: "127.0.0.1:1", transport: transport)
+
+        await #expect(throws: (any Error).self) {
+            _ = try await collect(puller, "fake-model:1b")
+        }
+    }
+
     @Test("an unreachable engine fails the stream")
     func unreachableFails() async {
         let transport = PullTransport()

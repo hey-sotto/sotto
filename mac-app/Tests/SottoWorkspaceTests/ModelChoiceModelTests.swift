@@ -22,7 +22,8 @@ struct ModelChoiceModelTests {
     private func makeHarness(
         recommended: String? = "fake-model:1b",
         installed: [String]? = ["fake-model:1b"],
-        pick: String? = nil
+        pick: String? = nil,
+        brainRunning: Bool = false
     ) -> Harness {
         let engine = FakeEngineModels(installed)
         let puller = FakePuller()
@@ -31,7 +32,8 @@ struct ModelChoiceModelTests {
             recommended: recommended,
             installed: { try await engine.list() },
             puller: puller,
-            picks: picks
+            picks: picks,
+            brainIsRunning: { brainRunning }
         )
         return Harness(model: model, engine: engine, puller: puller, picks: picks)
     }
@@ -115,7 +117,8 @@ struct ModelChoiceModelTests {
     func noAutomaticPull() async {
         let rig = makeHarness(installed: [])
         await rig.model.load()
-        #expect(rig.model.commit() || true)
+        #expect(rig.model.commit())
+        #expect(rig.picks.saves.isEmpty)
         #expect(rig.puller.pulled.isEmpty)
         #expect(rig.model.download == nil)
     }

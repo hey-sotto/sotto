@@ -210,19 +210,41 @@ struct OnboardingModelTests {
         #expect(!OnboardingStep.model.blurb.isEmpty)
     }
 
-    @Test("entering the model step reads what the engine has, and Continue goes straight through")
+    @Test("Continue is held until the step has read the engine, then goes straight through")
     func continueThroughDefaults() async {
         let rig = makeChoiceHarness()
         await rig.model.start()
         rig.model.advance()
         rig.model.advance()
         #expect(rig.model.step == .model)
+        // The step's view reads the engine when it appears; the model does not read on entry.
+        #expect(!rig.choice.hasLoaded)
+        #expect(!rig.model.canAdvance)
         await rig.choice.load()
 
         #expect(rig.model.canAdvance)
         rig.model.advance()
         #expect(rig.model.step == .launch)
         #expect(rig.picks.saves.isEmpty)
+    }
+
+    @Test("a blocker set on the model step holds Continue until it clears")
+    func modelStepBlocker() async {
+        let rig = makeChoiceHarness()
+        await rig.model.start()
+        rig.model.advance()
+        rig.model.advance()
+        await rig.choice.load()
+        #expect(rig.model.canAdvance)
+
+        rig.model.modelStepBlocker = "Enter the proxy's full URL"
+        #expect(!rig.model.canAdvance)
+        rig.model.advance()
+        #expect(rig.model.step == .model)
+        #expect(rig.picks.saves.isEmpty)
+
+        rig.model.modelStepBlocker = nil
+        #expect(rig.model.canAdvance)
     }
 
     @Test("with nothing pulled and no download, Continue holds on the model step")

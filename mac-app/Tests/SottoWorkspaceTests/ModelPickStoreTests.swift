@@ -73,4 +73,20 @@ struct ModelPickStoreTests {
         let names = try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)
         #expect(names == ["model_prefs.json"])
     }
+
+    @Test("the write never touches the server's own temp file name")
+    func leavesServerTempAlone() throws {
+        let file = makeFile()
+        let directory = file.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // The server's writer uses `<file>.tmp`; a phone pick can be mid-write when the app saves.
+        let serverTemp = directory.appendingPathComponent("model_prefs.json.tmp")
+        try Data("server-in-flight".utf8).write(to: serverTemp)
+
+        try FileModelPickStore(file: file).save("fake-model:1b")
+
+        #expect(try String(contentsOf: serverTemp, encoding: .utf8) == "server-in-flight")
+        #expect(FileModelPickStore(file: file).current() == "fake-model:1b")
+    }
 }

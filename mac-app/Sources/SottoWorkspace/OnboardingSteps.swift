@@ -113,7 +113,10 @@ extension OnboardingView {
 
     @ViewBuilder var modelStep: some View {
         if let choice = onboarding.choice {
-            ModelStepView(choice: choice, settings: settings)
+            ModelStepView(
+                choice: choice, settings: settings,
+                onBlockerChange: { onboarding.modelStepBlocker = $0 }
+            )
         } else {
             Text("The model engine is not available in this build.")
                 .font(SottoFont.body(size: 12))

@@ -75,3 +75,31 @@ final class FakeEngineModels: @unchecked Sendable {
         return tags
     }
 }
+
+/// An engine list whose reads wait until the test releases them, to order slow reads.
+final class GatedEngineModels: @unchecked Sendable {
+    private var waiting: [CheckedContinuation<[String], Error>] = []
+    private(set) var reads = 0
+
+    func list() async throws -> [String] {
+        reads += 1
+        return try await withCheckedThrowingContinuation { waiting.append($0) }
+    }
+
+    /// Answers the unanswered read at a position (0 is the oldest).
+    func release(at index: Int, _ tags: [String]?) {
+        guard waiting.indices.contains(index) else {
+            return
+        }
+        let next = waiting.remove(at: index)
+        if let tags {
+            next.resume(returning: tags)
+        } else {
+            next.resume(throwing: URLError(.cannotConnectToHost))
+        }
+    }
+
+    var pending: Int {
+        waiting.count
+    }
+}

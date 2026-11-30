@@ -58,7 +58,7 @@ struct SottoMenuBarApp: App {
             configuration: SottoMenuBarApp.settingsStore.load().serviceConfiguration
         ),
         store: UserDefaultsOnboardingStore(),
-        choice: ModelChoiceModel.live(configuration: SottoMenuBarApp.settingsStore.load().serviceConfiguration)
+        choice: ModelChoiceModel.live(configuration: { UserDefaultsSettingsStore().load().serviceConfiguration })
     )
     @StateObject private var lock: LockController
     @StateObject private var devices = DevicesModel(service: SottoMenuBarApp.makeDevicesService())

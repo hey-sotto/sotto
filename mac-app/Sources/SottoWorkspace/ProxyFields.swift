@@ -18,22 +18,24 @@ struct ProxyFields: View {
     /// The URL field's validation message, or nil.
     let urlIssue: String?
 
+    static let explanation = "Off sends model traffic straight to the engine. "
+        + "A URL and key you typed are kept while this is off, and not used."
     static let title = "Route model traffic through an observability proxy"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
+                    // The switch below carries this title as its label; reading it twice helps no one.
                     Text(Self.title)
                         .font(SottoFont.body(size: 13))
                         .foregroundStyle(SottoColor.mint)
-                    Text(
-                        "Off sends model traffic straight to the engine. "
-                            + "A URL and key you typed are kept while this is off, and not used."
-                    )
-                    .font(SottoFont.body(size: 11))
-                    .foregroundStyle(SottoColor.slate)
-                    .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
+                    Text(Self.explanation)
+                        .font(SottoFont.body(size: 11))
+                        .foregroundStyle(SottoColor.slate)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
                 }
                 Spacer(minLength: 12)
                 Toggle("", isOn: Binding(get: { isOn }, set: setOn))
@@ -41,6 +43,7 @@ struct ProxyFields: View {
                     .toggleStyle(.switch)
                     .tint(SottoColor.amber)
                     .accessibilityLabel(Self.title)
+                    .accessibilityHint(Self.explanation)
                     .accessibilityValue(isOn ? "On" : "Off")
             }
             if isOn {

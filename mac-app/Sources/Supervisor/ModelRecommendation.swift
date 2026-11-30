@@ -3,35 +3,49 @@
 
 import Foundation
 
+/// How the orchestrator spells a model tag: an untagged name gains `:latest`, the way Ollama
+/// resolves it. A `:` only separates a tag in the last `/` segment, so a registry port such
+/// as `localhost:5000/org/model` is still untagged. Mirrors `canonical_tag` in the server.
+public enum ModelTag {
+    /// Spells a tag the way the engine lists it.
+    ///
+    /// - Parameter tag: The raw tag.
+    /// - Returns: The tag unchanged when its last segment has a `:`, else with `:latest`.
+    public static func canonical(_ tag: String) -> String {
+        let last = tag.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? tag
+        return last.contains(":") ? tag : "\(tag):latest"
+    }
+}
+
 /// The model Sotto recommends, read from the packaged evaluation data.
 ///
-/// One source, the same file `EnginePin` reads: `recommended` in the bundle's
-/// `EvalData/comparison/<suite>/comparison.json`. No model tag is named anywhere in the
-/// app, so a new recommendation reaches the first run with the data, not with a code
-/// change. A development build has no bundle and so no recommendation.
+/// One source, the same file the orchestrator reads, by the same rule as the server's
+/// `load_comparison` and `recommended_tag`: the one suite `package.sh` names in
+/// `EvalData/suite_version`, a file that carries both `recommended` and a `rows` list, and
+/// the tag spelled the way the engine lists it. No model tag is named anywhere in the app,
+/// so a new recommendation reaches the first run with the data, not with a code change. A
+/// development build has no bundle and so no recommendation.
 public enum ModelRecommendation {
+    /// The file `package.sh` writes beside `comparison/`, naming the suite the orchestrator reads.
+    public static let suiteMarkerName = "suite_version"
+
     /// Reads the recommended model tag.
     ///
     /// - Parameter evalDataDirectory: The bundle's `EvalData` directory, or nil for a
     ///   development build.
-    /// - Returns: The tag from the newest suite that names one, or nil.
+    /// - Returns: The canonical tag the orchestrator would recommend, or nil.
     public static func read(evalDataDirectory: URL?) -> String? {
-        guard let evalDataDirectory else {
+        guard let evalDataDirectory,
+              let file = PackagedComparison.serverSuiteFile(in: evalDataDirectory),
+              let data = try? Data(contentsOf: file),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = object["recommended"] as? String,
+              object["rows"] is [Any]
+        else {
             return nil
         }
-        for file in PackagedComparison.files(in: evalDataDirectory) {
-            guard let data = try? Data(contentsOf: file),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let raw = object["recommended"] as? String
-            else {
-                continue
-            }
-            let tag = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !tag.isEmpty {
-                return tag
-            }
-        }
-        return nil
+        let tag = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return tag.isEmpty ? nil : ModelTag.canonical(tag)
     }
 
     /// Reads the recommendation from the running app's bundle.
@@ -42,16 +56,36 @@ public enum ModelRecommendation {
     }
 }
 
-/// Where the packaged `comparison.json` files live, newest suite first.
+/// Where the packaged `comparison.json` files live.
 enum PackagedComparison {
+    private static func comparisonDirectory(in evalDataDirectory: URL) -> URL {
+        evalDataDirectory.appendingPathComponent("comparison", isDirectory: true)
+    }
+
+    /// Every suite's file, newest suite first. The engine pin reads the first that has one.
     static func files(in evalDataDirectory: URL) -> [URL] {
-        let comparison = evalDataDirectory.appendingPathComponent("comparison", isDirectory: true)
         let suites = (try? FileManager.default.contentsOfDirectory(
-            at: comparison, includingPropertiesForKeys: nil
+            at: comparisonDirectory(in: evalDataDirectory), includingPropertiesForKeys: nil
         )) ?? []
         // Compared numerically so `v10` outranks `v9`.
         return suites
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedDescending }
             .map { $0.appendingPathComponent("comparison.json") }
+    }
+
+    /// The one file the orchestrator reads: the suite named in the marker, or the only suite
+    /// there is. Two suites and no marker is ambiguous, and names none.
+    static func serverSuiteFile(in evalDataDirectory: URL) -> URL? {
+        let marker = evalDataDirectory.appendingPathComponent(ModelRecommendation.suiteMarkerName)
+        if let text = try? String(contentsOf: marker, encoding: .utf8) {
+            let suite = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !suite.isEmpty, !suite.contains("/") {
+                return comparisonDirectory(in: evalDataDirectory)
+                    .appendingPathComponent(suite, isDirectory: true)
+                    .appendingPathComponent("comparison.json")
+            }
+        }
+        let all = files(in: evalDataDirectory)
+        return all.count == 1 ? all[0] : nil
     }
 }

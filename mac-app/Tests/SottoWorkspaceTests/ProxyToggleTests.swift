@@ -140,4 +140,32 @@ struct ProxyToggleModelTests {
         #expect(store.saved?.ollamaApiKey == "k")
         #expect(store.saved?.orchestratorPort == 8000)
     }
+
+    @Test("first run never saves a malformed proxy URL while the switch is on")
+    func firstRunRefusesMalformedProxy() async {
+        let store = FakeSettingsStore()
+        let model = SettingsModel(store: store, applier: FakeSettingsApplier())
+        model.setRouteThroughProxy(true)
+        model.draft.ollamaHostOverride = "127.0.0.1:3000"
+
+        await model.saveProxyPreferences()
+
+        #expect(store.saved == nil)
+        #expect(model.proxyBlockingIssue != nil)
+        // What was typed stays in the draft, so the operator can fix it.
+        #expect(model.draft.ollamaHostOverride == "127.0.0.1:3000")
+    }
+
+    @Test("no URL with the switch on blocks too, and the switch off does not")
+    func blockingIssueOnlyWhenOn() {
+        let model = SettingsModel(store: FakeSettingsStore(), applier: FakeSettingsApplier())
+        model.draft.ollamaHostOverride = "not a url"
+        #expect(model.proxyBlockingIssue == nil)
+
+        model.setRouteThroughProxy(true)
+        #expect(model.proxyBlockingIssue != nil)
+
+        model.draft.ollamaHostOverride = "https://proxy.example.test:3000"
+        #expect(model.proxyBlockingIssue == nil)
+    }
 }
