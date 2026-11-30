@@ -224,8 +224,9 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   speech-embedding front-end, plus the trained `hey_sotto.tflite`).
 - TFLite, not onnxruntime: sherpa bundles its own `libonnxruntime.so` with no Java API, so a second
   onnxruntime would ship a duplicate native lib. sherpa's `KeywordSpotter` under-triggered badly on
-  device (`SherpaWakeWordEngine` is kept for reference only). Models are gitignored (fetched or
-  produced); the training pipeline is in `scripts/wakeword`.
+  device (`SherpaWakeWordEngine` is kept for reference only). Models are gitignored: run
+  `app/scripts/fetch-wake-models.sh` (release assets of the tag in `app/wakeword-models.sha256`, every
+  SHA-256 verified; the release job runs it too). The training pipeline is in `scripts/wakeword`.
 - **`OwwDetector.DEFAULT_THRESHOLD` is 0.30, device-tuned. Do not tidy it.** Across about 30 real
   utterances (normal, quiet, loud, far-field, high/low pitch) peaks ran 0.13 to 0.76 while every
   adversarial near-miss (including "sotto voce") stayed at or below 0.11. 0.30 catches 95% with a

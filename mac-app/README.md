@@ -285,6 +285,74 @@ Runner requirements:
 To move releases to a different Mac later, put the cert and `.p8` on it, create its
 `release.env`, and move the `sotto-release` label to that runner.
 
+### Android release APK
+
+The same `release.yml` run also builds the phone app and attaches `sotto-<version>.apk` to the
+same GitHub Release as the `.dmg`. The `apk` job runs `./gradlew --no-daemon assembleRelease`,
+then signs outside Gradle with `app/scripts/sign-apk.sh` (`zipalign`, then `apksigner sign`,
+then `apksigner verify`). Gradle never sees the key or its passphrase, and nothing goes in
+repository secrets. The job fails before the build, with the missing piece named, when
+`release.env` lacks a key, the keystore or a pass file is missing, a pass file is not mode
+600, or the runner has no Android SDK build-tools. It prints the signing certificate SHA-256
+in the job summary.
+
+Create the release key once, on the release runner. Keep it outside the repo:
+
+```bash
+keytool -genkeypair -v -keystore ~/.config/sotto/sotto-release.jks -alias sotto \
+  -keyalg RSA -keysize 4096 -validity 10000
+chmod 600 ~/.config/sotto/sotto-release.jks
+
+# The passphrase you just chose, in a mode 600 file. Type it at the silent prompt, so it
+# never reaches your shell history. The subshell keeps the umask to this one command.
+( umask 077; IFS= read -rs pass; printf '%s\n' "$pass" > ~/.config/sotto/android-keystore.pass )
+chmod 600 ~/.config/sotto/android-keystore.pass
+```
+
+Add these lines to `~/.config/sotto/release.env` (keep it mode 600):
+
+```bash
+SOTTO_ANDROID_KEYSTORE=/Users/you/.config/sotto/sotto-release.jks
+SOTTO_ANDROID_KEY_ALIAS=sotto
+SOTTO_ANDROID_KEYSTORE_PASS_FILE=/Users/you/.config/sotto/android-keystore.pass
+# Only if the key has its own passphrase, different from the keystore's:
+# SOTTO_ANDROID_KEY_PASS_FILE=/Users/you/.config/sotto/android-key.pass
+# The toolchain. A launchd-run runner has none of these in its environment, so this file is
+# where the SDK path is set (the job forwards these keys and no others from it):
+ANDROID_HOME=/Users/you/Library/Android/sdk
+ANDROID_SDK_ROOT=/Users/you/Library/Android/sdk
+JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home
+# The NDK the sidecar library is cross-compiled with (scripts/build-android-sidecar.sh):
+ANDROID_NDK_HOME=/opt/homebrew/share/android-ndk
+```
+
+Write each line as `KEY=value` with no `export`. Quotes around a value, whitespace around the
+key and value, CRLF line endings and a missing final newline are tolerated. Only the keys named in this section are read.
+
+Then:
+
+- Back up the keystore and its passphrase offline, in at least two places. Android refuses to
+  update an installed app that is signed by a different key, so losing the keystore means
+  every installed phone must uninstall and reinstall.
+- Record the signing certificate SHA-256 once, from the first release's job summary or with
+  `keytool -list -v -keystore ~/.config/sotto/sotto-release.jks -alias sotto`. Publish it with
+  the release notes. Anyone can then check a downloaded APK:
+  `apksigner verify --print-certs sotto-<version>.apk` must print the same digest.
+- The runner needs a JDK 17 (`JAVA_HOME` above, checked before the build), the Android SDK with
+  `build-tools` (zipalign and apksigner are found under `ANDROID_HOME` or `ANDROID_SDK_ROOT`,
+  newest stable build-tools wins), the GitHub CLI (`gh`), the NDK, `cargo-ndk`, and the `aarch64-linux-android` rustup
+  target.
+- The wake-word models are not committed. The job downloads them from the `wake-models-v1`
+  pre-release with `app/scripts/fetch-wake-models.sh` (checksums in `app/wakeword-models.sha256`)
+  and fails before the build if one is missing or altered. It uses the GitHub CLI (`gh`) on the
+  runner (the publish steps need it too) and the workflow's own token, so there is nothing else to
+  set up. That token carries the workflow's `contents: write`; the script is repo code from the
+  tagged checkout and installs nothing before every hash verifies.
+- The GitHub Release goes public as soon as the first of the two jobs (`.dmg`, APK) creates
+  it, so for a short while it can hold one asset. If one job fails, the release stays public
+  with the other asset. Your approval of a release is the `version:*` label on the PR, which
+  is what pushes the tag; there is no later gate.
+
 ## Why a native supervisor, not just Docker
 
 Docker on macOS cannot access the Apple GPU (a Hypervisor.framework limitation), so

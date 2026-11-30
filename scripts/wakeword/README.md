@@ -17,6 +17,10 @@ a duplicate native library. The runtime is `TfliteOwwRuntime`; the streaming mat
 The models are **not committed** (they are gitignored under `app/app/src/main/assets/oww/`, like
 the sherpa models). Reproduce them with the steps below.
 
+To use the published models instead of training, run `app/scripts/fetch-wake-models.sh`. It downloads
+the assets of the GitHub pre-release named in `app/wakeword-models.sha256` into `assets/oww/`, verifies
+every SHA-256, and installs all five files only if all verify (needs an authenticated `gh`).
+
 ## Voice match (optional "only wake for my voice")
 
 Per-user wake-word enrollment (issue #390) doubles as an optional "only wake for my voice" gate.

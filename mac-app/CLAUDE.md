@@ -303,6 +303,11 @@ native macOS runner (no Xcode on Linux).
   `sotto-release`, reads `SOTTO_*` from `~/.config/sotto/release.env`, and signs from a throwaway
   keychain built from a local `.p12` (`SOTTO_SIGN_P12`) and deleted after. The login keychain is
   unreliable for headless `codesign` (`errSecInternalComponent`), and the job never touches it.
+- The `apk` job in the same workflow builds the phone app (`assembleRelease`, no `signingConfig`)
+  and signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the
+  upload), using a keystore and mode-600 pass files named in `release.env`; the keys reach only the
+  preflight and sign steps. Wake-word models come from `app/scripts/fetch-wake-models.sh` (hashes in
+  `app/wakeword-models.sha256`). Runbook: `mac-app/README.md`, "Android release APK".
 - Release triggers: the bump commit carries `[skip ci]`, which GitHub applies to the tag push too,
   so the `v*` tag alone never fires the workflow. `version-bump.yml` dispatches it explicitly
   (`gh workflow run`, `RELEASE_TOKEN`). `workflow_dispatch` rebuilds any tag.
