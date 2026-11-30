@@ -3,8 +3,9 @@
 # Copyright (C) 2026 SOTTO contributors
 #
 # Read named keys from the release runner's ~/.config/sotto/release.env. Release workflow
-# steps use it so each step sees only the keys it needs (the Gradle build never gets the
-# Android keystore paths).
+# steps use it so each step sees only the keys it needs (the Gradle build gets no
+# Android keystore paths in its environment; the files stay readable to the same user, so
+# the real boundary is the sign phase run as a separate macOS user).
 #
 # Usage: scripts/release-env.sh print KEY...           print KEY=value for each named key present
 #        scripts/release-env.sh run KEY[,KEY...] -- CMD...   run CMD with those keys in its environment

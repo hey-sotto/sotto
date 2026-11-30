@@ -70,13 +70,29 @@ make package
 # -> dist/Sotto-<version>.dmg a compressed disk image of it
 ```
 
-The script builds `--configuration release`, assembles `Sotto.app/Contents` around the
+`package.sh` has two phases, so a dependency build step (a Gradle plugin, a cargo `build.rs`, a
+uv or PyInstaller hook, a Swift package plugin) never runs beside signing material:
+
+| Command | What it does |
+|---|---|
+| `package.sh build` | Compiles and assembles the unsigned app into `dist/unsigned/Sotto-unsigned.tar` and writes `dist/unsigned/build-manifest.txt` (the tar's sha256, then one `macho <sha256> <path>` line per Mach-O file). Never reads `SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*` or `SOTTO_SIGN_*`. |
+| `package.sh sign --input <tar> --sha256 <hex> [--manifest <file>]` | Checks the tar hash first (non-zero exit on a mismatch, before anything is unpacked), then runs only codesign, the orchestrator signing and verification, hdiutil, notarytool, stapler, spctl and shasum. Runs no swift, cargo, uv, pip, python, gradle or npm. |
+| `package.sh` | Build, then sign the tar just made; the build child has every signing variable removed. This is `make package`. |
+
+Release CI runs the two modes (and `sign-apk.sh` for the APK) as separate jobs under separate
+macOS users. The sign user alone holds the signing files and passes the hash the build job
+reported. `scripts/print-signing-hashes.sh` prints the sha256 of every file the sign phase
+executes (`package.sh`, `stage-orchestrator.sh`, `sign-apk.sh`, the entitlements and
+`release-env.sh`). The ops repo pins that output from its own trusted copy and the owner
+reviews the diff whenever a signing script changes.
+
+The build phase builds `--configuration release`, assembles `Sotto.app/Contents` around the
 `SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, renders
 the committed app icon `Resources/AppIcon.icns` into `Contents/Resources/AppIcon.icns`, stages the sidecar into
-`Contents/MacOS` and the orchestrator folder into `Contents/Resources/sotto-orchestrator`,
-signs the orchestrator inside out first (`stage-orchestrator.sh`), then the sidecar, then the
-bundle (so a nested file does not invalidate the signature), and wraps it in a `UDZO`
-`.dmg`. The version comes from the top-level [`../VERSION`](../VERSION).
+`Contents/MacOS` and the orchestrator folder (unsigned) into `Contents/Resources/sotto-orchestrator`.
+The sign phase signs the orchestrator inside out first (`stage-orchestrator.sh`, in place), then
+the sidecar, then the bundle (so a nested file does not invalidate the signature), and wraps it
+in a `UDZO` `.dmg`. The version comes from the top-level [`../VERSION`](../VERSION).
 
 ### App icon
 
@@ -385,8 +401,11 @@ To move releases to a different Mac later, put the cert and `.p8` on it, create 
 The same `release.yml` run also builds the phone app and attaches `sotto-<version>.apk` to the
 same GitHub Release as the `.dmg`. The `apk` job runs `./gradlew --no-daemon assembleRelease`,
 then signs outside Gradle with `app/scripts/sign-apk.sh` (`zipalign`, then `apksigner sign`,
-then `apksigner verify`). Gradle never sees the key or its passphrase, and nothing goes in
-repository secrets. The job fails before the build, with the missing piece named, when
+then `apksigner verify`). Nothing goes in repository secrets. `release-env.sh` hides the key from
+a step's environment but not from its filesystem, so the real boundary is the build/sign split
+below: `sign-apk.sh` runs only `zipalign`, `apksigner`, `keytool` and `shasum`, takes
+`--sha256 <hex>` for the unsigned APK and checks it before it reads any signing variable, and
+the pipeline runs it as a separate job under a separate macOS user from the Gradle build. The job fails before the build, with the missing piece named, when
 `release.env` lacks a key, the keystore or a pass file is missing, a pass file is not mode
 600, or the runner has no Android SDK build-tools. It prints the signing certificate SHA-256
 in the job summary.

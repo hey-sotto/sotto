@@ -268,24 +268,41 @@ native macOS runner (no Xcode on Linux).
 
 ## Packaging, signing, release
 
-- `scripts/package.sh` stages the built sidecar into `Contents/MacOS` and calls
-  `prepare-orchestrator.sh`, which builds the orchestrator (`scripts/build-orchestrator.sh`: PyInstaller
-  onedir from `server/orchestrator/packaging/orchestrator.spec`, in a private uv env with the build-only
-  `packaging` extra, never `dev`, on the Python that `ci.yml` installs, `--locked`) and stages it. A
-  failed build fails the package; `stage-orchestrator.sh` then verifies every Mach-O is signed with the
-  hardened runtime (a second pass by magic bytes fails on any Mach-O `file` missed), and refuses a
-  single binary that sits beside `_internal` (pass the folder). The folder is staged whole at
-  `Contents/Resources/sotto-orchestrator/` (executable plus `_internal`).
-  `SOTTO_ORCHESTRATOR_BIN` is a dev override: a prebuilt folder (staged the same way) or a single
-  binary (staged in `Contents/MacOS`); the script output says which.
+- `scripts/package.sh` has two phases that share only a tarball. `build` runs all dependency code
+  (swift, cargo, `scripts/build-orchestrator.sh`: PyInstaller onedir from
+  `server/orchestrator/packaging/orchestrator.spec`, in a private uv env with the build-only
+  `packaging` extra, never `dev`, on the Python that `ci.yml` installs, `--locked`; the suite probe),
+  assembles the unsigned app (orchestrator folder at `Contents/Resources/sotto-orchestrator/`) and
+  writes `dist/unsigned/Sotto-unsigned.tar` plus `build-manifest.txt` (tar sha256, then
+  `macho <sha256> <path>` per Mach-O file). `sign --input TAR --sha256 HEX [--manifest FILE]` checks
+  the hash before unpacking or reading any signing variable, then signs in place and builds the
+  `.dmg`. No mode runs both (`make package`), the build child with `SOTTO_CODESIGN_*`,
+  `SOTTO_NOTARY_*` and `SOTTO_SIGN_*` stripped. A failed build fails the package.
+- **Keep the phases pure.** `build_phase` must not name a signing variable, `codesign`, a keychain,
+  `notarytool`, `hdiutil` or `stage-orchestrator`; `sign_phase` must not run swift, cargo, uv, pip,
+  python, gradle or npm (or `sotto-package`, which is build-side). `PackageModesTests` checks both
+  the source and the behavior with failing stubs on PATH. New code goes in the phase that needs it.
+- `stage-orchestrator.sh` verifies every Mach-O is signed with the hardened runtime (a second pass
+  by magic bytes fails on any Mach-O `file` missed) and refuses a single binary that sits beside
+  `_internal` (pass the folder). It signs in place when SOURCE is already the staged path.
+  `SOTTO_ORCHESTRATOR_BIN` is a dev override for the build phase: a prebuilt folder or a single
+  binary (staged in `Contents/MacOS`). `SOTTO_DIST_DIR` moves the output (tests use it).
   Ollama is resolved from its install path, not vendored. Clean-Mac smoke of a `.dmg` is human.
+- **The signing boundary is the sign phase, not the environment.** `release-env.sh run` hides keys
+  from a step's environment, not its filesystem. The pipeline's boundary is two jobs under two
+  macOS users: the build user never holds signing files, and the sign user runs only the pinned
+  scripts. `scripts/print-signing-hashes.sh` prints the sha256 of every file the sign path
+  executes (`package.sh`, `stage-orchestrator.sh`, `app/scripts/sign-apk.sh`, the entitlements,
+  `scripts/release-env.sh`). A new script or sourced file on the sign path goes in its list;
+  `PrintSigningHashesTests` parses the sign scripts and fails when one is missing. Owner reviews
+  the output diff whenever a signing script changes.
 - **The orchestrator folder must not live in `Contents/Helpers`.** codesign treats every entry
   there as nested code, so the folder's data files (`.py`, `.dist-info`) fail the outer app
   signature ("code object is not signed at all"). `ProcessServiceRunner.bundledOrchestratorDirectory`
   names the Resources path; it is the first trusted directory, then `Contents/MacOS` (sidecar).
-- Signing order is inside out: every nested Mach-O (dylibs, `.so`), deepest path first, then the
-  `sotto-orchestrator` executable last, all with the hardened runtime. Only that executable gets
-  `Signing/orchestrator.entitlements`; then the sidecar, then the app. Do not sign the app first or
+- Signing order (sign phase) is inside out: every nested Mach-O (dylibs, `.so`), deepest path first,
+  then the `sotto-orchestrator` executable last, all with the hardened runtime. Only that executable
+  gets `Signing/orchestrator.entitlements`; then the sidecar, then the app. Do not sign the app first or
   `--deep`-sign it. `OrchestratorStagingTests` pins the order with a logging codesign stub.
 - The frozen build finds `migrations/` through `db.alembic_ini_path()` (`sys._MEIPASS`). A new
   runtime data file or dynamically imported module needs a line in the spec, or the frozen app
@@ -311,8 +328,8 @@ native macOS runner (no Xcode on Linux).
   (`errSecInternalComponent`), and the job never touches it. Only non-secret keys go job-wide
   (`release-env.sh print`); the `.p12` and its password reach the keychain step alone (`run`).
 - The `apk` job in the same workflow builds the phone app (`assembleRelease`, no `signingConfig`)
-  and signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the
-  upload), using a keystore and mode-600 pass files named in `release.env`; the keys reach only the
+  and signs it with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the upload; it runs
+  only those tools, keytool and shasum, and `--sha256 <hex>` checks the unsigned APK first), using a keystore and mode-600 pass files named in `release.env`; the keys reach only the
   preflight and sign steps. Wake-word models come from `app/scripts/fetch-wake-models.sh` (hashes in
   `app/wakeword-models.sha256`); the sherpa AAR and model archives from
   `scripts/fetch-sherpa-models.sh`, which checks each against `scripts/sherpa-models.sha256`.

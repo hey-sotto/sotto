@@ -2,16 +2,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 #
-# Align and sign the release APK outside Gradle, with the key the release runner holds.
+# The sign phase of the Android release: align and sign the unsigned APK the build phase made.
 #
-# Usage: app/scripts/sign-apk.sh <unsigned.apk> <signed-output.apk>
+# Usage: app/scripts/sign-apk.sh [--sha256 <hex>] <unsigned.apk> <signed-output.apk>
 #        app/scripts/sign-apk.sh --check
+#
+# The APK build (gradle assembleRelease with no signingConfig, the wake model fetch) stays
+# outside this script. This script runs only apksigner, zipalign, keytool and shasum plus the
+# usual shell utilities, never gradle, python, npm or any build tool, so no dependency code
+# runs next to the signing material. With --sha256 the unsigned APK's hash is verified first,
+# before the signing environment is read, and a mismatch exits non-zero. The release pipeline
+# always passes it, with the hash the build phase recorded.
 #
 # --check validates the signing setup (env keys, keystore, pass files, SDK tools, JDK 17)
 # and exits, so the workflow can fail before a long build rather than after it.
 #
-# Gradle never sees the key or its passphrase. The signing material comes from
-# ~/.config/sotto/release.env on the runner (the release workflow forwards it):
+# The boundary is the sign phase itself: it is the only phase that reads the signing files, and
+# the pipeline runs it as a separate job under a separate macOS user from the build. The signing
+# material comes from ~/.config/sotto/release.env of that user (the release workflow forwards it):
 #   SOTTO_ANDROID_KEYSTORE            path of the keystore (.jks)
 #   SOTTO_ANDROID_KEY_ALIAS           key alias inside it
 #   SOTTO_ANDROID_KEYSTORE_PASS_FILE  mode 600 file holding the keystore passphrase
@@ -30,13 +38,24 @@ fail() {
 }
 
 check_only=0
+expected_sha=""
 if [[ "${1:-}" == "--check" && $# -eq 1 ]]; then
     check_only=1
 else
-    [[ $# -eq 2 ]] || fail "usage: sign-apk.sh <unsigned.apk> <signed-output.apk> | --check"
+    if [[ "${1:-}" == "--sha256" ]]; then
+        [[ $# -ge 2 ]] || fail "usage: sign-apk.sh [--sha256 <hex>] <unsigned.apk> <signed-output.apk> | --check"
+        expected_sha="$2"
+        shift 2
+        [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || fail "--sha256 must be 64 lowercase hex characters"
+    fi
+    [[ $# -eq 2 ]] || fail "usage: sign-apk.sh [--sha256 <hex>] <unsigned.apk> <signed-output.apk> | --check"
     unsigned="$1"
     output="$2"
     [[ -f "$unsigned" ]] || fail "unsigned APK not found: $unsigned"
+    if [[ -n "$expected_sha" ]]; then
+        actual_sha="$(shasum -a 256 "$unsigned" | cut -d' ' -f1)"
+        [[ "$actual_sha" == "$expected_sha" ]] || fail "sha256 mismatch for $unsigned (expected $expected_sha, got $actual_sha)"
+    fi
 fi
 
 # Every required key must be set. Say which one and where it belongs.
@@ -95,7 +114,8 @@ zipalign="$build_tools/zipalign"
 apksigner="$build_tools/apksigner"
 [[ -x "$zipalign" ]] || fail "zipalign missing from $build_tools"
 [[ -x "$apksigner" ]] || fail "apksigner missing from $build_tools"
-java_out="$(java -version 2>&1)" || fail "no working java (apksigner needs a JDK; set JAVA_HOME in ~/.config/sotto/release.env or put java on PATH)."
+# keytool ships with the JDK that apksigner runs on; -J passes the flag to its JVM.
+java_out="$(keytool -J-version 2>&1)" || fail "no working JDK (apksigner needs one; set JAVA_HOME in ~/.config/sotto/release.env or put its bin on PATH)."
 
 if [[ "$check_only" -eq 1 ]]; then
     major="$(printf '%s\n' "$java_out" | sed -nE 's/.*version "([0-9]+).*/\1/p' | head -n 1)"

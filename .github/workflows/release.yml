@@ -297,7 +297,9 @@ jobs:
   apk:
     name: Signed release APK
     # The same runner as the .dmg: it holds the Android release keystore. Signing
-    # happens outside Gradle (app/scripts/sign-apk.sh), so Gradle never sees the key.
+    # happens in app/scripts/sign-apk.sh, which runs no build tool. This job's environment
+    # scoping hides the key from Gradle's environment, not from its filesystem: the real
+    # boundary is the separate sign phase run under a separate macOS user (mac-app/README.md).
     needs: resolve
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, sotto-release]
@@ -320,7 +322,7 @@ jobs:
       - name: Load the runner-local build config
         # Only the toolchain and model paths go job-wide. The signing keys are read
         # again, by the check and sign steps alone, so the model fetch, the cargo
-        # build and Gradle never see the keystore or pass file paths.
+        # build and Gradle do not get the keystore or pass file paths in their environment.
         run: |
           set -euo pipefail
           env_file="$HOME/.config/sotto/release.env"

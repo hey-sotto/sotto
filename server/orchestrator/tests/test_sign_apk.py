@@ -233,6 +233,9 @@ def _stub_java(root: Path, major: str = "17") -> Path:
     java = bin_dir / "java"
     java.write_text(f"#!/bin/bash\necho 'openjdk version \"{major}.0.9\" 2024-10-15' >&2\n")
     java.chmod(0o755)
+    keytool = bin_dir / "keytool"
+    keytool.write_text(f"#!/bin/bash\necho 'openjdk version \"{major}.0.9\" 2024-10-15' >&2\n")
+    keytool.chmod(0o755)
     return bin_dir
 
 
@@ -304,6 +307,75 @@ def test_check_mode_needs_jdk_17(stub: dict[str, Any]) -> None:
     assert result.returncode != 0
     assert "JDK 17" in result.stderr
     assert "JAVA_HOME" in result.stderr
+
+
+def _sha(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_a_matching_sha256_lets_the_signing_proceed(stub: dict[str, Any]) -> None:
+    out = stub["tmp"] / "out" / "sotto.apk"
+    result = _run(
+        ["--sha256", _sha(stub["unsigned"]), str(stub["unsigned"]), str(out)], stub["env"]
+    )
+    assert result.returncode == 0, result.stderr
+    assert out.exists()
+
+
+def test_a_wrong_sha256_fails_before_any_tool_or_key_is_touched(stub: dict[str, Any]) -> None:
+    # Signing keys are missing too: the hash is checked before the environment is read.
+    env = {k: v for k, v in stub["env"].items() if not k.startswith("SOTTO_ANDROID")}
+    out = stub["tmp"] / "out.apk"
+    result = _run(["--sha256", "0" * 64, str(stub["unsigned"]), str(out)], env)
+    assert result.returncode != 0
+    assert "sha256" in result.stderr
+    assert "SOTTO_ANDROID" not in result.stderr
+    assert not out.exists()
+    assert not stub["log"].exists(), "no build tool ran"
+
+
+def test_a_malformed_sha256_is_refused(stub: dict[str, Any]) -> None:
+    result = _run(
+        ["--sha256", "abc", str(stub["unsigned"]), str(stub["tmp"] / "o.apk")], stub["env"]
+    )
+    assert result.returncode != 0
+    assert "sha256" in result.stderr
+
+
+def test_signing_runs_no_build_tool(stub: dict[str, Any]) -> None:
+    # Failing stand-ins for every build tool: the signer must reach none of them.
+    bad = stub["tmp"] / "badbin"
+    bad.mkdir()
+    for name in (
+        "gradle",
+        "gradlew",
+        "python",
+        "python3",
+        "npm",
+        "npx",
+        "uv",
+        "pip",
+        "cargo",
+        "swift",
+    ):
+        (bad / name).write_text("#!/bin/bash\necho forbidden >&2\nexit 99\n")
+        (bad / name).chmod(0o755)
+    env = {**stub["env"], "PATH": f"{bad}:{stub['env']['PATH']}"}
+    assert _run(["--check"], env).returncode == 0
+    out = stub["tmp"] / "out" / "sotto.apk"
+    result = _run([str(stub["unsigned"]), str(out)], env)
+    assert result.returncode == 0, result.stderr
+    assert "forbidden" not in result.stderr
+
+
+def test_the_script_names_only_signing_tools() -> None:
+    code = "\n".join(
+        line for line in SCRIPT.read_text().splitlines() if not line.lstrip().startswith("#")
+    )
+    for tool in ("gradle", "python", "npm ", "npx", "uv ", "cargo", "java -version"):
+        assert tool not in code, tool
 
 
 def test_a_missing_keystore_file_fails(stub: dict[str, Any]) -> None:
