@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 SOTTO contributors
 
+import SottoWorkspace
 import Supervisor
 import SwiftUI
 
@@ -25,7 +26,12 @@ final class SupervisorModel: ObservableObject {
     /// UI can say so rather than leaving their blank telemetry unexplained (issue #380).
     @Published private(set) var external: Set<ManagedService>
 
+    /// How the model engine compares with the version Sotto is tested with, from the last
+    /// snapshot. Nil until read, and nil when no engine reader was supplied.
+    @Published private(set) var engineStatus: EngineStatus?
+
     private let supervisor: Supervisor
+    private let engine: EngineStatusModel?
     private let monitorInterval: Duration
     private var monitor: Task<Void, Never>?
 
@@ -35,14 +41,17 @@ final class SupervisorModel: ObservableObject {
     ///   - supervisor: The supervisor to drive. Defaults to the native default.
     ///   - monitorInterval: How often the monitor loop re-checks health. Defaults to
     ///     5 seconds.
+    ///   - engine: Reads the model engine against the pinned version. Nil skips the check.
     ///   - autostartMonitor: Whether to begin monitoring immediately. Defaults to
     ///     true; pass false for previews or tests.
     init(
         supervisor: Supervisor = Supervisor(),
         monitorInterval: Duration = .seconds(5),
+        engine: EngineStatusModel? = nil,
         autostartMonitor: Bool = true
     ) {
         self.supervisor = supervisor
+        self.engine = engine
         self.monitorInterval = monitorInterval
         services = ServiceSpec.defaults.map(\.service)
         states = [:]
@@ -76,6 +85,13 @@ final class SupervisorModel: ObservableObject {
     /// - Parameter service: The service to query.
     func isExternal(of service: ManagedService) -> Bool {
         external.contains(service)
+    }
+
+    /// The engine comparison to show on one service's row: Ollama's only.
+    ///
+    /// - Parameter service: The service to query.
+    func engineStatus(of service: ManagedService) -> EngineStatus? {
+        service == .ollama ? engineStatus : nil
     }
 
     /// The aggregate fleet health from the last snapshot, for the menu-bar icon.
@@ -125,6 +141,13 @@ final class SupervisorModel: ObservableObject {
         states = snapshot
         telemetry = readings
         external = adopted
+        if let engine {
+            await engine.refresh(
+                isExternal: adopted.contains(.ollama),
+                isUp: snapshot[.ollama] == .running
+            )
+            engineStatus = engine.status
+        }
     }
 
     /// Starts every service, then refreshes the snapshot.

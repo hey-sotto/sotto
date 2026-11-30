@@ -168,7 +168,17 @@ native macOS runner (no Xcode on Linux).
   (`manageModelEngine`, off by default) turns adoption off; it needs no competing Ollama on the
   port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a proxy. Bundled
   services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to restart.
-- Open (#380): no detection of a non-MLX-capable Ollama, no update prompt.
+- Engine check (#380): `EngineChecker` compares the engine with the pin and yields an
+  `EngineStatus` (`matches`, `differs`, `absent`, `unknown`, `unpinned`). The pin is only
+  `pinned_engine` in the bundled `comparison.json` (`EnginePin`); never write a version into
+  Swift, tests (use a fake like `9.9.9`), or docs. A dev build has no pin and shows nothing. An
+  adopted engine is read from `GET /api/version`, one Sotto launches from `ollama --version`
+  (`EngineProcessRunning` seam), first run tries the API then the binary. No model route is ever
+  called, and unreadable is `unknown`, never an error. Any difference, older or newer, is an amber
+  `EngineNote` ("Model engine X is running; Sotto is tested with Y.") plus a button to the
+  `releases/tag/v<pin>` page. It shows on the Ollama detail and the first-run dependency row, and
+  never blocks or turns coral. Keep `EngineNote` outside a combined accessibility element or its
+  button is unreachable. `EngineStatusModel` re-reads only when adopted vs launched changes.
 - Readiness is `ReadinessCheck` (`.liveness` / `.http` / `.control`). Orchestrator probes
   `GET /health`, **not** `/health/ready`: that calls the model backend, so a down Ollama would
   restart the wrong service in a loop. Sidecar uses the control-socket `status` and passes only
