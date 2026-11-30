@@ -2383,7 +2383,7 @@ mod tests {
         let all: Vec<String> = [
             "10.8.0.2:1000",         // private (VPN)
             "192.168.50.20:1000",    // private (real LAN)
-            "192.168.60.3:1000",    // private (container bridge)
+            "192.168.60.3:1000",     // private (container bridge)
             "212.104.215.51:1000",   // public
             "[2600:8801:cb01::1]:1", // IPv6 GUA
         ]
