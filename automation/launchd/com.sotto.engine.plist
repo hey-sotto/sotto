@@ -4,7 +4,7 @@
   every 2 hours. Each run does at most one issue, respects the kill switch in
   automation/STATE.json, and no-ops while paused.
 
-  Install (paths assume the repo at /Users/<you>/projects/sotto; edit if yours
+  Install (paths assume the repo at /Users/USERNAME/projects/sotto; edit if yours
   differs):
     cp automation/launchd/com.sotto.engine.plist ~/Library/LaunchAgents/
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sotto.engine.plist
@@ -24,11 +24,11 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>/Users/<you>/projects/sotto/automation/run_engine.sh</string>
+    <string>/Users/USERNAME/projects/sotto/automation/run_engine.sh</string>
   </array>
 
   <key>WorkingDirectory</key>
-  <string>/Users/<you>/projects/sotto</string>
+  <string>/Users/USERNAME/projects/sotto</string>
 
   <!-- Every 2 hours, measured from load. -->
   <key>StartInterval</key>
@@ -41,12 +41,12 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/Users/<you>/.local/bin:/usr/bin:/bin</string>
+    <string>/opt/homebrew/bin:/usr/local/bin:/Users/USERNAME/.local/bin:/usr/bin:/bin</string>
   </dict>
 
   <key>StandardOutPath</key>
-  <string>/Users/<you>/projects/sotto/automation/.engine-logs/launchd.out.log</string>
+  <string>/Users/USERNAME/projects/sotto/automation/.engine-logs/launchd.out.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/<you>/projects/sotto/automation/.engine-logs/launchd.err.log</string>
+  <string>/Users/USERNAME/projects/sotto/automation/.engine-logs/launchd.err.log</string>
 </dict>
 </plist>
