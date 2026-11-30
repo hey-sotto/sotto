@@ -153,13 +153,21 @@ The signing key is the trust anchor. Generate it once on your own laptop, keep t
 half offline (never in this repository, never in CI, never pasted into a chat), and put only
 the public half in `release.env` as `SOTTO_UPDATE_PUBLIC_KEY`:
 
+Run this in a plain terminal with no agent attached, so the private half never reaches a
+transcript or scrollback. It writes the pair straight to a file under `umask 077` and prints
+only the public half:
+
 ```bash
 mkdir -p ~/.config/sotto && chmod 700 ~/.config/sotto
-swift run --package-path mac-app sotto-package keygen   # prints "private: ..." and "public: ..."
+( umask 077
+  swift run --package-path mac-app sotto-package keygen > ~/.config/sotto/update-key.pair
+  sed -n 's/^private: //p' ~/.config/sotto/update-key.pair > ~/.config/sotto/update-key )
+sed -n 's/^public: //p' ~/.config/sotto/update-key.pair
+rm ~/.config/sotto/update-key.pair
 ```
 
-Save the `private:` value into `~/.config/sotto/update-key` yourself, in an editor, with
-`chmod 600`. The `public:` value goes in `release.env`. The release workflow packages the
+The private half is now in `~/.config/sotto/update-key` (mode 600). The printed public value
+goes in `release.env`. The release workflow packages the
 bundle with the feed URL and that public key, so the shipped app can update. A local
 `make package` bundle has neither and never checks.
 
@@ -172,11 +180,14 @@ gh release download vX.Y.Z --pattern 'Sotto-*.dmg' --dir ~/Downloads
 mac-app/scripts/make-appcast.sh \
   --dmg ~/Downloads/Sotto-X.Y.Z.dmg \
   --key ~/.config/sotto/update-key \
+  --public-key "<the public value from release.env>" \
   --summary "One short line of what changed."
 git add docs/appcast.xml
 ```
 
-The helper refuses a key path inside this checkout and a download URL that is not HTTPS. The
+The helper refuses a key inside any git work tree, a key readable by group or others, a
+download URL that is not HTTPS, and a signature that does not verify against `--public-key`
+(or `SOTTO_UPDATE_PUBLIC_KEY`), so a wrong key file fails here and not on every installed app. The
 enclosure points at the release asset (`https://github.com/doyled-it/sotto/releases/download/vX.Y.Z/Sotto-X.Y.Z.dmg`),
 which exists for the public only after you publish the draft, so commit the feed at that step
 (Owner runbook, step F), not before. Both the feed that is written and the feed that is read
@@ -442,7 +453,8 @@ Then:
 
 Nothing here is automated, and nothing asks you to paste a secret into a chat or a file in
 the repository. Do the steps in order. The release workflow never publishes: it fills a draft,
-and only step F makes anything public.
+and only step F makes the app release public. Step B publishes the wake-word models as a
+pre-release, which is not the app.
 
 1. **A. Notarize the .dmg once, by hand.** The orchestrator now sits under
    `Contents/Resources/sotto-orchestrator/`, and Apple has not yet seen that layout. On the
@@ -465,7 +477,7 @@ and only step F makes anything public.
 2. **B. Android signing and the wake models.** Follow "Android release APK" above: create the
    keystore and its mode 600 pass file, add the `SOTTO_ANDROID_*` and toolchain lines to
    `release.env`, and back the keystore up in two places. Then publish the five wake-word model
-   files under the tag `app/wakeword-models.sha256` names. Check the hashes first:
+   files under the tag that `app/wakeword-models.sha256` names (`wake-models-v1`). Check the hashes first:
 
    ```bash
    cd /path/to/the/five/model/files
@@ -474,8 +486,9 @@ and only step F makes anything public.
      --title "Wake-word models v1" --notes "Models for the Hey Sotto wake word." \
      embedding_model.tflite hey_sotto.tflite hey_sotto_speaker.tflite melspectrogram.tflite voicematch_refs.bin
    ```
-3. **C. The update key pair.** Run `keygen` as in "Publishing a release" above. Keep the private
-   half in `~/.config/sotto/update-key` (mode 600) and back it up offline. Put the public half
+3. **C. The update key pair.** Run `keygen` as in "Publishing a release" above, in a plain terminal
+   with no agent attached. Keep the private half in `~/.config/sotto/update-key` (mode 600) and
+   back it up offline. Put the public half
    and `SOTTO_UPDATE_FEED_URL=https://sotto.doyled-it.com/appcast.xml` into `release.env`.
    Without both, the release job fails before it builds.
 4. **Environment and runner.** Complete "Owner setup, once" above: the runner group, the
@@ -484,15 +497,22 @@ and only step F makes anything public.
    PATH of the launchd runner service (see "Runner requirements"). Confirm with
    `launchctl print gui/$(id -u)/<the runner's label> | grep -i path`, or run
    `command -v uv gh` from a workflow step on that runner.
-5. **D. Run the release into a draft.** Merge the version PR (labeled `version:minor`). The
+5. **D. Run the release into a draft.** Merge a release PR (or this one) labeled `version:minor`. The
    bump pushes the tag and dispatches `release.yml`. If the log says it could not dispatch,
    run `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. Approve the `release`
    environment twice (`resolve`, then `publish`). When it finishes, `gh release view vX.Y.Z`
    shows a draft with the `.dmg` and the `.apk`. The job summary prints the APK certificate
    SHA-256; write it down.
 6. **E. Test on a clean Mac and the real phone.** Use a Mac, or a fresh user account, that has
-   never run Sotto. Download the draft's `.dmg` in a browser or with
-   `gh release download vX.Y.Z --pattern '*.dmg'`, so the file is quarantined. Then check:
+   never run Sotto. Download the draft's `.dmg` in a browser (Safari), never with `gh`, which
+   does not quarantine the file and so skips Gatekeeper. Precondition: this must print a
+   value, and if it prints nothing the test proves nothing:
+
+   ```bash
+   xattr -p com.apple.quarantine ~/Downloads/Sotto-X.Y.Z.dmg
+   ```
+
+   Then check:
    - Gatekeeper opens the disk image and the app with no warning, with the network unplugged
      too (a stapled build needs no Apple lookup).
    - Run Sotto once straight from the mounted disk image, without copying it. Quit it, eject,
@@ -509,13 +529,45 @@ and only step F makes anything public.
      inside the 120 s readiness window, with no restart loop (Gatekeeper scans every library
      the first time).
    - Install the `.apk` on the phone (allow the install prompt), then verify the fingerprint:
-     `apksigner verify --print-certs sotto-X.Y.Z.apk` must print the digest from step D.
+     `apksigner verify --print-certs sotto-X.Y.Z.apk` must print the digest from step D (verify on the
+     computer first, then install).
    - Pair with the six-digit comparison and run one voice turn end to end.
-7. **F. Publish.** Only after E passes: generate the feed from the draft's `.dmg` with
-   `mac-app/scripts/make-appcast.sh` (see "Publishing a release"), then make the release
-   public with `gh release edit vX.Y.Z --draft=false`. Commit `docs/appcast.xml` on a branch
-   and merge it, so Pages serves it. Last, open `https://sotto.doyled-it.com/appcast.xml` and
-   confirm the item names the new version.
+7. **F. Publish.** Only after E passes.
+   1. **Check the hosting first.** The repository is private, so a published release and its
+      download URL return 404 to a stranger and to every installed app, and the appcast would
+      look fine while no one can update. Before publishing, confirm both from a shell with no
+      GitHub credentials (`env -u GH_TOKEN -u GITHUB_TOKEN` on a machine not logged in to `gh`,
+      or another network) and a private browser window:
+
+      ```bash
+      curl -fsSIL "https://github.com/doyled-it/sotto/releases/download/vX.Y.Z/Sotto-X.Y.Z.dmg"
+      ```
+
+      That must end in a 200, and `https://github.com/doyled-it/sotto/releases` must load in a
+      private window. If either fails, stop. The owner decides the hosting (repository
+      visibility, or a public assets repository that holds the `.dmg` and `.apk`) before
+      anything else in this step, and the `--url` given to `make-appcast.sh` and the
+      quickstart links follow that decision.
+   2. **Put the APK digest in the release notes.** Write the notes file and attach it. The
+      digest is the one from step D:
+
+      ```bash
+      printf '%s\n\n%s\n\n%s\n' \
+        '## Sotto X.Y.Z' \
+        'APK signing certificate SHA-256: <the digest from step D>' \
+        'Check it with `apksigner verify --print-certs sotto-X.Y.Z.apk`.' > ~/notes-X.Y.Z.md
+      gh release edit vX.Y.Z --notes-file ~/notes-X.Y.Z.md
+      ```
+
+      Also fill the same digest into the "APK signing certificate digest" section of
+      `docs/quickstart.md` in the appcast PR below, so one tampered release page cannot swap
+      both the APK and its digest.
+   3. **Generate the feed and publish.** Run `mac-app/scripts/make-appcast.sh` on the draft's
+      `.dmg` (see "Publishing a release"; pass `--public-key` with the value from
+      `release.env`), then `gh release edit vX.Y.Z --draft=false`. Commit `docs/appcast.xml`
+      and `docs/quickstart.md` on a branch and merge it, so Pages serves them. The PR needs no
+      `version:*` label and needs `[skip claude-md]` in its title or body. Last, open
+      `https://sotto.doyled-it.com/appcast.xml` and confirm the item names the new version.
 
 ## Why a native supervisor, not just Docker
 

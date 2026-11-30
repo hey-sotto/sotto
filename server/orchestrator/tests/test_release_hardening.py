@@ -615,3 +615,67 @@ def test_the_owner_runbook_lists_steps_a_to_f_in_order() -> None:
         assert needle in runbook, needle
     assert (REPO_ROOT / "mac-app" / "scripts" / "make-appcast.sh").is_file()
     assert "—" not in text
+
+
+def _runbook() -> str:
+    text = (
+        README.read_text()
+        .split("### Owner runbook: the first release", 1)[1]
+        .split("## Why a native supervisor", 1)[0]
+    )
+    return " ".join(text.split())
+
+
+def _step(letter: str) -> str:
+    runbook = _runbook()
+    start = runbook.index(f"**{letter}. ")
+    nxt = {"C": "4. **Environment", "E": "7. **F.", "F": "\0"}.get(letter, "\0")
+    end = runbook.find(nxt, start + 1)
+    return runbook[start:] if end < 0 else runbook[start:end]
+
+
+def test_step_f_puts_the_apk_digest_in_the_notes_before_publishing() -> None:
+    f = _step("F")
+    assert "gh release edit vX.Y.Z --notes-file" in f
+    assert "APK signing certificate SHA-256:" in f
+    assert f.index("--notes-file") < f.index("--draft=false")
+    assert "docs/quickstart.md" in f
+
+
+def test_step_f_stops_unless_the_download_works_anonymously() -> None:
+    f = _step("F")
+    assert 'curl -fsSIL "' in f
+    assert "private window" in f
+    assert "repository visibility" in f
+    assert "public assets repository" in f
+    assert f.index("curl -fsSIL") < f.index("--draft=false")
+
+
+def test_step_e_is_a_browser_download_with_a_quarantine_precondition() -> None:
+    e = _step("E")
+    assert "xattr -p com.apple.quarantine" in e
+    assert "gh release download" not in e
+
+
+def test_step_c_writes_the_private_key_straight_to_a_file() -> None:
+    c = _step("C")
+    assert "plain terminal with no agent attached" in c
+
+
+def test_the_runbook_wording_fixes() -> None:
+    runbook = _runbook()
+    assert "only step F makes the app release public" in runbook
+    assert "the tag that `app/wakeword-models.sha256` names (`wake-models-v1`)" in runbook
+    assert "a release PR (or this one) labeled `version:minor`" in runbook
+    assert "[skip claude-md]" in _step("F")
+
+
+def test_publishing_a_release_does_not_print_the_private_key_to_the_terminal() -> None:
+    text = (
+        README.read_text().split("### Publishing a release", 1)[1].split("### Owner runbook", 1)[0]
+    )
+    assert "umask 077" in text
+    assert "sed -n 's/^public: //p'" in text
+    assert "rm ~/.config/sotto/update-key.pair" in text
+    assert "plain terminal with no agent attached" in text
+    assert "in an editor" not in text

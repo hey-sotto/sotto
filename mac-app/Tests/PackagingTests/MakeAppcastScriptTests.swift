@@ -64,6 +64,7 @@ final class MakeAppcastScriptTests: XCTestCase {
         let publicKey = try XCTUnwrap(lines.first { $0.hasPrefix("public: ") }).dropFirst(8)
         let keyFile = dir.appendingPathComponent("update-key")
         try String(privateKey).write(to: keyFile, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
         let dmg = dir.appendingPathComponent("Sotto-9.8.7.dmg")
         let bytes = Data("not a real disk image".utf8)
         try bytes.write(to: dmg)
@@ -71,7 +72,8 @@ final class MakeAppcastScriptTests: XCTestCase {
 
         let result = try run(
             macApp.appendingPathComponent("scripts/make-appcast.sh"),
-            ["--dmg", dmg.path, "--key", keyFile.path, "--out", feed.path, "--summary", "A test."],
+            ["--dmg", dmg.path, "--key", keyFile.path, "--public-key", String(publicKey),
+             "--out", feed.path, "--summary", "A test."],
             environment: ["SOTTO_PACKAGE": packager.path]
         )
         XCTAssertEqual(result.status, 0, result.err)
@@ -118,5 +120,82 @@ final class MakeAppcastScriptTests: XCTestCase {
         )
         XCTAssertNotEqual(result.status, 0)
         XCTAssertTrue(result.err.contains("must be https"), result.err)
+    }
+
+    /// Makes a real key pair in `dir` and returns the key file (mode `mode`) and the public half.
+    private func makeKey(in dir: URL, mode: Int = 0o600, name: String = "update-key") throws -> (URL, String) {
+        let pair = try run(packager, ["keygen"])
+        let lines = pair.out.split(separator: "\n").map(String.init)
+        let privateKey = try XCTUnwrap(lines.first { $0.hasPrefix("private: ") }).dropFirst(9)
+        let publicKey = try XCTUnwrap(lines.first { $0.hasPrefix("public: ") }).dropFirst(8)
+        let file = dir.appendingPathComponent(name)
+        try String(privateKey).write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+        return (file, String(publicKey))
+    }
+
+    private func appcast(_ dir: URL, key: URL, publicKey: String?, environment: [String: String] = [:]) throws -> Run {
+        let dmg = dir.appendingPathComponent("Sotto-1.2.3.dmg")
+        try Data("x".utf8).write(to: dmg)
+        var args = ["--dmg", dmg.path, "--key", key.path, "--out", dir.appendingPathComponent("a.xml").path]
+        if let publicKey {
+            args += ["--public-key", publicKey]
+        }
+        return try run(
+            macApp.appendingPathComponent("scripts/make-appcast.sh"),
+            args,
+            environment: environment.merging(["SOTTO_PACKAGE": packager.path]) { mine, _ in mine }
+        )
+    }
+
+    func testAKeyReadableByGroupOrOthersIsRefused() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
+        let dir = try scratch()
+        let (key, pub) = try makeKey(in: dir, mode: 0o644)
+        let result = try appcast(dir, key: key, publicKey: pub)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.err.contains("readable by group or others"), result.err)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("a.xml").path))
+    }
+
+    func testAKeyInsideAnyGitWorkTreeIsRefused() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
+        let dir = try scratch()
+        let other = dir.appendingPathComponent("another-clone")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let gitInit = try run(URL(fileURLWithPath: "/usr/bin/git"), ["-C", other.path, "init", "--quiet"])
+        XCTAssertEqual(gitInit.status, 0, gitInit.err)
+        let (key, pub) = try makeKey(in: other)
+        let result = try appcast(dir, key: key, publicKey: pub)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.err.contains("git work tree"), result.err)
+    }
+
+    func testASignatureThatDoesNotMatchThePublicKeyIsRefused() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
+        let dir = try scratch()
+        let (key, _) = try makeKey(in: dir)
+        let wrong = try makeKey(in: dir, name: "other-key").1
+        let result = try appcast(dir, key: key, publicKey: wrong)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.err.contains("does not match the public key"), result.err)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("a.xml").path))
+    }
+
+    func testThePublicKeyCanComeFromTheEnvironment() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
+        let dir = try scratch()
+        let (key, pub) = try makeKey(in: dir)
+        let result = try appcast(dir, key: key, publicKey: nil, environment: ["SOTTO_UPDATE_PUBLIC_KEY": pub])
+        XCTAssertEqual(result.status, 0, result.err)
+    }
+
+    func testNoPublicKeyIsRefused() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
+        let dir = try scratch()
+        let (key, _) = try makeKey(in: dir)
+        let result = try appcast(dir, key: key, publicKey: nil, environment: ["SOTTO_UPDATE_PUBLIC_KEY": ""])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.err.contains("public key"), result.err)
     }
 }

@@ -38,36 +38,56 @@ and an Android phone (GrapheneOS is the one Sotto is built and tested on).
    says it cannot check the app for malware, do not open it anyway. That means the
    download is damaged or is not the official one. Download it again.
    The first start takes up to two minutes while macOS checks the bundled files.
-3. **Ollama.** Sotto needs Ollama to run the model. If you already run Ollama,
-   Sotto attaches to it. If not, install it from [ollama.com](https://ollama.com/download)
-   and open it once. Sotto was tested against one Ollama version. If yours differs,
-   you see an amber note with a link to that version. It is a hint, not an error,
-   and you can continue.
-4. **Choose a model.** The Model step marks the recommended model. Tap Download and
+3. **Ollama and Dependencies.** Sotto needs Ollama to run the model. If you already run
+   Ollama, Sotto attaches to it. If not, install it from
+   [ollama.com](https://ollama.com/download) and open it once. The Dependencies step
+   lists each helper as ready or missing. Fix anything marked missing, then press Check
+   again. The model row may say missing at this point. That is expected, because you
+   choose it in the next step. Sotto was tested against one Ollama version. If yours
+   differs, you see an amber note with a link to that version. It is a hint, not an
+   error, and you can continue.
+4. **Choose a model.** The Model step marks the recommended model. Click Download and
    wait. It is a large file, so use a fast connection. You can pick a different
    model, or add one later in the Models pane.
-5. **Check Dependencies.** The list shows each helper as ready or missing. Fix
-   anything marked missing, then press Check again. Continue unlocks when nothing
-   blocks it.
-6. **Install the phone app.** From the same Releases page, download
-   `sotto-<version>.apk` on the phone (or copy it over). Open it. Android asks you
-   to allow installs from that app (the browser or file manager). Allow it for this
-   one install, then turn it off again. Before you open Sotto, check the signature.
-   The release notes list the signing certificate SHA-256. On a computer with the
-   Android SDK tools:
+5. **Always on.** Choose whether Sotto starts when you log in and whether it opens its
+   window at launch. Both are in Settings later.
+6. **Start the services.** The first-run steps do not start them, and pairing needs them
+   running. Continue to the end of the first run, press Done, open Services, and press
+   Start all. Wait until each required service shows running.
+7. **Install the phone app, after checking it.** Download `sotto-<version>.apk` from the
+   same Releases page on a computer, not the phone. Compare its signing certificate
+   with the APK signing certificate SHA-256 in the release notes and with the value in
+   [APK signing certificate digest](#apk-signing-certificate-digest) below. They must
+   all agree. With the Android SDK tools:
 
    ```bash
    apksigner verify --print-certs sotto-<version>.apk
    ```
 
-   The printed SHA-256 digest must match the one in the release notes. If it does
-   not, delete the file.
-7. **Pair.** On the Mac, the last step of the first-run sheet shows the pairing
-   screen. Open Sotto on the phone and start pairing. Both screens show the same six
+   The printed SHA-256 digest must match both. If it does not, delete the file and do
+   not install it. If it matches, copy the file to the phone and open it. Install it:
+   Android asks you to allow installs from that app (the browser or file manager).
+   Allow it for this one install, then turn it off again. If you ever find the
+   digest was wrong after installing, uninstall the app. Deleting the file does not
+   remove it.
+8. **Set up the phone.** Open Sotto on the phone. Allow the microphone and
+   notifications when Android asks. To use the assist gesture, set Sotto as the
+   digital assistant in Android settings. Save the key backup the app offers.
+9. **Pair.** On the Mac, open Devices and press Pair a device. The Mac shows a QR code.
+   On the phone, start pairing and scan it. Both screens then show the same six
    digits. Confirm on each device only if the digits match.
-8. **Say something.** Say "Hey Sotto", or hold the assist gesture, and ask a
-   question. The first words of the reply should play while the rest is still being
-   written.
+10. **Say something.** Say "Hey Sotto", or hold the assist gesture, and ask a
+    question. The first words of the reply should play while the rest is still being
+    written.
+
+### APK signing certificate digest
+
+The owner fills this in when the release is published, so it is filled in when the
+release is published and not before. Until it holds a value, there is no published
+release to check against.
+
+- Release: not yet published
+- APK signing certificate SHA-256: not yet published
 
 If something fails, the Services tab in the Mac app shows each part and its log.
 The rest of this page is for people who run Sotto from a clone.

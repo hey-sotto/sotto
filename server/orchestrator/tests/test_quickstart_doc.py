@@ -143,3 +143,25 @@ def test_the_release_path_names_no_model_tag(quickstart: str) -> None:
     text = _release_path(quickstart)
     assert recommended_tag(load_comparison()) not in text
     assert not re.search(r"\b[a-z][a-z0-9]*\d[a-z0-9]*:[0-9a-z]+(-[a-z0-9]+)*\b", text)
+
+
+def test_the_release_path_names_the_apk_digest_sources(quickstart: str) -> None:
+    text = _release_path(quickstart)
+    assert "APK signing certificate SHA-256" in text
+    assert "release notes" in text
+    assert "### APK signing certificate digest" in quickstart
+    assert "filled in when the release is published" in " ".join(quickstart.split())
+
+
+def test_the_release_path_verifies_the_apk_before_installing_it(quickstart: str) -> None:
+    text = _release_path(quickstart)
+    assert text.index("apksigner verify --print-certs") < text.index("Install it")
+    assert "uninstall" in text
+
+
+def test_the_release_path_follows_the_first_run_order(quickstart: str) -> None:
+    text = _release_path(quickstart)
+    order = [text.index(w) for w in ("Dependencies", "Model", "Always on", "Start all", "QR code")]
+    assert order == sorted(order)
+    assert "Click Download" in text
+    assert "Tap Download" not in text
