@@ -83,6 +83,13 @@ public final class SettingsModel: ObservableObject {
         draft.issue(for: field)
     }
 
+    /// Why the proxy fields cannot be saved, or nil.
+    ///
+    /// Only while the switch is on: a URL typed and then switched off is kept and unchecked.
+    public var proxyBlockingIssue: String? {
+        draft.routeThroughProxy ? draft.issue(for: .ollamaHostOverride)?.message : nil
+    }
+
     // MARK: - Editing
 
     /// Sets "start at login", keeping the window preference that depends on it honest.
@@ -100,6 +107,12 @@ public final class SettingsModel: ObservableObject {
     /// Sets whether Sotto manages the model engine itself rather than adopting an external one.
     public func setManageModelEngine(_ enabled: Bool) {
         draft.manageModelEngine = enabled
+        markEdited()
+    }
+
+    /// Sets whether model traffic goes through the proxy. Off keeps the typed URL and key.
+    public func setRouteThroughProxy(_ enabled: Bool) {
+        draft.routeThroughProxy = enabled
         markEdited()
     }
 
@@ -149,6 +162,31 @@ public final class SettingsModel: ObservableObject {
         var clean = saved
         clean.startAtLogin = draft.startAtLogin
         clean.openWindowAtLaunch = draft.openWindowAtLaunch
+        guard clean != saved else {
+            return
+        }
+        let previous = saved
+        store.save(clean)
+        saved = clean
+        await applyEffects(of: clean, replacing: previous)
+    }
+
+    /// Persists only the proxy toggle and its two fields, for the first-run model step.
+    ///
+    /// Like `saveLaunchPreferences`, this leaves the rest of the draft alone, since the
+    /// Settings pane behind the sheet may hold an edit nobody pressed Save on.
+    ///
+    /// A switch that is on with a missing or malformed URL is not saved at all: saving it
+    /// would show a proxy that is on while the brain quietly talks to the engine direct.
+    public func saveProxyPreferences() async {
+        guard proxyBlockingIssue == nil else {
+            return
+        }
+        var clean = saved
+        clean.routeThroughProxy = draft.routeThroughProxy
+        clean.ollamaHostOverride = draft.ollamaHostOverride
+        clean.ollamaApiKey = draft.ollamaApiKey
+        clean = clean.sanitized()
         guard clean != saved else {
             return
         }

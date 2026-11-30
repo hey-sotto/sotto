@@ -19,16 +19,8 @@ public enum EnginePin {
         guard let evalDataDirectory else {
             return nil
         }
-        let comparison = evalDataDirectory.appendingPathComponent("comparison", isDirectory: true)
-        let suites = (try? FileManager.default.contentsOfDirectory(
-            at: comparison, includingPropertiesForKeys: nil
-        )) ?? []
-        // Newest suite first, compared numerically so `v10` outranks `v9`.
-        let newestFirst = suites.sorted {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedDescending
-        }
-        for suite in newestFirst {
-            if let version = pin(inFile: suite.appendingPathComponent("comparison.json")) {
+        for file in PackagedComparison.files(in: evalDataDirectory) {
+            if let version = pin(inFile: file) {
                 return version
             }
         }

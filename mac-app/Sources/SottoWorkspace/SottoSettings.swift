@@ -33,6 +33,10 @@ public struct SottoSettings: Sendable, Equatable {
     /// The API key presented to `ollamaHostOverride` (`SOTTO_OLLAMA_API_KEY`), empty when
     /// the front needs none.
     public var ollamaApiKey: String
+    /// Whether model traffic goes through the proxy named by `ollamaHostOverride`. Off by
+    /// default. Off keeps whatever was typed in the two proxy fields but applies none of it,
+    /// so switching the proxy off and on again does not lose a URL or a key.
+    public var routeThroughProxy: Bool
     /// Whether Sotto runs Ollama itself rather than adopting an external instance. Off by
     /// default; on requires no other Ollama on the port (see `ServiceConfiguration`).
     public var manageModelEngine: Bool
@@ -54,6 +58,7 @@ public struct SottoSettings: Sendable, Equatable {
         relayURL: String = "",
         ollamaHostOverride: String = "",
         ollamaApiKey: String = "",
+        routeThroughProxy: Bool = false,
         manageModelEngine: Bool = false,
         toolsEnabled: Bool = true,
         searxngURL: String = ""
@@ -66,6 +71,7 @@ public struct SottoSettings: Sendable, Equatable {
         self.relayURL = relayURL
         self.ollamaHostOverride = ollamaHostOverride
         self.ollamaApiKey = ollamaApiKey
+        self.routeThroughProxy = routeThroughProxy
         self.manageModelEngine = manageModelEngine
         self.toolsEnabled = toolsEnabled
         self.searxngURL = searxngURL
@@ -73,13 +79,17 @@ public struct SottoSettings: Sendable, Equatable {
 
     /// The half of these settings the supervisor launches services with.
     public var serviceConfiguration: ServiceConfiguration {
-        ServiceConfiguration(
+        // The proxy fields apply only while the proxy is on and the URL is usable. A
+        // malformed value would reach the orchestrator as a broken `OLLAMA_HOST`.
+        let clean = sanitized()
+        let proxied = clean.routeThroughProxy && Self.proxyIssue(clean.ollamaHostOverride) == nil
+        return ServiceConfiguration(
             orchestratorPort: orchestratorPort,
             ollamaPort: ollamaPort,
             irohBindPort: irohBindPort,
             relayURL: relayURL,
-            ollamaHostOverride: ollamaHostOverride,
-            ollamaApiKey: ollamaApiKey,
+            ollamaHostOverride: proxied ? clean.ollamaHostOverride : "",
+            ollamaApiKey: proxied ? clean.ollamaApiKey : "",
             manageModelEngine: manageModelEngine,
             toolsEnabled: toolsEnabled,
             searxngURL: searxngURL
@@ -130,6 +140,9 @@ public struct SottoSettings: Sendable, Equatable {
         var issues: [SettingsIssue] = []
         issues.append(contentsOf: Self.portIssues(clean))
         if let issue = Self.relayIssue(clean.relayURL) {
+            issues.append(issue)
+        }
+        if clean.routeThroughProxy, let issue = Self.proxyIssue(clean.ollamaHostOverride) {
             issues.append(issue)
         }
         if let issue = Self.searxngIssue(clean.searxngURL) {
@@ -203,6 +216,20 @@ public struct SottoSettings: Sendable, Equatable {
             return SettingsIssue(
                 field: .searxngURL,
                 message: "Enter a full SearXNG URL, for example http://127.0.0.1:8888."
+            )
+        }
+        return nil
+    }
+
+    private static func proxyIssue(_ url: String) -> SettingsIssue? {
+        guard let parsed = URL(string: url),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = parsed.host, !host.isEmpty
+        else {
+            return SettingsIssue(
+                field: .ollamaHostOverride,
+                message: "Enter the proxy's full URL, for example http://127.0.0.1:3000, or turn the proxy off."
             )
         }
         return nil

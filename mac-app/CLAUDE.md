@@ -157,9 +157,50 @@ native macOS runner (no Xcode on Linux).
   `GET /v1/tools/policy`, so the pane shows the store, not an echo. A `404` shows "the brain is
   older than this app" instead of all-off toggles. `SOTTO_SEARXNG_URL` empty means no
   `web_search`; an enabled-but-withheld switch says "needs a SearXNG URL".
-- First run is a sheet whose dependency check resolves helpers with `ExecutableLocator`, the same
-  trusted-directory rule the runner launches by. Unreachable engine is `unknown`, not "no
-  models". Only a definitely-missing dependency blocks Continue.
+- First run is a sheet (`welcome, dependencies, model, launch, pairing, ready`) whose dependency
+  check resolves helpers with `ExecutableLocator`, the same trusted-directory rule the runner
+  launches by. Unreachable engine is `unknown`, not "no models". Only a definitely-missing
+  dependency blocks Continue.
+- **Model step** (`ModelChoiceModel`, `ModelStepView`). The recommended tag is `recommended` in the
+  bundled `comparison.json`, read by the server's rule (`ModelRecommendation`): the one suite
+  `package.sh` names in `EvalData/suite_version` (the only suite when there is no marker, none when
+  two, none when the marker is empty or names a missing suite: the server's built-in default is
+  never named in Swift), a file with both `recommended` and `rows`, a bare name spelled `:latest` (`ModelTag`). No tag
+  is named in Swift, tests (use `fake-model:1b`) or docs, and a dev build has none, so the step lists
+  what is pulled and preselects nothing. It reads the engine's own `GET /api/tags` (the brain is not
+  up yet), once per appearance of the view and on "Check again" (the model does not read on step
+  entry; an overtaken read is dropped by a counter), at the engine address in the saved settings
+  at that moment. It preselects the pick on file, else the recommended model, when pulled. A download
+  in flight or finished stays the selection across a reload. Continue is blocked only when the engine
+  answered and no pulled model is selected and no download started or finished (a line under the list
+  says why); an unreachable engine is unknown and never blocks.
+- **Download** is an explicit tap, never on step entry or Continue. It goes straight to Ollama's
+  `POST /api/pull` (`OllamaEnginePuller`, `EnginePulling`), because `/v1/models/pull` needs the
+  orchestrator and the sidecar peer identity, neither up during a first run. It always targets
+  Sotto's own engine authority, never the proxy. Same rule as the Models pane: finished only on the
+  terminal `success` line; a stream that stops is a failed, partial download. A non-200 answer fails
+  with the engine's own `{"error"}` text. Never call it in tests. VoiceOver hears quarter milestones of
+  the largest layer only (at most every 10 s), the outcome once, and "stopped" when Stop is pressed
+  (`DownloadAnnouncer`, `stoppedTag`); Stop is amber, never coral. An engine refusal shows the
+  engine's own text (`describeWorkspaceError`).
+- **Persistence** reuses the orchestrator's prefs file: `FileModelPickStore` writes
+  `{"active": <tag or null>}` to `~/Library/Application Support/SOTTO/model_prefs.json` (the app
+  sets no `SOTTO_MODEL_PREFS_FILE`) with `.atomic` (a unique temp, never the server's
+  `model_prefs.json.tmp`), default file mode like the server's writer. Choosing the recommended
+  model writes nothing, except `null` to clear a stale different pick. The pick is committed on
+  leaving the step; a failed write keeps the operator there. Never invent a fallback tag in the
+  orchestrator. **Trap:** the orchestrator reads the file once at startup, so a pick written while
+  the brain runs (Run setup again) applies only after the model engine and brain restart. The step
+  shows that note while `/health` answers; there is no restart action (the app has no supervisor
+  seam from the wizard), and the step never claims the model is live.
+- **Observability proxy** (`routeThroughProxy`, off by default) is a switch above
+  `ollamaHostOverride` and `ollamaApiKey` (`ProxyFields`, shared by the step and Settings -> Model
+  engine; the key is a `SecureField`). Off keeps the typed values but `serviceConfiguration`
+  applies none of them; on applies them only when the URL is a valid http(s) URL. A saved
+  configuration from before the flag loads as on when it already named a proxy. The first run
+  saves only the proxy fields (`saveProxyPreferences`), like the launch toggles, and saves nothing
+  while the switch is on with a bad URL; the step reports that (`modelStepBlocker`) and holds
+  Continue until the URL is valid or the switch is off.
 
 ## Supervision
 
@@ -290,6 +331,7 @@ native macOS runner (no Xcode on Linux).
 - The install swaps via a detached helper that waits for quit, moves the live bundle aside, and
   rolls back a failed copy. CI asserts the command sequence and rollback script, not the
   relaunch. Real-hardware swap is `test:manual`. No release is published yet, so no feed exists.
+- Async tests wait on the thing itself (a task's `value`, a fake's continuation gate, a `$published.values` loop), never on a fixed count of `Task.yield()` or a sleep. CI runners are loaded and a count that passes locally flakes there.
 
 ## Keeping this file current
 

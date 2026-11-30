@@ -73,12 +73,15 @@ struct OnboardingModelTests {
         model.advance()
         #expect(model.step == .dependencies)
         model.advance()
+        #expect(model.step == .model)
+        model.advance()
         #expect(model.step == .launch)
         model.advance()
         #expect(model.step == .pairing)
         model.back()
         #expect(model.step == .launch)
         // The first step has nothing behind it.
+        model.back()
         model.back()
         model.back()
         #expect(model.step == .welcome)
@@ -109,7 +112,7 @@ struct OnboardingModelTests {
 
         #expect(model.canAdvance)
         model.advance()
-        #expect(model.step == .launch)
+        #expect(model.step == .model)
     }
 
     @Test("re-checking picks up a dependency that was just installed")
@@ -169,6 +172,122 @@ struct OnboardingModelTests {
             #expect(!step.title.isEmpty)
             #expect(!step.blurb.isEmpty)
         }
+    }
+
+    // MARK: - The model step
+
+    private struct ChoiceRig {
+        let model: OnboardingModel
+        let choice: ModelChoiceModel
+        let picks: FakePickStore
+        let puller: FakePuller
+    }
+
+    private func makeChoiceHarness(
+        installed: [String]? = ["fake-model:1b"],
+        recommended: String? = "fake-model:1b"
+    ) -> ChoiceRig {
+        let engine = FakeEngineModels(installed)
+        let puller = FakePuller()
+        let picks = FakePickStore()
+        let choice = ModelChoiceModel(
+            recommended: recommended, installed: { try await engine.list() }, puller: puller, picks: picks
+        )
+        let model = OnboardingModel(
+            probe: FakeDependencyProbe(report: .allSatisfied),
+            store: FakeOnboardingStore(completed: false),
+            choice: choice
+        )
+        return ChoiceRig(model: model, choice: choice, picks: picks, puller: puller)
+    }
+
+    @Test("the model step is between the dependency check and always-on")
+    func modelStepPosition() throws {
+        let steps = OnboardingStep.allCases
+        #expect(try #require(steps.firstIndex(of: .dependencies)) + 1 == steps.firstIndex(of: .model))
+        #expect(try #require(steps.firstIndex(of: .model)) + 1 == steps.firstIndex(of: .launch))
+        #expect(!OnboardingStep.model.title.isEmpty)
+        #expect(!OnboardingStep.model.blurb.isEmpty)
+    }
+
+    @Test("Continue is held until the step has read the engine, then goes straight through")
+    func continueThroughDefaults() async {
+        let rig = makeChoiceHarness()
+        await rig.model.start()
+        rig.model.advance()
+        rig.model.advance()
+        #expect(rig.model.step == .model)
+        // The step's view reads the engine when it appears; the model does not read on entry.
+        #expect(!rig.choice.hasLoaded)
+        #expect(!rig.model.canAdvance)
+        await rig.choice.load()
+
+        #expect(rig.model.canAdvance)
+        rig.model.advance()
+        #expect(rig.model.step == .launch)
+        #expect(rig.picks.saves.isEmpty)
+    }
+
+    @Test("a blocker set on the model step holds Continue until it clears")
+    func modelStepBlocker() async {
+        let rig = makeChoiceHarness()
+        await rig.model.start()
+        rig.model.advance()
+        rig.model.advance()
+        await rig.choice.load()
+        #expect(rig.model.canAdvance)
+
+        rig.model.modelStepBlocker = "Enter the proxy's full URL"
+        #expect(!rig.model.canAdvance)
+        rig.model.advance()
+        #expect(rig.model.step == .model)
+        #expect(rig.picks.saves.isEmpty)
+
+        rig.model.modelStepBlocker = nil
+        #expect(rig.model.canAdvance)
+    }
+
+    @Test("with nothing pulled and no download, Continue holds on the model step")
+    func modelStepBlocks() async {
+        let rig = makeChoiceHarness(installed: [])
+        await rig.model.start()
+        rig.model.advance()
+        rig.model.advance()
+        await rig.choice.load()
+
+        #expect(!rig.model.canAdvance)
+        rig.model.advance()
+        #expect(rig.model.step == .model)
+        #expect(rig.puller.pulled.isEmpty)
+    }
+
+    @Test("an unreachable engine does not hold the walkthrough")
+    func modelStepUnknownDoesNotBlock() async {
+        let rig = makeChoiceHarness(installed: nil)
+        await rig.model.start()
+        rig.model.advance()
+        rig.model.advance()
+        await rig.choice.load()
+        #expect(rig.model.canAdvance)
+    }
+
+    @Test("leaving the model step writes the pick, and a failed write keeps the operator there")
+    func advanceCommits() async {
+        let rig = makeChoiceHarness(installed: ["fake-other:2b"], recommended: nil)
+        await rig.model.start()
+        rig.model.advance()
+        rig.model.advance()
+        await rig.choice.load()
+        rig.choice.select("fake-other:2b")
+        rig.picks.failure = FakePickError()
+
+        rig.model.advance()
+        #expect(rig.model.step == .model)
+
+        rig.picks.failure = nil
+        rig.model.advance()
+        #expect(rig.model.step == .launch)
+        #expect(rig.picks.saves == ["fake-other:2b"])
     }
 }
 

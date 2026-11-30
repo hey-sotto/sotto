@@ -25,6 +25,8 @@ func describeWorkspaceError(_ error: Error) -> String {
         "The brain answered in an unexpected shape: \(detail)"
     case OrchestratorError.truncatedStream:
         "The reply stopped before it finished."
+    case let error as EnginePullError:
+        error.message
     case let SidecarError.connectionFailed(reason):
         "Could not reach the transport: \(reason)"
     case let SidecarError.rpc(_, message):
