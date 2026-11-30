@@ -20,6 +20,53 @@
         }
     }
 
+    /// The waiting stage: this device is confirmed and the other device has not answered yet.
+    /// There is no Cancel: the sidecar cannot retract a sent decision, so the wait ends when
+    /// the other device confirms or its window closes. The text is announced once by
+    /// VoiceOver; the spinner is decorative so it never re-announces.
+    struct PairingWaitingStage: View {
+        static let waitingText =
+            "Confirmed on this device. Waiting for the other device. "
+                + "Pairing finishes when it confirms too, or ends when its window closes."
+
+        var body: some View {
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityHidden(true)
+                Text(Self.waitingText)
+                    .font(SottoFont.body(size: 13))
+                    .foregroundStyle(SottoColor.slate)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onAppear {
+                        // macOS has no live-region trait; post the announcement once.
+                        AccessibilityNotification.Announcement(Self.waitingText).post()
+                    }
+            }
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    /// The failed stage: a plain message and a way to start again.
+    struct PairingFailedStage: View {
+        let message: String
+        let onRetry: () -> Void
+
+        var body: some View {
+            VStack(spacing: 14) {
+                PairingResult(
+                    symbol: "exclamationmark.triangle.fill",
+                    tint: SottoColor.peach,
+                    title: "Pairing failed.",
+                    detail: message
+                )
+                Button("Try again", action: onRetry)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
     /// The Scan stage: the QR is the hero, with one line of guidance.
     struct PairingScanStage: View {
         let ticket: String
@@ -178,6 +225,12 @@
                 title: "Pairing failed.",
                 detail: "The offer timed out before the phone confirmed."
             )
+        }
+    }
+
+    #Preview("Waiting for the other device") {
+        PairingPreviewWindow {
+            PairingWaitingStage()
         }
     }
 

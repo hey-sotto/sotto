@@ -53,7 +53,7 @@
                     onReject: { Task { await model.reject() } }
                 )
             case .confirming:
-                PairingProgress(caption: "Finishing...")
+                PairingWaitingStage()
             case let .paired(nodeId):
                 PairingResult(
                     symbol: "checkmark.seal.fill",
@@ -66,12 +66,7 @@
                     .font(SottoFont.body(size: 13))
                     .foregroundStyle(SottoColor.slate)
             case let .failed(message):
-                PairingResult(
-                    symbol: "exclamationmark.triangle.fill",
-                    tint: SottoColor.peach,
-                    title: "Pairing failed.",
-                    detail: message
-                )
+                PairingFailedStage(message: message, onRetry: { model.begin() })
             }
         }
     }

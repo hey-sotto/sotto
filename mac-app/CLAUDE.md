@@ -15,6 +15,15 @@ native macOS runner (no Xcode on Linux).
 - `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness
   checks, telemetry, `LockController`.
 - `Sources/TransportClient`: sidecar control-socket client (pairing, trust, identity).
+- Pair window (`Sources/Pairing`): `PairingState.confirming` is the waiting phase ("Confirmed on this
+  device. Waiting for the other device. ...") while `driver.confirm(match: true)` is in flight. It has
+  no Cancel: `pair.cancel` after `pair.confirm` retracts nothing (both sides still commit if the peer
+  confirms), so `PairingModel.cancel()` is inert then and Esc and window close do nothing. A "no"
+  (`reject()`) settles on `cancelled` at once and the `match: false` call finishes in the background,
+  writing no state, so `begin()` works again. A peer window end arrives as `pairing_mismatch` (one
+  message covers it and a "no"), `bad_params` means our own window ended; every failure shows a fixed
+  line (raw text is logged), "may or may not have finished" after a sent confirm.
+  VoiceOver gets the waiting line once on appear (no live-region trait); coral is for failed only.
 - `Sources/SottoMenuBar`: the menu-bar app, `AppDelegate`, panic hot key.
 - `Sources/SottoDesign`: tokens, fonts, shared components. `Sources/Updater`, `Sources/Packaging`,
   `Sources/sotto-package`: self-update and the release-side CLI.
@@ -231,10 +240,14 @@ native macOS runner (no Xcode on Linux).
   else gets special entitlements. Runbook: `mac-app/README.md`.
 - **Signing and notary material never goes in repository secrets or the repo** (config-and-secrets.md
   section 5). `.github/workflows/release.yml` runs only on the self-hosted macOS runner labeled
-  `sotto-release`, reads `SOTTO_*` from `~/.config/sotto/release.env` (the `apk` job there adds the
-  Android keystore keys, see `app/CLAUDE.md`), and signs from a throwaway
+  `sotto-release`, reads `SOTTO_*` from `~/.config/sotto/release.env`, and signs from a throwaway
   keychain built from a local `.p12` (`SOTTO_SIGN_P12`) and deleted after. The login keychain is
   unreliable for headless `codesign` (`errSecInternalComponent`), and the job never touches it.
+- The `apk` job in the same workflow builds the phone app (`assembleRelease`, no `signingConfig`)
+  and signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the
+  upload), using a keystore and mode-600 pass files named in `release.env`; the keys reach only the
+  preflight and sign steps. Wake-word models come from `app/scripts/fetch-wake-models.sh` (hashes in
+  `app/wakeword-models.sha256`). Runbook: `mac-app/README.md`, "Android release APK".
 - Release triggers: the bump commit carries `[skip ci]`, which GitHub applies to the tag push too,
   so the `v*` tag alone never fires the workflow. `version-bump.yml` dispatches it explicitly
   (`gh workflow run`, `RELEASE_TOKEN`). `workflow_dispatch` rebuilds any tag.

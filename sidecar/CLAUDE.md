@@ -89,6 +89,9 @@ Gate: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warni
   decision in flight and trust committed on one side only (a ~17% flake). Any new
   sidecar-to-sidecar exchange whose last message matters must end the same way, or hand the close
   to exactly one side. Do not simplify the ack away.
+- **`pair.cancel` after `pair.confirm` is a no-op that still answers `cancelled:true`.** The decision
+  is already sent, so both sides still commit if the peer confirms. A UI must not offer it as an
+  abort. A silent peer's window end reaches the waiting side as `pairing_mismatch`.
 - **iroh selects one path per peer, not per connection.** The selected path is shared by every
   connection to that peer, so it can sit on another connection with a different address tuple,
   and then none of a new connection's own paths reads `is_selected()`. The `direct` flag
