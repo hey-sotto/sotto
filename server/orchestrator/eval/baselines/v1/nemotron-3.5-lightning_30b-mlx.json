@@ -2287,7 +2287,7 @@
     "off"
   ],
   "verdict": {
-    "code": "weaker",
-    "summary": "Usable, weaker than the recommended model"
+    "code": "comparable",
+    "summary": "Comparable to the recommended model"
   }
 }

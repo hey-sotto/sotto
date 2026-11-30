@@ -5,8 +5,7 @@
   },
   "gemma4:26b-mlx": {
     "family": "Gemma",
-    "multimodal": false,
-    "engine_version": "0.32.5"
+    "multimodal": false
   },
   "gemma4:31b-it-qat": {
     "family": "Gemma",
@@ -14,8 +13,7 @@
   },
   "gemma4:31b-mlx": {
     "family": "Gemma",
-    "multimodal": false,
-    "engine_version": "0.32.5"
+    "multimodal": false
   },
   "gemma4:e2b-mlx": {
     "family": "Gemma",
@@ -23,8 +21,7 @@
   },
   "gemma4:e4b": {
     "family": "Gemma",
-    "multimodal": false,
-    "engine_version": "0.32.5"
+    "multimodal": false
   },
   "hf.co/badtheorylabs/BTL-4-Compact": {
     "family": "BTL",

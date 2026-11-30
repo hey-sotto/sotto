@@ -83,14 +83,22 @@ the scripts `scripts/eval_*` and `scripts/prompt_notes_*`, and the generated pag
   grouped by dimension (safety, grounded_honesty, factual_correctness first; unknown dimensions get
   a label derived from the id). Do not reintroduce hardcoded verdict copy there; add a test with a
   synthetic `judged.json` (the `make_judged` fixture in `tests/eval/pagegen/conftest.py`).
-- Published state: 16 models measured on pinned Ollama 0.32.5 (plus 0.32.14 and 0.40.13 for models
-  that need them, never recommendable). The recommended model is `gemma4:31b-mlx`. No model ships
+- Published state: 16 models. Six (the Gemma 31b-mlx, 26b-mlx, 12b-mlx, e4b and 31b-it-qat tags and
+  `qwen3.8:27b-mlx`) are measured on the pinned Ollama 0.40.19. The other ten stay as historical
+  measurements on 0.32.5, 0.32.14 or 0.40.13, shown with an "off" engine stamp, and cannot be
+  recommended until measured again on the pin. The recommended model is `gemma4:31b-mlx`. No model ships
   tuned, so the Untuned column and prompt-notes section stay hidden.
 
 ## The Ollama pin
 
-The leaderboard and all tuning run on Ollama 0.32.5, the engine the mini is pinned to. Do not
-upgrade it: 0.32.14 breaks `think:false` for Gemma (ollama/ollama#17823). `prompt_notes_tune.py
+The leaderboard and all tuning run on Ollama 0.40.19, the engine the mini is pinned to
+(`comparison_build.PINNED_ENGINE`, `prompt_notes_tune.PINNED_ENGINE`, and the `pinned_engine` the
+mac-app engine check reads from `comparison.json`). Moving it means re-measuring Gemma with thinking
+off (0.32.14 broke `think:false`, ollama/ollama#17823), re-running the baselines, and rebuilding
+`comparison.json` and the pages. A baseline's host label carries its engine
+(`reference:mini-ollama-X.Y.Z`); `models.json` `engine_version` is only for labels without one. A
+baseline's embedded `verdict` must equal its `comparison.json` row (`test_baseline_artifacts.py`), so
+update it after a rebuild when a verdict moves. `prompt_notes_tune.py
 init` refuses any other engine unless `--allow-engine VERSION` names it. The `--judge-ollama-host`
 flag lets the judge run on a different engine than the model under test (the judge client falls
 back to `--ollama-host` when unset).

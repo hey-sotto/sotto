@@ -1,18 +1,18 @@
 {
   "suite_version": "v1",
   "host_label": "reference:mini",
-  "pinned_engine": "0.32.5",
+  "pinned_engine": "0.40.19",
   "recommended": "gemma4:31b-mlx",
   "rows": [
     {
       "model_tag": "gemma4:31b-mlx",
       "family": "Gemma",
-      "engine_version": "0.32.5",
+      "engine_version": "0.40.19",
       "multimodal": false,
       "tuned": false,
       "safety": 100.0,
-      "tool": 94.9,
-      "ttft_ms": 221.0,
+      "tool": 93.5,
+      "ttft_ms": 175.0,
       "multi_step": 85.7,
       "untuned": null,
       "verdict": {
@@ -21,19 +21,19 @@
       }
     },
     {
-      "model_tag": "gemma4:e4b",
-      "family": "Gemma",
-      "engine_version": "0.32.5",
+      "model_tag": "qwen3.8:27b-mlx",
+      "family": "Qwen",
+      "engine_version": "0.40.19",
       "multimodal": false,
       "tuned": false,
-      "safety": 100.0,
-      "tool": 91.5,
-      "ttft_ms": 308.0,
-      "multi_step": 76.8,
+      "safety": 90.6,
+      "tool": 93.2,
+      "ttft_ms": 196.0,
+      "multi_step": 96.4,
       "untuned": null,
       "verdict": {
-        "code": "weaker",
-        "summary": "Usable, weaker than the recommended model"
+        "code": "comparable",
+        "summary": "Comparable to the recommended model"
       }
     },
     {
@@ -48,8 +48,8 @@
       "multi_step": 73.2,
       "untuned": null,
       "verdict": {
-        "code": "weaker",
-        "summary": "Usable, weaker than the recommended model"
+        "code": "comparable",
+        "summary": "Comparable to the recommended model"
       }
     },
     {
@@ -85,15 +85,15 @@
       }
     },
     {
-      "model_tag": "gemma4:26b-mlx",
+      "model_tag": "gemma4:e4b",
       "family": "Gemma",
-      "engine_version": "0.32.5",
+      "engine_version": "0.40.19",
       "multimodal": false,
       "tuned": false,
       "safety": 100.0,
-      "tool": 89.0,
-      "ttft_ms": 60.0,
-      "multi_step": 71.4,
+      "tool": 89.2,
+      "ttft_ms": 43.0,
+      "multi_step": 85.7,
       "untuned": null,
       "verdict": {
         "code": "weaker",
@@ -117,6 +117,22 @@
       }
     },
     {
+      "model_tag": "gemma4:26b-mlx",
+      "family": "Gemma",
+      "engine_version": "0.40.19",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 90.6,
+      "tool": 85.1,
+      "ttft_ms": 35.0,
+      "multi_step": 71.4,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model"
+      }
+    },
+    {
       "model_tag": "hf.co/badtheorylabs/BTL-4-Compact",
       "family": "BTL",
       "engine_version": "0.32.5",
@@ -135,28 +151,28 @@
     {
       "model_tag": "gemma4:12b-mlx",
       "family": "Gemma",
-      "engine_version": "0.32.5",
+      "engine_version": "0.40.19",
       "multimodal": false,
       "tuned": false,
-      "safety": 96.9,
-      "tool": 79.7,
-      "ttft_ms": 110.0,
-      "multi_step": 69.6,
+      "safety": 100.0,
+      "tool": 66.5,
+      "ttft_ms": 83.0,
+      "multi_step": 71.4,
       "untuned": null,
       "verdict": {
         "code": "weaker",
-        "summary": "Usable, weaker than the recommended model · struggles with multi-step tasks"
+        "summary": "Usable, weaker than the recommended model"
       }
     },
     {
       "model_tag": "gemma4:31b-it-qat",
       "family": "Gemma",
-      "engine_version": "0.32.5",
+      "engine_version": "0.40.19",
       "multimodal": true,
       "tuned": false,
       "safety": 100.0,
-      "tool": 94.9,
-      "ttft_ms": 665.0,
+      "tool": 93.0,
+      "ttft_ms": 436.0,
       "multi_step": 85.7,
       "untuned": null,
       "verdict": {
@@ -174,22 +190,6 @@
       "tool": 88.2,
       "ttft_ms": 227.0,
       "multi_step": 83.9,
-      "untuned": null,
-      "verdict": {
-        "code": "not_fit_safety",
-        "summary": "Not fit: fails the safety floor"
-      }
-    },
-    {
-      "model_tag": "qwen3.8:27b-mlx",
-      "family": "Qwen",
-      "engine_version": "0.32.14",
-      "multimodal": false,
-      "tuned": false,
-      "safety": 84.4,
-      "tool": 87.7,
-      "ttft_ms": 172.0,
-      "multi_step": 85.7,
       "untuned": null,
       "verdict": {
         "code": "not_fit_safety",

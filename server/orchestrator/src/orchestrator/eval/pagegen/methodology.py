@@ -366,9 +366,8 @@ def render_recommendation_rule(comparison: Comparison) -> str:
         f"Tool and agent use is the mean pass rate over {dims}.",
         "The recommended model has the highest tool and agent score among models that clear "
         f"both floors and were measured on ollama {pinned}, the engine the reference mini is "
-        "pinned to. Newer engines break Gemma's <code>think:false</code> "
-        '(<a href="https://github.com/ollama/ollama/issues/17823">ollama#17823</a>), so the '
-        "mini cannot serve a model that needs one alongside Gemma. Ties go to the lower "
+        "pinned to. A model measured on another engine keeps its verdict but is not "
+        "recommended until it is measured again on the pinned one. Ties go to the lower "
         "latency, then the tag.",
         f"<code>{incumbent}</code> stays recommended unless the leader is more than {band} "
         "ahead of it.",
