@@ -163,8 +163,10 @@ public struct ProcessServiceRunner: ServiceRunner {
     }
 
     /// The `Contents` subdirectory holding the orchestrator's PyInstaller onedir build
-    /// (the `sotto-orchestrator` executable beside its `_internal` libraries).
-    public static let bundledOrchestratorDirectory = "Contents/Helpers/sotto-orchestrator"
+    /// (the `sotto-orchestrator` executable beside its `_internal` libraries). It is under
+    /// Resources, not Helpers: codesign treats every entry in `Contents/Helpers` as nested
+    /// code, so the folder's data files would fail the outer app signature.
+    public static let bundledOrchestratorDirectory = "Contents/Resources/sotto-orchestrator"
 
     /// The default trusted resolution directories for the running app, bundle first.
     public static var defaultTrustedDirectories: [URL] {

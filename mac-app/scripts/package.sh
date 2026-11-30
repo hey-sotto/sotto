@@ -18,12 +18,12 @@
 # Contents/Resources/AppIcon.icns, which CFBundleIconFile names.
 #
 # Bundled service helpers. The supervisor resolves each service executable inside the
-# bundle first (Contents/Helpers/sotto-orchestrator for the orchestrator, then
+# bundle first (Contents/Resources/sotto-orchestrator for the orchestrator, then
 # Contents/MacOS), then the standard package-manager and system locations, never PATH (see ProcessServiceRunner). This script stages the helpers it
 # can build reproducibly:
 #   - the Rust iroh sidecar (sotto-sidecar), built from ../../sidecar with cargo.
 #   - the orchestrator (sotto-orchestrator), a PyInstaller onedir folder built by
-#     build-orchestrator.sh and staged at Contents/Helpers/sotto-orchestrator/, which the
+#     build-orchestrator.sh and staged at Contents/Resources/sotto-orchestrator/, which the
 #     supervisor resolves ahead of Contents/MacOS. SOTTO_ORCHESTRATOR_BIN overrides it.
 # Ollama is not vendored: it is a large, separately-pinned third party binary the
 # runner resolves from its standard install location (/opt/homebrew/bin, /usr/local/bin)
@@ -56,7 +56,7 @@
 #   SOTTO_UPDATE_PUBLIC_KEY   base64 Ed25519 public key releases are signed with
 #                             (optional, required together with the feed URL).
 #   SOTTO_ORCHESTRATOR_BIN   Dev override: a prebuilt orchestrator binary (staged in
-#                            Contents/MacOS) or folder (staged in Contents/Helpers)
+#                            Contents/MacOS) or folder (staged in Contents/Resources)
 #                            used instead of building one (default: unset, build).
 set -euo pipefail
 
@@ -136,7 +136,7 @@ cp "$sidecar_bin" "$contents_dir/MacOS/sotto-sidecar"
 staged_helpers+=("$contents_dir/MacOS/sotto-sidecar")
 
 # The orchestrator. By default it is built here as a self-contained PyInstaller onedir
-# folder and staged whole at Contents/Helpers/sotto-orchestrator/, signed inside out by
+# folder and staged whole at Contents/Resources/sotto-orchestrator/, signed inside out by
 # stage-orchestrator.sh. A failed build fails the package. SOTTO_ORCHESTRATOR_BIN is a dev
 # override naming a prebuilt single binary or folder, staged instead of building.
 orchestrator_bin="${SOTTO_ORCHESTRATOR_BIN:-}"

@@ -7,7 +7,7 @@
 #
 # SOURCE is either the PyInstaller onedir folder (sotto-orchestrator plus _internal) or a
 # single prebuilt binary (the SOTTO_ORCHESTRATOR_BIN dev override).
-#   folder build  -> Contents/Helpers/sotto-orchestrator/   (the supervisor resolves it first)
+#   folder build  -> Contents/Resources/sotto-orchestrator/   (the supervisor resolves it first)
 #   single binary -> Contents/MacOS/sotto-orchestrator
 #
 # Signing is inside out: every nested Mach-O (dylibs, extension modules), deepest path
@@ -43,7 +43,7 @@ if [[ -d "$source_path" ]]; then
         exit 1
     fi
     echo "==> Staging the orchestrator (folder build) from $source_path"
-    dest="$contents_dir/Helpers/sotto-orchestrator"
+    dest="$contents_dir/Resources/sotto-orchestrator"
     rm -rf "$dest"
     mkdir -p "$(dirname "$dest")"
     cp -R "$source_path" "$dest"

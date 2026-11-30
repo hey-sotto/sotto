@@ -70,11 +70,11 @@ final class OrchestratorStagingTests: XCTestCase {
         return (process.terminationStatus, String(bytes: data, encoding: .utf8) ?? "")
     }
 
-    func testAFolderBuildIsStagedWholeUnderHelpers() throws {
+    func testAFolderBuildIsStagedWholeUnderResources() throws {
         let contents = root.appendingPathComponent("Sotto.app/Contents")
         let result = try stage(source: makeFolderBuild(), contents: contents)
         XCTAssertEqual(result.status, 0, result.output)
-        let helper = contents.appendingPathComponent("Helpers/sotto-orchestrator")
+        let helper = contents.appendingPathComponent("Resources/sotto-orchestrator")
         XCTAssertTrue(fm.isExecutableFile(atPath: helper.appendingPathComponent("sotto-orchestrator").path))
         XCTAssertTrue(fm.fileExists(atPath: helper.appendingPathComponent("_internal/libpython.dylib").path))
         XCTAssertTrue(fm.fileExists(atPath: helper.appendingPathComponent("_internal/pkg/sub/ext.so").path))
@@ -90,7 +90,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let result = try stage(source: binary, contents: contents)
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertTrue(fm.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/sotto-orchestrator").path))
-        XCTAssertFalse(fm.fileExists(atPath: contents.appendingPathComponent("Helpers").path))
+        XCTAssertFalse(fm.fileExists(atPath: contents.appendingPathComponent("Resources").path))
         XCTAssertTrue(result.output.contains("single binary"), "the output says which source it staged")
     }
 
@@ -119,7 +119,7 @@ final class OrchestratorStagingTests: XCTestCase {
         XCTAssertEqual(lines.count, 3, "every Mach-O is signed once: \(lines)")
         XCTAssertTrue(lines[0].hasSuffix("_internal/pkg/sub/ext.so"), "deepest first: \(lines)")
         XCTAssertTrue(lines[1].hasSuffix("_internal/libpython.dylib"), "\(lines)")
-        XCTAssertTrue(lines[2].hasSuffix("Helpers/sotto-orchestrator/sotto-orchestrator"), "main last: \(lines)")
+        XCTAssertTrue(lines[2].hasSuffix("Resources/sotto-orchestrator/sotto-orchestrator"), "main last: \(lines)")
         for line in lines {
             XCTAssertTrue(line.contains("--options runtime"), line)
             XCTAssertTrue(line.contains("--timestamp"), line)
@@ -134,8 +134,8 @@ final class OrchestratorStagingTests: XCTestCase {
         let contents = root.appendingPathComponent("Sotto.app/Contents")
         let result = try stage(source: makeFolderBuild(), contents: contents)
         XCTAssertEqual(result.status, 0, result.output)
-        let main = contents.appendingPathComponent("Helpers/sotto-orchestrator/sotto-orchestrator").path
-        for path in [main, contents.appendingPathComponent("Helpers/sotto-orchestrator/_internal/libpython.dylib").path] {
+        let main = contents.appendingPathComponent("Resources/sotto-orchestrator/sotto-orchestrator").path
+        for path in [main, contents.appendingPathComponent("Resources/sotto-orchestrator/_internal/libpython.dylib").path] {
             let verify = try run("/usr/bin/codesign", ["--verify", "--strict", path])
             XCTAssertEqual(verify.status, 0, verify.output)
         }
@@ -149,7 +149,7 @@ final class OrchestratorStagingTests: XCTestCase {
         }
         let dylib = try run(
             "/usr/bin/codesign",
-            ["-d", "--entitlements", "-", contents.appendingPathComponent("Helpers/sotto-orchestrator/_internal/libpython.dylib").path]
+            ["-d", "--entitlements", "-", contents.appendingPathComponent("Resources/sotto-orchestrator/_internal/libpython.dylib").path]
         )
         XCTAssertFalse(dylib.output.contains("allow-jit"), "nothing but the main executable gets entitlements")
     }
@@ -164,7 +164,7 @@ final class OrchestratorStagingTests: XCTestCase {
 
     func testStagingScriptStagesTheDirectoryTheSupervisorResolves() throws {
         let script = try String(contentsOf: scripts.appendingPathComponent("stage-orchestrator.sh"), encoding: .utf8)
-        XCTAssertTrue(script.contains("Helpers/sotto-orchestrator"))
+        XCTAssertTrue(script.contains("Resources/sotto-orchestrator"))
     }
 
     private func run(_ tool: String, _ arguments: [String]) throws -> (status: Int32, output: String) {

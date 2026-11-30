@@ -200,9 +200,24 @@ native macOS runner (no Xcode on Linux).
 
 ## Packaging, signing, release
 
-- `scripts/package.sh` stages the built sidecar into the `.dmg`. The orchestrator is staged only
-  when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained build (no PyInstaller step yet).
-  Ollama is resolved from its install path, not vendored. Clean-Mac smoke of a `.dmg` is human.
+- `scripts/package.sh` stages the built sidecar into `Contents/MacOS` and builds the orchestrator
+  (`scripts/build-orchestrator.sh`: PyInstaller onedir from `server/orchestrator/packaging/orchestrator.spec`,
+  in a private uv env with the build-only `packaging` extra, never `dev`). A failed build fails the
+  package. `stage-orchestrator.sh` stages the folder whole at `Contents/Resources/sotto-orchestrator/`
+  (executable plus `_internal`) and signs it. `SOTTO_ORCHESTRATOR_BIN` is a dev override: a prebuilt
+  folder (staged the same way) or a single binary (staged in `Contents/MacOS`); the script output says
+  which. Ollama is resolved from its install path, not vendored. Clean-Mac smoke of a `.dmg` is human.
+- **The orchestrator folder must not live in `Contents/Helpers`.** codesign treats every entry
+  there as nested code, so the folder's data files (`.py`, `.dist-info`) fail the outer app
+  signature ("code object is not signed at all"). `ProcessServiceRunner.bundledOrchestratorDirectory`
+  names the Resources path; it is the first trusted directory, then `Contents/MacOS` (sidecar).
+- Signing order is inside out: every nested Mach-O (dylibs, `.so`), deepest path first, then the
+  `sotto-orchestrator` executable last, all with the hardened runtime. Only that executable gets
+  `Signing/orchestrator.entitlements`; then the sidecar, then the app. Do not sign the app first or
+  `--deep`-sign it. `OrchestratorStagingTests` pins the order with a logging codesign stub.
+- The frozen build finds `migrations/` through `db.alembic_ini_path()` (`sys._MEIPASS`). A new
+  runtime data file or dynamically imported module needs a line in the spec, or the frozen app
+  fails only at the point it is used. The smoke is the stub-engine run in `mac-app/README.md`.
 - The orchestrator needs eval data at runtime. `package.sh` stages
   `eval/comparison/<suite>/comparison.json` into `Contents/Resources/EvalData` and fails if it is
   missing; the orchestrator spec sets `SOTTO_EVAL_DATA_DIR` from the bundle

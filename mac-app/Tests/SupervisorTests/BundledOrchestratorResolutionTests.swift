@@ -6,7 +6,7 @@ import Foundation
 import XCTest
 
 /// The orchestrator ships as a PyInstaller onedir folder at
-/// `Contents/Helpers/sotto-orchestrator/`, so the runner must resolve it there, ahead of
+/// `Contents/Resources/sotto-orchestrator/`, so the runner must resolve it there, ahead of
 /// every other trusted directory, while the sidecar keeps resolving from `Contents/MacOS`.
 final class BundledOrchestratorResolutionTests: XCTestCase {
     private var root: URL!
@@ -34,7 +34,7 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
         let directories = ProcessServiceRunner.trustedDirectories(forBundleAt: bundle)
         XCTAssertEqual(
             directories.first?.path,
-            bundle.appendingPathComponent("Contents/Helpers/sotto-orchestrator").path
+            bundle.appendingPathComponent("Contents/Resources/sotto-orchestrator").path
         )
         XCTAssertEqual(
             directories.dropFirst().first?.path,
@@ -47,7 +47,7 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
         let bundle = root.appendingPathComponent("Sotto.app")
         let helper = try makeExecutable(
             "sotto-orchestrator",
-            in: bundle.appendingPathComponent("Contents/Helpers/sotto-orchestrator")
+            in: bundle.appendingPathComponent("Contents/Resources/sotto-orchestrator")
         )
         _ = try makeExecutable("sotto-orchestrator", in: bundle.appendingPathComponent("Contents/MacOS"))
         let locator = ExecutableLocator(
@@ -65,10 +65,19 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
         XCTAssertEqual(locator.locate("sotto-sidecar")?.path, sidecar.path)
     }
 
-    func testTheDefaultListLeadsWithTheMainBundlesHelpersFolder() {
+    func testTheDefaultListLeadsWithTheMainBundlesResourcesFolder() {
         XCTAssertEqual(
             ProcessServiceRunner.defaultTrustedDirectories.first?.lastPathComponent,
             "sotto-orchestrator"
         )
+    }
+
+    func testStagingScriptStagesExactlyWhereTheRunnerLooks() throws {
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("scripts/stage-orchestrator.sh")
+        let source = try String(contentsOf: script, encoding: .utf8)
+        let relative = ProcessServiceRunner.bundledOrchestratorDirectory
+        XCTAssertTrue(source.contains(relative.replacingOccurrences(of: "Contents/", with: "")))
     }
 }

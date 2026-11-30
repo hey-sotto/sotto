@@ -98,12 +98,14 @@ SwiftPM build has no `actool` step, so an `.icns` is the portable form here.
 ### Bundled native service helpers
 
 The supervisor resolves each service executable inside the bundle first
-(`Contents/MacOS`), then the standard package-manager and system locations, never
+(`Contents/Resources/sotto-orchestrator`, then `Contents/MacOS`), then the standard package-manager and system locations, never
 `PATH`. `package.sh` stages the helpers it can build reproducibly:
 
 - the Rust iroh sidecar (`sotto-sidecar`), built from [`../sidecar`](../sidecar).
-- the orchestrator (`sotto-orchestrator`), copied from `SOTTO_ORCHESTRATOR_BIN` when set
-  (a self-contained build produced separately).
+- the orchestrator (`sotto-orchestrator`), a PyInstaller onedir folder built by
+  `scripts/build-orchestrator.sh` and staged whole at `Contents/Resources/sotto-orchestrator/`
+  (not `Contents/Helpers`, which codesign treats as nested code). Set `SOTTO_ORCHESTRATOR_BIN`
+  to a prebuilt folder or single binary to skip the build (a dev override).
 
 Ollama is not vendored (it is a large, separately-pinned third-party binary the runner
 resolves from `/opt/homebrew/bin`, `/usr/local/bin`, or an install path an installer
