@@ -679,3 +679,16 @@ def test_publishing_a_release_does_not_print_the_private_key_to_the_terminal() -
     assert "rm ~/.config/sotto/update-key.pair" in text
     assert "plain terminal with no agent attached" in text
     assert "in an editor" not in text
+
+
+def test_step_c_removes_a_partial_key_when_keygen_fails() -> None:
+    text = (
+        README.read_text().split("### Publishing a release", 1)[1].split("### Owner runbook", 1)[0]
+    )
+    assert "set -e" in text
+    assert "|| rm -f ~/.config/sotto/update-key" in text
+
+
+def test_quickstart_says_to_skip_the_pairing_step_before_the_services_run() -> None:
+    quickstart = (README.parent.parent / "docs" / "quickstart.md").read_text()
+    assert "skip the pairing step" in quickstart

@@ -171,6 +171,65 @@ final class MakeAppcastScriptTests: XCTestCase {
         XCTAssertTrue(result.err.contains("git work tree"), result.err)
     }
 
+    func testASymlinkedKeyIsCheckedOnItsTarget() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
+        let dir = try scratch()
+        let real = dir.appendingPathComponent("real")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let (target, pub) = try makeKey(in: real)
+        let link = dir.appendingPathComponent("link-key")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let result = try appcast(dir, key: link, publicKey: pub)
+        XCTAssertEqual(result.status, 0, result.err)
+    }
+
+    func testASymlinkToAGroupReadableKeyNamesTheTarget() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
+        let dir = try scratch()
+        let real = dir.appendingPathComponent("real")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let (target, pub) = try makeKey(in: real, mode: 0o644)
+        let link = dir.appendingPathComponent("link-key")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let result = try appcast(dir, key: link, publicKey: pub)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.err.contains("readable by group or others (mode 644)"), result.err)
+        XCTAssertTrue(result.err.contains("real/update-key"), result.err)
+    }
+
+    func testASymlinkIntoAGitWorkTreeIsRefused() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
+        let dir = try scratch()
+        let other = dir.appendingPathComponent("another-clone")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let gitInit = try run(URL(fileURLWithPath: "/usr/bin/git"), ["-C", other.path, "init", "--quiet"])
+        XCTAssertEqual(gitInit.status, 0, gitInit.err)
+        let (target, pub) = try makeKey(in: other)
+        let outside = dir.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let link = outside.appendingPathComponent("link-key")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let result = try appcast(outside, key: link, publicKey: pub)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.err.contains("git work tree"), result.err)
+    }
+
+    func testAGitErrorFailsClosed() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
+        let dir = try scratch()
+        let (key, pub) = try makeKey(in: dir)
+        let bin = dir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let fake = bin.appendingPathComponent("git")
+        try "#!/bin/sh\necho 'fatal: detected dubious ownership in repository' >&2\nexit 128\n"
+            .write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        let path = bin.path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin")
+        let result = try appcast(dir, key: key, publicKey: pub, environment: ["PATH": path])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.err.contains("could not check"), result.err)
+    }
+
     func testASignatureThatDoesNotMatchThePublicKeyIsRefused() throws {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: packager.path), "sotto-package not built")
         let dir = try scratch()

@@ -52,8 +52,8 @@ and an Android phone (GrapheneOS is the one Sotto is built and tested on).
 5. **Always on.** Choose whether Sotto starts when you log in and whether it opens its
    window at launch. Both are in Settings later.
 6. **Start the services.** The first-run steps do not start them, and pairing needs them
-   running. Continue to the end of the first run, press Done, open Services, and press
-   Start all. Wait until each required service shows running.
+   running. Continue through the first run and skip the pairing step (the services are
+   not running yet; you pair in step 9). Press Done, open Services, and press Start all. Wait until each required service shows running.
 7. **Install the phone app, after checking it.** Download `sotto-<version>.apk` from the
    same Releases page on a computer, not the phone. Compare its signing certificate
    with the APK signing certificate SHA-256 in the release notes and with the value in

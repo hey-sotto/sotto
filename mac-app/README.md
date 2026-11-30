@@ -159,9 +159,10 @@ only the public half:
 
 ```bash
 mkdir -p ~/.config/sotto && chmod 700 ~/.config/sotto
-( umask 077
+( set -e; umask 077
   swift run --package-path mac-app sotto-package keygen > ~/.config/sotto/update-key.pair
-  sed -n 's/^private: //p' ~/.config/sotto/update-key.pair > ~/.config/sotto/update-key )
+  sed -n 's/^private: //p' ~/.config/sotto/update-key.pair > ~/.config/sotto/update-key
+) || rm -f ~/.config/sotto/update-key ~/.config/sotto/update-key.pair
 sed -n 's/^public: //p' ~/.config/sotto/update-key.pair
 rm ~/.config/sotto/update-key.pair
 ```

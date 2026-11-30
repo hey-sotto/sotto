@@ -54,12 +54,27 @@ done
 [[ -n "$dmg" && -f "$dmg" ]] || fail "--dmg must name an existing .dmg"
 [[ -n "$key" && -f "$key" ]] || fail "--key must name the private key file"
 
+# Resolve a symlink first so every check below runs on the file that holds the key.
 key_dir="$(cd "$(dirname "$key")" && pwd -P)"
+key="$key_dir/$(basename "$key")"
+if [[ -L "$key" ]]; then
+    link_target="$(readlink "$key")"
+    [[ "$link_target" == /* ]] || link_target="$key_dir/$link_target"
+    [[ -f "$link_target" ]] || fail "the key link $key does not point at a file"
+    key_dir="$(cd "$(dirname "$link_target")" && pwd -P)"
+    key="$key_dir/$(basename "$link_target")"
+    [[ ! -L "$key" ]] || fail "the key is a chain of symlinks ($key). Pass the real file."
+fi
 case "$key_dir/" in
     "$repo_root"/*) fail "the private key is inside this repository ($key_dir). Keep it offline, outside the checkout." ;;
 esac
-if git -C "$key_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    fail "the private key is inside a git work tree ($key_dir). Keep it outside every repository."
+# Fail closed: only a clean "not a git repository" answer counts as outside a work tree.
+command -v git >/dev/null 2>&1 || fail "could not check whether the private key is in a git work tree: git is not installed"
+git_out="$(LC_ALL=C git -C "$key_dir" rev-parse --is-inside-work-tree 2>&1)" && git_rc=0 || git_rc=$?
+if [[ $git_rc -eq 0 ]]; then
+    [[ "$git_out" == "true" ]] && fail "the private key is inside a git work tree ($key_dir). Keep it outside every repository."
+elif [[ "$git_out" != *"not a git repository"* ]]; then
+    fail "could not check whether the private key is in a git work tree ($key_dir): $git_out"
 fi
 
 if [[ -z "$version" ]]; then
