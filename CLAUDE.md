@@ -156,7 +156,7 @@ uv run ruff format --check .
 uv run ruff check .
 uv run pytest                 # defaults to -m 'not gpu': no model, GPU, or network needed
 
-# live model-serving tests, self-hosted Mac only (ci-gpu.yml)
+# live model-serving tests, self-hosted Mac only (ci-gpu.yml in the private sotto-ops repo)
 uv run pytest -m gpu          # needs a real Ollama; reuses the loaded chat model, else the recommended one
 
 # iroh sidecar (Rust):   cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
@@ -168,11 +168,12 @@ On `main`, the required checks are the `ci.yml` **`CI gate`** job and **`CLAUDE.
 updated`**. `CI gate` is an aggregate: it depends on every component gate (the
 always-run Python gate plus the path-filtered Rust, Android, Swift, relay, integration,
 and docs gates) and passes only if each one succeeded or was skipped as not applicable.
-`ci-gpu.yml` is a supplementary hardware signal on the mini. It runs on a pull request
-only when the repository variable `GPU_CI_ENABLED` is `true` (a manual dispatch always
-runs it), because it loads the served model on the owner's working machine. It sets no
-`SOTTO_MODEL` on purpose (a fixed tag left a second model resident beside the served
-one); do not put one back.
+This repo has no self-hosted job (a runner serves private repositories only). The GPU suite
+and the release run from the private `sotto-ops` repo, which checks this one out at a pinned
+SHA. Its `ci-gpu.yml` is a supplementary hardware signal on the mini: a daily poll of `main`
+(only when `GPU_CI_ENABLED` is `true` there) or a manual dispatch, because it loads the served
+model on the owner's working machine. It sets no `SOTTO_MODEL` on purpose (a fixed tag left a
+second model resident beside the served one); do not put one back.
 
 ## Conventions
 

@@ -97,10 +97,11 @@ def _ci_python_version() -> str:
     return versions.pop()
 
 
-def test_release_workflow_installs_the_python_ci_tests() -> None:
-    release = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    versions = set(re.findall(r"uv python install (\S+)", release))
-    assert versions == {_ci_python_version()}, versions
+def test_ci_tests_the_python_the_ops_release_workflow_installs() -> None:
+    # The release workflow is in the private sotto-ops repo and runs `uv python install 3.13`
+    # (its tests pin that). This canary fails when CI moves to another version, so the ops
+    # workflow and its test are updated in the same change.
+    assert _ci_python_version() == "3.13"
 
 
 def _run_build_script(tmp_path: Path) -> list[str]:
