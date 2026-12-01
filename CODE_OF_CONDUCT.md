@@ -11,7 +11,7 @@ discussions, commits, or any other channel used by the project).
 
 If you experience or witness behavior that violates this code of conduct, please
 report it through GitHub's
-[private reporting](https://github.com/doyled-it/sotto/security/advisories/new) flow,
+[private reporting](https://github.com/hey-sotto/sotto/security/advisories/new) flow,
 or by emailing the maintainer listed in the repository profile. Reports are reviewed
 and handled privately. Maintainers who do not follow or enforce the code of conduct
 in good faith may face temporary or permanent consequences as determined by the

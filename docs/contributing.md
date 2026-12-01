@@ -22,7 +22,7 @@ and the [setup guide](setup.md) for the phase-by-phase build order.
 ## How to contribute
 
 The full workflow lives in
-[CONTRIBUTING.md](https://github.com/doyled-it/sotto/blob/main/CONTRIBUTING.md)
+[CONTRIBUTING.md](https://github.com/hey-sotto/sotto/blob/main/CONTRIBUTING.md)
 at the repository root. The short version:
 
 - **Read the map first.** The [architecture overview](architecture.md) explains
@@ -46,7 +46,7 @@ at the repository root. The short version:
   tests. The orchestrator suite uses in-process transports, so it stays fast and
   offline.
 - **Be kind.** Participation is governed by the
-  [CODE_OF_CONDUCT.md](https://github.com/doyled-it/sotto/blob/main/CODE_OF_CONDUCT.md).
+  [CODE_OF_CONDUCT.md](https://github.com/hey-sotto/sotto/blob/main/CODE_OF_CONDUCT.md).
 
 ## Reporting a security issue
 
@@ -55,10 +55,10 @@ you control, so security and privacy reports are handled with care and in privat
 
 **Do not open a public GitHub issue for a vulnerability.** A public issue
 discloses the problem before there is a fix. Instead, report privately through
-GitHub's [Security Advisories](https://github.com/doyled-it/sotto/security/advisories/new)
+GitHub's [Security Advisories](https://github.com/hey-sotto/sotto/security/advisories/new)
 flow, which creates a report visible only to the maintainers. The full policy,
 including scope, response expectations, and safe-harbor terms, is in
-[SECURITY.md](https://github.com/doyled-it/sotto/blob/main/SECURITY.md).
+[SECURITY.md](https://github.com/hey-sotto/sotto/blob/main/SECURITY.md).
 
 If you want to understand what Sotto defends and from whom before you dig in, the
 [threat model](specs/threat-model.md) is the authoritative statement of the
@@ -67,7 +67,7 @@ trust boundaries and the default-deny posture.
 ## The license: AGPL-3.0
 
 Sotto is licensed under the
-[GNU Affero General Public License v3.0](https://github.com/doyled-it/sotto/blob/main/LICENSE)
+[GNU Affero General Public License v3.0](https://github.com/hey-sotto/sotto/blob/main/LICENSE)
 (AGPL-3.0). By contributing, you agree your contributions are licensed under it.
 Every first-party source file carries an SPDX header so the license travels with
 the file.

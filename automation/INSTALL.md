@@ -17,7 +17,7 @@ question. It is gated by whatever credential `claude` uses: your subscription
 - `claude` (Claude Code CLI) authenticated. To run ungated on an API key instead of
   your subscription, put `export ANTHROPIC_API_KEY=...` where the job can see it
   (or add it to the plist `EnvironmentVariables`).
-- `gh` authenticated with push, PR, and issue write access to `doyled-it/sotto`.
+- `gh` authenticated with push, PR, and issue write access to `hey-sotto/sotto`.
 - `uv` and `python3` on PATH.
 
 ## The one switch only you can flip
@@ -62,6 +62,6 @@ launchctl bootout gui/$(id -u)/com.sotto.engine
 
 ```bash
 tail -f automation/.engine-logs/run-*.log     # the latest engine run
-gh pr list --repo doyled-it/sotto             # PRs it opens into milestone/phase-N
-gh issue view 98 --repo doyled-it/sotto       # the Decision Log it appends to
+gh pr list --repo hey-sotto/sotto             # PRs it opens into milestone/phase-N
+gh issue view 98 --repo hey-sotto/sotto       # the Decision Log it appends to
 ```

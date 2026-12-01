@@ -33,9 +33,9 @@ Mac mini:
 
 ```bash
 docker build -t sotto-ci-linux-runner:noble deploy/ci-runners
-TOKEN=$(gh api -X POST repos/doyled-it/sotto/actions/runners/registration-token -q .token)
+TOKEN=$(gh api -X POST repos/hey-sotto/sotto/actions/runners/registration-token -q .token)
 docker run -d --name sotto-ci-mini --network host --restart unless-stopped \
-  -e REPO_URL=https://github.com/doyled-it/sotto -e RUNNER_SCOPE=repo -e RUNNER_NAME=sotto-ci-mini \
+  -e REPO_URL=https://github.com/hey-sotto/sotto -e RUNNER_SCOPE=repo -e RUNNER_NAME=sotto-ci-mini \
   -e LABELS=sotto-ci -e RUNNER_WORKDIR=/tmp/runner/work -e RUNNER_TOKEN="$TOKEN" \
   -e CONFIGURED_ACTIONS_RUNNER_FILES_DIR=/runner-data -e DISABLE_AUTOMATIC_DEREGISTRATION=true \
   -v sotto-ci-mini-data:/runner-data -v /var/run/docker.sock:/var/run/docker.sock \
@@ -52,9 +52,9 @@ roughly doubles throughput. It is the same image and the same flags with a new n
 its own data volume, and its own work directory:
 
 ```bash
-TOKEN=$(gh api -X POST repos/doyled-it/sotto/actions/runners/registration-token -q .token)
+TOKEN=$(gh api -X POST repos/hey-sotto/sotto/actions/runners/registration-token -q .token)
 docker run -d --name sotto-ci-mini-2 --network host --restart unless-stopped \
-  -e REPO_URL=https://github.com/doyled-it/sotto -e RUNNER_SCOPE=repo -e RUNNER_NAME=sotto-ci-mini-2 \
+  -e REPO_URL=https://github.com/hey-sotto/sotto -e RUNNER_SCOPE=repo -e RUNNER_NAME=sotto-ci-mini-2 \
   -e LABELS=sotto-ci -e RUNNER_WORKDIR=/tmp/runner-2/work -e RUNNER_TOKEN="$TOKEN" \
   -e CONFIGURED_ACTIONS_RUNNER_FILES_DIR=/runner-data -e DISABLE_AUTOMATIC_DEREGISTRATION=true \
   -v sotto-ci-mini-2-data:/runner-data -v /var/run/docker.sock:/var/run/docker.sock \

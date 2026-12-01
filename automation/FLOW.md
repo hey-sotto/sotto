@@ -71,4 +71,4 @@ else is the loop above.
 
 - Pause: set `paused: true` in `STATE.json`, or `launchctl bootout gui/$(id -u)/com.sotto.engine`.
 - Advance a phase: automatic. The engine treats `active_milestone` as a floor and falls through to later phases when the current one has no ready work. Set it only to raise the floor (skip ahead) or pin the engine to one phase.
-- Watch: `gh pr list --repo doyled-it/sotto`, `tail -f automation/.engine-logs/run-*.log`, Decision Log #98.
+- Watch: `gh pr list --repo hey-sotto/sotto`, `tail -f automation/.engine-logs/run-*.log`, Decision Log #98.

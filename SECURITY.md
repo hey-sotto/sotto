@@ -20,7 +20,7 @@ Please upgrade to the latest release.
 **Please do not report security vulnerabilities through public GitHub issues.**
 
 Report privately through GitHub's
-[Security Advisories](https://github.com/doyled-it/sotto/security/advisories/new)
+[Security Advisories](https://github.com/hey-sotto/sotto/security/advisories/new)
 flow. This creates a report visible only to the maintainers.
 
 When reporting, please include as much of the following as you can:

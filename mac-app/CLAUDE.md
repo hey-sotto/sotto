@@ -271,7 +271,7 @@ native macOS runner (no Xcode on Linux).
 - `scripts/package.sh` has two phases that share only a tarball. `build` runs all dependency code
   (swift, cargo, `scripts/build-orchestrator.sh`: PyInstaller onedir from
   `server/orchestrator/packaging/orchestrator.spec`, private uv env, build-only `packaging` extra,
-  `--locked`; the suite probe), assembles the unsigned app and writes `dist/unsigned/Sotto-unsigned.tar`
+  `--locked`; the suite probe), assembles the unsigned app, writes `dist/unsigned/Sotto-unsigned.tar`
   and `build-manifest.txt`. It **exits non-zero when any signing variable is set**
   (`SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV`,
   `SIGN_KEYCHAIN`; `signing_variables()` is the one list) and fails on a symlink or special file in
@@ -284,113 +284,99 @@ native macOS runner (no Xcode on Linux).
   against the caller's directory. No mode runs both (`make package`, build child stripped).
 - **Keep the phases pure.** `build_phase` must not name a signing variable, `codesign`, a keychain,
   `notarytool`, `hdiutil` or `stage-orchestrator`; `sign_phase` must not run swift, cargo, uv, pip,
-  python, gradle, npm or `sotto-package`, nor call a signing tool by bare name. `PackageModesTests` checks source and behavior (hostile tars, PATH poison, TOCTOU swap).
-  Test seams: `SOTTO_TEST_TOOL_DIR` and, for `stage-orchestrator.sh`, `SOTTO_TEST_CODESIGN`
-  (plain `CODESIGN` is ignored). The ops workflow never sets either.
+  python, gradle, npm or `sotto-package`, nor call a signing tool by bare name. `PackageModesTests`
+  checks source and behavior (hostile tars, PATH poison, TOCTOU swap). Test seams:
+  `SOTTO_TEST_TOOL_DIR` and, for `stage-orchestrator.sh`, `SOTTO_TEST_CODESIGN` (plain `CODESIGN`
+  is ignored); the ops workflow never sets either.
 - `stage-orchestrator.sh` verifies every Mach-O is signed with the hardened runtime (a second pass
   by magic bytes fails on any Mach-O `file` missed) and refuses a single binary that sits beside
   `_internal` (pass the folder). It signs in place when SOURCE is already the staged path.
   `SOTTO_ORCHESTRATOR_BIN` is a dev override for the build phase (a prebuilt folder, or a single
-  binary staged in `Contents/MacOS`). `SOTTO_DIST_DIR` moves the output. Clean-Mac smoke is human.
-- **The two-user split is the ops repo's design, not this repo's pipeline.** `release-env.sh run`
-  hides keys from a step's environment, not its filesystem, and this repo's `release.yml` runs the
-  build and sign phases as one user with the signing keychain unlocked, which is no boundary. The
-  ops design: the build user never holds signing files, the sign user runs the pinned scripts by
-  absolute path under `env -i` and `/bin/bash -p` (README has the call form), and the SDK, JDK and Xcode developer dir are unwritable by the build
-  user. `scripts/print-signing-hashes.sh CHECKOUT` hashes the executed files in that tree (a trusted
+  binary in `Contents/MacOS`). `SOTTO_DIST_DIR` moves the output. Clean-Mac smoke is human.
+- **The two-user split lives in the ops repo.** `release-env.sh run` hides keys from a step's
+  environment, not its filesystem. The build user never holds signing files; the sign user runs
+  the pinned scripts by absolute path under `env -i` and `/bin/bash -p` (README has the call
+  form); the SDK, JDK and Xcode developer dir are unwritable by the build user.
+  `scripts/print-signing-hashes.sh CHECKOUT` hashes the executed files in that tree (a trusted
   copy, never the checkout's own) and refuses symlinks; `PrintSigningHashesTests` fails when a
   sign-path script names or sources a repo file it omits. Owner reviews the output diff.
 - **The orchestrator folder must not live in `Contents/Helpers`.** codesign treats every entry
-  there as nested code, so the folder's data files (`.py`, `.dist-info`) fail the outer app
-  signature ("code object is not signed at all"). `ProcessServiceRunner.bundledOrchestratorDirectory`
-  names the Resources path; it is the first trusted directory, then `Contents/MacOS` (sidecar).
+  there as nested code, so its data files (`.py`, `.dist-info`) fail the outer app signature.
+  `ProcessServiceRunner.bundledOrchestratorDirectory` names the Resources path (first trusted
+  directory, then `Contents/MacOS`).
 - Signing order (sign phase) is inside out: every nested Mach-O (dylibs, `.so`), deepest path first,
-  then the `sotto-orchestrator` executable last, all with the hardened runtime. Only that executable
-  gets `Signing/orchestrator.entitlements`; then the sidecar, then the app. Do not sign the app first or
-  `--deep`-sign it. `OrchestratorStagingTests` pins the order with a logging codesign stub.
+  then `sotto-orchestrator` last (hardened runtime; only it gets
+  `Signing/orchestrator.entitlements`), then the sidecar, then the app. Never sign the app first
+  or `--deep`. `OrchestratorStagingTests` pins the order with a logging codesign stub.
 - The frozen build finds `migrations/` through `db.alembic_ini_path()` (`sys._MEIPASS`). A new
   runtime data file or dynamically imported module needs a line in the spec, or the frozen app
-  fails only at the point it is used. The smoke is the stub-engine run in `mac-app/README.md`.
+  fails only where it is used. Smoke: the stub-engine run in `mac-app/README.md`.
 - The orchestrator needs eval data at runtime. `package.sh` stages
   `eval/comparison/<suite>/comparison.json` into `Contents/Resources/EvalData` and fails if it is
-  missing. The suite name is probed with `uv run --locked` and the probe is fatal (no `v1`
-  fallback); the orchestrator spec sets `SOTTO_EVAL_DATA_DIR` from the bundle
-  (`ServiceSpec.bundledEvalDataDirectory`, unset for a dev build). Without it every model reads
-  "Not evaluated" and none is recommended.
-- The icon is the committed `mac-app/Resources/AppIcon.icns` (regenerate from `brand/` with
-  `brand/build-icons.sh`), named by `CFBundleIconFile` via `BundleManifest.iconFile`. The
-  menu-bar item stays the live `WaveformGlyph`, a health signal, not the static mark.
-- Signing: hardened runtime via `SOTTO_CODESIGN_IDENTITY`. With the three `SOTTO_NOTARY_*` App
-  Store Connect credentials, `package.sh` notarizes and staples the app and `.dmg`, then verifies
-  with `codesign`/`spctl`. The bundled Python gets `Signing/orchestrator.entitlements`; nothing
-  else gets special entitlements. Runbook: `mac-app/README.md`.
+  missing; the suite probe (`uv run --locked`) is fatal, with no `v1` fallback. The orchestrator
+  spec sets `SOTTO_EVAL_DATA_DIR` from the bundle (`ServiceSpec.bundledEvalDataDirectory`, unset
+  for a dev build). Without it every model reads "Not evaluated".
+- The icon is the committed `mac-app/Resources/AppIcon.icns` (regenerate with
+  `brand/build-icons.sh`), named by `CFBundleIconFile` via `BundleManifest.iconFile`. The menu-bar
+  item stays the live `WaveformGlyph`, a health signal, not the static mark.
+- Signing: hardened runtime via `SOTTO_CODESIGN_IDENTITY`. With the three `SOTTO_NOTARY_*`
+  credentials, `package.sh` notarizes and staples the app and `.dmg`, then verifies with
+  `codesign`/`spctl`. Only the bundled Python gets entitlements. Runbook: `mac-app/README.md`.
 - **Signing and notary material never goes in repository secrets or the repo**
-  (config-and-secrets.md section 5). The release workflow is not in this repo: it is
-  `release.yml` in the private `sotto-ops` repo (a public repo has no self-hosted job). Its
-  `dmg` and `apk` jobs run only on the self-hosted macOS runner labeled `sotto-release`,
-  registered to `sotto-ops` alone, which runs as a dedicated macOS user. They read `SOTTO_*`
+  (config-and-secrets.md section 5). The release workflow is `release.yml` in the private
+  `sotto-ops` repo (a public repo has no self-hosted job). Its `dmg` and `apk` jobs run only on
+  the self-hosted macOS runner labeled `sotto-release`, registered to `sotto-ops` alone, as a
+  dedicated macOS user. They read `SOTTO_*`
   from `~/.config/sotto/release.env` and sign from a throwaway keychain built from a local
   `.p12` (`SOTTO_SIGN_P12`) and deleted after, the only supported identity source. The login
   keychain is unreliable for headless `codesign` (`errSecInternalComponent`), and the job
   never touches it. Only non-secret keys go job-wide (`release-env.sh print`); the `.p12` and
-  its password reach the keychain step alone (`run`). `run` scopes environment variables, not
-  the filesystem: a build step on that machine can read what its user can read, so never
-  describe the key as hidden from the build. Splitting build from sign is a later round.
-- The `apk` job in the same workflow (in `sotto-ops`) builds the phone app (`assembleRelease`,
-  no `signingConfig`) and signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign,
-  apksigner, verify gates the upload; it requires `--sha256`, `--allow-unhashed` is local only and never in
-  a workflow, and it uses the pinned build-tools version), using a keystore and mode-600 pass files named in
-  `release.env`; the keys reach only the preflight and sign steps. Wake-word models come from
-  `app/scripts/fetch-wake-models.sh` (hashes in `app/wakeword-models.sha256`); the sherpa AAR
-  and model archives from `scripts/fetch-sherpa-models.sh`, which checks each against
-  `scripts/sherpa-models.sha256`. Runbook: `mac-app/README.md`, "Android release APK".
-- Release triggers: `workflow_dispatch` only in `sotto-ops`, no push or `pull_request` trigger
-  (never add one: it runs on the signing runner). `version-bump.yml` here only pushes the
-  `vX.Y.Z` tag (its commit carries `[skip ci]`, so the tag push fires nothing) and cannot
-  dispatch across repos. The owner starts a release by dispatching in `sotto-ops`:
-  `gh workflow run release.yml --repo <org>/sotto-ops --ref main -f tag=vX.Y.Z`. That dispatch
-  is the approval: `sotto-ops` is a single-writer private repo with no environment gate (a
-  Free or Team organization has no reviewer gate for a private repo).
-- Release `resolve` job (hosted `ubuntu-latest`): fails closed unless `sotto-ops` has exactly
-  one writer (the dispatcher), no outside collaborator, no pending invitation and no fork, and
-  this repo has an active `v*` tag ruleset with no bypass actor that forbids deleting, moving
-  and updating tags (an owner step in the README, required). It then requires the tag to match
-  `vX.Y.Z`, `VERSION` to equal it, and its commit to be an ancestor of this repo's
-  `origin/main`, and outputs one SHA; `dmg` and `apk` check out that SHA of this repo.
+  its password reach the keychain step alone (`run`). `run` scopes environment variables, not the
+  filesystem: a build step can read what its user can read, so the key is never "hidden".
+- The `apk` job (in `sotto-ops`) builds the phone app (`assembleRelease`, no `signingConfig`) and
+  signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the
+  upload). The script requires `--sha256` (`--allow-unhashed` is local only, never in a workflow)
+  and the pinned build-tools version. Keystore and mode-600 pass files come from `release.env`;
+  the keys reach only the preflight and sign steps. Model fetches are hash-pinned
+  (`app/scripts/fetch-wake-models.sh`, `scripts/fetch-sherpa-models.sh`). Runbook: README.
+- Release triggers: `workflow_dispatch` only in `sotto-ops`, never push or `pull_request` (it
+  would run on the signing runner). `version-bump.yml` here only pushes the `vX.Y.Z` tag (its
+  commit carries `[skip ci]`) and cannot dispatch across repos. The owner starts a release in
+  `sotto-ops`: `gh workflow run release.yml --repo hey-sotto/sotto-ops --ref main -f tag=vX.Y.Z`.
+  That dispatch is the approval: `sotto-ops` is a single-writer private repo, no environment gate.
+- Release `resolve` job (hosted `ubuntu-latest`): fails closed unless `sotto-ops` has exactly one
+  writer, no outside collaborator, pending invitation or fork, and this repo has an active `v*` tag
+  ruleset with no bypass actor that forbids deleting, moving and updating tags (an owner step in
+  the README). It then requires a `vX.Y.Z` tag, `VERSION` equal to it, and its commit an ancestor
+  of `origin/main`, and outputs one SHA that `dmg` and `apk` check out.
 - The in-file `if`, tag checks and preflight are consistency guards, not a boundary against
-  someone who can push a branch (`--ref <branch>` runs that branch's copy of the file). The
-  real boundary is owner setup (the `sotto-ops` README): a single-writer private repo, the
-  signing runner registered to it alone (and a runner group limited to
-  `<org>/sotto-ops/.github/workflows/release.yml@refs/heads/main` where groups exist), the
-  dedicated runner user, and two repository secrets that expire in 30 days at most.
+  someone who can push a branch (`--ref <branch>` runs that branch's copy). The real boundary is
+  owner setup (the `sotto-ops` README): a single-writer private repo, the signing runner
+  registered to it alone (a runner group limited to
+  `hey-sotto/sotto-ops/.github/workflows/release.yml@refs/heads/main` where groups exist), the
+  dedicated runner user, and two repository secrets that expire within 30 days.
 - Release privilege: no job holds a write permission on `sotto-ops`, and every checkout of this
   repo uses `persist-credentials: false`. `resolve` and `publish` run on hosted runners, so no
   token ever sits on the signing machine. Only `publish` (`needs: [resolve, dmg, apk]`, no
-  repository code) writes, through `SOTTO_RELEASES_TOKEN` (contents: write on this repo only,
-  a repository secret, read by one step). It fills a draft and creates one only when no
-  release exists; it fails on a published release and never overwrites its assets. A 401 from
-  either token stops the run with a message that the token has expired.
-- The release pipeline's tests live in `sotto-ops` (`uv run pytest` there), not here. Facts that
-  span the two repos: the Gradle wrapper jar's SHA-256 is pinned in the ops `release.yml` (this repo
-  holds a canary test, `test_the_gradle_wrapper_jar_matches_the_pin_in_sotto_ops`, so a regenerated
-  jar fails here and says to update the pin there), and the ops dmg job installs the Python that
-  `ci.yml` tests (canary in `test_packaging.py`).
+  repository code) writes, through `SOTTO_RELEASES_TOKEN` (contents: write on this repo only).
+  It fills a draft and creates one only when no release exists; it fails on a published release
+  and never overwrites its assets. A 401 from either token means it has expired.
+- The release pipeline's tests live in `sotto-ops`. Canaries here: the Gradle wrapper jar's pin
+  (`test_the_gradle_wrapper_jar_matches_the_pin_in_sotto_ops`) and the Python the ops dmg job
+  installs (`test_packaging.py`).
 - The `dmg` job forwards `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY` from `release.env`
-  (both public) to `package.sh`, and a step before the build fails the job when either is missing or
-  the URL is not HTTPS. Nothing in the repo defaults a feed URL; the documented value is
-  `https://sotto.doyled-it.com/appcast.xml` (README, `release.env`), served from `docs/appcast.xml`.
-  The ops repo's tests pin the key names, the step order and the HTTPS check.
+  (both public) to `package.sh`; a step before the build fails the job when either is missing or
+  the URL is not HTTPS. No repo default feed URL; the documented value is
+  `https://sotto.doyled-it.com/appcast.xml`, served from `docs/appcast.xml`.
 - `scripts/make-appcast.sh` is the owner's offline glue: `sotto-package sign` then `appcast` over the
-  draft's `.dmg`, written to `docs/appcast.xml`. It refuses a key inside any git work tree, a key
-  readable by group or others, a non-HTTPS URL, and a signature that `sotto-package verify` rejects
-  against `--public-key` (or `SOTTO_UPDATE_PUBLIC_KEY`, required). `MakeAppcastScriptTests` runs it
-  with a throwaway key. The owner's steps A to F are in `mac-app/README.md`, "Owner runbook".
-- Runbook step F gates publishing on an anonymous `curl -fsSIL` of the enclosure: a private repo's
-  release 404s for strangers until the owner settles hosting.
-- `mac-app/dist/` is git-ignored and `PackagingTests` fails the gate if any `.app`, `.dmg`, or
-  `dist/` artifact is tracked.
-- Human-only: Apple enrollment, Developer ID cert, notary key, the first notarized `.dmg` with the
-  orchestrator under `Contents/Resources`, the clean-Mac install, and making the draft public (#94, #471).
+  draft's `.dmg`, written to `docs/appcast.xml`. It refuses a key inside any git work tree or
+  readable by group or others, a non-HTTPS URL, and a signature `sotto-package verify` rejects
+  against `--public-key` (or `SOTTO_UPDATE_PUBLIC_KEY`). `MakeAppcastScriptTests` runs it with a
+  throwaway key. Owner steps A to F (step F gates publishing on an anonymous `curl -fsSIL` of the
+  enclosure): `mac-app/README.md`, "Owner runbook".
+- `mac-app/dist/` is git-ignored; `PackagingTests` fails if any `.app`, `.dmg` or `dist/` artifact
+  is tracked. Human-only: Apple enrollment, Developer ID cert, notary key, the first notarized
+  `.dmg`, the clean-Mac install, and making the draft public (#94, #471).
 
 ## Updater
 
@@ -401,13 +387,11 @@ native macOS runner (no Xcode on Linux).
   `sparkle:edSignature`, a non-HTTPS enclosure, or bytes the bundle key did not sign is refused
   before anything touches disk. **Do not add an install path that skips that check.**
 - **Do not default a feed URL into a build.** A build checks for updates only when `package.sh`
-  got both `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY`; a local `make package` bundle
-  has no updater and Settings says so.
+  got both `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY`; a local bundle has no updater.
 - **No signing private key in this repo or in CI.** `sotto-package keygen | sign | appcast` is the
   release-side flow; the key stays offline.
 - The install swaps via a detached helper that waits for quit, moves the live bundle aside, and
   rolls back a failed copy. CI asserts the command sequence, not the relaunch (`test:manual`).
-  No release is published yet, so no feed exists.
 - Async tests wait on the thing itself (a task's `value`, a fake's continuation gate, a `$published.values` loop), never on a fixed count of `Task.yield()` or a sleep. CI runners are loaded and a count that passes locally flakes there.
 
 ## Keeping this file current

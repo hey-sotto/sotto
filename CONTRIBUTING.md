@@ -33,7 +33,7 @@ has its Swift package skeleton.
 ### Setup
 
 ```bash
-git clone https://github.com/doyled-it/sotto.git
+git clone https://github.com/hey-sotto/sotto.git
 cd sotto
 pre-commit install
 

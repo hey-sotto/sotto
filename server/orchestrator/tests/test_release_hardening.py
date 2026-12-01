@@ -161,11 +161,10 @@ def test_the_readme_matches_the_release_pipeline() -> None:
     assert "sotto-ops" in release
     assert "has no self-hosted job" in release
     assert "version-bump.yml" in release
-    # The organization is a placeholder with one documented replacement, so match its shape.
-    assert re.search(
-        r"gh workflow run release\.yml --repo \S+/sotto-ops --ref main -f tag=vX\.Y\.Z", release
+    assert (
+        "gh workflow run release.yml --repo hey-sotto/sotto-ops --ref main -f tag=vX.Y.Z" in release
     )
-    assert re.search(r"\S+/sotto-ops/\.github/workflows/release\.yml@refs/heads/main", release)
+    assert "hey-sotto/sotto-ops/.github/workflows/release.yml@refs/heads/main" in release
     assert "from the login keychain" not in release
     assert "four `SOTTO_*` values are not secret" not in release
     assert "not a security boundary" in release
@@ -192,16 +191,6 @@ def test_the_readme_matches_the_release_pipeline() -> None:
     assert "AppIcon.icns" in text
     for word in ("EvalData", "suite_version", "comparison.json"):
         assert word in text
-
-
-def test_the_org_placeholder_has_one_replacement_that_survives_itself() -> None:
-    """The guides name the org as a placeholder; one documented command replaces it."""
-    text = README.read_text()
-    assert 't="<""org"">"' in text
-    # The command is written without the placeholder, so running it cannot rewrite itself.
-    command = text.split('t="<""org"">"', 1)[1].split("```", 1)[0]
-    assert "<org>" not in command
-    assert "mac-app/README.md mac-app/CLAUDE.md" in command
 
 
 def test_the_guides_say_the_release_runs_from_sotto_ops() -> None:

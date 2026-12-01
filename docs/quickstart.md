@@ -31,7 +31,7 @@ This route needs no clone and no server setup. You need an Apple silicon Mac
 and an Android phone (GrapheneOS is the one Sotto is built and tested on).
 
 1. **Download the Mac app.** On the
-   [Releases page](https://github.com/doyled-it/sotto/releases) get `Sotto-<version>.dmg`.
+   [Releases page](https://github.com/hey-sotto/sotto/releases) get `Sotto-<version>.dmg`.
    Open it and drag Sotto to Applications.
 2. **Open Sotto.** The release is signed and notarized by Apple, so macOS opens it
    with no warning beyond the usual "downloaded from the internet" prompt. If macOS
@@ -115,7 +115,7 @@ Install these on the clean machine first.
 - **git** and a clone of this repository:
 
   ```bash
-  git clone https://github.com/doyled-it/sotto.git
+  git clone https://github.com/hey-sotto/sotto.git
   cd sotto
   ```
 

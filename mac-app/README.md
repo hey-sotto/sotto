@@ -232,7 +232,7 @@ git add docs/appcast.xml
 The helper refuses a key inside any git work tree, a key readable by group or others, a
 download URL that is not HTTPS, and a signature that does not verify against `--public-key`
 (or `SOTTO_UPDATE_PUBLIC_KEY`), so a wrong key file fails here and not on every installed app. The
-enclosure points at the release asset (`https://github.com/doyled-it/sotto/releases/download/vX.Y.Z/Sotto-X.Y.Z.dmg`),
+enclosure points at the release asset (`https://github.com/hey-sotto/sotto/releases/download/vX.Y.Z/Sotto-X.Y.Z.dmg`),
 which exists for the public only after you publish the draft, so commit the feed at that step
 (Owner runbook, step F), not before. Both the feed that is written and the feed that is read
 go through the same `Appcast` type, so a published feed cannot drift into a shape the app
@@ -318,20 +318,11 @@ draft release back here with a fine-grained token (`SOTTO_RELEASES_TOKEN`, conte
 this repository only, 30 days at most). The ops repo's README is the owner runbook for the
 repo, the runners, the runner user and both tokens.
 
-This guide and `mac-app/CLAUDE.md` write your GitHub organization as an angle-bracketed
-placeholder. Replace it once, when the organization is chosen. The command builds the token
-from two halves, so it cannot rewrite its own text, and it is safe to run twice:
-
-```bash
-t="<""org"">"
-for f in mac-app/README.md mac-app/CLAUDE.md; do sed -i '' "s/$t/your-org/g" "$f"; done
-```
-
 A release starts from `version-bump.yml`. When a `version:*` PR merges to `main`, that workflow
 pushes the `vX.Y.Z` tag. It cannot start the release: this repository's token holds nothing on
 `sotto-ops`, and that is intended. You start it, as the only writer of the ops repo, from
 `main` with that tag: Actions -> Release -> Run workflow, or
-`gh workflow run release.yml --repo <org>/sotto-ops --ref main -f tag=vX.Y.Z`. Your dispatch is
+`gh workflow run release.yml --repo hey-sotto/sotto-ops --ref main -f tag=vX.Y.Z`. Your dispatch is
 the approval. There is no second gate, because `sotto-ops` is a single-writer private repo.
 The tag must match `vX.Y.Z` and be an ancestor of this repository's `main`; each job checks
 both before it does anything else.
@@ -359,7 +350,7 @@ are consistency guards, not a security boundary. `gh workflow run release.yml --
 runs the copy of the file on that branch, and an edited copy can drop every check. The real
 boundary is the owner setup in the ops repo's README: a single-writer private repo, a signing
 runner registered to it alone (with a runner group limited to
-`<org>/sotto-ops/.github/workflows/release.yml@refs/heads/main` where the organization has
+`hey-sotto/sotto-ops/.github/workflows/release.yml@refs/heads/main` where the organization has
 groups), the runner service running as a dedicated macOS user, and the two repository secrets,
 `RELEASE_AUDIT_TOKEN` and `SOTTO_RELEASES_TOKEN`, each a fine-grained token that expires in at
 most 30 days. Plus one step in this repository, the required `v*` tag ruleset (owner runbook
@@ -529,7 +520,7 @@ pre-release, which is not the app.
    ```bash
    cd /path/to/the/five/model/files
    shasum -a 256 -c <(grep -v '^#\|^release-tag' /path/to/sotto/app/wakeword-models.sha256)
-   gh release create wake-models-v1 --repo doyled-it/sotto --prerelease \
+   gh release create wake-models-v1 --repo hey-sotto/sotto --prerelease \
      --title "Wake-word models v1" --notes "Models for the Hey Sotto wake word." \
      embedding_model.tflite hey_sotto.tflite hey_sotto_speaker.tflite melspectrogram.tflite voicematch_refs.bin
    ```
@@ -541,20 +532,20 @@ pre-release, which is not the app.
 4. **Ops repo, runner and tag lock.** Complete the "Owner setup" section of the `sotto-ops`
    README: the private single-writer repo, the signing runner registered to it with the
    `sotto-release` label and running as a dedicated macOS user, and both repository secrets
-   (`gh secret set RELEASE_AUDIT_TOKEN --repo <org>/sotto-ops`, and the same for
+   (`gh secret set RELEASE_AUDIT_TOKEN --repo hey-sotto/sotto-ops`, and the same for
    `SOTTO_RELEASES_TOKEN`; fine-grained, 30 days at most). Then lock this repository's tags
    (required; `resolve` refuses to run without it):
 
    ```bash
-   gh api -X POST repos/<org>/sotto/rulesets --input - <<'JSON'
+   gh api -X POST repos/hey-sotto/sotto/rulesets --input - <<'JSON'
    {"name": "release tags", "target": "tag", "enforcement": "active", "bypass_actors": [],
     "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
     "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "update"}]}
    JSON
    ```
 
-   Verify it: `gh api repos/<org>/sotto/rulesets --jq '.[] | select(.target == "tag") |
-   {id, name, enforcement}'` lists it as `active`, and `gh api repos/<org>/sotto/rulesets/<id>
+   Verify it: `gh api repos/hey-sotto/sotto/rulesets --jq '.[] | select(.target == "tag") |
+   {id, name, enforcement}'` lists it as `active`, and `gh api repos/hey-sotto/sotto/rulesets/<id>
    --jq '{bypass_actors, rules: [.rules[].type]}'` shows no bypass actor and the three rule
    types. The rule leaves tag creation open, so `version-bump.yml` still pushes each new tag.
    Check that `uv` and `gh` are on the PATH of the launchd runner service (see "Runner
@@ -562,7 +553,7 @@ pre-release, which is not the app.
    path`, or run `command -v uv gh` from a workflow step on that runner.
 5. **D. Run the release into a draft.** Merge a release PR (or this one) labeled `version:minor`.
    The bump pushes the tag. Then start the release from the ops repo, as its only writer:
-   `gh workflow run release.yml --repo <org>/sotto-ops --ref main -f tag=vX.Y.Z`. Your dispatch
+   `gh workflow run release.yml --repo hey-sotto/sotto-ops --ref main -f tag=vX.Y.Z`. Your dispatch
    is the approval and nothing waits on a second one. When it finishes, `gh release view
    vX.Y.Z` shows a draft on this repository with the `.dmg` and the `.apk`. The job summary
    prints the APK certificate SHA-256; write it down.
@@ -603,10 +594,10 @@ pre-release, which is not the app.
       or another network) and a private browser window:
 
       ```bash
-      curl -fsSIL "https://github.com/doyled-it/sotto/releases/download/vX.Y.Z/Sotto-X.Y.Z.dmg"
+      curl -fsSIL "https://github.com/hey-sotto/sotto/releases/download/vX.Y.Z/Sotto-X.Y.Z.dmg"
       ```
 
-      That must end in a 200, and `https://github.com/doyled-it/sotto/releases` must load in a
+      That must end in a 200, and `https://github.com/hey-sotto/sotto/releases` must load in a
       private window. If either fails, stop. The owner decides the hosting (repository
       visibility, or a public assets repository that holds the `.dmg` and `.apk`) before
       anything else in this step, and the `--url` given to `make-appcast.sh` and the

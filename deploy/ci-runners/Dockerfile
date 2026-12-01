@@ -1,4 +1,4 @@
-# Self-hosted Linux CI runner image for doyled-it/sotto.
+# Self-hosted Linux CI runner image for hey-sotto/sotto.
 #
 # The stock myoung34/github-runner image ships git, curl, jq, and the docker CLI,
 # but not lsof, which some CI steps use to probe listening ports (issue #275: an

@@ -26,7 +26,7 @@ for b in claude gh jq uv git python3; do printf '%s -> ' "$b"; which "$b" || ech
 
 ```bash
 gh auth login        # choose GitHub.com, SSH or HTTPS, grant repo + workflow scope
-gh auth status       # must show push + PR + issue write to doyled-it/sotto
+gh auth status       # must show push + PR + issue write to hey-sotto/sotto
 claude               # log in once interactively (subscription), then exit
 ```
 
@@ -39,7 +39,7 @@ claude               # log in once interactively (subscription), then exit
 
 ```bash
 mkdir -p ~/projects && cd ~/projects
-git clone git@github.com:doyled-it/sotto.git
+git clone git@github.com:hey-sotto/sotto.git
 cd sotto
 chmod +x automation/run_engine.sh
 python3 automation/next_issue.py            # should print the next ready issue
@@ -100,8 +100,8 @@ rm ~/Library/LaunchAgents/com.sotto.engine.plist
 On the mini, after the smoke-test run:
 
 ```bash
-gh pr list --repo doyled-it/sotto            # a new PR into milestone/phase-N
-gh issue view 98 --repo doyled-it/sotto      # Decision Log entries
+gh pr list --repo hey-sotto/sotto            # a new PR into milestone/phase-N
+gh issue view 98 --repo hey-sotto/sotto      # Decision Log entries
 tail -n 60 ~/projects/sotto/automation/.engine-logs/run-*.log
 ```
 

@@ -81,7 +81,7 @@ final class MakeAppcastScriptTests: XCTestCase {
         let xml = try String(contentsOf: feed, encoding: .utf8)
         XCTAssertTrue(xml.contains("sparkle:edSignature="), xml)
         XCTAssertTrue(
-            xml.contains(#"url="https://github.com/doyled-it/sotto/releases/download/v9.8.7/Sotto-9.8.7.dmg""#),
+            xml.contains(#"url="https://github.com/hey-sotto/sotto/releases/download/v9.8.7/Sotto-9.8.7.dmg""#),
             xml
         )
         XCTAssertTrue(xml.contains("length=\"\(bytes.count)\""), xml)

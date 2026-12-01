@@ -39,7 +39,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-REPO = "doyled-it/sotto"
+REPO = "hey-sotto/sotto"
 STATE_PATH = Path(__file__).resolve().parent / "STATE.json"
 # Only trusted logins may declare a dependency in an issue comment. A public repo lets anyone
 # comment, so an untrusted "Depends on" line must never gate or unblock work. The set is

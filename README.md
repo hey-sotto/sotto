@@ -93,7 +93,7 @@ See [`server/orchestrator/README.md`](server/orchestrator/README.md) for the API
 ## Roadmap
 
 The build order always leaves something working. Each phase is a milestone in the
-[issue tracker](https://github.com/doyled-it/sotto/milestones).
+[issue tracker](https://github.com/hey-sotto/sotto/milestones).
 
 | Phase | What ships |
 | --- | --- |
@@ -114,7 +114,7 @@ component you touched, open a PR, and apply one `version:major` / `version:minor
 ## Security and privacy
 
 This is a privacy-first project. Please report vulnerabilities through
-[GitHub private security advisories](https://github.com/doyled-it/sotto/security/advisories),
+[GitHub private security advisories](https://github.com/hey-sotto/sotto/security/advisories),
 not public issues. See [SECURITY.md](SECURITY.md) for the threat model and scope.
 
 ## License

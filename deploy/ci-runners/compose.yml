@@ -1,4 +1,4 @@
-# Self-hosted GitHub Actions runner for doyled-it/sotto CI (the Linux gates).
+# Self-hosted GitHub Actions runner for hey-sotto/sotto CI (the Linux gates).
 #
 # This runs the Linux component gates from .github/workflows/ci.yml (the
 # Orchestrator Python gate, the Rust sidecar gate, the aggregate "CI gate", the
@@ -40,7 +40,7 @@ services:
     network_mode: host
     restart: unless-stopped
     environment:
-      REPO_URL: https://github.com/doyled-it/sotto
+      REPO_URL: https://github.com/hey-sotto/sotto
       RUNNER_NAME: ${RUNNER_NAME:-sotto-ci-laptop}
       RUNNER_SCOPE: repo
       # The Linux gates match on the sotto-ci label; self-hosted/Linux/ARM64 are

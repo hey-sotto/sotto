@@ -86,7 +86,7 @@ fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version '$version' is not X.Y.Z"
 
 if [[ -z "$url" ]]; then
-    url="https://github.com/doyled-it/sotto/releases/download/v$version/Sotto-$version.dmg"
+    url="https://github.com/hey-sotto/sotto/releases/download/v$version/Sotto-$version.dmg"
 fi
 [[ "$url" == https://* ]] || fail "the download URL must be https: $url"
 

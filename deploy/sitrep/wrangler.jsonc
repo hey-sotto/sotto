@@ -14,7 +14,7 @@
   "routes": [{ "pattern": "sitrep.doyled-it.com", "custom_domain": true }],
 
   "vars": {
-    "GH_REPO": "doyled-it/sotto",
+    "GH_REPO": "hey-sotto/sotto",
     // The Cloudflare Access team domain and application audience tag. Until BOTH
     // are set the Worker serves 403 to everyone: this page renders a private
     // repo's entire backlog, so it fails closed rather than open.

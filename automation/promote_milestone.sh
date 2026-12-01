@@ -28,7 +28,7 @@
 
 set -uo pipefail
 
-REPO="${SOTTO_REPO:-doyled-it/sotto}"
+REPO="${SOTTO_REPO:-hey-sotto/sotto}"
 ASSIGNEE="${SOTTO_ASSIGNEE:-doyled-it}"
 
 die() { printf 'promote: %s\n' "$*" >&2; exit 1; }
