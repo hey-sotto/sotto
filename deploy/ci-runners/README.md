@@ -1,5 +1,8 @@
 # Self-hosted CI runners
 
+**Never register a runner to the public repository.** Fork pull requests could run code on the
+home machine. Register only to `hey-sotto/sotto-ops`, which is private.
+
 Pull-request CI (`.github/workflows/ci.yml` and the other PR workflows) runs on
 GitHub-hosted runners (`ubuntu-latest`, `macos-latest`) and never reads a runner
 variable. No workflow in this repository names a self-hosted runner. This pool serves only
@@ -12,8 +15,7 @@ There are two kinds of runner, because one machine image cannot serve both.
 
 ## Linux gates (containerized)
 
-The Linux component gates (Orchestrator Python, Rust sidecar, the aggregate
-`CI gate`, `CLAUDE.md updated`, and the rest) run in a `myoung34/github-runner`
+The Linux runner for the sotto-ops post-merge jobs runs in a `myoung34/github-runner`
 container defined in [`compose.yml`](compose.yml).
 
 ```bash
@@ -33,9 +35,9 @@ Mac mini:
 
 ```bash
 docker build -t sotto-ci-linux-runner:noble deploy/ci-runners
-TOKEN=$(gh api -X POST repos/hey-sotto/sotto/actions/runners/registration-token -q .token)
+TOKEN=$(gh api -X POST repos/hey-sotto/sotto-ops/actions/runners/registration-token -q .token)
 docker run -d --name sotto-ci-mini --network host --restart unless-stopped \
-  -e REPO_URL=https://github.com/hey-sotto/sotto -e RUNNER_SCOPE=repo -e RUNNER_NAME=sotto-ci-mini \
+  -e REPO_URL=https://github.com/hey-sotto/sotto-ops -e RUNNER_SCOPE=repo -e RUNNER_NAME=sotto-ci-mini \
   -e LABELS=sotto-ci -e RUNNER_WORKDIR=/tmp/runner/work -e RUNNER_TOKEN="$TOKEN" \
   -e CONFIGURED_ACTIONS_RUNNER_FILES_DIR=/runner-data -e DISABLE_AUTOMATIC_DEREGISTRATION=true \
   -v sotto-ci-mini-data:/runner-data -v /var/run/docker.sock:/var/run/docker.sock \
@@ -52,9 +54,9 @@ roughly doubles throughput. It is the same image and the same flags with a new n
 its own data volume, and its own work directory:
 
 ```bash
-TOKEN=$(gh api -X POST repos/hey-sotto/sotto/actions/runners/registration-token -q .token)
+TOKEN=$(gh api -X POST repos/hey-sotto/sotto-ops/actions/runners/registration-token -q .token)
 docker run -d --name sotto-ci-mini-2 --network host --restart unless-stopped \
-  -e REPO_URL=https://github.com/hey-sotto/sotto -e RUNNER_SCOPE=repo -e RUNNER_NAME=sotto-ci-mini-2 \
+  -e REPO_URL=https://github.com/hey-sotto/sotto-ops -e RUNNER_SCOPE=repo -e RUNNER_NAME=sotto-ci-mini-2 \
   -e LABELS=sotto-ci -e RUNNER_WORKDIR=/tmp/runner-2/work -e RUNNER_TOKEN="$TOKEN" \
   -e CONFIGURED_ACTIONS_RUNNER_FILES_DIR=/runner-data -e DISABLE_AUTOMATIC_DEREGISTRATION=true \
   -v sotto-ci-mini-2-data:/runner-data -v /var/run/docker.sock:/var/run/docker.sock \

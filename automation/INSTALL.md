@@ -63,5 +63,5 @@ launchctl bootout gui/$(id -u)/com.sotto.engine
 ```bash
 tail -f automation/.engine-logs/run-*.log     # the latest engine run
 gh pr list --repo hey-sotto/sotto             # PRs it opens into milestone/phase-N
-gh issue view 98 --repo hey-sotto/sotto       # the Decision Log it appends to
+gh issue list --repo hey-sotto/sotto --search 'Decision Log in:title'   # the log it appends to
 ```

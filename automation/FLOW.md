@@ -25,7 +25,7 @@ per-issue procedure and `README.md` for the control surface.
         │                                            │                                        │
         │                                            no ──► leave PR open, stop  ◄── you (rare)│
         ▼                                                                                     │
-   relabel issue status:done → append Decision Log #98 → unblock dependents ──────────────────┘
+   relabel issue status:done → append Decision Log → unblock dependents ──────────────────┘
         │
         │   ...repeats issue by issue until the phase's ready+blocked queue is empty...
         ▼
@@ -58,7 +58,7 @@ Three smaller, non-blocking touchpoints in between, whenever you feel like it:
 1. **`needs-human` issues** (model tags, the Mac mini, Apple signing cert, Shizuku,
    the relay-exception and tool-audit-retention decisions). The engine skips these
    and keeps going; they wait for you. Knock them out anytime.
-2. **Decision Log (issue #98).** The engine appends `REVIEW`-flagged calls as it
+2. **Decision Log (a pinned issue titled "Decision Log").** The engine appends `REVIEW`-flagged calls as it
    works. Glance at it whenever; nothing blocks on it.
 3. **A CI-red PR** (rare). The engine never merges a red PR; it leaves it open and
    moves on, so it shows up in `gh pr list` and you can nudge it.
@@ -71,4 +71,4 @@ else is the loop above.
 
 - Pause: set `paused: true` in `STATE.json`, or `launchctl bootout gui/$(id -u)/com.sotto.engine`.
 - Advance a phase: automatic. The engine treats `active_milestone` as a floor and falls through to later phases when the current one has no ready work. Set it only to raise the floor (skip ahead) or pin the engine to one phase.
-- Watch: `gh pr list --repo hey-sotto/sotto`, `tail -f automation/.engine-logs/run-*.log`, Decision Log #98.
+- Watch: `gh pr list --repo hey-sotto/sotto`, `tail -f automation/.engine-logs/run-*.log`, the Decision Log issue.

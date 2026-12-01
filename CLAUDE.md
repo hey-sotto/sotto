@@ -140,7 +140,7 @@ with it, not against it:
 - Each issue is implemented on a `feat/...` branch, then merged into a **stacked `milestone/phase-N` integration branch**, never straight to `main`. The repo allows **merge commits only** (squash and rebase are disabled), so `run_engine.sh` merges with `--merge`; do not switch it to `--squash`/`--rebase`, those calls fail and halt the engine.
 - Promotion `milestone/phase-N -> main` is a **human-reviewed, non-blocking** PR. **Issue-closing happens there, not on the feat PRs**: a feat PR merges into a non-default branch, so its `Closes #N` does nothing. Feat PRs say `Part of #N`, and the promotion PR body lists `Closes #N` for every finished issue. Do not hand-close milestone-merged issues.
 - `automation/promote_milestone.sh <N>` opens a promotion only when every open issue in the milestone is `status:done` (or an epic whose sub-issues are finished). `--dry-run`, `--all`, `--auto` and `--force` are documented in the script. It never merges by itself.
-- Non-trivial engine decisions that want human eyes are logged in pinned issue **#98** (the Decision Log).
+- Non-trivial engine decisions that want human eyes are logged in the pinned issue titled "Decision Log". The engine finds it by title, so create it before the first run.
 - Start with `automation/README.md`, `FLOW.md`, and `playbook.md`. Respect the `status:*` labels and the branch model; do not hand-edit `VERSION` or race the engine on an in-progress issue.
 
 ## Build and test

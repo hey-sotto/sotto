@@ -79,8 +79,8 @@ uv or PyInstaller hook, a Swift package plugin) never runs beside signing materi
 | `package.sh sign --input <tar> --sha256 <hex> [--manifest <file>]` | Copies the tar into a private folder, then hashes only the copy (non-zero exit on a mismatch, before anything is unpacked). It lists the archive, refuses absolute or `..` entries, symlinks, hard links, devices, fifos and setuid modes, unpacks without owners or metadata, and checks the tree again. It then runs only codesign, the orchestrator signing and verification, hdiutil, notarytool, stapler, spctl and shasum, found by absolute system path with `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and all other variables dropped. Runs no swift, cargo, uv, pip, python, gradle or npm. `--manifest` is a cross-check: its first line must be the verified hash and its Mach-O lines must match the unpacked tree exactly. Relative paths resolve against the caller's directory. |
 | `package.sh` | Build, then sign the tar just made; the build child has every signing variable removed. This is `make package`. |
 
-The two-user split is the ops repo's design, not what this repo's pipeline does today. The
-design runs the two modes (and `sign-apk.sh` for the APK) as separate jobs under separate macOS
+The two-user split is the ops repo's design. This repo ships the two modes, not the jobs. The
+ops repo runs the two modes (and `sign-apk.sh` for the APK) as separate jobs under separate macOS
 users: the sign user alone holds the signing files, runs `/bin/bash package.sh sign` with the hash
 the build job reported, and keeps the SDK, JDK and Xcode developer directory (which `xcrun`
 resolves through `xcode-select`) unwritable by the build user.
@@ -102,10 +102,9 @@ Script paths are absolute and inside the sign user's pinned checkout. The pin ch
 must not be able to write to it. Every script runs under `/bin/bash -p` (privileged mode ignores `BASH_ENV`, `SHELLOPTS` and imported functions) with a clean PATH. `ANDROID_HOME` is required by `sign-apk.sh`; omit the three notary variables only for a build that is not notarized. The
 sign phase drops `DEVELOPER_DIR`, `TMPDIR` and the proxy variables, so Xcode comes from
 `xcode-select`, and timestamping and notarization need direct network access. The test tool
-folder `SOTTO_TEST_TOOL_DIR` is refused next to a real identity or notary credentials. Until that lands, no-mode
-`package.sh` and this repo's `release.yml` run both phases as one user with the signing keychain
-unlocked, which is not a boundary (the build child can reach it through `/usr/bin/codesign`). Once
-the ops workflow lands, disable the public release jobs.
+folder `SOTTO_TEST_TOOL_DIR` is refused next to a real identity or notary credentials. No-mode
+`package.sh` (`make package`) runs both phases as one user with the signing keychain
+unlocked, which is not a boundary (the build child can reach it through `/usr/bin/codesign`).
 
 `scripts/print-signing-hashes.sh <checkout>` prints the sha256 of every file the sign phase
 executes, read from that checkout (`package.sh`, `stage-orchestrator.sh`, `sign-apk.sh`, the
@@ -587,9 +586,9 @@ pre-release, which is not the app.
      computer first, then install).
    - Pair with the six-digit comparison and run one voice turn end to end.
 7. **F. Publish.** Only after E passes.
-   1. **Check the hosting first.** The repository is private, so a published release and its
-      download URL return 404 to a stranger and to every installed app, and the appcast would
-      look fine while no one can update. Before publishing, confirm both from a shell with no
+   1. **Check the hosting first.** Confirm the release is public before publishing the feed. A
+      download URL that returns 404 to a stranger also returns 404 to every installed app, and the
+      appcast would look fine while no one can update. Confirm both from a shell with no
       GitHub credentials (`env -u GH_TOKEN -u GITHUB_TOKEN` on a machine not logged in to `gh`,
       or another network) and a private browser window:
 
@@ -598,10 +597,7 @@ pre-release, which is not the app.
       ```
 
       That must end in a 200, and `https://github.com/hey-sotto/sotto/releases` must load in a
-      private window. If either fails, stop. The owner decides the hosting (repository
-      visibility, or a public assets repository that holds the `.dmg` and `.apk`) before
-      anything else in this step, and the `--url` given to `make-appcast.sh` and the
-      quickstart links follow that decision.
+      private window. If either fails, stop and fix the hosting before anything else in this step.
    2. **Put the APK digest in the release notes.** Write the notes file and attach it. The
       digest is the one from step D:
 

@@ -27,11 +27,10 @@
 #       No mode: build, then sign the tar the build just made (the build runs with every
 #       signing variable removed from its environment). This is what `make package` runs.
 #
-# The intended release design (a private ops repo, not this repo's release.yml yet) runs the two
-# modes as separate jobs under separate macOS users, with the sign user running this file as
-# `/bin/bash package.sh sign ...`, so a build step can never read the signing files. Today
-# no-mode package.sh and release.yml run both phases as one user, which is NOT a boundary: the
-# build child can reach an unlocked default keychain through /usr/bin/codesign. The signing scripts
+# The ops repo runs the two modes as separate jobs under separate macOS users, with the sign
+# user running this file as `/bin/bash package.sh sign ...`, so a build step can never read the
+# signing files. No-mode package.sh (make package) runs both phases as one user, which is NOT a
+# boundary: the build child can reach an unlocked default keychain through /usr/bin/codesign. The signing scripts
 # are pinned by mac-app/scripts/print-signing-hashes.sh <checkout>.
 #
 # The sign phase treats the tar as hostile. It copies the input into a private folder, hashes and

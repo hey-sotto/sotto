@@ -101,7 +101,7 @@ On the mini, after the smoke-test run:
 
 ```bash
 gh pr list --repo hey-sotto/sotto            # a new PR into milestone/phase-N
-gh issue view 98 --repo hey-sotto/sotto      # Decision Log entries
+gh issue list --repo hey-sotto/sotto --search 'Decision Log in:title'   # Decision Log entries
 tail -n 60 ~/projects/sotto/automation/.engine-logs/run-*.log
 ```
 

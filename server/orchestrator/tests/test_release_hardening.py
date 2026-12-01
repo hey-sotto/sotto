@@ -289,8 +289,9 @@ def test_step_f_stops_unless_the_download_works_anonymously() -> None:
     f = _step("F")
     assert 'curl -fsSIL "' in f
     assert "private window" in f
-    assert "repository visibility" in f
-    assert "public assets repository" in f
+    assert "Confirm the release is public" in " ".join(f.split())
+    assert "repository is private" not in f
+    assert "repository visibility" not in f
     assert f.index("curl -fsSIL") < f.index("--draft=false")
 
 

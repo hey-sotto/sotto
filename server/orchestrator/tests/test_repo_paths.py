@@ -33,18 +33,38 @@ def _tracked_files() -> list[str]:
     return [name for name in out.decode().split("\0") if name]
 
 
+def names_old_path(data: bytes) -> bool:
+    """Whether raw file bytes name the old path, ignoring case and any text encoding errors."""
+    return OLD_PATH.encode() in data.lower()
+
+
+def _readable(name: str) -> Path | None:
+    path = REPO_ROOT / name
+    return path if path.is_file() and not path.is_symlink() else None
+
+
+def test_the_matcher_is_case_insensitive_and_survives_a_non_utf8_byte() -> None:
+    assert names_old_path(OLD_PATH.encode())
+    assert names_old_path(OLD_PATH.upper().encode())
+    assert names_old_path(b"caf\xe9 https://github.com/" + OLD_PATH.title().encode())
+    assert not names_old_path(b"caf\xe9 https://github.com/hey-sotto/sotto")
+
+
+def test_every_allowed_file_still_names_the_old_path() -> None:
+    stale = [
+        name
+        for name in sorted(ALLOWED)
+        if (path := _readable(name)) is None or not names_old_path(path.read_bytes())
+    ]
+    assert not stale, f"drop these from ALLOWED, they no longer name the old path: {stale}"
+
+
 def test_no_tracked_file_names_the_old_repo_path() -> None:
-    offenders: list[str] = []
-    for name in _tracked_files():
-        if name in ALLOWED:
-            continue
-        path = REPO_ROOT / name
-        if not path.is_file() or path.is_symlink():
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-        if OLD_PATH in text:
-            offenders.append(name)
+    offenders = [
+        name
+        for name in _tracked_files()
+        if name not in ALLOWED
+        and (path := _readable(name)) is not None
+        and names_old_path(path.read_bytes())
+    ]
     assert not offenders, f"old repo path still present in: {offenders}"

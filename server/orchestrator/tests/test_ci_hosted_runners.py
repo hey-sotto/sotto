@@ -12,6 +12,7 @@ touches the network.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -71,3 +72,29 @@ def test_the_curl_installs_of_the_swift_tools_retry() -> None:
     for line in text.splitlines():
         if "curl " in line and "swift" in line.lower() and "-o" in line:
             assert "--retry" in line, line.strip()
+
+
+PUBLIC_REPO = "hey-sotto/" + "sotto"
+REGISTRATION_MARKERS = ("registration-token", "REPO_URL", "actions/runners", "config.sh")
+
+
+def test_no_deploy_file_registers_a_runner_to_the_public_repo() -> None:
+    """A self-hosted runner on the public repo lets fork pull requests run on the home machine."""
+    pattern = re.compile(re.escape(PUBLIC_REPO) + r"(?!-)")
+    offenders: list[str] = []
+    for path in sorted((REPO_ROOT / "deploy").rglob("*")):
+        if not path.is_file() or path.suffix in {".png", ".ico", ".icns"}:
+            continue
+        text = path.read_bytes().decode("utf-8", errors="replace")
+        for number, line in enumerate(text.splitlines(), start=1):
+            in_runner_dir = "ci-runners" in path.parts
+            if pattern.search(line) and (
+                in_runner_dir or any(m in line for m in REGISTRATION_MARKERS)
+            ):
+                offenders.append(f"{path.relative_to(REPO_ROOT)}:{number}")
+    assert not offenders, f"runner registration names the public repo: {offenders}"
+
+
+def test_the_runner_readme_warns_never_to_register_to_the_public_repo() -> None:
+    text = (REPO_ROOT / "deploy" / "ci-runners" / "README.md").read_text()
+    assert "Never register a runner to the public repository" in text

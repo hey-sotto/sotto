@@ -95,9 +95,7 @@ native macOS runner (no Xcode on Linux).
 - The pane lists no default project and tags each chat Shared or Private.
 - Project notes (`ProjectNotesSection`): the meter is the server's `tokens_used` / `token_cap`,
   notes group by source chat with the phone's rule (`groupNotes`: newest group first, newest note
-  first). The note dot is centered on the first line (`NoteRowMetrics`: top aligned, padded by
-  half of line height minus dot size, scaled with `@ScaledMetric`, line height measured from the
-  same font and cached per size).
+  first). The note dot is centered on the first line by `NoteRowMetrics`.
 - The note edit sheet stays open until the write lands, shows the error otherwise, and refuses
   more than 500 code points counted the server's way (whitespace runs collapsed).
 - A notes `404` with code `not_found` means the project is gone: reload the project list. A
@@ -221,7 +219,7 @@ native macOS runner (no Xcode on Linux).
   (`manageModelEngine`, off by default) turns adoption off; it needs no competing Ollama on the
   port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a proxy. Bundled
   services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to restart.
-- Engine check (#380): `EngineChecker` compares the engine with the pin and yields an
+- Engine check: `EngineChecker` compares the engine with the pin and yields an
   `EngineStatus` (`matches`, `differs`, `differsInstalled`, `absent`, `unknown`, `unpinned`). The
   pin is only `pinned_engine` in the bundled `comparison.json` (`EnginePin`, the suite named by
   `suite_version`, read through the same helper as `ModelRecommendation`); never write a version
@@ -231,20 +229,18 @@ native macOS runner (no Xcode on Linux).
   asks a server, so without it a foreign Ollama answers; the `client version is` line wins), first
   run tries the API then the binary. No model route is ever called, and unreadable is `unknown`,
   never an error. MLX capability is inferred from the version match only (no direct probe).
-  Any difference, older or newer, is an amber `EngineNote`: "is running" for an engine that
-  answered the API, "is installed" for a binary, plus a button to the `releases/tag/v<pin>` page.
-  It shows on the Ollama detail and the first-run dependency row, not the menu-bar panel, and
-  never blocks or turns coral. Keep `EngineNote` outside a combined accessibility element or its
-  button is unreachable. `EngineStatusModel` re-reads on a source change or when the engine goes
-  from not running to running, and retries `absent`/`unknown` every minute; a stale read is dropped.
+  Any difference, older or newer, is an amber `EngineNote` ("is running" for an API answer, "is
+  installed" for a binary) with a button to the `releases/tag/v<pin>` page. It shows on the Ollama
+  detail and the first-run dependency row, never blocks or turns coral, and stays outside a
+  combined accessibility element or its button is unreachable.
 - Readiness is `ReadinessCheck` (`.liveness` / `.http` / `.control`). Orchestrator probes
   `GET /health`, **not** `/health/ready`: that calls the model backend, so a down Ollama would
   restart the wrong service in a loop. Sidecar uses the control-socket `status` and passes only
   on `bound: true`. Windows are per-spec (`readinessTimeout`: orchestrator 120 s, speech 180 s,
   Ollama and sidecar 30 s). Keep the orchestrator's 120 s: cold imports take real time.
 - Telemetry: **`ri_user_time` / `ri_system_time` are mach absolute time units, not nanoseconds**
-  (on Apple Silicon one unit is 125/3 ns). Reading them as ns reports CPU about 42x too low;
-  `LibprocSamplerTests` guards it. CPU is not clamped at 100. Unmeasured renders `--`, never `0`.
+  Reading them as ns reports CPU about 42x too low; `LibprocSamplerTests` guards it. Unmeasured
+  renders `--`, never `0`.
 - `ServiceTelemetry.restarts` (shown, operator-reset) is deliberately not `Supervisor.restartCount`
   (the consecutive-failure budget, reset on every healthy tick).
 
@@ -254,8 +250,8 @@ native macOS runner (no Xcode on Linux).
   `/health/ready` through `HTTPLockControl` (loopback, configured port). The menu-bar panel has
   "Lock now", a locked banner with a re-unlock key field, and an indicator. The system-wide chord
   Control-Option-Command-L (Carbon `GlobalHotKey`, `PanicHotKey.swift`) locks even when Sotto is
-  not frontmost. A `409 key_mismatch` from unlock is shown as "The key does not match this Mac's
-  data. Restore the key from the phone's backup." (`LockController.describe`). The Mac does not
+  not frontmost. A `409 key_mismatch` from unlock shows a Restore-the-key message
+  (`LockController.describe`). The Mac does not
   unmount volumes; an external script does that after the lock.
 
 ## Accessibility
@@ -263,8 +259,7 @@ native macOS runner (no Xcode on Linux).
 - `SottoFont` scales each point size on its own Dynamic Type ramp via
   `SottoFont.textStyle(forSize:)`. macOS `.footnote` is 10pt and `.subheadline` is 11pt, so a
   fixed `.system(size: 11)` maps to `.subheadline`. `SottoDesign/Accessibility.swift` has
-  `sottoHeading()` and the named `SottoReadingOrder` for the split view.
-- A real VoiceOver pass is `test:manual`.
+  `sottoHeading()` and the named `SottoReadingOrder` for the split view. A real VoiceOver pass is `test:manual`.
 
 ## Packaging, signing, release
 
@@ -275,12 +270,11 @@ native macOS runner (no Xcode on Linux).
   and `build-manifest.txt`. It **exits non-zero when any signing variable is set**
   (`SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV`,
   `SIGN_KEYCHAIN`; `signing_variables()` is the one list) and fails on a symlink or special file in
-  the staged app. `sign --input TAR --sha256 HEX [--manifest FILE]` treats the tar as hostile: copy
-  to a private dir, hash and extract only the copy, list first (relative names, no `..`, only regular
-  files and dirs, no setuid), extract without owners or metadata, re-check the tree, then sign.
-  Tools resolve by absolute path (`sys_tool`) under a fixed system `PATH`, every other variable is
-  dropped (`sanitize_sign_environment`) and imported shell functions are purged. `--manifest` must
-  start with the verified hash and list exactly the Mach-O files found. Relative paths resolve
+  the staged app. `sign --input TAR --sha256 HEX [--manifest FILE]` treats the tar as hostile (the
+  README table has the full list of refusals): it hashes and extracts only a private copy, then
+  signs with tools resolved by absolute path (`sys_tool`) under a fixed system `PATH`
+  (`sanitize_sign_environment` drops every other variable and imported functions). `--manifest`
+  must start with the verified hash and list exactly the Mach-O files found. Relative paths resolve
   against the caller's directory. No mode runs both (`make package`, build child stripped).
 - **Keep the phases pure.** `build_phase` must not name a signing variable, `codesign`, a keychain,
   `notarytool`, `hdiutil` or `stage-orchestrator`; `sign_phase` must not run swift, cargo, uv, pip,
@@ -292,7 +286,7 @@ native macOS runner (no Xcode on Linux).
   by magic bytes fails on any Mach-O `file` missed) and refuses a single binary that sits beside
   `_internal` (pass the folder). It signs in place when SOURCE is already the staged path.
   `SOTTO_ORCHESTRATOR_BIN` is a dev override for the build phase (a prebuilt folder, or a single
-  binary in `Contents/MacOS`). `SOTTO_DIST_DIR` moves the output. Clean-Mac smoke is human.
+  binary in `Contents/MacOS`). `SOTTO_DIST_DIR` moves the output.
 - **The two-user split lives in the ops repo.** `release-env.sh run` hides keys from a step's
   environment, not its filesystem. The build user never holds signing files; the sign user runs
   the pinned scripts by absolute path under `env -i` and `/bin/bash -p` (README has the call
@@ -315,30 +309,30 @@ native macOS runner (no Xcode on Linux).
   `eval/comparison/<suite>/comparison.json` into `Contents/Resources/EvalData` and fails if it is
   missing; the suite probe (`uv run --locked`) is fatal, with no `v1` fallback. The orchestrator
   spec sets `SOTTO_EVAL_DATA_DIR` from the bundle (`ServiceSpec.bundledEvalDataDirectory`, unset
-  for a dev build). Without it every model reads "Not evaluated".
+  for a dev build). Without it every model reads "Not evaluated" and none is recommended.
 - The icon is the committed `mac-app/Resources/AppIcon.icns` (regenerate with
   `brand/build-icons.sh`), named by `CFBundleIconFile` via `BundleManifest.iconFile`. The menu-bar
   item stays the live `WaveformGlyph`, a health signal, not the static mark.
 - Signing: hardened runtime via `SOTTO_CODESIGN_IDENTITY`. With the three `SOTTO_NOTARY_*`
-  credentials, `package.sh` notarizes and staples the app and `.dmg`, then verifies with
-  `codesign`/`spctl`. Only the bundled Python gets entitlements. Runbook: `mac-app/README.md`.
+  credentials, `package.sh` notarizes, staples and verifies (`codesign`/`spctl`). Only the bundled
+  Python gets entitlements. Runbook: `mac-app/README.md`.
 - **Signing and notary material never goes in repository secrets or the repo**
   (config-and-secrets.md section 5). The release workflow is `release.yml` in the private
   `sotto-ops` repo (a public repo has no self-hosted job). Its `dmg` and `apk` jobs run only on
   the self-hosted macOS runner labeled `sotto-release`, registered to `sotto-ops` alone, as a
-  dedicated macOS user. They read `SOTTO_*`
-  from `~/.config/sotto/release.env` and sign from a throwaway keychain built from a local
-  `.p12` (`SOTTO_SIGN_P12`) and deleted after, the only supported identity source. The login
-  keychain is unreliable for headless `codesign` (`errSecInternalComponent`), and the job
-  never touches it. Only non-secret keys go job-wide (`release-env.sh print`); the `.p12` and
-  its password reach the keychain step alone (`run`). `run` scopes environment variables, not the
-  filesystem: a build step can read what its user can read, so the key is never "hidden".
+  dedicated macOS user. They read `SOTTO_*` from `~/.config/sotto/release.env` and sign from a
+  throwaway keychain built from a local `.p12` (`SOTTO_SIGN_P12`) and deleted after, the only
+  supported identity source. The login keychain is unreliable for headless `codesign`
+  (`errSecInternalComponent`), and the job never touches it. Only non-secret keys go job-wide
+  (`release-env.sh print`); the `.p12` and its password reach the keychain step alone (`run`).
+  `run` scopes environment variables, not the filesystem: a step can read what its user can read.
 - The `apk` job (in `sotto-ops`) builds the phone app (`assembleRelease`, no `signingConfig`) and
   signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the
   upload). The script requires `--sha256` (`--allow-unhashed` is local only, never in a workflow)
   and the pinned build-tools version. Keystore and mode-600 pass files come from `release.env`;
   the keys reach only the preflight and sign steps. Model fetches are hash-pinned
-  (`app/scripts/fetch-wake-models.sh`, `scripts/fetch-sherpa-models.sh`). Runbook: README.
+  (`app/scripts/fetch-wake-models.sh` with `app/wakeword-models.sha256`,
+  `scripts/fetch-sherpa-models.sh` with `scripts/sherpa-models.sha256`). Runbook: README.
 - Release triggers: `workflow_dispatch` only in `sotto-ops`, never push or `pull_request` (it
   would run on the signing runner). `version-bump.yml` here only pushes the `vX.Y.Z` tag (its
   commit carries `[skip ci]`) and cannot dispatch across repos. The owner starts a release in
@@ -364,19 +358,18 @@ native macOS runner (no Xcode on Linux).
 - The release pipeline's tests live in `sotto-ops`. Canaries here: the Gradle wrapper jar's pin
   (`test_the_gradle_wrapper_jar_matches_the_pin_in_sotto_ops`) and the Python the ops dmg job
   installs (`test_packaging.py`).
-- The `dmg` job forwards `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY` from `release.env`
-  (both public) to `package.sh`; a step before the build fails the job when either is missing or
-  the URL is not HTTPS. No repo default feed URL; the documented value is
-  `https://sotto.doyled-it.com/appcast.xml`, served from `docs/appcast.xml`.
+- The `dmg` job forwards `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY` (both public, from
+  `release.env`) and fails before the build when either is missing or the URL is not HTTPS. The
+  documented feed is `https://sotto.doyled-it.com/appcast.xml`, served from `docs/appcast.xml`.
 - `scripts/make-appcast.sh` is the owner's offline glue: `sotto-package sign` then `appcast` over the
   draft's `.dmg`, written to `docs/appcast.xml`. It refuses a key inside any git work tree or
   readable by group or others, a non-HTTPS URL, and a signature `sotto-package verify` rejects
-  against `--public-key` (or `SOTTO_UPDATE_PUBLIC_KEY`). `MakeAppcastScriptTests` runs it with a
-  throwaway key. Owner steps A to F (step F gates publishing on an anonymous `curl -fsSIL` of the
-  enclosure): `mac-app/README.md`, "Owner runbook".
-- `mac-app/dist/` is git-ignored; `PackagingTests` fails if any `.app`, `.dmg` or `dist/` artifact
-  is tracked. Human-only: Apple enrollment, Developer ID cert, notary key, the first notarized
-  `.dmg`, the clean-Mac install, and making the draft public (#94, #471).
+  against `--public-key` (or `SOTTO_UPDATE_PUBLIC_KEY`); `MakeAppcastScriptTests` runs it with a
+  throwaway key. Owner steps A to F (F gates publishing on an anonymous `curl -fsSIL`): README,
+  "Owner runbook". No release is published yet, so no feed exists.
+- `mac-app/dist/` is git-ignored; `PackagingTests` fails if any build artifact is tracked.
+  Human-only: Apple enrollment, Developer ID cert, notary key, the first notarized `.dmg`, the
+  clean-Mac install, and making the draft public (#94, #471).
 
 ## Updater
 
@@ -387,12 +380,14 @@ native macOS runner (no Xcode on Linux).
   `sparkle:edSignature`, a non-HTTPS enclosure, or bytes the bundle key did not sign is refused
   before anything touches disk. **Do not add an install path that skips that check.**
 - **Do not default a feed URL into a build.** A build checks for updates only when `package.sh`
-  got both `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY`; a local bundle has no updater.
+  got both `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY`; a local bundle has no updater
+  and Settings says so.
 - **No signing private key in this repo or in CI.** `sotto-package keygen | sign | appcast` is the
   release-side flow; the key stays offline.
 - The install swaps via a detached helper that waits for quit, moves the live bundle aside, and
   rolls back a failed copy. CI asserts the command sequence, not the relaunch (`test:manual`).
-- Async tests wait on the thing itself (a task's `value`, a fake's continuation gate, a `$published.values` loop), never on a fixed count of `Task.yield()` or a sleep. CI runners are loaded and a count that passes locally flakes there.
+- Async tests wait on the thing itself (a task's `value`, a continuation gate, a `$published.values`
+  loop), never on a `Task.yield()` count or a sleep: loaded CI runners flake on those.
 
 ## Keeping this file current
 

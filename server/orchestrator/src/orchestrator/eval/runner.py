@@ -476,7 +476,7 @@ async def run_suite(
             notes.append(
                 "loop dimensions (multi_step) run through the agent loop at the "
                 "production think-off posture only; a think-on run needs the thinking "
-                "plumbing of Decision Log #98"
+                "plumbing of Decision Log archive#98"
             )
         for dim in host:
             notes.append(
