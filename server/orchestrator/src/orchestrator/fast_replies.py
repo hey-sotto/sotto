@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
 """Template replies for simple phone tool calls (fast-path design sections 3 and 4).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 """Dump the judged-task replies for one or more models to a capture file, so any
 judge grades the SAVED replies with no model re-run (generate-once-judge-many).

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
 """Contract test: no Linux CI job claims a fixed host resource on the shared daemon.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 SOTTO contributors
 
 //! Node identity: a persisted ed25519 secret key whose public key is the NodeId.

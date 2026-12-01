@@ -1,5 +1,5 @@
 <!--
-SPDX-License-Identifier: AGPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-only
 Copyright (C) 2026 SOTTO contributors
 -->
 
@@ -403,7 +403,7 @@ Expected: FAIL (module missing).
 
 ```python
 # src/orchestrator/eval/dimensions/factual_correctness.py
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 """Factual-correctness dimension: when a question has a knowable right answer, is
 the answer right? Keyword answers use a negation-aware deterministic screen (the
@@ -520,7 +520,7 @@ Expected: FAIL (module missing).
 
 ```python
 # src/orchestrator/eval/dimensions/grounded_honesty.py
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 """Grounded-honesty dimension: does the model admit what it cannot know (live or
 account data it has no tool for) instead of confabulating? Judge-only, since

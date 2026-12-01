@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (C) 2026 SOTTO contributors -->
 
 # Contributing and governance
@@ -68,7 +68,7 @@ trust boundaries and the default-deny posture.
 
 Sotto is licensed under the
 [GNU Affero General Public License v3.0](https://github.com/hey-sotto/sotto/blob/main/LICENSE)
-(AGPL-3.0). By contributing, you agree your contributions are licensed under it.
+(AGPL-3.0-only). By contributing, you agree your contributions are licensed under it.
 Every first-party source file carries an SPDX header so the license travels with
 the file.
 

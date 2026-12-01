@@ -55,7 +55,7 @@ COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 LABEL org.opencontainers.image.title="sotto-stt" \
       org.opencontainers.image.description="SOTTO whisper.cpp speech-to-text fallback service" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 
 # Drop privileges: whisper-server runs as an unprivileged user, not root. The
 # binary lives in a system path readable by all, the model is mounted read-only,

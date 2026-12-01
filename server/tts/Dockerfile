@@ -21,4 +21,4 @@ EXPOSE 8880
 
 LABEL org.opencontainers.image.title="sotto-tts" \
       org.opencontainers.image.description="SOTTO Kokoro-FastAPI text-to-speech service" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

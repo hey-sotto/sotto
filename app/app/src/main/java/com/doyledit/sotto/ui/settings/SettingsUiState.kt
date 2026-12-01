@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 SOTTO contributors
 
 package com.doyledit.sotto.ui.settings
@@ -26,7 +26,7 @@ data class AboutInfo(
     val license: String get() = LICENSE
 
     private companion object {
-        const val LICENSE = "AGPL-3.0-or-later"
+        const val LICENSE = "AGPL-3.0-only"
     }
 }
 

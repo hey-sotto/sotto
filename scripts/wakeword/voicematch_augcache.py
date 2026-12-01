@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Real-world augmentation cache for the voice-match d-vector (issue #390).
 
 Turns the clean synthetic "Hey Sotto" corpus into a mel-feature cache with real channel

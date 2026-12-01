@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
 """Tests for the ``X-Sotto-Turn-Id`` completion header (api.md 7.7, tools.md 3.2).

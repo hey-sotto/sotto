@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Pick the voice-match threshold from real data (issue #390).
 
 Given a directory of the owner's "Hey Sotto" recordings and the impostor embedding bank

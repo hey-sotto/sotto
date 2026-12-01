@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Split one recording of repeated "Hey Sotto" into per-utterance clips (issue #390).
 
 Record a single take saying "Hey Sotto" ~15 times with a short pause between each (vary
