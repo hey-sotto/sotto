@@ -88,16 +88,15 @@ the Worker stays one level deep. Every other Worker on this zone (`codex`,
    (AUD) tag** and your **team domain** (the `<team>` in
    `<team>.cloudflareaccess.com`).
 
-3. **Point the Worker at that application** by setting both vars in
-   `wrangler.jsonc`, then redeploy:
-
-   ```jsonc
-   "ACCESS_TEAM": "<team>",
-   "ACCESS_AUD": "<audience tag>"
-   ```
+3. **Point the Worker at that application.** The team domain, the audience tag and
+   the Cloudflare account id are not stored in this repository. For the CI deploy,
+   set three repository variables (not secrets): `CLOUDFLARE_ACCOUNT_ID`,
+   `SITREP_ACCESS_TEAM` (the `<team>`) and `SITREP_ACCESS_AUD` (the audience tag).
+   The workflow fails with a clear error when one is empty. For a deploy by hand:
 
    ```bash
-   npx wrangler deploy
+   export CLOUDFLARE_ACCOUNT_ID=<account id>
+   npx wrangler deploy --var ACCESS_TEAM:<team> --var ACCESS_AUD:<audience tag>
    ```
 
 ## Local development

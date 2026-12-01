@@ -104,8 +104,10 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
   there, change it in both.
 - Auto-deploy: `.github/workflows/deploy-sitrep.yml` runs `wrangler deploy` on any push to `main`
   under `deploy/sitrep/**`, using the `CLOUDFLARE_API_TOKEN` secret (an "Edit Cloudflare Workers"
-  token; `account_id` is in `wrangler.jsonc`). If a merge does not update the live page, check
-  that the secret exists and has not expired.
+  token) and three repository variables: `CLOUDFLARE_ACCOUNT_ID`, `SITREP_ACCESS_TEAM`,
+  `SITREP_ACCESS_AUD`. None of those ids is tracked; `wrangler.jsonc` has no `account_id` and a
+  test fails if one returns. The job fails loudly when any is unset. If a merge does not update
+  the live page, check that the secret and variables exist and the token has not expired.
 - Keep the hostname one level deep. Cloudflare's free Universal SSL covers `doyled-it.com` and
   `*.doyled-it.com`, not `sitrep.sotto.doyled-it.com`, which fails the TLS handshake.
 - The stylesheet is a TS string module (`src/styles.ts`), not a `.css` import: Wrangler applies no

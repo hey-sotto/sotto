@@ -297,7 +297,7 @@ the published judged numbers; links to #379 / #398.
 - The gemma tiers are now frontier-judged too (section E), so their neutral judged numbers exist and
   are no longer future work. What remains future work is a **discriminating judged taskset** (fixtures
   that actually separate models rather than floor-check them), tracked under #414 / a v3 taskset.
-- **Pending owner (doyled-it) decisions in the eval-honesty design space** (#379 territory, the eval
+- **Pending owner decisions in the eval-honesty design space** (#379 territory, the eval
   session is holding fixture changes until he decides). Each regenerates the page from updated
   committed data; none blocks building the generator:
   - **Restraint fact axis.** Wire a separate fact-correctness axis consuming `fact_any_of`; if it

@@ -265,7 +265,7 @@ Example `trust.json`:
   "peers": [
     {
       "node_id": "ee2a1c0b9f7d4e3a8c6b5d4f3e2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a",
-      "label": "doyled-it's phone (GrapheneOS)",
+      "label": "Owner's phone (GrapheneOS)",
       "role": "dialer",
       "added_at": 1751155200,
       "added_via": "pair-sas-v1",

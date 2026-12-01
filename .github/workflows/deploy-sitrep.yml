@@ -8,8 +8,11 @@ name: Deploy sitrep
 # Auth is the CLOUDFLARE_API_TOKEN secret: a token with the "Edit Cloudflare Workers"
 # permissions (Account -> Workers Scripts: Edit, and Zone -> Workers Routes: Edit on the
 # doyled-it.com zone so the sitrep.doyled-it.com custom-domain trigger can be published).
-# The account id lives in wrangler.jsonc. The Worker's own GH_TOKEN secret and its
-# ACCESS_* vars are set on the Worker already and a deploy does not touch them.
+# The account id and the two Access values are not stored in the repository. Set these
+# repository variables (Settings, Secrets and variables, Actions, Variables):
+# CLOUDFLARE_ACCOUNT_ID, SITREP_ACCESS_TEAM and SITREP_ACCESS_AUD. The first step fails the
+# job when any is empty, so a missing variable is a red run, never a silent skip. The
+# Worker's own GH_TOKEN secret is set on the Worker already and a deploy does not touch it.
 
 on:
   push:
@@ -43,7 +46,23 @@ jobs:
           cache: npm
           cache-dependency-path: deploy/sitrep/package-lock.json
       - run: npm ci
-      - name: Deploy Worker
-        run: npx wrangler deploy
+      - name: Require the deploy configuration
+        run: |
+          missing=0
+          for name in CLOUDFLARE_ACCOUNT_ID SITREP_ACCESS_TEAM SITREP_ACCESS_AUD; do
+            if [ -z "${!name}" ]; then echo "::error::repository variable $name is not set"; missing=1; fi
+          done
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then echo "::error::secret CLOUDFLARE_API_TOKEN is not set"; missing=1; fi
+          exit "$missing"
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          SITREP_ACCESS_TEAM: ${{ vars.SITREP_ACCESS_TEAM }}
+          SITREP_ACCESS_AUD: ${{ vars.SITREP_ACCESS_AUD }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - name: Deploy Worker
+        run: npx wrangler deploy --var "ACCESS_TEAM:$SITREP_ACCESS_TEAM" --var "ACCESS_AUD:$SITREP_ACCESS_AUD"
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          SITREP_ACCESS_TEAM: ${{ vars.SITREP_ACCESS_TEAM }}
+          SITREP_ACCESS_AUD: ${{ vars.SITREP_ACCESS_AUD }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

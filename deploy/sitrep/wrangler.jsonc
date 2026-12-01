@@ -1,9 +1,9 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "sotto-sitrep",
-  // Account for CI (deploy-sitrep.yml); not a secret. A local wrangler login
-  // infers it, but an API token in CI needs it explicit.
-  "account_id": "<cloudflare-account-id>",
+  // No account_id here. Wrangler reads CLOUDFLARE_ACCOUNT_ID from the environment
+  // (deploy-sitrep.yml passes it from the repository variable of that name); a local
+  // wrangler login infers it.
   "main": "src/index.ts",
   "compatibility_date": "2026-07-15",
   "observability": { "enabled": true },
@@ -14,12 +14,11 @@
   "routes": [{ "pattern": "sitrep.doyled-it.com", "custom_domain": true }],
 
   "vars": {
-    "GH_REPO": "hey-sotto/sotto",
-    // The Cloudflare Access team domain and application audience tag. Until BOTH
-    // are set the Worker serves 403 to everyone: this page renders a private
-    // repo's entire backlog, so it fails closed rather than open.
-    "ACCESS_TEAM": "<access-team>",
-    "ACCESS_AUD": "<access-audience-tag>"
+    "GH_REPO": "hey-sotto/sotto"
+    // ACCESS_TEAM (the Cloudflare Access team domain) and ACCESS_AUD (the application
+    // audience tag) are not stored in the repository. deploy-sitrep.yml passes them with
+    // `--var` from repository variables. Until BOTH are set the Worker serves 403 to
+    // everyone: this page renders a private repo's entire backlog, so it fails closed.
   }
 
   // Secret, set with `wrangler secret put GH_TOKEN`: a GitHub token with read
