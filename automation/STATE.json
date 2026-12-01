@@ -1,5 +1,5 @@
 {
   "active_milestone": "Phase 4: Assistant Role + Tools",
-  "paused": false,
+  "paused": true,
   "note": "Kill switch. Set paused=false to let the autonomous engine pick up work. Set active_milestone to the phase the engine should drain. The engine no-ops when paused is true or active_milestone is empty."
 }
