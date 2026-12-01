@@ -1,42 +1,102 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 #
-# Align and sign the release APK outside Gradle, with the key the release runner holds.
+# The sign phase of the Android release: align and sign the unsigned APK the build phase made.
 #
-# Usage: app/scripts/sign-apk.sh <unsigned.apk> <signed-output.apk>
+# Usage: app/scripts/sign-apk.sh --sha256 <hex> <unsigned.apk> <signed-output.apk>
+#        app/scripts/sign-apk.sh --allow-unhashed <unsigned.apk> <signed-output.apk>   (local use)
 #        app/scripts/sign-apk.sh --check
+#
+# The APK build (gradle assembleRelease with no signingConfig, the wake model fetch) stays
+# outside this script. This script runs only apksigner, zipalign, keytool and shasum plus the
+# usual shell utilities, never gradle, python, npm or any build tool, so no dependency code
+# runs next to the signing material.
+#
+# --sha256 is required for a release. The unsigned APK is copied into a private folder first, and
+# the copy is hashed (before the signing environment is read; a mismatch exits non-zero) and
+# aligned, so bytes swapped in after the check are never signed. The release pipeline passes the
+# hash the build phase recorded. --allow-unhashed skips the check for a local run; a release
+# workflow must never pass it.
 #
 # --check validates the signing setup (env keys, keystore, pass files, SDK tools, JDK 17)
 # and exits, so the workflow can fail before a long build rather than after it.
 #
-# Gradle never sees the key or its passphrase. The signing material comes from
-# ~/.config/sotto/release.env on the runner (the release workflow forwards it):
+# The intended release design (the private ops repo, not this repo's release.yml yet) runs this
+# as a separate job under a separate macOS user from the Gradle build, which is the only real
+# boundary. Today release.yml signs in the same job as Gradle, which is not one. The signing
+# material comes from ~/.config/sotto/release.env of the sign user (the workflow forwards it
+# with `/bin/bash /abs/scripts/release-env.sh run KEYS -- /bin/bash /abs/app/scripts/sign-apk.sh ...`,
+# both run by absolute path under a clean PATH, see mac-app/README.md):
 #   SOTTO_ANDROID_KEYSTORE            path of the keystore (.jks)
 #   SOTTO_ANDROID_KEY_ALIAS           key alias inside it
 #   SOTTO_ANDROID_KEYSTORE_PASS_FILE  mode 600 file holding the keystore passphrase
 #   SOTTO_ANDROID_KEY_PASS_FILE       optional mode 600 file for a separate key passphrase
+#   SOTTO_ANDROID_BUILD_TOOLS         optional build-tools version (default: the pin below)
 # Passphrases are read by apksigner from those files, never from the command line, the
 # environment, or this script's output.
 #
-# zipalign and apksigner come from the newest stable build-tools under ANDROID_HOME or
-# ANDROID_SDK_ROOT (a preview is used only when no stable version is installed). On success the signing certificate SHA-256 is printed and, when
-# GITHUB_STEP_SUMMARY is set, appended to the job summary.
+# Tools. PATH is fixed to the system directories. zipalign and apksigner come from ONE build-tools
+# version, pinned below or named by SOTTO_ANDROID_BUILD_TOOLS (validated), never the newest
+# directory that happens to exist. The SDK (ANDROID_HOME or ANDROID_SDK_ROOT) and the JDK
+# (JAVA_HOME, else the system keytool) must be owned by the sign user and not writable by the
+# build user, or the pin proves nothing; the ops repo should also pin the apksigner and zipalign
+# hashes. On success the signing certificate SHA-256 is printed and, when GITHUB_STEP_SUMMARY is
+# set, appended to the job summary.
 set -euo pipefail
+
+PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH
+# JVM and loader hooks a build step could have left in the environment.
+unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS CLASSPATH BASH_ENV ENV
+for hook in $(compgen -e | grep -E '^(DYLD_|LD_)' || true); do
+    unset "$hook"
+done
+
+pinned_build_tools="35.0.0"
 
 fail() {
     echo "error: $*" >&2
     exit 1
 }
 
+usage_line="usage: sign-apk.sh --sha256 <hex> <unsigned.apk> <signed-output.apk> | --allow-unhashed <unsigned.apk> <signed-output.apk> | --check"
 check_only=0
+expected_sha=""
+allow_unhashed=0
 if [[ "${1:-}" == "--check" && $# -eq 1 ]]; then
     check_only=1
 else
-    [[ $# -eq 2 ]] || fail "usage: sign-apk.sh <unsigned.apk> <signed-output.apk> | --check"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+        --sha256)
+            [[ $# -ge 2 ]] || fail "$usage_line"
+            expected_sha="$2"
+            shift 2
+            [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || fail "--sha256 must be 64 lowercase hex characters"
+            ;;
+        --allow-unhashed)
+            allow_unhashed=1
+            shift
+            ;;
+        *) break ;;
+        esac
+    done
+    [[ $# -eq 2 ]] || fail "$usage_line"
     unsigned="$1"
     output="$2"
+    if [[ -z "$expected_sha" && "$allow_unhashed" -ne 1 ]]; then
+        fail "--sha256 is required (pass the hash the build phase recorded). --allow-unhashed is for local runs only."
+    fi
     [[ -f "$unsigned" ]] || fail "unsigned APK not found: $unsigned"
+    # Copy first, then hash and use only the copy, so a swap after the check changes nothing.
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    cp "$unsigned" "$work/unsigned.apk"
+    if [[ -n "$expected_sha" ]]; then
+        actual_sha="$(shasum -a 256 "$work/unsigned.apk" | cut -d' ' -f1)"
+        [[ "$actual_sha" == "$expected_sha" ]] || fail "sha256 mismatch for $unsigned (expected $expected_sha, got $actual_sha)"
+    fi
 fi
 
 # Every required key must be set. Say which one and where it belongs.
@@ -75,7 +135,7 @@ if [[ -n "$key_pass_file" ]]; then
     check_pass_file SOTTO_ANDROID_KEY_PASS_FILE "$key_pass_file"
 fi
 
-# Newest build-tools directory under the SDK.
+# The pinned build-tools version under the SDK.
 sdk=""
 for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
     if [[ -n "$candidate" && -d "$candidate/build-tools" ]]; then
@@ -83,19 +143,23 @@ for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
         break
     fi
 done
-[[ -n "$sdk" ]] || fail "no Android SDK build-tools found. Set ANDROID_HOME or ANDROID_SDK_ROOT to an SDK that has build-tools/ (install with sdkmanager \"build-tools;35.0.0\")."
-# Newest stable build-tools. sort -V puts "35.0.0-rc1" after "35.0.0", so previews are only used
-# when no stable version is installed.
-versions="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort -V)"
-stable="$(printf '%s\n' "$versions" | grep -Ev -- '-(rc|preview|alpha|beta)' | tail -n 1 || true)"
-newest="${stable:-$(printf '%s\n' "$versions" | tail -n 1)}"
-[[ -n "$newest" ]] || fail "$sdk/build-tools is empty. Install build-tools with sdkmanager \"build-tools;35.0.0\"."
-build_tools="$sdk/build-tools/$newest"
+[[ -n "$sdk" ]] || fail "no Android SDK build-tools found. Set ANDROID_HOME or ANDROID_SDK_ROOT to an SDK that has build-tools/ (install with sdkmanager \"build-tools;$pinned_build_tools\")."
+build_tools_version="${SOTTO_ANDROID_BUILD_TOOLS:-$pinned_build_tools}"
+[[ "$build_tools_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] || fail "SOTTO_ANDROID_BUILD_TOOLS must look like 35.0.0, got: $build_tools_version"
+build_tools="$sdk/build-tools/$build_tools_version"
+[[ -d "$build_tools" && ! -L "$build_tools" ]] || fail "build-tools $build_tools_version is not installed under $sdk/build-tools (install with sdkmanager \"build-tools;$build_tools_version\")."
 zipalign="$build_tools/zipalign"
 apksigner="$build_tools/apksigner"
 [[ -x "$zipalign" ]] || fail "zipalign missing from $build_tools"
 [[ -x "$apksigner" ]] || fail "apksigner missing from $build_tools"
-java_out="$(java -version 2>&1)" || fail "no working java (apksigner needs a JDK; set JAVA_HOME in ~/.config/sotto/release.env or put java on PATH)."
+# keytool ships with the JDK that apksigner runs on; -J passes the flag to its JVM.
+if [[ -n "${JAVA_HOME:-}" ]]; then
+    keytool_bin="$JAVA_HOME/bin/keytool"
+    [[ -x "$keytool_bin" ]] || fail "JAVA_HOME has no bin/keytool: $JAVA_HOME"
+else
+    keytool_bin="/usr/bin/keytool"
+fi
+java_out="$("$keytool_bin" -J-version 2>&1)" || fail "no working JDK (apksigner needs one; set JAVA_HOME in ~/.config/sotto/release.env)."
 
 if [[ "$check_only" -eq 1 ]]; then
     major="$(printf '%s\n' "$java_out" | sed -nE 's/.*version "([0-9]+).*/\1/p' | head -n 1)"
@@ -103,9 +167,6 @@ if [[ "$check_only" -eq 1 ]]; then
     echo "Signing setup OK (build-tools: $build_tools)"
     exit 0
 fi
-
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 
 # 16 KB page alignment for native libraries where this zipalign supports it.
 align_flags=(-f -p)
@@ -118,7 +179,7 @@ if [[ "$usage" == *'-P <pagesize_kb>'* ]]; then
     check_flags=(-c -P 16)
 fi
 
-"$zipalign" "${align_flags[@]}" 4 "$unsigned" "$work/aligned.apk"
+"$zipalign" "${align_flags[@]}" 4 "$work/unsigned.apk" "$work/aligned.apk"
 
 sign_args=(sign --ks "$keystore" --ks-key-alias "$alias_name" --ks-pass "file:$store_pass_file")
 if [[ -n "$key_pass_file" ]]; then

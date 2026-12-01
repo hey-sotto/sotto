@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
@@ -16,11 +16,25 @@
 # fails notarization. Hardened runtime is on for every file; the secure timestamp is added
 # only for a real identity.
 #
+# SOURCE may be the path the orchestrator is staged at already, in which case it is signed in
+# place and nothing is copied.
+#
 # Usage: stage-orchestrator.sh SOURCE CONTENTS_DIR ENTITLEMENTS_FILE
 # Environment:
 #   SOTTO_CODESIGN_IDENTITY  Identity to sign with (default: ad-hoc "-").
-#   CODESIGN                 codesign binary (default: codesign; tests substitute a stub).
+#   SOTTO_TEST_CODESIGN      Tests only: a codesign stand-in. The default is /usr/bin/codesign
+#                            and the ops workflow never sets it.
+#   SOTTO_TEST_TOOL_DIR      Tests only: a folder searched first for `file` and the other tools.
+#
+# PATH is fixed to the system directories, so a tool a build step planted elsewhere never runs
+# with the signing identity.
 set -euo pipefail
+
+PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+if [[ -n "${SOTTO_TEST_TOOL_DIR:-}" ]]; then
+    PATH="$SOTTO_TEST_TOOL_DIR:$PATH"
+fi
+export PATH
 
 if [[ $# -ne 3 ]]; then
     echo "usage: stage-orchestrator.sh SOURCE CONTENTS_DIR ENTITLEMENTS_FILE" >&2
@@ -30,7 +44,7 @@ source_path="$1"
 contents_dir="$2"
 entitlements="$3"
 identity="${SOTTO_CODESIGN_IDENTITY:--}"
-codesign_bin="${CODESIGN:-codesign}"
+codesign_bin="${SOTTO_TEST_CODESIGN:-/usr/bin/codesign}"
 
 sign_args=(--force --options runtime --sign "$identity")
 if [[ "$identity" != "-" ]]; then
@@ -44,9 +58,12 @@ if [[ -d "$source_path" ]]; then
     fi
     echo "==> Staging the orchestrator (folder build) from $source_path"
     dest="$contents_dir/Resources/sotto-orchestrator"
-    rm -rf "$dest"
-    mkdir -p "$(dirname "$dest")"
-    cp -R "$source_path" "$dest"
+    # SOURCE may already be the staged folder (the sign phase signs the unpacked app in place).
+    if [[ "$source_path" != "$dest" ]]; then
+        rm -rf "$dest"
+        mkdir -p "$(dirname "$dest")"
+        cp -R "$source_path" "$dest"
+    fi
     main="$dest/sotto-orchestrator"
 
     # Every Mach-O under the folder, deepest path first. `file` is matched with [[ ]] (not a
@@ -130,7 +147,9 @@ elif [[ -x "$source_path" ]]; then
     echo "==> Staging the orchestrator (single binary) from $source_path"
     mkdir -p "$contents_dir/MacOS"
     main="$contents_dir/MacOS/sotto-orchestrator"
-    cp "$source_path" "$main"
+    if [[ "$source_path" != "$main" ]]; then
+        cp "$source_path" "$main"
+    fi
     "$codesign_bin" "${sign_args[@]}" --entitlements "$entitlements" "$main"
 else
     echo "stage-orchestrator.sh: not an executable file or folder: $source_path" >&2

@@ -151,7 +151,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let contents = root.appendingPathComponent("Sotto.app/Contents")
         let result = try stage(
             source: makeFolderBuild(), contents: contents,
-            environment: ["CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
         )
         XCTAssertEqual(result.status, 0, result.output)
 
@@ -197,7 +197,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: log)
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path, "STUB_SKIP": "pkg/sub/ext.so"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "STUB_SKIP": "pkg/sub/ext.so"]
         )
         XCTAssertNotEqual(result.status, 0, "an unsigned Mach-O must not pass: \(result.output)")
         XCTAssertTrue(result.output.contains("ext.so"), "the failure names the file: \(result.output)")
@@ -208,7 +208,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: log)
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
         )
         XCTAssertEqual(result.status, 0, result.output)
     }
@@ -217,7 +217,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path, "STUB_NORUNTIME": "libpython.dylib"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "STUB_NORUNTIME": "libpython.dylib"]
         )
         XCTAssertNotEqual(result.status, 0, result.output)
         XCTAssertTrue(result.output.contains("hardened runtime"), result.output)
@@ -229,7 +229,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
             environment: [
-                "CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test",
+                "SOTTO_TEST_CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test",
                 "STUB_NOTIMESTAMP": "pkg/sub/ext.so",
             ]
         )
@@ -251,7 +251,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
             source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path, "PATH": "\(bin.path):/usr/bin:/bin"]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path, "SOTTO_TEST_TOOL_DIR": bin.path]
         )
         XCTAssertNotEqual(result.status, 0, "a missed Mach-O must not pass: \(result.output)")
         XCTAssertTrue(result.output.contains("ext.so"), "names the file: \(result.output)")
@@ -266,22 +266,53 @@ final class OrchestratorStagingTests: XCTestCase {
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
             source: build, contents: root.appendingPathComponent("Sotto.app/Contents"),
-            environment: ["CODESIGN": stub.path]
+            environment: ["SOTTO_TEST_CODESIGN": stub.path]
         )
         XCTAssertEqual(result.status, 0, "a class file must not fail the stage: \(result.output)")
     }
 
-    /// Smoke test (a string check, not a package run: package.sh needs swift, cargo and a full
-    /// bundle). It pins the wiring nothing else covers: package.sh runs prepare-orchestrator.sh,
-    /// hands it the signing identity, and passes the orchestrator entitlements file.
-    func testPackageShCallsPrepareOrchestratorWithTheIdentityAndEntitlements() throws {
-        let package = try String(contentsOf: scripts.appendingPathComponent("package.sh"), encoding: .utf8)
-        XCTAssertTrue(
-            package.contains("SOTTO_CODESIGN_IDENTITY=\"$identity\" \"$mac_app_dir/scripts/prepare-orchestrator.sh\""),
-            "package.sh must call prepare-orchestrator.sh with the identity"
+    func testTheLegacyCodesignVariableIsIgnored() throws {
+        // A build step must not be able to swap the signing tool by setting CODESIGN.
+        let ignoredLog = root.appendingPathComponent("ignored.log")
+        let ignored = try makeCodesignStub(log: ignoredLog)
+        let usedLog = root.appendingPathComponent("used.log")
+        let used = try makeCodesignStub(log: usedLog)
+        let result = try stage(
+            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            environment: ["CODESIGN": ignored.path, "SOTTO_TEST_CODESIGN": used.path]
         )
-        XCTAssertTrue(package.contains("Signing/orchestrator.entitlements"))
-        XCTAssertTrue(package.contains("\"$dist_dir\" \"$contents_dir\" \"$orchestrator_entitlements\""))
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertFalse(files.fileExists(atPath: ignoredLog.path), "CODESIGN was honored")
+        XCTAssertTrue(files.fileExists(atPath: usedLog.path))
+    }
+
+    func testAFolderAlreadyStagedIsSignedInPlaceWithoutBeingCopied() throws {
+        let contents = root.appendingPathComponent("Sotto.app/Contents")
+        let staged = contents.appendingPathComponent("Resources/sotto-orchestrator")
+        try files.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: makeFolderBuild(), to: staged)
+        let log = root.appendingPathComponent("codesign.log")
+        let stub = try makeCodesignStub(log: log)
+        let result = try stage(source: staged, contents: contents, environment: ["SOTTO_TEST_CODESIGN": stub.path])
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(files.fileExists(atPath: staged.appendingPathComponent("_internal/data.json").path))
+        let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(calls.count, 3, "two nested Mach-O and the main executable: \(calls)")
+        XCTAssertTrue(calls[2].contains("--entitlements"), calls[2])
+    }
+
+    func testASingleBinaryAlreadyStagedIsSignedInPlace() throws {
+        let contents = root.appendingPathComponent("Sotto.app/Contents")
+        let main = contents.appendingPathComponent("MacOS/sotto-orchestrator")
+        try files.createDirectory(at: main.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: main)
+        let log = root.appendingPathComponent("codesign.log")
+        let stub = try makeCodesignStub(log: log)
+        let result = try stage(source: main, contents: contents, environment: ["SOTTO_TEST_CODESIGN": stub.path])
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(files.isExecutableFile(atPath: main.path))
+        let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(calls.count, 1, "\(calls)")
     }
 
     func testAnExecutableFromInsideAFolderBuildIsRefusedAsASingleBinary() throws {
@@ -296,63 +327,6 @@ final class OrchestratorStagingTests: XCTestCase {
 }
 
 extension OrchestratorStagingTests {
-    // MARK: prepare-orchestrator.sh (the package.sh step), driven with stub build and stage scripts
-
-    private func makePrepareTree() throws -> (dir: URL, calls: URL) {
-        let dir = root.appendingPathComponent("tree-scripts")
-        try files.createDirectory(at: dir, withIntermediateDirectories: true)
-        try files.copyItem(
-            at: scripts.appendingPathComponent("prepare-orchestrator.sh"),
-            to: dir.appendingPathComponent("prepare-orchestrator.sh")
-        )
-        let calls = root.appendingPathComponent("calls.log")
-        for name in ["build-orchestrator.sh", "stage-orchestrator.sh"] {
-            let stub = dir.appendingPathComponent(name)
-            try Data("#!/bin/bash\necho \"\(name) $*\" >> \"\(calls.path)\"\n".utf8).write(to: stub)
-            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
-        }
-        return (dir, calls)
-    }
-
-    private func prepare(_ dir: URL, environment: [String: String] = [:]) throws -> (status: Int32, output: String) {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [
-            dir.appendingPathComponent("prepare-orchestrator.sh").path,
-            root.appendingPathComponent("dist").path, root.appendingPathComponent("Contents").path,
-            "/ent.plist",
-        ]
-        process.environment = ["PATH": "/usr/bin:/bin"].merging(environment) { _, new in new }
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (process.terminationStatus, String(bytes: data, encoding: .utf8) ?? "")
-    }
-
-    func testWithoutAnOverrideThePackageStepBuildsThenStagesTheBuiltFolder() throws {
-        let tree = try makePrepareTree()
-        let result = try prepare(tree.dir)
-        XCTAssertEqual(result.status, 0, result.output)
-        let calls = try String(contentsOf: tree.calls, encoding: .utf8).split(separator: "\n").map(String.init)
-        XCTAssertEqual(calls.count, 2, "\(calls)")
-        XCTAssertTrue(calls[0].hasPrefix("build-orchestrator.sh"), calls[0])
-        XCTAssertTrue(calls[1].hasPrefix("stage-orchestrator.sh"), calls[1])
-        let stagedFolder = calls[1].contains("orchestrator-build/sotto-orchestrator ")
-        XCTAssertTrue(stagedFolder, "stages the built folder: \(calls[1])")
-    }
-
-    func testAnOverrideSkipsTheBuildAndStagesTheOverride() throws {
-        let tree = try makePrepareTree()
-        let result = try prepare(tree.dir, environment: ["SOTTO_ORCHESTRATOR_BIN": "/prebuilt/orch"])
-        XCTAssertEqual(result.status, 0, result.output)
-        let calls = try String(contentsOf: tree.calls, encoding: .utf8).split(separator: "\n").map(String.init)
-        XCTAssertEqual(calls.count, 1, "no build with an override: \(calls)")
-        XCTAssertTrue(calls[0].hasPrefix("stage-orchestrator.sh /prebuilt/orch "), calls[0])
-    }
-
     private func run(_ tool: String, _ arguments: [String]) throws -> (status: Int32, output: String) {
         let process = Process()
         let pipe = Pipe()

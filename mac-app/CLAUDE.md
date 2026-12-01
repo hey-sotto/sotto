@@ -268,24 +268,45 @@ native macOS runner (no Xcode on Linux).
 
 ## Packaging, signing, release
 
-- `scripts/package.sh` stages the built sidecar into `Contents/MacOS` and calls
-  `prepare-orchestrator.sh`, which builds the orchestrator (`scripts/build-orchestrator.sh`: PyInstaller
-  onedir from `server/orchestrator/packaging/orchestrator.spec`, in a private uv env with the build-only
-  `packaging` extra, never `dev`, on the Python that `ci.yml` installs, `--locked`) and stages it. A
-  failed build fails the package; `stage-orchestrator.sh` then verifies every Mach-O is signed with the
-  hardened runtime (a second pass by magic bytes fails on any Mach-O `file` missed), and refuses a
-  single binary that sits beside `_internal` (pass the folder). The folder is staged whole at
-  `Contents/Resources/sotto-orchestrator/` (executable plus `_internal`).
-  `SOTTO_ORCHESTRATOR_BIN` is a dev override: a prebuilt folder (staged the same way) or a single
-  binary (staged in `Contents/MacOS`); the script output says which.
-  Ollama is resolved from its install path, not vendored. Clean-Mac smoke of a `.dmg` is human.
+- `scripts/package.sh` has two phases that share only a tarball. `build` runs all dependency code
+  (swift, cargo, `scripts/build-orchestrator.sh`: PyInstaller onedir from
+  `server/orchestrator/packaging/orchestrator.spec`, private uv env, build-only `packaging` extra,
+  `--locked`; the suite probe), assembles the unsigned app and writes `dist/unsigned/Sotto-unsigned.tar`
+  and `build-manifest.txt`. It **exits non-zero when any signing variable is set**
+  (`SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV`,
+  `SIGN_KEYCHAIN`; `signing_variables()` is the one list) and fails on a symlink or special file in
+  the staged app. `sign --input TAR --sha256 HEX [--manifest FILE]` treats the tar as hostile: copy
+  to a private dir, hash and extract only the copy, list first (relative names, no `..`, only regular
+  files and dirs, no setuid), extract without owners or metadata, re-check the tree, then sign.
+  Tools resolve by absolute path (`sys_tool`) under a fixed system `PATH`, every other variable is
+  dropped (`sanitize_sign_environment`) and imported shell functions are purged. `--manifest` must
+  start with the verified hash and list exactly the Mach-O files found. Relative paths resolve
+  against the caller's directory. No mode runs both (`make package`, build child stripped).
+- **Keep the phases pure.** `build_phase` must not name a signing variable, `codesign`, a keychain,
+  `notarytool`, `hdiutil` or `stage-orchestrator`; `sign_phase` must not run swift, cargo, uv, pip,
+  python, gradle, npm or `sotto-package`, nor call a signing tool by bare name. `PackageModesTests` checks source and behavior (hostile tars, PATH poison, TOCTOU swap).
+  Test seams: `SOTTO_TEST_TOOL_DIR` and, for `stage-orchestrator.sh`, `SOTTO_TEST_CODESIGN`
+  (plain `CODESIGN` is ignored). The ops workflow never sets either.
+- `stage-orchestrator.sh` verifies every Mach-O is signed with the hardened runtime (a second pass
+  by magic bytes fails on any Mach-O `file` missed) and refuses a single binary that sits beside
+  `_internal` (pass the folder). It signs in place when SOURCE is already the staged path.
+  `SOTTO_ORCHESTRATOR_BIN` is a dev override for the build phase (a prebuilt folder, or a single
+  binary staged in `Contents/MacOS`). `SOTTO_DIST_DIR` moves the output. Clean-Mac smoke is human.
+- **The two-user split is the ops repo's design, not this repo's pipeline.** `release-env.sh run`
+  hides keys from a step's environment, not its filesystem, and this repo's `release.yml` runs the
+  build and sign phases as one user with the signing keychain unlocked, which is no boundary. The
+  ops design: the build user never holds signing files, the sign user runs the pinned scripts by
+  absolute path under `env -i` and `/bin/bash -p` (README has the call form), and the SDK, JDK and Xcode developer dir are unwritable by the build
+  user. `scripts/print-signing-hashes.sh CHECKOUT` hashes the executed files in that tree (a trusted
+  copy, never the checkout's own) and refuses symlinks; `PrintSigningHashesTests` fails when a
+  sign-path script names or sources a repo file it omits. Owner reviews the output diff.
 - **The orchestrator folder must not live in `Contents/Helpers`.** codesign treats every entry
   there as nested code, so the folder's data files (`.py`, `.dist-info`) fail the outer app
   signature ("code object is not signed at all"). `ProcessServiceRunner.bundledOrchestratorDirectory`
   names the Resources path; it is the first trusted directory, then `Contents/MacOS` (sidecar).
-- Signing order is inside out: every nested Mach-O (dylibs, `.so`), deepest path first, then the
-  `sotto-orchestrator` executable last, all with the hardened runtime. Only that executable gets
-  `Signing/orchestrator.entitlements`; then the sidecar, then the app. Do not sign the app first or
+- Signing order (sign phase) is inside out: every nested Mach-O (dylibs, `.so`), deepest path first,
+  then the `sotto-orchestrator` executable last, all with the hardened runtime. Only that executable
+  gets `Signing/orchestrator.entitlements`; then the sidecar, then the app. Do not sign the app first or
   `--deep`-sign it. `OrchestratorStagingTests` pins the order with a logging codesign stub.
 - The frozen build finds `migrations/` through `db.alembic_ini_path()` (`sys._MEIPASS`). A new
   runtime data file or dynamically imported module needs a line in the spec, or the frozen app
@@ -311,11 +332,13 @@ native macOS runner (no Xcode on Linux).
   (`errSecInternalComponent`), and the job never touches it. Only non-secret keys go job-wide
   (`release-env.sh print`); the `.p12` and its password reach the keychain step alone (`run`).
 - The `apk` job in the same workflow builds the phone app (`assembleRelease`, no `signingConfig`)
-  and signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the
-  upload), using a keystore and mode-600 pass files named in `release.env`; the keys reach only the
-  preflight and sign steps. Wake-word models come from `app/scripts/fetch-wake-models.sh` (hashes in
-  `app/wakeword-models.sha256`); the sherpa AAR and model archives from
-  `scripts/fetch-sherpa-models.sh`, which checks each against `scripts/sherpa-models.sha256`.
+  and signs it with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the upload). It runs
+  only those tools, keytool and shasum with a fixed `PATH`, **requires `--sha256`** (`--allow-unhashed`
+  is local only, never in a workflow), hashes a private copy, and takes build-tools from the pinned
+  version (`SOTTO_ANDROID_BUILD_TOOLS`), not the newest directory. It uses a keystore and mode-600
+  pass files named in `release.env`; the keys reach only the preflight and sign steps. Wake-word
+  models come from `app/scripts/fetch-wake-models.sh` (hashes in `app/wakeword-models.sha256`), the
+  sherpa AAR and model archives from `scripts/fetch-sherpa-models.sh` (`scripts/sherpa-models.sha256`).
   Runbook: `mac-app/README.md`, "Android release APK".
 - Release triggers: `workflow_dispatch` only, no push or `pull_request` trigger (never add one: it
   runs on the signing runner). The bump commit carries `[skip ci]`, which GitHub applies to the tag
@@ -339,15 +362,14 @@ native macOS runner (no Xcode on Linux).
   (both public) to `package.sh`, and a step before the build fails the job when either is missing or
   the URL is not HTTPS. Nothing in the repo defaults a feed URL; the documented value is
   `https://sotto.doyled-it.com/appcast.xml` (README, `release.env`), served from `docs/appcast.xml`.
-  `release_hardening` tests pin the key names, the step order and the HTTPS check.
+  `release_hardening` tests pin the key names, step order and HTTPS check.
 - `scripts/make-appcast.sh` is the owner's offline glue: `sotto-package sign` then `appcast` over the
   draft's `.dmg`, written to `docs/appcast.xml`. It refuses a key inside any git work tree, a key
   readable by group or others, a non-HTTPS URL, and a signature that `sotto-package verify` rejects
-  against `--public-key` (or `SOTTO_UPDATE_PUBLIC_KEY`, required). `MakeAppcastScriptTests` runs it with a throwaway key; `PackagingTests` depends on
-  `sotto-package` for that. The owner's ordered steps A to F are in `mac-app/README.md`, "Owner
-  runbook".
-- Step F of the runbook gates publishing on an anonymous `curl -fsSIL` of the enclosure: the repo is
-  private, so a published release 404s for strangers and installed apps until the owner settles hosting.
+  against `--public-key` (or `SOTTO_UPDATE_PUBLIC_KEY`, required). `MakeAppcastScriptTests` runs it
+  with a throwaway key. The owner's steps A to F are in `mac-app/README.md`, "Owner runbook".
+- Runbook step F gates publishing on an anonymous `curl -fsSIL` of the enclosure: a private repo's
+  release 404s for strangers until the owner settles hosting.
 - `mac-app/dist/` is git-ignored and `PackagingTests` fails the gate if any `.app`, `.dmg`, or
   `dist/` artifact is tracked.
 - Human-only: Apple enrollment, Developer ID cert, notary key, the first notarized `.dmg` with the
@@ -367,8 +389,8 @@ native macOS runner (no Xcode on Linux).
 - **No signing private key in this repo or in CI.** `sotto-package keygen | sign | appcast` is the
   release-side flow; the key stays offline.
 - The install swaps via a detached helper that waits for quit, moves the live bundle aside, and
-  rolls back a failed copy. CI asserts the command sequence and rollback script, not the
-  relaunch. Real-hardware swap is `test:manual`. No release is published yet, so no feed exists.
+  rolls back a failed copy. CI asserts the command sequence, not the relaunch (`test:manual`).
+  No release is published yet, so no feed exists.
 - Async tests wait on the thing itself (a task's `value`, a fake's continuation gate, a `$published.values` loop), never on a fixed count of `Task.yield()` or a sleep. CI runners are loaded and a count that passes locally flakes there.
 
 ## Keeping this file current

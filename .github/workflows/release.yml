@@ -260,6 +260,10 @@ jobs:
           '
 
       - name: Build, sign, notarize, and staple
+        # No-mode package.sh builds in a child with the signing variables removed, then signs, all
+        # as this user with the keychain above unlocked and default. That is NOT a boundary: the
+        # build child can reach the keychain through /usr/bin/codesign. The two-user split (build
+        # job, then `/bin/bash package.sh sign` under another user) is the ops repo's design.
         run: |
           cd mac-app
           ./scripts/package.sh
@@ -297,7 +301,11 @@ jobs:
   apk:
     name: Signed release APK
     # The same runner as the .dmg: it holds the Android release keystore. Signing
-    # happens outside Gradle (app/scripts/sign-apk.sh), so Gradle never sees the key.
+    # happens in app/scripts/sign-apk.sh, which runs no build tool, but in the same job and as
+    # the same user as Gradle, so this job is NOT a signing boundary: environment scoping hides
+    # the key from Gradle's environment, not from its filesystem. The intended boundary is the
+    # ops repo's separate sign job under a separate macOS user (mac-app/README.md), after which
+    # these public jobs are to be disabled.
     needs: resolve
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, sotto-release]
@@ -320,7 +328,7 @@ jobs:
       - name: Load the runner-local build config
         # Only the toolchain and model paths go job-wide. The signing keys are read
         # again, by the check and sign steps alone, so the model fetch, the cargo
-        # build and Gradle never see the keystore or pass file paths.
+        # build and Gradle do not get the keystore or pass file paths in their environment.
         run: |
           set -euo pipefail
           env_file="$HOME/.config/sotto/release.env"
@@ -402,9 +410,12 @@ jobs:
             exit 1
           fi
           apk="app/dist/sotto-${version}.apk"
+          # Same job as Gradle, so this hash proves nothing about the build output. The ops
+          # workflow passes the hash its build job recorded.
+          sha="$(shasum -a 256 "$unsigned" | cut -d' ' -f1)"
           scripts/release-env.sh run \
             SOTTO_ANDROID_KEYSTORE,SOTTO_ANDROID_KEY_ALIAS,SOTTO_ANDROID_KEYSTORE_PASS_FILE,SOTTO_ANDROID_KEY_PASS_FILE \
-            -- app/scripts/sign-apk.sh "$unsigned" "$apk"
+            -- app/scripts/sign-apk.sh --sha256 "$sha" "$unsigned" "$apk"
           echo "apk=$apk" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
