@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
 """Locks ``fast_replies.py`` to the shared fast-path data file (design sections 1 and 4).

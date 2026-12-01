@@ -174,10 +174,10 @@ issue for those.
 ## License
 
 By contributing, you agree that your contributions will be licensed under the
-[GNU AGPL-3.0](LICENSE).
+[GNU AGPL-3.0-only](LICENSE).
 
 Every first-party source file carries a two-line SPDX header
-(`SPDX-License-Identifier: AGPL-3.0-or-later`) so the license travels with the
+(`SPDX-License-Identifier: AGPL-3.0-only`) so the license travels with the
 file. When you add a new `.py`, `.rs`, `.kt`, `.kts`, `.swift`, or `.sh` file,
 stamp it with:
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 """Build the committed judged.json from the frontier graders' verdict files and
 the local-judge results, so the model-evaluations page (#413) renders the judged

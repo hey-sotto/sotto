@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 description = "SOTTO iroh transport sidecar daemon and local socket protocol"
+license = "AGPL-3.0-only"
 
 [[bin]]
 name = "sotto-sidecar"

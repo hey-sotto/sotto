@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Production text-dependent d-vector for voice match (issue #390).
 
 Trains an export-safe TDNN speaker embedding on the device's own 32-bin melspectrogram

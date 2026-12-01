@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Compare enrollment schemes at a matched security level (issue #390).
 
 The literature (RedDots arXiv:2007.08004; Apple Personalized Hey Siri) says: do NOT average noisy

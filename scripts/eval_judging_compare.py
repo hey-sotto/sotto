@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 """Compare verdicts across the three grading policies (strict / lenient / holistic),
 all blind, same inputs. Cross-policy agreement is the reliability signal; agreement

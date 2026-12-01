@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Generate a synthetic multi-speaker "Hey Sotto" corpus for TD-SV training (issue #390).
 
 Uses a multi-speaker Piper model to render the fixed wake phrase for many speakers, several

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Shared helpers for the voice-match threshold study (issue #390).
 
 Embeds audio with the *same* sherpa-onnx speaker model the Android app bundles

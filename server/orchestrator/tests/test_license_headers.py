@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
 """The AGPL-3.0 per-file header tool applies and verifies headers (issue #53).
@@ -39,7 +39,7 @@ def test_header_matches_declared_project_license(tool):
     declared = tomllib.loads(PYPROJECT.read_text())["project"]["license"]["text"]
     header = "\n".join(tool.header_lines("#"))
     assert f"SPDX-License-Identifier: {declared}" in header
-    assert "AGPL-3.0-or-later" in header
+    assert "AGPL-3.0-only" in header
 
 
 def test_apply_and_detect_roundtrip(tool):
@@ -97,7 +97,7 @@ def test_every_target_file_is_headered(tool):
     the tool's own ``has_header`` predicate, so the enforcement is independent of
     the detector it verifies.
     """
-    wanted = "SPDX-License-Identifier: AGPL-3.0-or-later"
+    wanted = "SPDX-License-Identifier: AGPL-3.0-only"
     missing = [
         path.relative_to(REPO_ROOT).as_posix()
         for path in tool.iter_targets(REPO_ROOT)

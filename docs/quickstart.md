@@ -284,6 +284,6 @@ orchestrator you just verified.
 
 ## License
 
-Sotto is licensed under the GNU AGPL-3.0 ([`../LICENSE`](../LICENSE)). Running a
+Sotto is licensed under the GNU AGPL-3.0-only ([`../LICENSE`](../LICENSE)). Running a
 modified version as a network service obligates you to offer your source to its
 users.
