@@ -25,12 +25,12 @@ concurrency:
 jobs:
   bump:
     if: github.event.pull_request.merged == true
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
-      actions: write
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           # Check out the base branch (main) so HEAD is attached, not the
           # detached merge ref a pull_request event checks out by default.
@@ -75,10 +75,6 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          # Dispatching release.yml needs an Actions-write token. The RELEASE_TOKEN PAT
-          # carries it; the GITHUB_TOKEN fallback relies on the actions:write permission
-          # above. Not interpolated into the script body, like the fields above.
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -e
           CURRENT_VERSION="$(tr -d '[:space:]' < VERSION)"
@@ -99,7 +95,7 @@ jobs:
           # Keep the orchestrator package version in sync with the repo version.
           ABOUT="server/orchestrator/src/orchestrator/__about__.py"
           if [ -f "$ABOUT" ]; then
-            # Portable in-place edit: BSD sed (the self-hosted macOS runner, #224) requires
+            # Portable in-place edit: BSD sed (macOS, where a maintainer may run this by hand) requires
             # a backup-suffix argument for -i, so use -i.bak (accepted by both BSD and GNU)
             # and delete the backup. Plain `sed -i` is GNU-only and fails on macOS.
             sed -i.bak "s/__version__: str = \".*\"/__version__: str = \"${NEW_VERSION}\"/" "$ABOUT"
@@ -168,12 +164,8 @@ jobs:
           fi
 
           # The bump commit carries [skip ci], which GitHub also applies to the tag-push
-          # event, so the version tag never triggers release.yml on its own. Dispatch it
-          # explicitly so a tagged release still builds the signed, notarized .dmg.
-          # release.yml is fail-closed (it no-ops without the release runner and signing
-          # config), so a repo without that setup is unaffected, and a dispatch failure
-          # only warns rather than failing the bump.
-          gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${BASE_REF}" \
-            -f tag="v${NEW_VERSION}" \
-            && echo "dispatched release.yml for v${NEW_VERSION}" \
-            || echo "::warning::could not dispatch release.yml; run it by hand for v${NEW_VERSION}"
+          # event, so the version tag fires nothing on its own. The release does not run in
+          # this repo: it is release.yml in the private sotto-ops repo, which this token
+          # cannot dispatch. The owner starts it there once this tag exists (mac-app/README.md,
+          # "Automated releases").
+          echo "tagged v${NEW_VERSION}; start the Release workflow in the sotto-ops repo for this tag"

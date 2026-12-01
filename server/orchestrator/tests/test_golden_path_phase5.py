@@ -73,8 +73,8 @@ def test_job_runs_on_a_linux_docker_host(workflow: dict[str, Any]) -> None:
     job = _job(workflow)
     runs_on = job.get("runs-on", "")
     runs_on = " ".join(runs_on) if isinstance(runs_on, list) else str(runs_on)
-    # The compose stack runs on the CI_RUNNER_LINUX runner (default GitHub-hosted ubuntu,
-    # flip-able to a self-hosted Linux runner), where Docker and its daemon are available (#225).
+    # The compose stack runs on a GitHub-hosted ubuntu runner, where Docker and its
+    # daemon are available.
     assert "ubuntu" in runs_on, "the compose stack needs a Linux Docker host"
 
 

@@ -3,9 +3,10 @@
 
 """Contract test: no Linux CI job claims a fixed host resource on the shared daemon.
 
-Two (or more) self-hosted Linux runners are containers on one Docker daemon with
-``--network host`` (``deploy/ci-runners/README.md``), so they share the daemon's
-containers, image tags, compose projects, and every host port. Any workflow that
+A GitHub-hosted runner is one job per VM, so none of this can collide there. The
+rules stay because the same workflows must be safe on a shared daemon (the self-hosted
+pool in ``deploy/ci-runners/README.md`` shares one daemon's containers, image tags,
+compose projects, and every host port). Any workflow that
 publishes a fixed host port, names a container, tags an image, or names a compose
 project with a literal fails or cross-contaminates when two runs overlap, which
 reads like a flake. This test scans every workflow so a regression fails the
@@ -24,7 +25,9 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-WORKFLOWS = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+WORKFLOWS = sorted(
+    p for p in (REPO_ROOT / ".github" / "workflows").iterdir() if p.suffix in {".yml", ".yaml"}
+)
 
 # A published port with an explicit host side: "5432:5432", "127.0.0.1:80:80".
 FIXED_HOST_PORT = re.compile(r"^(?:[\d.]+:)?\d+:\d+(?:/\w+)?$")
@@ -40,11 +43,7 @@ def _load(path: Path) -> dict[str, Any]:
 
 def _linux_jobs(path: Path) -> list[tuple[str, dict[str, Any]]]:
     jobs = _load(path)["jobs"]
-    return [
-        (name, job)
-        for name, job in jobs.items()
-        if "CI_RUNNER_LINUX" in str(job.get("runs-on", ""))
-    ]
+    return [(name, job) for name, job in jobs.items() if "ubuntu" in str(job.get("runs-on", ""))]
 
 
 def _scripts(job: dict[str, Any]) -> str:

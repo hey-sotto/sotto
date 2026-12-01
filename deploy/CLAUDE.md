@@ -58,8 +58,10 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
 
 ## ci-runners (`deploy/ci-runners/`)
 
-- `ci.yml` picks runners by the `CI_RUNNER_LINUX` and `CI_RUNNER_MACOS` repo variables. With none
-  online, jobs queue and look like a hang.
+- This pool serves only the post-merge tier (the GPU suite and the signed release), and in the
+  public repository it belongs to the sotto-ops repo. Pull-request CI (`ci.yml` and the other
+  workflows) runs on GitHub-hosted runners and never reads a runner variable. With no pool runner
+  online, a post-merge job queues and looks like a hang.
 - **The Linux runner must run with `network_mode: host`.** The Orchestrator gate's `[postgres]`
   tests hit `localhost:5432` on a `services:` sibling container, which on the default bridge is
   refused. That reads like a flake and is not.
@@ -75,15 +77,18 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
 - `sotto-ci-mini` registered with a one-hour registration token, not a stored PAT. Its
   registration lives in the `sotto-ci-mini-data` volume, so a restart needs no token (see the
   runner README).
-- The Swift and Android gates run on native macOS runners (a Linux container has no Xcode). The
-  Android gate passes `packages: platform-tools` to `android-actions/setup-android`, because the
-  action's default also asks for a legacy `tools` package the SDK repository no longer serves.
-- The release job is separate: it runs only on the macOS runner labeled `sotto-release` and holds
-  the signing material (see `mac-app/CLAUDE.md`). Never move that material into GitHub secrets.
+- The Swift gate runs on a hosted `macos-latest` runner (a Linux container has no Xcode). The
+  Android gate runs on `ubuntu-latest` and passes `packages: platform-tools` to
+  `android-actions/setup-android`, because the action's default also asks for a legacy `tools`
+  package the SDK repository no longer serves.
+- The release job is separate and is not in this repo: it is `release.yml` in the private
+  `sotto-ops` repo. Its build jobs run only on the macOS runner labeled `sotto-release`
+  (registered to that repo, run as a dedicated macOS user) which holds the signing material
+  (see `mac-app/CLAUDE.md`); its `resolve` and `publish` jobs run on hosted runners. Never move
+  that material into GitHub secrets.
 - The relay gate uses `compose.relay-ci.yml` (clears the `3340:3340` mapping) and waits with
   `docker compose up --wait` on the container's own `/healthz`. Do not revert to a host-side
-  `curl localhost:3340` probe: on the host-network, Docker-out-of-Docker runner it flaked on
-  IPv6 and DNAT quirks while the relay was healthy.
+  `curl localhost:3340` probe: it flaked on IPv6 and DNAT quirks while the relay was healthy.
 
 ## sitrep (`deploy/sitrep/`)
 

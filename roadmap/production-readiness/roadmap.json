@@ -51,7 +51,7 @@
     {
       "id": "gpu-ci-switch",
       "title": "Gate GPU CI behind a repository switch",
-      "detail": "ci-gpu.yml runs only when GPU_CI_ENABLED is true; off for this program so no PR loads the 31B on the mini",
+      "detail": "ci-gpu.yml (now in the private sotto-ops repo) runs on a daily schedule only when GPU_CI_ENABLED is true there, or on a manual dispatch; off for this program so nothing loads the 31B on the mini",
       "epic": "reliability",
       "status": "in_review",
       "depends_on": [],
@@ -623,7 +623,7 @@
     {
       "id": "apk-release",
       "title": "Signed release APK in the release workflow",
-      "detail": "release.yml builds the phone APK and signs it with a new key the owner keeps on the sotto-release runner",
+      "detail": "release.yml (in the private sotto-ops repo) builds the phone APK and signs it with a new key the owner keeps on the sotto-release runner",
       "epic": "install",
       "status": "to_do",
       "depends_on": [

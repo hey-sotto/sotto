@@ -1,11 +1,12 @@
 # Self-hosted CI runners
 
-Sotto's CI (`.github/workflows/ci.yml`) runs on self-hosted runners, selected by
-the repo variables `CI_RUNNER_LINUX` (`["self-hosted","Linux","sotto-ci"]`) and
-`CI_RUNNER_MACOS` (`["self-hosted","macOS","ARM64"]`). If no runner carries the
-required labels, a PR's jobs sit queued and look like a hang. Two checks are
-required to merge to `main`: the aggregate **`CI gate`** (which only passes when
-every triggered component gate passed or was skipped) and **`CLAUDE.md updated`**.
+Pull-request CI (`.github/workflows/ci.yml` and the other PR workflows) runs on
+GitHub-hosted runners (`ubuntu-latest`, `macos-latest`) and never reads a runner
+variable. No workflow in this repository names a self-hosted runner. This pool serves only
+the post-merge tier (the GPU suite and the signed release), which lives in the private
+sotto-ops repo, so register runners by the labels that repo's workflows ask for. Two
+checks are required to merge to `main`: the aggregate **`CI gate`** and
+**`CLAUDE.md updated`**.
 
 There are two kinds of runner, because one machine image cannot serve both.
 
@@ -64,7 +65,7 @@ Do not reuse `sotto-ci-mini-data`: that volume holds the first runner's registra
 two runners sharing one registration fight over the same runner identity. The distinct
 `RUNNER_WORKDIR` keeps the two checkouts apart, which matters because a job that mounts the
 workspace into a sibling container resolves the path on the shared Docker host. Both
-runners carry the `sotto-ci` label, so `CI_RUNNER_LINUX` needs no change; GitHub hands each
+runners carry the `sotto-ci` label; GitHub hands each
 queued job to whichever is idle. Remove it with `docker rm -f sotto-ci-mini-2` and by
 deleting the runner under Settings, Actions, Runners.
 
@@ -74,7 +75,7 @@ Both runners are containers on **one Docker daemon** with `--network host`, so t
 that daemon's containers, networks, volumes, image tags, compose projects, and every host
 port. A job that claims any of those by a fixed name works on one runner and fails (or, worse,
 tests the other run's image) as soon as two overlap, and it reads like a flake. The rules for
-any job that runs on `CI_RUNNER_LINUX`:
+any job that runs on this pool:
 
 - **No fixed host ports.** Publish the container port only (`ports: - 5432` on a `services:`
   container, `docker run -p 8000`) and read the mapping back (`${{ job.services.postgres.ports['5432'] }}`,
@@ -101,32 +102,12 @@ refused and the whole Python gate fails, which reads like a flake but is not.
 resolves. If you ever recreate the runner with a raw `docker run`, keep
 `--network host` or the Postgres tests will start failing again.
 
-## macOS gate (native)
+## macOS runner (native)
 
-The `Mac app (Swift)` gate needs Xcode and the Swift toolchain, so it cannot run
-in a Linux container. Register a **native** macOS runner with the GitHub Actions
-runner binary:
-
-```bash
-mkdir -p ~/actions-runner-macos && cd ~/actions-runner-macos
-# download actions-runner-osx-arm64-<version>.tar.gz from
-# https://github.com/actions/runner/releases and extract it here, then:
-TOKEN=$(gh api -X POST repos/doyled-it/sotto/actions/runners/registration-token -q .token)
-./config.sh --url https://github.com/doyled-it/sotto --token "$TOKEN" \
-  --name sotto-ci-laptop-macos --labels sotto-ci --unattended --replace
-```
-
-Run it as a launchd service so it survives a login (rather than `./run.sh` in a
-terminal):
-
-```bash
-./svc.sh install        # creates the LaunchAgent
-./svc.sh start          # start now
-./svc.sh status         # check
-./svc.sh stop           # stop
-./svc.sh uninstall      # remove the service
-```
-
-The `self-hosted`, `macOS`, and `ARM64` labels are added automatically from the
-host, so the single `sotto-ci` custom label above is enough to satisfy
-`CI_RUNNER_MACOS`.
+A Swift or Xcode job cannot run in a Linux container. The Swift gate in this repository runs
+on a GitHub-hosted `macos-latest` runner, so this section matters only for a post-merge job
+in the sotto-ops repo that needs a native macOS host. Register one with the GitHub Actions
+runner binary, using the runner registration commands for that repo (Settings, Actions,
+Runners, New self-hosted runner), and run it as a launchd service with `./svc.sh install`
+and `./svc.sh start`. The `self-hosted`, `macOS`, and `ARM64` labels are added automatically
+from the host; add the custom label the sotto-ops workflow asks for.
