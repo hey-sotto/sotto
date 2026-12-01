@@ -24,13 +24,13 @@ import org.junit.Test
 class QrTicketDecoderTest {
     private val decoder = QrTicketDecoder()
 
-    // A real base32 pairing ticket (the same fixture PairingTicketTest decodes).
+    // A real base32 pairing ticket (the same fixture PairingTicketTest decodes, for a Mac at 192.168.50.10:60900).
     private val ticket =
         "PMRG433EMVPWSZBCHIRDKNRWGBSDKYZYGQ2TOMJWGM4WIZDEMYZWMNRZGIZDMMTGGE4DGZRQHA2DEYLC" +
             "GBRTGNTGGI2DMYTGGFSGKYLFMNSWGN3EHBRGMN3EMURCYITSMVWGC6K7OVZGYIR2EJUHI5DQOM5C6L3S" +
-            "MVWGC6JOMV4GC3LQNRSS6IRMEJSGS4TFMN2F6YLEMRZGK43TMVZSEOS3EIYTSMROGAXDELRRGE5DMMBZ" +
-            "GAYCEXJMEJXG63TDMURDUIRQGAYTCMRSGMZTINBVGU3DMNZXEIWCEZLYOBUXEZLTL5QXIIR2HE4TS" +
-            "HE4TSOJZHE4X2"
+            "MVWGC6JOMV4GC3LQNRSS6IRMEJSGS4TFMN2F6YLEMRZGK43TMVZSEOS3EIYTSMROGE3DQLRVGAXDCMB2" +
+            "GYYDSMBQEJOSYITON5XGGZJCHIRDAMBRGEZDEMZTGQ2DKNJWGY3TOIRMEJSXQ4DJOJSXGX3BOQRDUOJZ" +
+            "HE4TSOJZHE4TS7I"
 
     /** Render a QR matrix into a row-major luminance plane, optionally padding each row. */
     private fun luminance(
