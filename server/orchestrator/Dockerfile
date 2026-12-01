@@ -60,7 +60,7 @@ ENV SOTTO_ORCH_HOST=0.0.0.0 \
 
 LABEL org.opencontainers.image.title="sotto-orchestrator" \
       org.opencontainers.image.description="SOTTO FastAPI orchestrator exposing an OpenAI-compatible surface" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 
 EXPOSE 8000
 

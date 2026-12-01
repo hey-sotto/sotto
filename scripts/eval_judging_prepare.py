@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 """Parse capture files (from eval_judging_capture.py) into a BLIND, shuffled
 grading set the graders see, plus a private de-anon key. Opaque item ids and a

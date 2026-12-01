@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build the voice-match impostor/reference embedding bank (issue #390).
 
 Synthesizes "Hey Sotto" across many distinct Piper speakers (the same multi-speaker

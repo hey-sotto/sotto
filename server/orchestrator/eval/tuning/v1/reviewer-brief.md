@@ -1,5 +1,5 @@
 <!--
-SPDX-License-Identifier: AGPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-only
 Copyright (C) 2026 SOTTO contributors
 -->
 You are revising a short block of notes that Sotto adds to one model's system prompt, under the heading "## Notes for this model". You are given: failures.md (the tuning tasks this model failed, its replies, and why each failed), notes.txt (the notes it ran with; empty means none), and core_prompt.md (Sotto's core prompt, which every model gets and which you cannot change). Read nothing else.

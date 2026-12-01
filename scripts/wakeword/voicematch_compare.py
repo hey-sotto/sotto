@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Compare two voice-match d-vector models on real enrollment audio (issue #390).
 
 Embeds the owner's real "Hey Sotto" clips (clean, and augmented into noisy/reverberant room

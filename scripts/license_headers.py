@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
 """Apply and verify per-file AGPL-3.0 license headers across the SOTTO tree.
@@ -9,7 +9,7 @@ root). This tool stamps a short, SPDX-based header onto every first-party source
 file so the license travels with each file when it is copied out of the tree.
 
 The SPDX identifier matches the license declared in
-``server/orchestrator/pyproject.toml`` (``AGPL-3.0-or-later``).
+``server/orchestrator/pyproject.toml`` (``AGPL-3.0-only``).
 
 Usage:
 
@@ -29,7 +29,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SPDX_IDENTIFIER = "AGPL-3.0-or-later"
+SPDX_IDENTIFIER = "AGPL-3.0-only"
 COPYRIGHT = "Copyright (C) 2026 SOTTO contributors"
 MARKER = "SPDX-License-Identifier"
 

@@ -119,5 +119,5 @@ not public issues. See [SECURITY.md](SECURITY.md) for the threat model and scope
 
 ## License
 
-Sotto is licensed under the [GNU AGPL-3.0](LICENSE). Running a modified version as a
+Sotto is licensed under the [GNU AGPL-3.0-only](LICENSE). Running a modified version as a
 network service obligates you to make your source available to its users.

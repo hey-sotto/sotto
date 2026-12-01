@@ -24,7 +24,7 @@ ENV STANDIN_ROLE=model \
 
 LABEL org.opencontainers.image.title="sotto-ci-stand-in" \
       org.opencontainers.image.description="Deterministic CI stand-in for SOTTO's model and speech backends" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 
 # Drop privileges: the stand-in serves stdlib HTTP on a high port and needs no
 # root capability, so run it as an unprivileged user like the real service images.

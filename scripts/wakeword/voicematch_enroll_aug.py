@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Does enrollment-time augmentation help? An empirical test on real clips (issue #390).
 
 Keeps the shipped (clean-trained) model fixed and asks whether augmenting the owner's enrollment

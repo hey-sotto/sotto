@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-only
 """Device-parity mel front-end for the voice-match d-vector (issue #390).
 
 Runs the app's bundled ``melspectrogram.tflite`` (the openWakeWord front-end already streaming
