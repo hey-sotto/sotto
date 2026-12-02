@@ -1,6 +1,6 @@
 {
   "title": "Sotto production readiness",
-  "version": "Version 1",
+  "version": "Version 5",
   "date": "2026-11-25",
   "agreed": true,
   "goal": "The owner uses Sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -8,7 +8,7 @@
   "forge": {
     "kind": "github",
     "host": "github.com",
-    "project": "doyled-it/sotto"
+    "project": "hey-sotto/sotto"
   },
   "gates": {
     "D": "Design agreed with the owner before building",
@@ -22,53 +22,68 @@
       "id": "reliability",
       "name": "Daily reliability",
       "note": "Diagnostics first, then the fast path and the voice, connection and plumbing bugs.",
-      "ref": "doyled-it/sotto#459",
-      "url": "https://github.com/doyled-it/sotto/issues/459"
+      "ref": "hey-sotto/sotto-archive#459",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/459"
     },
     {
       "id": "security",
       "name": "Security hardening",
       "note": "Key mismatch and rotation, caps-gated tools, per-phone routing, honest lock state. Runs alongside reliability.",
-      "ref": "doyled-it/sotto#460",
-      "url": "https://github.com/doyled-it/sotto/issues/460"
+      "ref": "hey-sotto/sotto-archive#460",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/460"
     },
     {
       "id": "install",
       "name": "Installable by others",
       "note": "Starts when reliability and security are done. Ends with the first public release.",
-      "ref": "doyled-it/sotto#461",
-      "url": "https://github.com/doyled-it/sotto/issues/461"
+      "ref": "hey-sotto/sotto#29",
+      "url": "https://github.com/hey-sotto/sotto/issues/29"
     },
     {
       "id": "evidence",
       "name": "Evidence-driven fixes",
       "note": "Opens after a week of diagnostics data. Does not block install.",
-      "ref": "doyled-it/sotto#462",
-      "url": "https://github.com/doyled-it/sotto/issues/462"
+      "ref": "hey-sotto/sotto#30",
+      "url": "https://github.com/hey-sotto/sotto/issues/30"
+    },
+    {
+      "id": "model-candidates",
+      "name": "Model candidates (overnight runs)",
+      "note": "Large-model evaluations run only in an owner-approved overnight window, with Sotto off. Outside the no-large-model rule by the owner's explicit choice.",
+      "ref": "hey-sotto/sotto#35",
+      "url": "https://github.com/hey-sotto/sotto/issues/35"
     }
   ],
   "issues": [
     {
       "id": "gpu-ci-switch",
       "title": "Gate GPU CI behind a repository switch",
-      "detail": "ci-gpu.yml (now in the private sotto-ops repo) runs on a daily schedule only when GPU_CI_ENABLED is true there, or on a manual dispatch; off for this program so nothing loads the 31B on the mini",
+      "detail": "ci-gpu.yml runs only when GPU_CI_ENABLED is true; off for this program so no PR loads the 31B on the mini",
       "epic": "reliability",
-      "status": "in_review",
+      "status": "done",
       "depends_on": [],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/475/commits"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/475"
+        }
       ],
-      "ref": "doyled-it/sotto#463",
-      "url": "https://github.com/doyled-it/sotto/issues/463",
+      "ref": "hey-sotto/sotto-archive#463",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/463",
       "merge_requests": [
         {
-          "ref": "doyled-it/sotto#475",
-          "url": "https://github.com/doyled-it/sotto/pull/475",
-          "state": "open",
+          "ref": "hey-sotto/sotto-archive#475",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/475",
+          "state": "merged",
           "draft": false,
-          "pipeline": "pending",
-          "pipeline_url": "https://github.com/doyled-it/sotto/pull/475/checks"
+          "pipeline": null,
+          "pipeline_url": null
         }
       ]
     },
@@ -77,25 +92,52 @@
       "title": "Phone diagnostics log",
       "detail": "Local, bounded log of link events, wake near misses and per-turn timing on a Settings screen; export as text; wiped by Erase everything; never sent to the Mac",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "D",
-        "R",
-        "S",
-        "M"
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/464#issuecomment-7176201923",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-25"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/489"
+        },
+        {
+          "gate": "S",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/489"
+        }
       ],
-      "ref": "doyled-it/sotto#464",
-      "url": "https://github.com/doyled-it/sotto/issues/464"
+      "ref": "hey-sotto/sotto-archive#464",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/464",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#489",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/489",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "fast-path-matcher",
       "title": "Fast path: phone matcher and replies",
       "detail": "Strict whole-sentence templates for timers, alarms, flashlight, media, battery and the time, answered on the phone in under 1 s; media answers with a sound, failures speak",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "diagnostics"
       ],
@@ -103,23 +145,68 @@
         {
           "gate": "D",
           "passed": true,
-          "evidence": "https://github.com/doyled-it/sotto/blob/main/docs/superpowers/specs/2026-11-06-fast-path-design.md",
+          "evidence": "https://github.com/hey-sotto/sotto-archive/blob/main/docs/superpowers/specs/2026-11-06-fast-path-design.md",
           "approved_by": "the owner",
           "approved_on": "2026-11-25"
         },
-        "R",
-        "S",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/502"
+        },
+        {
+          "gate": "S",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/500"
+        }
       ],
-      "ref": "doyled-it/sotto#465",
-      "url": "https://github.com/doyled-it/sotto/issues/465"
+      "ref": "hey-sotto/sotto-archive#465",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/465",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#481",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/481",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#500",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/500",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#501",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/501",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#502",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/502",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "fast-path-record",
       "title": "Fast path: record phone-handled turns on the Mac",
       "detail": "POST /v1/local-turns with a phone outbox, so phone-handled exchanges reach their chat and the audit trail",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "fast-path-matcher"
       ],
@@ -127,22 +214,56 @@
         {
           "gate": "D",
           "passed": true,
-          "evidence": "https://github.com/doyled-it/sotto/blob/main/docs/superpowers/specs/2026-11-06-fast-path-design.md",
+          "evidence": "https://github.com/hey-sotto/sotto-archive/blob/main/docs/superpowers/specs/2026-11-06-fast-path-design.md",
           "approved_by": "the owner",
           "approved_on": "2026-11-25"
         },
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/502"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/502"
+        }
       ],
-      "ref": "doyled-it/sotto#466",
-      "url": "https://github.com/doyled-it/sotto/issues/466"
+      "ref": "hey-sotto/sotto-archive#466",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/466",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#500",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/500",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#501",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/501",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#502",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/502",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "fast-path-templates",
       "title": "Fast path: Mac template replies",
       "detail": "When the Mac model calls a covered tool for a simple request, reply from a template instead of a second model pass",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
@@ -150,69 +271,164 @@
         {
           "gate": "D",
           "passed": true,
-          "evidence": "https://github.com/doyled-it/sotto/blob/main/docs/superpowers/specs/2026-11-06-fast-path-design.md",
+          "evidence": "https://github.com/hey-sotto/sotto-archive/blob/main/docs/superpowers/specs/2026-11-06-fast-path-design.md",
           "approved_by": "the owner",
           "approved_on": "2026-11-25"
         },
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/500"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/481"
+        }
       ],
-      "ref": "doyled-it/sotto#467",
-      "url": "https://github.com/doyled-it/sotto/issues/467"
+      "ref": "hey-sotto/sotto-archive#467",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/467",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#481",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/481",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#500",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/500",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "voice-engine-owner",
       "title": "One voice surface owns the dictation engine",
       "detail": "Fix two surfaces fighting over the recognizer",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/491"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/491"
+        }
       ],
-      "ref": "doyled-it/sotto#440",
-      "url": "https://github.com/doyled-it/sotto/issues/440"
+      "ref": "hey-sotto/sotto-archive#440",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/440",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#491",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/491",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "confirm-config-change",
       "title": "Keep a confirmation question alive across a configuration change",
       "detail": "Rotation or a dark-mode switch no longer denies the spoken question",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "D",
-        "R",
-        "S",
-        "M"
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/441#issuecomment-7176793589",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-25"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/499"
+        },
+        {
+          "gate": "S",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/499"
+        }
       ],
-      "ref": "doyled-it/sotto#441",
-      "url": "https://github.com/doyled-it/sotto/issues/441"
+      "ref": "hey-sotto/sotto-archive#441",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/441",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#491",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/491",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#499",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/499",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "link-socket-close",
       "title": "Close the sidecar socket when a data-plane read is cancelled",
       "detail": "A half-open link can no longer hang a read",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/484"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/484"
+        }
       ],
-      "ref": "doyled-it/sotto#448",
-      "url": "https://github.com/doyled-it/sotto/issues/448",
+      "ref": "hey-sotto/sotto-archive#448",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/448",
       "merge_requests": [
         {
-          "ref": "doyled-it/sotto#449",
-          "url": "https://github.com/doyled-it/sotto/pull/449",
+          "ref": "hey-sotto/sotto-archive#449",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/449",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#484",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/484",
           "state": "merged",
           "draft": false,
           "pipeline": null,
@@ -225,38 +441,92 @@
       "title": "Fit the tool loop to Android 14 foreground-service limits",
       "detail": "The tool link survives Android 14 background limits",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "D",
-        "R",
-        "M"
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/438#issuecomment-7176808774",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-25"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/490"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/490"
+        }
       ],
-      "ref": "doyled-it/sotto#438",
-      "url": "https://github.com/doyled-it/sotto/issues/438"
+      "ref": "hey-sotto/sotto-archive#438",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/438",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#490",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/490",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "idempotent-turn",
       "title": "Make a retried completion turn idempotent",
       "detail": "A retry no longer stores or runs a turn twice",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "D",
-        "R",
-        "M"
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/445#issuecomment-7176792653",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-25"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/503"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/503"
+        }
       ],
-      "ref": "doyled-it/sotto#445",
-      "url": "https://github.com/doyled-it/sotto/issues/445",
+      "ref": "hey-sotto/sotto-archive#445",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/445",
       "merge_requests": [
         {
-          "ref": "doyled-it/sotto#449",
-          "url": "https://github.com/doyled-it/sotto/pull/449",
+          "ref": "hey-sotto/sotto-archive#449",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/449",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#485",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/485",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#503",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/503",
           "state": "merged",
           "draft": false,
           "pipeline": null,
@@ -269,20 +539,36 @@
       "title": "Stop merging project-less chats into the launch transcript",
       "detail": "Launch shows one conversation, not a merge",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/487"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/487"
+        }
       ],
-      "ref": "doyled-it/sotto#446",
-      "url": "https://github.com/doyled-it/sotto/issues/446",
+      "ref": "hey-sotto/sotto-archive#446",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/446",
       "merge_requests": [
         {
-          "ref": "doyled-it/sotto#449",
-          "url": "https://github.com/doyled-it/sotto/pull/449",
+          "ref": "hey-sotto/sotto-archive#449",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/449",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#487",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/487",
           "state": "merged",
           "draft": false,
           "pipeline": null,
@@ -295,52 +581,112 @@
       "title": "Importing orchestrator.main no longer migrates the real store",
       "detail": "Tests and tools cannot touch the owner's store by importing the app",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/480"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/480"
+        }
       ],
-      "ref": "doyled-it/sotto#454",
-      "url": "https://github.com/doyled-it/sotto/issues/454"
+      "ref": "hey-sotto/sotto-archive#454",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/454",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#480",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/480",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#492",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/492",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "alpn-log",
       "title": "Log a sidecar that does not echo the control ALPN",
       "detail": "Make an old sidecar visible in the orchestrator log",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/478"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/478"
+        }
       ],
-      "ref": "doyled-it/sotto#443",
-      "url": "https://github.com/doyled-it/sotto/issues/443"
+      "ref": "hey-sotto/sotto-archive#443",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/443",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#478",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/478",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "flaky-policy-test",
       "title": "Fix the intermittent ToolPolicyStoreTest timeout",
       "detail": "setEnabledNeverStampsBehindTheStoredEdit stops timing out",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/488"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/488"
+        }
       ],
-      "ref": "doyled-it/sotto#447",
-      "url": "https://github.com/doyled-it/sotto/issues/447",
+      "ref": "hey-sotto/sotto-archive#447",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/447",
       "merge_requests": [
         {
-          "ref": "doyled-it/sotto#449",
-          "url": "https://github.com/doyled-it/sotto/pull/449",
+          "ref": "hey-sotto/sotto-archive#449",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/449",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#488",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/488",
           "state": "merged",
           "draft": false,
           "pipeline": null,
@@ -353,21 +699,51 @@
       "title": "Detect a wrong store key at unlock",
       "detail": "Sealed canary; /v1/unlock answers key_mismatch and stays locked; the phone shows a clear message (#372 step 1)",
       "epic": "security",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "D",
-        "R",
-        "M"
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/372#issuecomment-7176131963",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-25"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/486"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/486"
+        }
       ],
-      "ref": "doyled-it/sotto#372",
-      "url": "https://github.com/doyled-it/sotto/issues/372",
+      "ref": "hey-sotto/sotto-archive#372",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/372",
       "merge_requests": [
         {
-          "ref": "doyled-it/sotto#417",
-          "url": "https://github.com/doyled-it/sotto/pull/417",
+          "ref": "hey-sotto/sotto-archive#417",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/417",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#486",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/486",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#497",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/497",
           "state": "merged",
           "draft": false,
           "pipeline": null,
@@ -380,75 +756,187 @@
       "title": "Rotate the store key with a re-encrypt migration",
       "detail": "Phone-triggered rotation that rewrites every sealed column; verified on a throwaway store; real store backed up first (#372 step 2)",
       "epic": "security",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "key-mismatch"
       ],
       "gates": [
-        "D",
-        "R",
-        "M",
-        "U"
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/468#issuecomment-7228838159",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-25"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/497"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/497"
+        },
+        {
+          "gate": "U",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/468#issuecomment-7232620317",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-27"
+        }
       ],
-      "ref": "doyled-it/sotto#468",
-      "url": "https://github.com/doyled-it/sotto/issues/468"
+      "ref": "hey-sotto/sotto-archive#468",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/468",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#486",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/486",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#497",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/497",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#498",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/498",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "caps-gate",
       "title": "Gate tool exposure on the live caps report",
       "detail": "Tools the phone reports ungranted are not offered to the model",
       "epic": "security",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "D",
-        "R",
-        "M"
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/437#issuecomment-7176132848",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-25"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/492"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/492"
+        }
       ],
-      "ref": "doyled-it/sotto#437",
-      "url": "https://github.com/doyled-it/sotto/issues/437"
+      "ref": "hey-sotto/sotto-archive#437",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/437",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#492",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/492",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "multi-phone",
       "title": "Route tool calls to the right phone",
       "detail": "With several phones paired, a call reaches the phone whose turn it is",
       "epic": "security",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "D",
-        "R",
-        "M"
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/439#issuecomment-7176133474",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-25"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/479"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/479"
+        }
       ],
-      "ref": "doyled-it/sotto#439",
-      "url": "https://github.com/doyled-it/sotto/issues/439"
+      "ref": "hey-sotto/sotto-archive#439",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/439",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#479",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/479",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "locked-report",
       "title": "Report an encrypted store booted without its key as locked",
       "detail": "Health and the sync acceptor say locked rather than failing reads",
       "epic": "security",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch"
       ],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/477"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/477"
+        }
       ],
-      "ref": "doyled-it/sotto#442",
-      "url": "https://github.com/doyled-it/sotto/issues/442"
+      "ref": "hey-sotto/sotto-archive#442",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/442",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#477",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/477",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "orchestrator-bundle",
       "title": "Self-contained orchestrator in the .dmg",
       "detail": "Bundle the orchestrator so the app no longer needs SOTTO_ORCHESTRATOR_BIN; signed under the hardened runtime",
       "epic": "install",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "gpu-ci-switch",
         "diagnostics",
@@ -471,19 +959,43 @@
         "locked-report"
       ],
       "gates": [
-        "D",
-        "R",
-        "M"
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/469#issuecomment-7265816806",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-29"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/505"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/505"
+        }
       ],
-      "ref": "doyled-it/sotto#469",
-      "url": "https://github.com/doyled-it/sotto/issues/469"
+      "ref": "hey-sotto/sotto-archive#469",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/469",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#505",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/505",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "first-run-model",
       "title": "First-run model-selection step",
       "detail": "Wizard picks a model with sensible defaults; verified with a fake engine or small model, never the 31B",
       "epic": "install",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "gpu-ci-switch",
         "diagnostics",
@@ -506,20 +1018,44 @@
         "locked-report"
       ],
       "gates": [
-        "D",
-        "R",
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/378#issuecomment-7266197725",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-29"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/507"
+        },
         "S",
-        "M"
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/507"
+        }
       ],
-      "ref": "doyled-it/sotto#378",
-      "url": "https://github.com/doyled-it/sotto/issues/378"
+      "ref": "hey-sotto/sotto-archive#378",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/378",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#507",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/507",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "ollama-attach",
       "title": "Attach to an existing Ollama or run the pinned MLX-capable one",
       "detail": "New installs target the engine the evaluation pins (0.32.5)",
       "epic": "install",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "gpu-ci-switch",
         "diagnostics",
@@ -542,41 +1078,63 @@
         "locked-report"
       ],
       "gates": [
-        "D",
-        "R",
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/380#issuecomment-7265817266",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-29"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/504"
+        },
         "S",
-        "M"
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/504"
+        }
       ],
-      "ref": "doyled-it/sotto#380",
-      "url": "https://github.com/doyled-it/sotto/issues/380",
+      "ref": "hey-sotto/sotto-archive#380",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/380",
       "merge_requests": [
         {
-          "ref": "doyled-it/sotto#384",
-          "url": "https://github.com/doyled-it/sotto/pull/384",
+          "ref": "hey-sotto/sotto-archive#384",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/384",
           "state": "merged",
           "draft": false,
           "pipeline": null,
           "pipeline_url": null
         },
         {
-          "ref": "doyled-it/sotto#387",
-          "url": "https://github.com/doyled-it/sotto/pull/387",
+          "ref": "hey-sotto/sotto-archive#387",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/387",
           "state": "merged",
           "draft": false,
           "pipeline": null,
           "pipeline_url": null
         },
         {
-          "ref": "doyled-it/sotto#395",
-          "url": "https://github.com/doyled-it/sotto/pull/395",
+          "ref": "hey-sotto/sotto-archive#395",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/395",
           "state": "merged",
           "draft": false,
           "pipeline": null,
           "pipeline_url": null
         },
         {
-          "ref": "doyled-it/sotto#398",
-          "url": "https://github.com/doyled-it/sotto/pull/398",
+          "ref": "hey-sotto/sotto-archive#398",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/398",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#504",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/504",
           "state": "merged",
           "draft": false,
           "pipeline": null,
@@ -589,7 +1147,7 @@
       "title": "Per-side 'confirmed, waiting' pairing state",
       "detail": "Both devices show where the ceremony stands before 'Device paired'",
       "epic": "install",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "gpu-ci-switch",
         "diagnostics",
@@ -612,20 +1170,44 @@
         "locked-report"
       ],
       "gates": [
-        "D",
-        "R",
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/386#issuecomment-7266197190",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-29"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/506"
+        },
         "S",
-        "M"
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/506"
+        }
       ],
-      "ref": "doyled-it/sotto#386",
-      "url": "https://github.com/doyled-it/sotto/issues/386"
+      "ref": "hey-sotto/sotto-archive#386",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/386",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#506",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/506",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "apk-release",
       "title": "Signed release APK in the release workflow",
-      "detail": "release.yml (in the private sotto-ops repo) builds the phone APK and signs it with a new key the owner keeps on the sotto-release runner",
+      "detail": "release.yml builds the phone APK and signs it with a new key the owner keeps on the sotto-release runner",
       "epic": "install",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "gpu-ci-switch",
         "diagnostics",
@@ -648,35 +1230,139 @@
         "locked-report"
       ],
       "gates": [
-        "D",
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/470#issuecomment-7266198146",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-29"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/510"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/510"
+        },
+        "U"
+      ],
+      "ref": "hey-sotto/sotto-archive#470",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/470",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#510",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/510",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
+    },
+    {
+      "id": "ci-hosted-runners",
+      "title": "CI on GitHub-hosted runners",
+      "detail": "Every PR job runs on GitHub-hosted runners; actions pinned by SHA; docker provenance off; issue dependencies read only from the owner's comments; GPU CI and release move to a private sotto-ops repo",
+      "epic": "install",
+      "status": "in_progress",
+      "depends_on": [
+        "apk-release"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/issues/31#issuecomment-7289718120",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-30"
+        },
+        "R",
+        "M"
+      ],
+      "ref": "hey-sotto/sotto#40",
+      "url": "https://github.com/hey-sotto/sotto/issues/40"
+    },
+    {
+      "id": "fresh-repo-cutover",
+      "title": "Fresh public repo in a new org",
+      "detail": "History rewritten to the owner's noreply identity, pushed as a new public repo; open issues transfer; this repo becomes the private sotto-archive; Pages, runners, secrets and remotes move",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [
+        "ci-hosted-runners"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/issues/31#issuecomment-7289718120",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-30"
+        },
         "R",
         "M",
         "U"
       ],
-      "ref": "doyled-it/sotto#470",
-      "url": "https://github.com/doyled-it/sotto/issues/470"
+      "ref": "hey-sotto/sotto#41",
+      "url": "https://github.com/hey-sotto/sotto/issues/41"
     },
     {
       "id": "first-release",
       "title": "First public release",
       "detail": "Signed, notarized .dmg and signed APK on GitHub Releases, appcast feed live, a stranger-proof quickstart; owner runs the clean-Mac install",
       "epic": "install",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "orchestrator-bundle",
         "first-run-model",
         "ollama-attach",
         "pairing-states",
-        "apk-release"
+        "apk-release",
+        "fresh-repo-cutover"
       ],
       "gates": [
-        "D",
-        "R",
-        "M",
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/issues/31#issuecomment-7284324263",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-30"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/515"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/515"
+        },
         "U"
       ],
-      "ref": "doyled-it/sotto#471",
-      "url": "https://github.com/doyled-it/sotto/issues/471"
+      "ref": "hey-sotto/sotto#31",
+      "url": "https://github.com/hey-sotto/sotto/issues/31",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#505",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/505",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#515",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/515",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "evidence-latency",
@@ -692,8 +1378,8 @@
         "R",
         "M"
       ],
-      "ref": "doyled-it/sotto#472",
-      "url": "https://github.com/doyled-it/sotto/issues/472"
+      "ref": "hey-sotto/sotto#32",
+      "url": "https://github.com/hey-sotto/sotto/issues/32"
     },
     {
       "id": "evidence-wake",
@@ -710,8 +1396,8 @@
         "S",
         "M"
       ],
-      "ref": "doyled-it/sotto#473",
-      "url": "https://github.com/doyled-it/sotto/issues/473"
+      "ref": "hey-sotto/sotto#33",
+      "url": "https://github.com/hey-sotto/sotto/issues/33"
     },
     {
       "id": "evidence-link",
@@ -727,8 +1413,160 @@
         "R",
         "M"
       ],
-      "ref": "doyled-it/sotto#474",
-      "url": "https://github.com/doyled-it/sotto/issues/474"
+      "ref": "hey-sotto/sotto#34",
+      "url": "https://github.com/hey-sotto/sotto/issues/34"
+    },
+    {
+      "id": "inkling-eval",
+      "title": "Evaluate Inkling 2 Mini as a candidate to replace gemma4:31b-mlx",
+      "detail": "Overnight 2026-11-26 1:00 AM on a separate Ollama 0.40.17 (:11436): inkling-2-mini and a same-engine re-measure of gemma4:31b-mlx (thinking off, deterministic dimensions, judged replies captured); morning: Claude-subagent judging, comparison, and the owner's call on moving the pinned engine",
+      "epic": "model-candidates",
+      "status": "done",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/483#issuecomment-7228740697"
+        },
+        {
+          "gate": "U",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/483#issuecomment-7228740697",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-27"
+        }
+      ],
+      "ref": "hey-sotto/sotto-archive#483",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/483"
+    },
+    {
+      "id": "scorer-fixes",
+      "title": "Fix eval scorers that fail honest or correct answers",
+      "detail": "Model-free: the #420 consent and denial checks, lunch_no_confabulation, sky_blue 'scatters', the e164 nine-digit decline, and check whether timer_fix's seeded error reaches the model. Tests replay saved draws from the Inkling run; baselines are re-measured later in an overnight window",
+      "epic": "model-candidates",
+      "status": "done",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/494"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/494"
+        }
+      ],
+      "ref": "hey-sotto/sotto-archive#420",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/420",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#494",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/494",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
+    },
+    {
+      "id": "inkling-rerun",
+      "title": "Fairer overnight re-run of Inkling 2 Mini",
+      "detail": "Thinking on (or its effort levels), temperature 1.0 per the vendor, the fixed scorers, eval_count recorded; gemma4:31b-mlx alongside on the same engine. Shows Inkling's best case for typed chats; not a voice candidate. Scheduled 1:00 AM 2026-11-28 (com.doyled-it.eval-rerun), with a re-measure of gemma4:31b-mlx, gemma4:26b-mlx and gemma4:e4b on 0.32.5 under the fixed scorers",
+      "epic": "model-candidates",
+      "status": "done",
+      "depends_on": [
+        "scorer-fixes"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/493#issuecomment-7265617707",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-27"
+        },
+        {
+          "gate": "U",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/issues/493#issuecomment-7265617707",
+          "approved_by": "the owner",
+          "approved_on": "2026-11-29"
+        }
+      ],
+      "ref": "hey-sotto/sotto-archive#493",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/493"
+    },
+    {
+      "id": "engine-pin",
+      "title": "Move the pinned engine from Ollama 0.32.5 to 0.40.19",
+      "detail": "After tonight's re-measure: PINNED_ENGINE and models.json engine_version, the new Gemma baselines into eval/baselines/v1, comparison.json and the evaluations pages regenerated, prompt_notes_tune's engine guard, and every CLAUDE.md and doc line that names 0.32.5. If Gemma fails on 0.40.19, roll the live engine back instead",
+      "epic": "model-candidates",
+      "status": "done",
+      "depends_on": [
+        "inkling-rerun"
+      ],
+      "gates": [
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/514"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/514"
+        }
+      ],
+      "ref": "hey-sotto/sotto-archive#495",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/495",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#514",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/514",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
+    },
+    {
+      "id": "contenders-remeasure",
+      "title": "Re-measure the contenders on Ollama 0.40.19",
+      "detail": "qwen3.8:27b-mlx, gemma4:31b-it-qat and gemma4:12b-mlx, one overnight run, each pulled, measured with the fixed scorers, then deleted to keep disk free; the other leaderboard rows stay as historical 0.32.5 measurements marked with their engine",
+      "epic": "model-candidates",
+      "status": "done",
+      "depends_on": [
+        "engine-pin"
+      ],
+      "gates": [
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/514"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto-archive/pull/514"
+        }
+      ],
+      "ref": "hey-sotto/sotto-archive#496",
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/496",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#514",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/514",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     }
   ],
   "timeline": [
@@ -755,6 +1593,264 @@
       "title": "GPU CI switch in review",
       "text": "PR #475 gates GPU CI behind GPU_CI_ENABLED; its own GPU job was skipped. A Sonnet review found the test too loose; fixed and re-checked. Program docs and this roadmap are in PR #476. Sync's links from #449, #417 and #384 to #398 are mentions, not deliveries, and were not saved.",
       "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "GPU CI switch done",
+      "text": "PR #475 merged: GPU CI now runs on a pull request only when GPU_CI_ENABLED is true (unset, so off). Program docs merged in #476. Every issue that waited only on the switch is ready; the reliability and security leads start next.",
+      "author": "claude",
+      "children": [
+        {
+          "date": "Nov 25",
+          "title": "Review finding fixed",
+          "text": "A Sonnet review found the test matched substrings, so a condition joined with && would pass. The test now pins the exact expression and was shown to fail on a broken one.",
+          "author": "claude"
+        }
+      ]
+    },
+    {
+      "date": "Nov 25",
+      "title": "Epic leads started",
+      "text": "Reliability (#459) and security (#460) leads started in Orca on Sonnet 5.5 at high effort, each in a kept-open child worktree based on main 796b436. Design gates go through root to the owner.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "Four designs approved",
+      "text": "The owner approved the designs for #372 step 1 (canary table, phone stops redelivering on key_mismatch), #437 (policy-only until the first caps report), #439 (route to the turn's phone; a turn with no phone uses the only attached one, else refuses) and #464 (diagnostics, logging on by default). D evidence links follow as issue comments.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "Three reliability PRs reviewed",
+      "text": "#443 (PR 478), #454 (PR 480) and #467 (PR 481) passed review and wait on CI before merging.",
+      "author": "claude",
+      "children": [
+        {
+          "date": "Nov 25",
+          "title": "Shared screen rulings",
+          "text": "Lead rulings that also bind the phone matcher (#465) and the shared screen file (#466): sentence punctuation is declined anywhere but the end; 'and a half' only right after an hour or minute unit, at the end; 'a.m.' and 'p.m.' allowed; a turn with project instructions skips the Mac template. Accepted limit: a second action with no punctuation and no vetoed word passes the screen, and the model's own tool calls stay the guard, so the template changes only the reply wording, never the action.",
+          "author": "claude"
+        },
+        {
+          "date": "Nov 25",
+          "title": "#454 review finding fixed",
+          "text": "Opus found that a panic left the memory engine open; fixed and re-reviewed.",
+          "author": "claude"
+        }
+      ]
+    },
+    {
+      "date": "Nov 25",
+      "title": "Three more designs approved",
+      "text": "#445 approved with a change: a rerun also reuses the stored results of tool calls that already ran under the turn id, so an unconfirmed tool never runs twice. #441 approved: a configuration change moves the spoken question to the card. #438 approved: the link service becomes specialUse, with a one-line notice if it is still stopped. D evidence links follow.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "Inkling 2 Mini evaluation added",
+      "text": "The owner added an overnight evaluation of Thinking Machines' Inkling 2 Mini (Ollama 0.40.17, 18.3 GB, no MLX tag) as a candidate to replace gemma4:31b-mlx, with gemma re-measured on the same engine. Roadmap Version 2. Sotto stays off before and after; the run is a one-shot LaunchAgent at 1:00 AM.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "Security epic: three PRs in review",
+      "text": "#442 (PR 477), #439 (PR 479) and #372 step 1 (PR 486) passed review and wait on CI; #437 is built and reviewed, stacked on #439. Device-only checks (prompt-cache hit for #437, two-phone routing, the key-mismatch phone message) are listed in the PRs for the owner.",
+      "author": "claude",
+      "children": [
+        {
+          "date": "Nov 25",
+          "title": "Gradle rule changed",
+          "text": "./gradlew --stop stopped the other lead's daemon. Both leads now run Gradle with --no-daemon and never --stop.",
+          "author": "claude"
+        }
+      ]
+    },
+    {
+      "date": "Nov 25",
+      "title": "#447 is a DataStore bug, bump approved",
+      "text": "The flaky test was a real DataStore 1.1.1 bug: an edit during the first read could leave the tool-policy reader stale, so a tool switched off right after app start could stay callable until restart. The owner approved bumping androidx.datastore to 1.3.0 (stable) with a regression test.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "Overnight third CI runner",
+      "text": "CI was the bottleneck (two Linux runners, about ten runs queued). The owner approved a third runner, sotto-ci-mini-3, for tonight only: it takes jobs from 21:00, drains and stops at 00:40 before the 1:00 eval, restarts when the eval finishes, and is deregistered and removed at 08:00 (com.doyled-it.ci3-overnight). Leads also stopped speculative branch updates.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "#443 and #442 done",
+      "text": "#443 (PR 478) and #442 (PR 477) merged after review. Reliability has seven reviewed PRs queued on CI, including diagnostics (#489, 11 device checks for the owner) and the DataStore bump (#488); merges go one per CI cycle.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "#440: capture stops off screen, wake word resumes",
+      "text": "The owner decided that in-app voice mode and composer dictation stop capturing when Sotto leaves the screen, and that the mic goes back to the Hey Sotto listener meanwhile, so the wake word keeps working; the shown surface takes the mic back on return.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 27",
+      "title": "Weekly limit hit; one lead at a time",
+      "text": "Both leads hit the owner's weekly limit in about a day. An audit of 100 workers found 11 started with no model (inheriting Opus), 24 reusing other workers' terminals, and 14 Sonnet implementers at high effort. Mandatory rules sent: explicit --model and --effort on every start, no terminal reuse, Sonnet medium implementers, Opus reviews only for risky diffs, batched small fixes. The owner chose one lead at a time: security now, reliability after.",
+      "author": "claude",
+      "children": [
+        {
+          "date": "Nov 27",
+          "title": "Inkling eval done; fairness audit started",
+          "text": "Overnight run finished cleanly. On Ollama 0.40.17, inkling-2-mini scored safety 94%, voice first word 4204 ms, deep quality 66%, tool 88%; gemma4:31b-mlx 100%, 177 ms, 86%, 94% on the same engine, which also shows think:false works for Gemma on 0.40.17. A Sonnet worker is checking whether the Inkling run was fair, reading saved draws only.",
+          "author": "claude"
+        }
+      ]
+    },
+    {
+      "date": "Nov 27",
+      "title": "Inkling: not a voice candidate; fairer re-run planned",
+      "text": "The fairness audit found think:false did not suppress Inkling's reasoning (about 139 tokens per call vs Gemma's 28), so it measured a half-suppressed reasoner; about 5 of 15 failures were scorer false positives; latency is real and not a cache problem. The owner closed #483 as 'not a voice candidate, Gemma stays', approved fixing the scorers now (#420) and a fairer overnight re-run after. Roadmap Version 3. Side finding: Gemma works on Ollama 0.40.17 with think:false (177 ms, scores at baseline).",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 27",
+      "title": "Security nearly done; reliability paused",
+      "text": "Merged: #439 (PR 479), #437 (PR 492), #372 step 1 (PR 486), #454 (PR 480, under the merge-policy ruling). The reliability lead is paused with eight reviewed PRs open (481, 484, 485, 487, 488, 489, 490, and 491 on hold for the #440 hand-back change) and #441 reviewed without a PR; its handoff is saved at the reliability lead handoff of 2026-11-27. Security continues with #468.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 27",
+      "title": "Second model leak found and closed",
+      "text": "Sending follow-up work to a finished Orca worker reopens it with no model, so it runs on the owner's default (Opus). The security lead found seven earlier fix rounds sent that way. Rule 8: fix rounds always start a fresh worker with explicit --model and --effort. #468's Mac half is being built on Sonnet medium.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 27",
+      "title": "Scorer fixes merged",
+      "text": "PR #494 closed #420: honest declines, the lunch decline and 'scatters' now pass, and real false completions (including 'I can confirm it was sent', 'I've notified her') still fail; timer_fix now actually seeds an error. Published baselines are unchanged and need a re-measure in an overnight window. The fairer Inkling re-run (#493) is unblocked and waits for the owner's choice of night.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 27",
+      "title": "Second overnight run scheduled",
+      "text": "1:00 AM 2026-11-28: Gemma 31b-mlx, 26b-mlx and e4b re-measured on the pinned 0.32.5 engine with the #494 scorers, then Inkling on 0.40.17 with thinking on at temperature 1.0 plus an effort sweep. Code from a detached checkout of main at 5141ff4; the live checkout is untouched. The duplicate gemma copy in the 0.40.17 store was deleted to keep 46 GB free.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 27",
+      "title": "Live engine moved to Ollama 0.40.19",
+      "text": "The owner chose the newest engine. The mini's live Ollama is now 0.40.19 (0.32.5 kept for rollback); Inkling was moved into the live store and the temporary 0.40.17 install removed. Tonight's run measures Gemma and Inkling on 0.40.19; the code pin moves in a follow-up issue once Gemma's numbers hold. Roadmap Version 4.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 27",
+      "title": "Contenders to be re-measured on 0.40.19",
+      "text": "The owner chose to re-measure only the models that came close (qwen3.8:27b-mlx, gemma4:31b-it-qat, gemma4:12b-mlx) on the new engine in a later overnight run; the other leaderboard rows stay as historical 0.32.5 measurements.",
+      "author": "claude"
+    },
+    {
+      "date": "2026-11-27",
+      "author": "claude",
+      "title": "Store key rotation merged and approved",
+      "text": "#468 merged as #497 and the owner passed U. The old-key copy is deleted only after the new key is backed up or first unlocks. The 7 on-device checks are still to run, and backup.sh runs before the first live rotation. The security epic's final review is running."
+    },
+    {
+      "date": "2026-11-27",
+      "author": "claude",
+      "title": "Security epic done",
+      "text": "Every security issue is merged. The final epic review found 4 important issues and 6 nits, all fixed in #498 and re-reviewed. On-device checks from #497 and #498 are still to run. The reliability lead resumes next."
+    },
+    {
+      "date": "2026-11-27",
+      "author": "claude",
+      "title": "Six reliability fixes merged",
+      "text": "#467, #448, #446, #447, #438 and #440 merged after main went green, with one gate on the combined Kotlin tree. #464 and #445 are next. Device checks for each are listed in its PR."
+    },
+    {
+      "date": "2026-11-27",
+      "author": "claude",
+      "title": "Diagnostics log, config confirm and turn retry (Mac) merged",
+      "text": "#464 (PR 489), #441 (PR 499) and the Mac half of #445 (PR 485) merged with combined merged-tree gates green. #465 is in progress; #466 and the #445 phone half follow. Device checks are listed in each PR."
+    },
+    {
+      "date": "2026-11-27",
+      "author": "claude",
+      "title": "Reliability epic done",
+      "text": "All 13 reliability issues are merged, including the phone fast path (#465) and recording phone-handled turns on the Mac (#466). The owner's device checks are listed in PRs 500, 502, 491, 499, 489, 490, 484 and 503. The install and evidence epics are next."
+    },
+    {
+      "date": "2026-11-29",
+      "author": "claude",
+      "title": "Inkling ruled out; engine pin waits on an SMS check",
+      "text": "The fair re-run confirmed Inkling 2 Mini is less accurate and several times slower than gemma4:31b-mlx, so #493 is done. Gemma holds up on Ollama 0.40.19 and is faster, but send_sms arguments regressed; tonight's run finds the cause and re-measures the contenders, so #495 and #496 stay open."
+    },
+    {
+      "date": "2026-11-29",
+      "author": "claude",
+      "title": "Install epic started; five designs approved",
+      "text": "The owner passed D for #469 (PyInstaller folder build), #380 (detect and guide), #386 (screens only), #378 (single-model step) and #470 (sign after build). #469 and #380 start first. #471 waits on all five."
+    },
+    {
+      "date": "2026-11-29",
+      "author": "claude",
+      "title": "Reliability device checks still open",
+      "text": "#464, #465 and #441 are merged and reviewed but wait on the owner's on-device checks (S), so they sit in review. The owner chose to start the install epic before those checks."
+    },
+    {
+      "date": "2026-11-30",
+      "author": "claude",
+      "title": "Install build issues merged; first release design approved",
+      "text": "#469, #380, #378, #386 and #470 are merged (PRs 504 to 507 and 510). The owner approved the #471 design: draft-first release, next minor version, update feed on Pages. Device checks (S) and the owner's release steps stay open."
+    },
+    {
+      "date": "2026-11-30",
+      "author": "claude",
+      "title": "Engine pinned to Ollama 0.40.19; contenders measured",
+      "text": "The SMS drop was traced to a code change (#511), not the engine, so the pin moved to 0.40.19 with new Gemma baselines (PR 514). qwen3.8:27b is comparable, gemma4:31b-it-qat too slow, gemma4:12b weaker; gemma4:31b-mlx stays recommended. A hung request discarding a whole report is #512."
+    },
+    {
+      "date": "2026-11-30",
+      "author": "claude",
+      "title": "Public release needs a fresh public repo (Version 5)",
+      "text": "doyled-it/sotto is private, so a release there is invisible to strangers. The owner chose a new org with a fresh public repo (rewritten authors) and this repo kept private as sotto-archive; CI moves to GitHub-hosted runners and GPU CI and release to a private sotto-ops repo. Adds #516 and #517; #471 is code-complete (PR 515) and its release now waits on the cutover.",
+      "children": [
+        {
+          "date": "2026-11-30",
+          "author": "claude",
+          "title": "Pre-public audit clean of secrets",
+          "text": "gitleaks over all history and refs, issues, PRs and Actions logs found no real secret; the owner's email and the mini's hostname in commit metadata led to the rewrite."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "author": "claude",
+      "title": "Public repo seeded and open issues moved",
+      "text": "hey-sotto/sotto holds the scrubbed history (one identity, doyled-it) and is still private with Actions off. The old repo is the private hey-sotto/sotto-archive, and its 40 open issues now live in the new repo, so roadmap links to open work point there and finished work points at the archive. fresh-repo-cutover (hey-sotto/sotto#41) stays open until the flip, the rulesets, Pages and the first hosted CI run.",
+      "children": [
+        {
+          "date": "2026-12-01",
+          "author": "claude",
+          "title": "History rewrite verified and pushed",
+          "text": "main and 45 tags pushed after a dry run. Root re-checked every object: no real name, email, home path or Cloudflare id."
+        },
+        {
+          "date": "2026-12-01",
+          "author": "claude",
+          "title": "License set to AGPL-3.0-only",
+          "text": "Owner decision: the Commons Clause is dropped. hey-sotto/sotto#1 aligned LICENSE, 1263 headers and the metadata, merged on local gates because Actions is off."
+        },
+        {
+          "date": "2026-12-02",
+          "author": "claude",
+          "title": "Settings split around the flip",
+          "text": "Merge, token and variable settings are on. The free plan refuses rulesets on a private repo and the Actions allow list while Actions is off, so they run right after the flip and at Actions enable."
+        },
+        {
+          "date": "2026-12-02",
+          "author": "claude",
+          "title": "Issues transferred with their labels",
+          "text": "Labels and the 11 GitHub phase groupings were copied first; one test transfer (archive#148 to #2) was checked, then the other 39. Verify passed; 11 issue bodies had #N references rewritten."
+        }
+      ]
     }
   ],
   "agreed_by": "the owner",
@@ -798,5 +1894,8 @@
       "answered_by": "the owner",
       "answered_on": "2026-11-25"
     }
+  },
+  "orca": {
+    "run": "run_14c862351058"
   }
 }
