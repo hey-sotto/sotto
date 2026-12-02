@@ -215,7 +215,22 @@ if [[ "$1" == "sign" ]]; then
 fi
 if [[ "${STUB_VERIFY_FAIL:-0}" == 1 ]]; then echo "DOES NOT VERIFY" >&2; exit 1; fi
 echo "Verifies"
-echo "Signer #1 certificate SHA-256 digest: $(printf 'ab%.0s' {1..32})"
+case "${STUB_VERIFY_FORMAT:-legacy}" in
+    legacy)
+        echo "Signer #1 certificate SHA-256 digest: $(printf 'ab%.0s' {1..32})" ;;
+    hosted)
+        # The format of build-tools 37 on the GitHub-hosted runner (one line per scheme).
+        echo "Number of signers: 1"
+        echo "V3.0 Signer: certificate DN: CN=Throwaway Test"
+        echo "V3.0 Signer: certificate SHA-256 digest: $(printf 'ab%.0s' {1..32})"
+        echo "V3.0 Signer: certificate SHA-1 digest: $(printf 'cd%.0s' {1..20})"
+        echo "V3.0 Signer: public key SHA-256 digest: $(printf 'ef%.0s' {1..32})" ;;
+    two)
+        echo "V2 Signer: certificate SHA-256 digest: $(printf 'ab%.0s' {1..32})"
+        echo "V3.0 Signer: certificate SHA-256 digest: $(printf 'cd%.0s' {1..32})" ;;
+    none)
+        echo "Number of signers: 1" ;;
+esac
 """
 
 
@@ -938,3 +953,21 @@ def test_jvm_hooks_in_the_environment_never_reach_keytool_or_apksigner(
     assert result.returncode == 0, result.stderr
     assert probe.exists(), "the probe keytool never ran"
     assert probe.read_text() == ""
+
+
+@pytest.mark.parametrize("fmt", ["legacy", "hosted"])
+def test_the_signing_certificate_digest_is_read_from_either_apksigner_format(
+    stub: dict[str, Any], fmt: str
+) -> None:
+    result = _stub_sign(stub, STUB_VERIFY_FORMAT=fmt)
+    assert result.returncode == 0, result.stderr
+    assert "Signing certificate SHA-256: " + "ab" * 32 in result.stdout
+
+
+@pytest.mark.parametrize("fmt", ["two", "none"])
+def test_an_ambiguous_or_missing_certificate_digest_is_refused(
+    stub: dict[str, Any], fmt: str
+) -> None:
+    result = _stub_sign(stub, STUB_VERIFY_FORMAT=fmt)
+    assert result.returncode != 0
+    assert not (stub["tmp"] / "out" / "sotto.apk").exists()
