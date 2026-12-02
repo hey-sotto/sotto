@@ -10,7 +10,7 @@ name: CI
 # twice). A path filter runs each component gate only when its files change; the
 # Python gate always runs because it is the required merge check. Every job runs on a
 # GitHub-hosted runner (ubuntu-latest, macos-latest); this repository has no
-# self-hosted job.
+# self-hosted job. (First hosted run: scratch PR, not merged.)
 
 on:
   push:
