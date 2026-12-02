@@ -180,18 +180,26 @@ final class SignPhaseHardeningTests: PackagingScriptTestCase {
             to: real, executable: true
         )
         let input = try makeUnsignedTar()
+        // DYLD_INSERT_LIBRARIES points at a file that does not exist. With SIP on, dyld ignores it for
+        // /bin/bash. GitHub-hosted macOS runners run with SIP off, where dyld would abort the first
+        // process before the script runs, so the variable is only sent where SIP is on. The variable
+        // that is always sent, DYLD_LIBRARY_PATH, is harmless to load and must still be cleared.
+        var leakedEnvironment = [
+            "BUILD_USER_TOKEN": "leak-me", "SOTTO_ANDROID_KEYSTORE_PASS_FILE": "/x",
+            "DYLD_LIBRARY_PATH": "/x", "DYLD_FALLBACK_LIBRARY_PATH": "/x", "SOTTO_CODESIGN_IDENTITY": "-",
+        ]
+        if systemIntegrityProtectionIsOn() {
+            leakedEnvironment["DYLD_INSERT_LIBRARIES"] = "/x"
+        }
         let result = try run(
             ["sign", "--input", input.tar.path, "--sha256", input.sha], path: stubs.path,
-            environment: [
-                "BUILD_USER_TOKEN": "leak-me", "SOTTO_ANDROID_KEYSTORE_PASS_FILE": "/x", "DYLD_INSERT_LIBRARIES": "/x",
-                "SOTTO_CODESIGN_IDENTITY": "-",
-            ]
+            environment: leakedEnvironment
         )
         XCTAssertEqual(result.status, 0, result.output)
         let env = try String(contentsOf: root.appendingPathComponent("codesign-env.log"), encoding: .utf8)
         XCTAssertFalse(env.contains("BUILD_USER_TOKEN"), env)
         XCTAssertFalse(env.contains("SOTTO_ANDROID_KEYSTORE_PASS_FILE"), env)
-        XCTAssertFalse(env.contains("DYLD_INSERT_LIBRARIES"), env)
+        XCTAssertFalse(env.contains("DYLD_"), env)
         XCTAssertTrue(
             env.contains("PATH=\(stubs.path.path):/usr/bin:/bin:/usr/sbin:/sbin\n"), "a fixed PATH: \(env)"
         )
@@ -257,5 +265,10 @@ final class SignPhaseHardeningTests: PackagingScriptTestCase {
             let name = bare.trimmingCharacters(in: .whitespacesAndNewlines)
             XCTAssertFalse(("\n" + body).contains(bare), "sign_phase runs \(name) by name")
         }
+    }
+
+    private func systemIntegrityProtectionIsOn() -> Bool {
+        guard let status = try? shell("/usr/bin/csrutil", ["status"]) else { return false }
+        return status.contains("enabled") && !status.contains("disabled")
     }
 }

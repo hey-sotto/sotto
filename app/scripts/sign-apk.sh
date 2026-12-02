@@ -191,8 +191,14 @@ sign_args+=(--out "$work/signed.apk" "$work/aligned.apk")
 verify_out="$("$apksigner" verify --verbose --print-certs "$work/signed.apk")"
 echo "$verify_out"
 
-sha="$(printf '%s\n' "$verify_out" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
-[[ -n "$sha" ]] || fail "could not read the signing certificate SHA-256 from apksigner output"
+# apksigner prints the certificate digest as "Signer #1 certificate SHA-256 digest: <hex>" when only
+# the v1 scheme is reported, and as "V3.0 Signer: certificate SHA-256 digest: <hex>" (one line per
+# scheme, v2 and v3 and later) in newer build-tools. Read every such line and require one distinct
+# 64-hex value, so two different signing certificates are an error, never a silent first match.
+shas="$(printf '%s\n' "$verify_out" | sed -nE 's/^(Signer #1|V[0-9.]+ Signer:?) certificate SHA-256 digest: ([0-9a-f]{64})$/\2/p' | sort -u)"
+[[ -n "$shas" ]] || fail "could not read the signing certificate SHA-256 from apksigner output"
+[[ "$(printf '%s\n' "$shas" | wc -l | tr -d ' ')" == 1 ]] || fail "apksigner reported more than one signing certificate SHA-256"
+sha="$shas"
 
 mkdir -p "$(dirname "$output")"
 mv "$work/signed.apk" "$output"
