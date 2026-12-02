@@ -5,15 +5,14 @@ name: Docs
 # The site is the static docs/ tree. `scripts/build_docs.py` validates it (the
 # root files Pages needs are present, every relative link on the published HTML
 # resolves) and assembles the deployable artifact. This runs on every pull
-# request as a gate, and deploys to Pages only on a push to main, so the live
+# request as a gate, and deploys to Pages only on a push to main (or a manual run from main), so the live
 # custom domain always serves a build CI validated.
 #
-# NOTE: this replaces the legacy "deploy from a branch" Pages source. Before the
-# first push to main takes effect, a repo admin must set Settings > Pages >
-# Build and deployment > Source to "GitHub Actions". Until then the deploy job is
-# inert (it only runs on main) and the build job still gates pull requests.
+# Pages is set to the "GitHub Actions" source, so a push to main (or a manual run of
+# this workflow from main, when the site needs a redeploy without a commit) publishes.
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -56,7 +55,7 @@ jobs:
         run: python scripts/build_docs.py --out _site
 
       - name: Upload the Pages artifact
-        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
           path: _site
 
@@ -66,8 +65,8 @@ jobs:
     # Only the default branch publishes. Pull requests (including feat merges
     # into a milestone branch) run the build gate above but must never touch the
     # live site; this guard is belt-and-suspenders over the main-only push
-    # trigger.
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # trigger. A manual run publishes only when started from main.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
