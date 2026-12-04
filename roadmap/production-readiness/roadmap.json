@@ -1,6 +1,6 @@
 {
   "title": "Sotto production readiness",
-  "version": "Version 6",
+  "version": "Version 7",
   "date": "2026-11-25",
   "agreed": true,
   "goal": "The owner uses Sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -1596,6 +1596,70 @@
       ],
       "ref": "hey-sotto/sotto#46",
       "url": "https://github.com/hey-sotto/sotto/issues/46"
+    },
+    {
+      "id": "download-page",
+      "title": "Orca-style downloads on the site",
+      "detail": "Home hero Download for Mac plus a /download page (Mac, Homebrew cask, Google Play, APK) that always resolves the newest release; Homebrew tap at the first release. Merges the day the first release is published.",
+      "epic": "install",
+      "status": "in_progress",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "approved_by": "owner",
+          "approved_on": "2026-12-04",
+          "evidence": "https://github.com/hey-sotto/sotto/issues/49"
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "S",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "ref": "hey-sotto/sotto#49",
+      "url": "https://github.com/hey-sotto/sotto/issues/49"
+    },
+    {
+      "id": "play-store",
+      "title": "Publish the Android app on Google Play",
+      "detail": "Owner creates the Play developer account (personal accounts need 12 testers for 14 days); Claude prepares the policy audit (SMS and call permissions only as default Assistant), an app bundle signed with an upload key, privacy policy, data safety and listing, and API publishing from sotto-ops.",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [
+        "first-release"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "approved_by": "owner",
+          "approved_on": "2026-12-04",
+          "evidence": "https://github.com/hey-sotto/sotto/issues/50"
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        },
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ],
+      "ref": "hey-sotto/sotto#50",
+      "url": "https://github.com/hey-sotto/sotto/issues/50"
     }
   ],
   "timeline": [
@@ -1906,6 +1970,13 @@
       "author": "claude",
       "title": "Qwen 4 added as a candidate (Version 6)",
       "text": "Qwen 4 requires Ollama 0.40.21, so the owner chose to move the engine first and re-measure Gemma with it. The mini now runs 0.40.21 with 0.40.19 kept for rollback; the measured run is overnight. Review and merge gates are open.",
+      "children": []
+    },
+    {
+      "date": "2026-12-04",
+      "author": "claude",
+      "title": "Downloads page and Google Play added (Version 7)",
+      "text": "The owner asked for Orca-style downloads and chose Google Play as the store, keeping the direct APK. The page is built now and merges with the first release; Play waits on the owner's developer account. IzzyOnDroid and the main F-Droid repo were offered and not chosen.",
       "children": []
     }
   ],
