@@ -118,3 +118,24 @@ def test_apple_silicon_only_wording(html: str) -> None:
 def test_application_id_matches_the_android_build() -> None:
     gradle = (REPO_ROOT / "app" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     assert 'applicationId = "com.doyledit.sotto"' in gradle
+
+
+def test_home_page_shows_no_play_link_while_the_flag_is_false() -> None:
+    # Play is not live. The home page must not promise it; the Play card lives on
+    # download.html behind PLAY_STORE_LIVE.
+    home = INDEX.read_text(encoding="utf-8")
+    flag = re.search(
+        r"const\s+PLAY_STORE_LIVE\s*=\s*(\w+)\s*;", DOWNLOAD.read_text(encoding="utf-8")
+    )
+    assert flag and flag.group(1) == "false"
+    assert "play.google.com" not in home
+    assert "Google Play" not in home
+
+
+def test_home_phone_cta_leads_with_android() -> None:
+    home = INDEX.read_text(encoding="utf-8")
+    mobile = re.search(r'<div class="mobile">(.*?)</div>', home, re.S)
+    assert mobile
+    assert mobile.group(1).index("Download for Android") < mobile.group(1).index(
+        "Get Sotto for Mac"
+    )
