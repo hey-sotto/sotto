@@ -1,6 +1,6 @@
 {
   "title": "Sotto production readiness",
-  "version": "Version 5",
+  "version": "Version 6",
   "date": "2026-11-25",
   "agreed": true,
   "goal": "The owner uses Sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -1290,7 +1290,7 @@
       "title": "Fresh public repo in a new org",
       "detail": "History rewritten to the owner's noreply identity, pushed as a new public repo; open issues transfer; this repo becomes the private sotto-archive; Pages, runners, secrets and remotes move",
       "epic": "install",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "ci-hosted-runners"
       ],
@@ -1567,6 +1567,35 @@
           "pipeline_url": null
         }
       ]
+    },
+    {
+      "id": "engine-qwen4",
+      "title": "Move the engine pin to Ollama 0.40.21 and measure Qwen 4",
+      "detail": "Qwen 4 (qwen4:35b-a3b, 4-bit, 37 GB) needs Ollama 0.40.21. Engine moved on the mini with 0.40.19 kept for rollback; overnight 2026-12-05 full suite on 0.40.21 for gemma4:31b-mlx, qwen4:35b-a3b, gemma4:e4b and gemma4:26b-mlx; then one PR with the pin, baselines and regenerated pages. The recommended model changes only on the owner's call.",
+      "epic": "model-candidates",
+      "status": "in_progress",
+      "depends_on": [
+        "contenders-remeasure"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "approved_by": "owner",
+          "approved_on": "2026-12-04",
+          "evidence": "https://github.com/hey-sotto/sotto/issues/46"
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "ref": "hey-sotto/sotto#46",
+      "url": "https://github.com/hey-sotto/sotto/issues/46"
     }
   ],
   "timeline": [
@@ -1851,6 +1880,33 @@
           "text": "Labels and the 11 GitHub phase groupings were copied first; one test transfer (archive#148 to #2) was checked, then the other 39. Verify passed; 11 issue bodies had #N references rewritten."
         }
       ]
+    },
+    {
+      "date": "2026-12-02",
+      "author": "claude",
+      "title": "Public repo live with hosted CI and the site back",
+      "text": "hey-sotto/sotto is public with its protections, CI passes on GitHub-hosted runners, and sotto.doyled-it.com deploys from it. This Mac's checkout now tracks it, and the private hey-sotto/sotto-ops exists with the owner as its only collaborator. fresh-repo-cutover stays open for the owner's tokens, update key and release runners.",
+      "children": [
+        {
+          "date": "2026-12-02",
+          "author": "claude",
+          "title": "Merge commits leaked the owner's name",
+          "text": "Forge-made merge commits used the owner's profile name and default email. main was rewritten once (owner's go); the old commits stay reachable through PR refs, by the owner's choice. Email privacy is the owner's fix going forward."
+        },
+        {
+          "date": "2026-12-02",
+          "author": "claude",
+          "title": "First hosted CI run found two real bugs",
+          "text": "apksigner's newer digest format and a SIP-off macOS runner; both fixed in hey-sotto/sotto#45. The Pages upload action also needed a nested pin (hey-sotto/sotto#44)."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-04",
+      "author": "claude",
+      "title": "Qwen 4 added as a candidate (Version 6)",
+      "text": "Qwen 4 requires Ollama 0.40.21, so the owner chose to move the engine first and re-measure Gemma with it. The mini now runs 0.40.21 with 0.40.19 kept for rollback; the measured run is overnight. Review and merge gates are open.",
+      "children": []
     }
   ],
   "agreed_by": "the owner",
