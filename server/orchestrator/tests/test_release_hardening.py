@@ -224,6 +224,13 @@ def test_the_bump_workflow_no_longer_dispatches_the_release() -> None:
     assert "sotto-ops" in bump
 
 
+def test_the_bump_pushes_with_the_deploy_key_not_a_token() -> None:
+    bump = (REPO_ROOT / ".github" / "workflows" / "version-bump.yml").read_text()
+    assert "ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}" in bump
+    assert "RELEASE_TOKEN" not in bump
+    assert re.search(r"^\s*token:", bump, re.MULTILINE) is None
+
+
 # --- the update feed wiring ----------------------------------------------------------
 
 FEED_KEY = "SOTTO_UPDATE_FEED_URL"

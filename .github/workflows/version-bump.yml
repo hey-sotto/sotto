@@ -37,14 +37,14 @@ jobs:
           # The bump commit must land on the real branch tip.
           ref: ${{ github.event.pull_request.base.ref }}
           fetch-depth: 0
-          # Push with RELEASE_TOKEN, a fine-grained PAT owned by a repo admin
-          # (Contents: write). main's branch protection requires two status checks,
-          # which a direct push cannot carry, so the default GITHUB_TOKEN push is
-          # rejected ("protected branch hook declined"). enforce_admins is off, so an
-          # admin token bypasses the checks and the bump + tag land. Falls back to
-          # GITHUB_TOKEN when the secret is unset (which fails the push, as before,
-          # rather than doing something surprising).
-          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          # Push over SSH with RELEASE_DEPLOY_KEY, a write deploy key on this repo
+          # only. The default GITHUB_TOKEN push is rejected: main's ruleset requires
+          # a pull request and two status checks. The `main` and `v-tags-create`
+          # rulesets list deploy keys as a bypass actor, so the bump commit and its
+          # new tag land; `v-tags-immutable` has no bypass, so no tag can be moved or
+          # deleted. A deploy key needs no renewal, unlike a 30-day token. With the
+          # secret unset, checkout falls back to GITHUB_TOKEN and the push fails.
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - name: Determine bump type from labels
         id: bump
