@@ -65,6 +65,12 @@ jobs:
           if [ -n "$last" ]; then
             prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${last}^" 2>/dev/null || true)"
           fi
+          # A tag from before the Covers: lines (an older bump) says nothing about what
+          # it covered, so the window starts at the newest tag until a bump commit with
+          # a Covers: line carries it.
+          if [ -n "$last" ] && ! git log -1 --format=%B "$last" | grep -q '^Covers: '; then
+            prev=""
+          fi
           base="${prev:-$last}"
           if [ -n "$base" ]; then
             window="${base}..${tip}"
@@ -73,19 +79,26 @@ jobs:
           fi
           # shellcheck disable=SC2086 # window is one range or two words on purpose
           merges="$(git rev-list --first-parent --merges $window)"
+          # Only bump commits count: a merge whose pull request title says "Covers:"
+          # must not hide anything.
           # shellcheck disable=SC2086
-          covered=" $(git log --first-parent --format=%B $window \
+          covered=" $(git log --first-parent --grep='^chore: bump version to ' --format=%B $window \
             | sed -n 's/^Covers: //p' | tr '#' ' ' | tr -s ' \n' ' ') "
+          now="$(date +%s)"
           rank=0
           numbers=""
           for c in $merges; do
             pr=""
             # GitHub can take a few seconds to link a fresh merge commit to its pull
-            # request, so the newest one is asked again before giving up.
+            # request, so a merge from the last ten minutes is asked again before giving
+            # up. An older merge with no pull request (a rewritten or direct commit) is
+            # skipped at once.
+            fresh=0
+            if [ $((now - $(git log -1 --format=%ct "$c"))) -lt 600 ]; then fresh=1; fi
             for _ in 1 2 3 4; do
               pr="$(gh api "repos/${REPO}/commits/${c}/pulls" \
                 --jq '[.[] | select(.merged_at != null and .base.ref == "main")][0] // empty')"
-              if [ -n "$pr" ] || [ "$c" != "$tip" ]; then break; fi
+              if [ -n "$pr" ] || [ "$fresh" = 0 ]; then break; fi
               sleep 10
             done
             [ -n "$pr" ] || continue

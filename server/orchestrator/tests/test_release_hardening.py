@@ -392,11 +392,20 @@ class _Repo:
             ["git", "-C", str(self.dir), *args], check=True, capture_output=True, text=True
         ).stdout.strip()
 
-    def merge(self, number: int, label: str | None) -> None:
+    def merge(self, number: int, label: str | None, title: str = "a change") -> None:
         self.git("checkout", "-q", "-b", f"f{number}")
         self.git("commit", "-q", "--allow-empty", "-m", f"feature {number}")
         self.git("checkout", "-q", "main")
-        self.git("merge", "-q", "--no-ff", f"f{number}", "-m", f"Merge pull request #{number}")
+        self.git(
+            "merge",
+            "-q",
+            "--no-ff",
+            f"f{number}",
+            "-m",
+            f"Merge pull request #{number}",
+            "-m",
+            title,
+        )
         self.prs[self.git("rev-parse", "HEAD")] = {
             "number": number,
             "merged_at": "2026-12-04T00:00:00Z",
@@ -404,16 +413,12 @@ class _Repo:
             "labels": [{"name": label}] if label else [],
         }
 
-    def bump(self, version: str, covers: str) -> None:
-        self.git(
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            f"chore: bump version to {version} [skip ci]",
-            "-m",
-            f"Covers: {covers}",
-        )
+    def bump(self, version: str, covers: str | None) -> None:
+        """A bump commit and its tag; covers=None is a bump from before Covers: lines."""
+        message = ["-m", f"chore: bump version to {version} [skip ci]"]
+        if covers is not None:
+            message += ["-m", f"Covers: {covers}"]
+        self.git("commit", "-q", "--allow-empty", *message)
         self.git("tag", f"v{version}")
 
     def run_label_step(self) -> dict[str, str]:
@@ -485,3 +490,40 @@ def test_with_no_tag_the_recent_merges_are_read(tmp_path: Path) -> None:
     out = repo.run_label_step()
     assert out["type"] == "major"
     assert sorted(out["numbers"].split()) == ["21", "22"]
+
+
+def test_two_bumps_in_a_row_then_a_rerun_find_nothing(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(11, "version:minor")
+    repo.bump("1.1.0", "#11")
+    repo.merge(12, "version:patch")
+    repo.bump("1.1.1", "#12")
+    assert repo.run_label_step() == {"type": "", "numbers": ""}
+
+
+def test_covers_11_does_not_cover_1(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(1, "version:patch")
+    repo.merge(11, "version:patch")
+    repo.bump("1.0.1", "#11")
+    assert repo.run_label_step() == {"type": "patch", "numbers": "1"}
+
+
+def test_a_merge_titled_covers_hides_nothing(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(12, "version:patch")
+    repo.merge(13, None, title="Covers: #12")
+    assert repo.run_label_step() == {"type": "patch", "numbers": "12"}
+
+
+def test_merges_before_an_old_style_tag_are_not_bumped_again(tmp_path: Path) -> None:
+    """A tag from before Covers: lines: its merges were bumped, so start at that tag."""
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(5, "version:minor")
+    repo.bump("1.1.0", None)
+    repo.merge(6, "version:patch")
+    assert repo.run_label_step() == {"type": "patch", "numbers": "6"}
