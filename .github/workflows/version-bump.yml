@@ -8,75 +8,176 @@ name: Version Bump
 # The single source of truth for the version is the top-level VERSION file, so
 # the scheme stays language-agnostic across the polyglot repo (Python server,
 # Kotlin app, Swift mac-app).
+#
+# It runs on the push to main, never on a pull_request event: a pull_request run
+# uses the pull request's own copy of this file, which could print the push key.
+# The key is an environment secret of `version-bump`, an environment only main may
+# deploy to, so no workflow on another branch can read it either.
 
 on:
-  pull_request:
-    types: [closed]
+  push:
     branches: [main]
 
 # Serialize bumps so two near-simultaneous merges never race the VERSION edit and
-# the push. cancel-in-progress is false so a queued run waits for the in-flight one
-# to finish (and push) rather than being dropped; the queued run then checks out the
-# already-bumped tip and derives the next version from it, so no bump is lost.
+# the push. GitHub keeps one running and one pending run per group, and a newer
+# pending run replaces an older one, so a run cannot assume it sees every merge. Each
+# run therefore reads the current tip of main and bumps for every labeled pull
+# request that no earlier bump commit covers (each bump commit names the pull
+# requests it covered in a `Covers:` line). A replaced, skipped or failed run is
+# caught up by the next one, and a re-run of a finished bump finds nothing new.
 concurrency:
   group: version-bump
   cancel-in-progress: false
 
 jobs:
-  bump:
-    if: github.event.pull_request.merged == true
+  label:
+    # List the labeled pull requests merged into main that no bump commit covers yet
+    # and take the highest version label among them. The window is the first-parent
+    # history since the second newest v* tag on main, so a merge that landed between a
+    # bump and its push is still seen. No secret here.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
+      pull-requests: read
+    outputs:
+      type: ${{ steps.pr.outputs.type }}
+      numbers: ${{ steps.pr.outputs.numbers }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          # Check out the base branch (main) so HEAD is attached, not the
-          # detached merge ref a pull_request event checks out by default.
-          # The bump commit must land on the real branch tip.
-          ref: ${{ github.event.pull_request.base.ref }}
+          # The tip of main when this run starts, not the pushed commit: the bump
+          # commits that cover earlier merges sit after them.
+          ref: main
           fetch-depth: 0
-          # Push with RELEASE_TOKEN, a fine-grained PAT owned by a repo admin
-          # (Contents: write). main's branch protection requires two status checks,
-          # which a direct push cannot carry, so the default GITHUB_TOKEN push is
-          # rejected ("protected branch hook declined"). enforce_admins is off, so an
-          # admin token bypasses the checks and the bump + tag land. Falls back to
-          # GITHUB_TOKEN when the secret is unset (which fails the push, as before,
-          # rather than doing something surprising).
-          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          persist-credentials: false
 
-      - name: Determine bump type from labels
-        id: bump
+      - name: Find the labeled pull requests since the last tag
+        id: pr
         env:
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          if echo "$LABELS" | grep -q "version:major"; then
-            echo "type=major" >> "$GITHUB_OUTPUT"
-          elif echo "$LABELS" | grep -q "version:minor"; then
-            echo "type=minor" >> "$GITHUB_OUTPUT"
-          elif echo "$LABELS" | grep -q "version:patch"; then
-            echo "type=patch" >> "$GITHUB_OUTPUT"
-          else
-            echo "type=" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          tip="$(git rev-parse HEAD)"
+          last="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$tip" 2>/dev/null || true)"
+          prev=""
+          if [ -n "$last" ]; then
+            prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${last}^" 2>/dev/null || true)"
           fi
+          # A tag from before the Covers: lines (an older bump) says nothing about what
+          # it covered, so the window starts at the newest tag until a bump commit with
+          # a Covers: line carries it.
+          if [ -n "$last" ] && ! git log -1 --format=%B "$last" | grep -q '^Covers: '; then
+            prev=""
+          fi
+          base="${prev:-$last}"
+          if [ -n "$base" ]; then
+            window="${base}..${tip}"
+          else
+            window="--max-count=50 ${tip}"
+          fi
+          # shellcheck disable=SC2086 # window is one range or two words on purpose
+          merges="$(git rev-list --first-parent --merges $window)"
+          # Only bump commits count: a merge whose pull request title says "Covers:"
+          # must not hide anything.
+          # shellcheck disable=SC2086
+          covered=" $(git log --first-parent --grep='^chore: bump version to ' --format=%B $window \
+            | sed -n 's/^Covers: //p' | tr '#' ' ' | tr -s ' \n' ' ') "
+          now="$(date +%s)"
+          rank=0
+          numbers=""
+          for c in $merges; do
+            pr=""
+            # GitHub can take a few seconds to link a fresh merge commit to its pull
+            # request, so a merge from the last ten minutes is asked again before giving
+            # up. An older merge with no pull request (a rewritten or direct commit) is
+            # skipped at once.
+            fresh=0
+            if [ $((now - $(git log -1 --format=%ct "$c"))) -lt 600 ]; then fresh=1; fi
+            for _ in 1 2 3 4; do
+              pr="$(gh api "repos/${REPO}/commits/${c}/pulls" \
+                --jq '[.[] | select(.merged_at != null and .base.ref == "main")][0] // empty')"
+              if [ -n "$pr" ] || [ "$fresh" = 0 ]; then break; fi
+              sleep 10
+            done
+            [ -n "$pr" ] || continue
+            number="$(printf '%s' "$pr" | jq -r '.number')"
+            case "$covered" in *" ${number} "*) continue ;; esac
+            labels="$(printf '%s' "$pr" | jq -r '[.labels[].name] | join(" ")')"
+            r=0
+            case " $labels " in
+              *" version:major "*) r=3 ;;
+              *" version:minor "*) r=2 ;;
+              *" version:patch "*) r=1 ;;
+            esac
+            if [ "$r" -gt 0 ]; then
+              numbers="${numbers:+$numbers }${number}"
+              if [ "$r" -gt "$rank" ]; then rank=$r; fi
+            fi
+          done
+          case "$rank" in
+            3) type="major" ;;
+            2) type="minor" ;;
+            1) type="patch" ;;
+            *) type="" ;;
+          esac
+          echo "window ${window}: uncovered labeled pull requests [${numbers}], bump: ${type:-none}"
+          echo "type=${type}" >> "$GITHUB_OUTPUT"
+          echo "numbers=${numbers}" >> "$GITHUB_OUTPUT"
+
+  bump:
+    needs: label
+    if: needs.label.outputs.type != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: version-bump
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          # Check out main by name so HEAD is attached; the bump commit must land on
+          # the real branch tip.
+          ref: main
+          fetch-depth: 0
+          # Push over SSH with RELEASE_DEPLOY_KEY, a write deploy key on this repo
+          # only, stored in the `version-bump` environment. The default GITHUB_TOKEN
+          # push is rejected: main's ruleset requires a pull request and two status
+          # checks. The `main` and `v-tags-create` rulesets list deploy keys as a
+          # bypass actor, so the bump commit and its new tag land; `v-tags-immutable`
+          # has no bypass, so no tag can be moved or deleted. A deploy key needs no
+          # renewal. Checkout keeps the key for the job (persist-credentials stays at
+          # its default), which the push below relies on.
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+      - name: Read the pull request fields
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBERS: ${{ needs.label.outputs.numbers }}
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/changes"
+          for n in $PR_NUMBERS; do
+            gh api "repos/${REPO}/pulls/${n}" \
+              --jq '"- \(.title) (#\(.number)) (@\(.user.login))"' >> "$RUNNER_TEMP/changes"
+          done
 
       - name: Bump version
         id: version
-        if: steps.bump.outputs.type != ''
-        # Untrusted pull request fields (title, number, author) and the base ref are
-        # passed through the environment, never interpolated into the script body.
-        # The runner sets these as real env vars, so a title containing quotes,
-        # backticks, or $(...) cannot break out of quoting or inject shell commands
-        # (a title like `x"; rm -rf / #` would otherwise run with the write token).
+        # Untrusted pull request fields (titles, authors) are read from a file, never
+        # interpolated into the script body, so a title containing quotes, backticks,
+        # or $(...) cannot break out of quoting or inject shell commands.
         env:
-          BUMP_TYPE: ${{ steps.bump.outputs.type }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BUMP_TYPE: ${{ needs.label.outputs.type }}
+          PR_NUMBERS: ${{ needs.label.outputs.numbers }}
+          BASE_REF: main
         run: |
           set -e
+          CHANGES="$(cat "$RUNNER_TEMP/changes")"
           CURRENT_VERSION="$(tr -d '[:space:]' < VERSION)"
           MAJOR="$(echo "$CURRENT_VERSION" | cut -d. -f1)"
           MINOR="$(echo "$CURRENT_VERSION" | cut -d. -f2)"
@@ -109,8 +210,8 @@ jobs:
           # right place for the Keep a Changelog format (below the preamble and
           # the Unreleased heading, above older releases).
           MARKER="<!-- new-release-below -->"
-          NEW_SECTION="$(printf '## [%s] - %s\n\n### Changed\n\n- %s (#%s) (@%s)\n' \
-            "$NEW_VERSION" "$TODAY" "$PR_TITLE" "$PR_NUMBER" "$PR_AUTHOR")"
+          NEW_SECTION="$(printf '## [%s] - %s\n\n### Changed\n\n%s\n' \
+            "$NEW_VERSION" "$TODAY" "$CHANGES")"
 
           if [ -f CHANGELOG.md ] && grep -qF "$MARKER" CHANGELOG.md; then
             # Insert the new section just after the marker line. Split with
@@ -130,7 +231,8 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add VERSION CHANGELOG.md
           [ -f "$ABOUT" ] && git add "$ABOUT"
-          git commit -m "chore: bump version to ${NEW_VERSION} [skip ci]"
+          COVERS="$(for n in $PR_NUMBERS; do printf '#%s ' "$n"; done)"
+          git commit -m "chore: bump version to ${NEW_VERSION} [skip ci]" -m "Covers: ${COVERS% }"
 
           # Land the bump commit and its tag together, riding out a concurrent merge.
           # The version-bump concurrency group serializes bump runs, but a regular
@@ -146,6 +248,18 @@ jobs:
           #     wedged every later bump on "tag already exists").
           #   - the tag is (re)created after each rebase with `tag -f`, so it always
           #     points at the commit actually being pushed, never a pre-rebase SHA.
+          # A tag that already exists can never be moved (v-tags-immutable), so say so
+          # plainly instead of retrying a push that cannot succeed.
+          # ls-remote --exit-code: 0 found, 2 not found, anything else cannot reach origin.
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/v${NEW_VERSION}" >/dev/null || rc=$?
+          if [ "$rc" = 0 ]; then
+            echo "::error::tag v${NEW_VERSION} already exists on origin; VERSION and the tags disagree"
+            exit 1
+          elif [ "$rc" != 2 ]; then
+            echo "::error::could not read tags from origin (git ls-remote exit ${rc})"
+            exit 1
+          fi
           pushed=""
           for attempt in 1 2 3 4 5; do
             git tag -f "v${NEW_VERSION}"
@@ -165,7 +279,7 @@ jobs:
 
           # The bump commit carries [skip ci], which GitHub also applies to the tag-push
           # event, so the version tag fires nothing on its own. The release does not run in
-          # this repo: it is release.yml in the private sotto-ops repo, which this token
+          # this repo: it is release.yml in the private sotto-ops repo, which this job
           # cannot dispatch. The owner starts it there once this tag exists (mac-app/README.md,
           # "Automated releases").
           echo "tagged v${NEW_VERSION}; start the Release workflow in the sotto-ops repo for this tag"

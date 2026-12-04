@@ -13,6 +13,7 @@ the fetch runs against a stub ``curl``.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import stat
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FETCH = REPO_ROOT / "scripts" / "fetch-sherpa-models.sh"
@@ -224,6 +226,33 @@ def test_the_bump_workflow_no_longer_dispatches_the_release() -> None:
     assert "sotto-ops" in bump
 
 
+def test_the_bump_pushes_with_the_deploy_key_not_a_token() -> None:
+    bump = (REPO_ROOT / ".github" / "workflows" / "version-bump.yml").read_text()
+    assert "RELEASE_TOKEN" not in bump
+    assert re.search(r"^\s*token:", bump, re.MULTILINE) is None
+    jobs = yaml.safe_load(bump)["jobs"]
+    checkout = next(
+        s for s in jobs["bump"]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert checkout["with"]["ssh-key"] == "${{ secrets.RELEASE_DEPLOY_KEY }}"
+    # The push relies on checkout keeping the key for the job.
+    assert "persist-credentials" not in checkout["with"]
+    # The key appears once, in that checkout, and nowhere else in the file.
+    assert bump.count("secrets.") == 1
+
+
+def test_the_bump_key_is_reachable_only_from_main() -> None:
+    bump = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "version-bump.yml").read_text())
+    # PyYAML reads the bare `on` key as True.
+    trigger = bump.get("on", bump.get(True))
+    # A pull_request run would use the pull request's own copy of this file.
+    assert trigger == {"push": {"branches": ["main"]}}
+    jobs = bump["jobs"]
+    assert jobs["bump"]["environment"] == "version-bump"
+    assert jobs["bump"]["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert "environment" not in jobs["label"]
+
+
 # --- the update feed wiring ----------------------------------------------------------
 
 FEED_KEY = "SOTTO_UPDATE_FEED_URL"
@@ -336,3 +365,165 @@ def test_step_c_removes_a_partial_key_when_keygen_fails() -> None:
 def test_quickstart_says_to_skip_the_pairing_step_before_the_services_run() -> None:
     quickstart = (README.parent.parent / "docs" / "quickstart.md").read_text()
     assert "skip the pairing step" in quickstart
+
+
+def _label_step_script() -> str:
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "version-bump.yml").read_text())[
+        "jobs"
+    ]
+    return next(s["run"] for s in jobs["label"]["steps"] if s.get("id") == "pr")
+
+
+class _Repo:
+    """A scratch main branch with merges, tags and bump commits, plus a stub `gh`."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.dir = root / "repo"
+        self.dir.mkdir()
+        self.prs: dict[str, dict] = {}
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "t")
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(self.dir), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def merge(self, number: int, label: str | None, title: str = "a change") -> None:
+        self.git("checkout", "-q", "-b", f"f{number}")
+        self.git("commit", "-q", "--allow-empty", "-m", f"feature {number}")
+        self.git("checkout", "-q", "main")
+        self.git(
+            "merge",
+            "-q",
+            "--no-ff",
+            f"f{number}",
+            "-m",
+            f"Merge pull request #{number}",
+            "-m",
+            title,
+        )
+        self.prs[self.git("rev-parse", "HEAD")] = {
+            "number": number,
+            "merged_at": "2026-12-04T00:00:00Z",
+            "base": {"ref": "main"},
+            "labels": [{"name": label}] if label else [],
+        }
+
+    def bump(self, version: str, covers: str | None) -> None:
+        """A bump commit and its tag; covers=None is a bump from before Covers: lines."""
+        message = ["-m", f"chore: bump version to {version} [skip ci]"]
+        if covers is not None:
+            message += ["-m", f"Covers: {covers}"]
+        self.git("commit", "-q", "--allow-empty", *message)
+        self.git("tag", f"v{version}")
+
+    def run_label_step(self) -> dict[str, str]:
+        answers = self.root / "answers.json"
+        answers.write_text(json.dumps(self.prs))
+        stub = self.root / "bin"
+        stub.mkdir(exist_ok=True)
+        # `gh api repos/R/commits/SHA/pulls --jq FILTER`: answer from the map through jq.
+        (stub / "gh").write_text(
+            "#!/bin/bash\n"
+            'sha="$(printf "%s" "$2" | sed -n "s#.*/commits/\\([0-9a-f]*\\)/pulls#\\1#p")"\n'
+            f'jq -c --arg s "$sha" \'[.[$s] // empty]\' {answers} | jq -r "$4"\n'
+        )
+        (stub / "gh").chmod(0o755)
+        out = self.root / "out"
+        out.write_text("")
+        env = {
+            "PATH": f"{stub}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+            "HOME": str(self.root),
+            "REPO": "o/r",
+            "GH_TOKEN": "x",
+            "GITHUB_OUTPUT": str(out),
+        }
+        subprocess.run(
+            ["bash", "-c", _label_step_script()],
+            cwd=self.dir,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+
+def test_the_label_step_bumps_for_every_uncovered_labeled_merge(tmp_path: Path) -> None:
+    """A replaced or skipped run is caught up: two labeled merges, one bump."""
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(11, "version:patch")
+    repo.merge(12, None)
+    repo.merge(13, "version:minor")
+    out = repo.run_label_step()
+    assert out["type"] == "minor"
+    assert sorted(out["numbers"].split()) == ["11", "13"]
+
+
+def test_a_rerun_after_the_bump_finds_nothing(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(11, "version:patch")
+    repo.merge(13, "version:minor")
+    repo.bump("1.1.0", "#11 #13")
+    assert repo.run_label_step() == {"type": "", "numbers": ""}
+
+
+def test_a_merge_that_landed_before_the_bump_push_is_still_bumped(tmp_path: Path) -> None:
+    """Order M11, M12, bump(covers #11): #12 sits before the new tag but is uncovered."""
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(11, "version:minor")
+    repo.merge(12, "version:patch")
+    repo.bump("1.1.0", "#11")
+    assert repo.run_label_step() == {"type": "patch", "numbers": "12"}
+
+
+def test_with_no_tag_the_recent_merges_are_read(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.merge(21, "version:patch")
+    repo.merge(22, "version:major")
+    out = repo.run_label_step()
+    assert out["type"] == "major"
+    assert sorted(out["numbers"].split()) == ["21", "22"]
+
+
+def test_two_bumps_in_a_row_then_a_rerun_find_nothing(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(11, "version:minor")
+    repo.bump("1.1.0", "#11")
+    repo.merge(12, "version:patch")
+    repo.bump("1.1.1", "#12")
+    assert repo.run_label_step() == {"type": "", "numbers": ""}
+
+
+def test_covers_11_does_not_cover_1(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(1, "version:patch")
+    repo.merge(11, "version:patch")
+    repo.bump("1.0.1", "#11")
+    assert repo.run_label_step() == {"type": "patch", "numbers": "1"}
+
+
+def test_a_merge_titled_covers_hides_nothing(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(12, "version:patch")
+    repo.merge(13, None, title="Covers: #12")
+    assert repo.run_label_step() == {"type": "patch", "numbers": "12"}
+
+
+def test_merges_before_an_old_style_tag_are_not_bumped_again(tmp_path: Path) -> None:
+    """A tag from before Covers: lines: its merges were bumped, so start at that tag."""
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(5, "version:minor")
+    repo.bump("1.1.0", None)
+    repo.merge(6, "version:patch")
+    assert repo.run_label_step() == {"type": "patch", "numbers": "6"}
