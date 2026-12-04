@@ -19,27 +19,36 @@ on:
     branches: [main]
 
 # Serialize bumps so two near-simultaneous merges never race the VERSION edit and
-# the push. cancel-in-progress is false so a queued run waits for the in-flight one
-# to finish (and push) rather than being dropped; the queued run then checks out the
-# already-bumped tip and derives the next version from it, so no bump is lost.
+# the push. GitHub keeps one running and one pending run per group, and a newer
+# pending run replaces an older one, so a run cannot assume it sees every merge. Each
+# run therefore bumps for every labeled pull request merged since the last v* tag:
+# a replaced, skipped or failed run is caught up by the next one, and a re-run of a
+# finished bump finds nothing new.
 concurrency:
   group: version-bump
   cancel-in-progress: false
 
 jobs:
   label:
-    # Find the pull request this push merged and read its version label. No secret
-    # here; a push with no merged pull request (or no label) bumps nothing.
+    # List the pull requests merged into main since the last v* tag and take the
+    # highest version label among them. No secret here; with no labeled pull request
+    # nothing is bumped.
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     outputs:
       type: ${{ steps.pr.outputs.type }}
-      number: ${{ steps.pr.outputs.number }}
+      numbers: ${{ steps.pr.outputs.numbers }}
     steps:
-      - name: Find the merged pull request and its version label
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the labeled pull requests since the last tag
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,22 +56,46 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          pr="$(gh api "repos/${REPO}/commits/${SHA}/pulls" \
-            --jq '[.[] | select(.merged_at != null and .base.ref == "main")][0] // empty')"
-          type=""
-          number=""
-          if [ -n "$pr" ]; then
-            number="$(printf '%s' "$pr" | jq -r '.number')"
-            labels="$(printf '%s' "$pr" | jq -r '[.labels[].name] | join(" ")')"
-            case " $labels " in
-              *" version:major "*) type="major" ;;
-              *" version:minor "*) type="minor" ;;
-              *" version:patch "*) type="patch" ;;
-            esac
+          last="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$SHA" 2>/dev/null || true)"
+          if [ -n "$last" ]; then
+            merges="$(git rev-list --first-parent --merges "${last}..${SHA}")"
+          else
+            merges="$(git rev-list --merges --max-count=1 "$SHA")"
           fi
-          echo "pull request: ${number:-none}, bump: ${type:-none}"
+          rank=0
+          numbers=""
+          for c in $merges; do
+            pr=""
+            # GitHub can take a few seconds to link a fresh merge commit to its pull
+            # request, so the newest one is asked again before giving up.
+            for _ in 1 2 3 4; do
+              pr="$(gh api "repos/${REPO}/commits/${c}/pulls" \
+                --jq '[.[] | select(.merged_at != null and .base.ref == "main")][0] // empty')"
+              if [ -n "$pr" ] || [ "$c" != "$SHA" ]; then break; fi
+              sleep 10
+            done
+            [ -n "$pr" ] || continue
+            labels="$(printf '%s' "$pr" | jq -r '[.labels[].name] | join(" ")')"
+            r=0
+            case " $labels " in
+              *" version:major "*) r=3 ;;
+              *" version:minor "*) r=2 ;;
+              *" version:patch "*) r=1 ;;
+            esac
+            if [ "$r" -gt 0 ]; then
+              numbers="${numbers:+$numbers }$(printf '%s' "$pr" | jq -r '.number')"
+              if [ "$r" -gt "$rank" ]; then rank=$r; fi
+            fi
+          done
+          case "$rank" in
+            3) type="major" ;;
+            2) type="minor" ;;
+            1) type="patch" ;;
+            *) type="" ;;
+          esac
+          echo "since ${last:-the start}: pull requests [${numbers}], bump: ${type:-none}"
           echo "type=${type}" >> "$GITHUB_OUTPUT"
-          echo "number=${number}" >> "$GITHUB_OUTPUT"
+          echo "numbers=${numbers}" >> "$GITHUB_OUTPUT"
 
   bump:
     needs: label
@@ -95,26 +128,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ needs.label.outputs.number }}
+          PR_NUMBERS: ${{ needs.label.outputs.numbers }}
         run: |
           set -euo pipefail
-          gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.title' > "$RUNNER_TEMP/pr_title"
-          gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.user.login' > "$RUNNER_TEMP/pr_author"
+          : > "$RUNNER_TEMP/changes"
+          for n in $PR_NUMBERS; do
+            gh api "repos/${REPO}/pulls/${n}" \
+              --jq '"- \(.title) (#\(.number)) (@\(.user.login))"' >> "$RUNNER_TEMP/changes"
+          done
 
       - name: Bump version
         id: version
-        # Untrusted pull request fields (title, author) are read from files and passed
-        # through the environment, never interpolated into the script body, so a title
-        # containing quotes, backticks, or $(...) cannot break out of quoting or inject
-        # shell commands.
+        # Untrusted pull request fields (titles, authors) are read from a file, never
+        # interpolated into the script body, so a title containing quotes, backticks,
+        # or $(...) cannot break out of quoting or inject shell commands.
         env:
           BUMP_TYPE: ${{ needs.label.outputs.type }}
-          PR_NUMBER: ${{ needs.label.outputs.number }}
           BASE_REF: main
         run: |
           set -e
-          PR_TITLE="$(cat "$RUNNER_TEMP/pr_title")"
-          PR_AUTHOR="$(cat "$RUNNER_TEMP/pr_author")"
+          CHANGES="$(cat "$RUNNER_TEMP/changes")"
           CURRENT_VERSION="$(tr -d '[:space:]' < VERSION)"
           MAJOR="$(echo "$CURRENT_VERSION" | cut -d. -f1)"
           MINOR="$(echo "$CURRENT_VERSION" | cut -d. -f2)"
@@ -147,8 +180,8 @@ jobs:
           # right place for the Keep a Changelog format (below the preamble and
           # the Unreleased heading, above older releases).
           MARKER="<!-- new-release-below -->"
-          NEW_SECTION="$(printf '## [%s] - %s\n\n### Changed\n\n- %s (#%s) (@%s)\n' \
-            "$NEW_VERSION" "$TODAY" "$PR_TITLE" "$PR_NUMBER" "$PR_AUTHOR")"
+          NEW_SECTION="$(printf '## [%s] - %s\n\n### Changed\n\n%s\n' \
+            "$NEW_VERSION" "$TODAY" "$CHANGES")"
 
           if [ -f CHANGELOG.md ] && grep -qF "$MARKER" CHANGELOG.md; then
             # Insert the new section just after the marker line. Split with
@@ -186,8 +219,14 @@ jobs:
           #     points at the commit actually being pushed, never a pre-rebase SHA.
           # A tag that already exists can never be moved (v-tags-immutable), so say so
           # plainly instead of retrying a push that cannot succeed.
-          if git ls-remote --exit-code --tags origin "refs/tags/v${NEW_VERSION}" >/dev/null; then
+          # ls-remote --exit-code: 0 found, 2 not found, anything else cannot reach origin.
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/v${NEW_VERSION}" >/dev/null || rc=$?
+          if [ "$rc" = 0 ]; then
             echo "::error::tag v${NEW_VERSION} already exists on origin; VERSION and the tags disagree"
+            exit 1
+          elif [ "$rc" != 2 ]; then
+            echo "::error::could not read tags from origin (git ls-remote exit ${rc})"
             exit 1
           fi
           pushed=""

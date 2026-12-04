@@ -13,6 +13,7 @@ the fetch runs against a stub ``curl``.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import stat
@@ -364,3 +365,69 @@ def test_step_c_removes_a_partial_key_when_keygen_fails() -> None:
 def test_quickstart_says_to_skip_the_pairing_step_before_the_services_run() -> None:
     quickstart = (README.parent.parent / "docs" / "quickstart.md").read_text()
     assert "skip the pairing step" in quickstart
+
+
+def _label_step_script() -> str:
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "version-bump.yml").read_text())[
+        "jobs"
+    ]
+    return next(s["run"] for s in jobs["label"]["steps"] if s.get("id") == "pr")
+
+
+def test_the_label_step_bumps_for_every_labeled_merge_since_the_last_tag(tmp_path: Path) -> None:
+    """A replaced or skipped run is caught up: two labeled merges since the tag, one bump."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("tag", "v1.0.0")
+    merges: dict[str, dict] = {}
+    for number, label in ((11, "version:patch"), (12, None), (13, "version:minor")):
+        git("checkout", "-q", "-b", f"f{number}")
+        git("commit", "-q", "--allow-empty", "-m", f"feature {number}")
+        git("checkout", "-q", "main")
+        git("merge", "-q", "--no-ff", f"f{number}", "-m", f"Merge pull request #{number}")
+        labels = [{"name": label}] if label else []
+        merges[git("rev-parse", "HEAD")] = {
+            "number": number,
+            "merged_at": "2026-12-04T00:00:00Z",
+            "base": {"ref": "main"},
+            "labels": labels,
+        }
+    head = git("rev-parse", "HEAD")
+
+    answers = tmp_path / "answers.json"
+    answers.write_text(json.dumps(merges))
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    # A stub `gh api repos/R/commits/SHA/pulls --jq FILTER`: answer from the map, run the
+    # filter through jq like gh does.
+    (stub / "gh").write_text(
+        "#!/bin/bash\n"
+        'sha="$(printf "%s" "$2" | sed -n "s#.*/commits/\\([0-9a-f]*\\)/pulls#\\1#p")"\n'
+        f'jq -c --arg s "$sha" \'[.[$s] // empty]\' {answers} | jq -r "$4"\n'
+    )
+    (stub / "gh").chmod(0o755)
+    out = tmp_path / "out"
+    env = {
+        "PATH": f"{stub}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+        "HOME": str(tmp_path),
+        "SHA": head,
+        "REPO": "o/r",
+        "GH_TOKEN": "x",
+        "GITHUB_OUTPUT": str(out),
+    }
+    subprocess.run(
+        ["bash", "-c", _label_step_script()], cwd=repo, env=env, check=True, capture_output=True
+    )
+    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+    assert outputs["type"] == "minor"
+    assert sorted(outputs["numbers"].split()) == ["11", "13"]
