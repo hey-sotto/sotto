@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FETCH = REPO_ROOT / "scripts" / "fetch-sherpa-models.sh"
@@ -226,9 +227,29 @@ def test_the_bump_workflow_no_longer_dispatches_the_release() -> None:
 
 def test_the_bump_pushes_with_the_deploy_key_not_a_token() -> None:
     bump = (REPO_ROOT / ".github" / "workflows" / "version-bump.yml").read_text()
-    assert "ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}" in bump
     assert "RELEASE_TOKEN" not in bump
     assert re.search(r"^\s*token:", bump, re.MULTILINE) is None
+    jobs = yaml.safe_load(bump)["jobs"]
+    checkout = next(
+        s for s in jobs["bump"]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert checkout["with"]["ssh-key"] == "${{ secrets.RELEASE_DEPLOY_KEY }}"
+    # The push relies on checkout keeping the key for the job.
+    assert "persist-credentials" not in checkout["with"]
+    # The key appears once, in that checkout, and nowhere else in the file.
+    assert bump.count("secrets.") == 1
+
+
+def test_the_bump_key_is_reachable_only_from_main() -> None:
+    bump = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "version-bump.yml").read_text())
+    # PyYAML reads the bare `on` key as True.
+    trigger = bump.get("on", bump.get(True))
+    # A pull_request run would use the pull request's own copy of this file.
+    assert trigger == {"push": {"branches": ["main"]}}
+    jobs = bump["jobs"]
+    assert jobs["bump"]["environment"] == "version-bump"
+    assert jobs["bump"]["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert "environment" not in jobs["label"]
 
 
 # --- the update feed wiring ----------------------------------------------------------

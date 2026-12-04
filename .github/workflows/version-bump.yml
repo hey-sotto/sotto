@@ -8,10 +8,14 @@ name: Version Bump
 # The single source of truth for the version is the top-level VERSION file, so
 # the scheme stays language-agnostic across the polyglot repo (Python server,
 # Kotlin app, Swift mac-app).
+#
+# It runs on the push to main, never on a pull_request event: a pull_request run
+# uses the pull request's own copy of this file, which could print the push key.
+# The key is an environment secret of `version-bump`, an environment only main may
+# deploy to, so no workflow on another branch can read it either.
 
 on:
-  pull_request:
-    types: [closed]
+  push:
     branches: [main]
 
 # Serialize bumps so two near-simultaneous merges never race the VERSION edit and
@@ -23,60 +27,94 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  label:
+    # Find the pull request this push merged and read its version label. No secret
+    # here; a push with no merged pull request (or no label) bumps nothing.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      type: ${{ steps.pr.outputs.type }}
+      number: ${{ steps.pr.outputs.number }}
+    steps:
+      - name: Find the merged pull request and its version label
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          pr="$(gh api "repos/${REPO}/commits/${SHA}/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == "main")][0] // empty')"
+          type=""
+          number=""
+          if [ -n "$pr" ]; then
+            number="$(printf '%s' "$pr" | jq -r '.number')"
+            labels="$(printf '%s' "$pr" | jq -r '[.labels[].name] | join(" ")')"
+            case " $labels " in
+              *" version:major "*) type="major" ;;
+              *" version:minor "*) type="minor" ;;
+              *" version:patch "*) type="patch" ;;
+            esac
+          fi
+          echo "pull request: ${number:-none}, bump: ${type:-none}"
+          echo "type=${type}" >> "$GITHUB_OUTPUT"
+          echo "number=${number}" >> "$GITHUB_OUTPUT"
+
   bump:
-    if: github.event.pull_request.merged == true
+    needs: label
+    if: needs.label.outputs.type != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: version-bump
     permissions:
-      contents: write
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          # Check out the base branch (main) so HEAD is attached, not the
-          # detached merge ref a pull_request event checks out by default.
-          # The bump commit must land on the real branch tip.
-          ref: ${{ github.event.pull_request.base.ref }}
+          # Check out main by name so HEAD is attached; the bump commit must land on
+          # the real branch tip.
+          ref: main
           fetch-depth: 0
           # Push over SSH with RELEASE_DEPLOY_KEY, a write deploy key on this repo
-          # only. The default GITHUB_TOKEN push is rejected: main's ruleset requires
-          # a pull request and two status checks. The `main` and `v-tags-create`
-          # rulesets list deploy keys as a bypass actor, so the bump commit and its
-          # new tag land; `v-tags-immutable` has no bypass, so no tag can be moved or
-          # deleted. A deploy key needs no renewal, unlike a 30-day token. With the
-          # secret unset, checkout falls back to GITHUB_TOKEN and the push fails.
+          # only, stored in the `version-bump` environment. The default GITHUB_TOKEN
+          # push is rejected: main's ruleset requires a pull request and two status
+          # checks. The `main` and `v-tags-create` rulesets list deploy keys as a
+          # bypass actor, so the bump commit and its new tag land; `v-tags-immutable`
+          # has no bypass, so no tag can be moved or deleted. A deploy key needs no
+          # renewal. Checkout keeps the key for the job (persist-credentials stays at
+          # its default), which the push below relies on.
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
-      - name: Determine bump type from labels
-        id: bump
+      - name: Read the pull request fields
+        id: meta
         env:
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.label.outputs.number }}
         run: |
-          if echo "$LABELS" | grep -q "version:major"; then
-            echo "type=major" >> "$GITHUB_OUTPUT"
-          elif echo "$LABELS" | grep -q "version:minor"; then
-            echo "type=minor" >> "$GITHUB_OUTPUT"
-          elif echo "$LABELS" | grep -q "version:patch"; then
-            echo "type=patch" >> "$GITHUB_OUTPUT"
-          else
-            echo "type=" >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.title' > "$RUNNER_TEMP/pr_title"
+          gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.user.login' > "$RUNNER_TEMP/pr_author"
 
       - name: Bump version
         id: version
-        if: steps.bump.outputs.type != ''
-        # Untrusted pull request fields (title, number, author) and the base ref are
-        # passed through the environment, never interpolated into the script body.
-        # The runner sets these as real env vars, so a title containing quotes,
-        # backticks, or $(...) cannot break out of quoting or inject shell commands
-        # (a title like `x"; rm -rf / #` would otherwise run with the write token).
+        # Untrusted pull request fields (title, author) are read from files and passed
+        # through the environment, never interpolated into the script body, so a title
+        # containing quotes, backticks, or $(...) cannot break out of quoting or inject
+        # shell commands.
         env:
-          BUMP_TYPE: ${{ steps.bump.outputs.type }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BUMP_TYPE: ${{ needs.label.outputs.type }}
+          PR_NUMBER: ${{ needs.label.outputs.number }}
+          BASE_REF: main
         run: |
           set -e
+          PR_TITLE="$(cat "$RUNNER_TEMP/pr_title")"
+          PR_AUTHOR="$(cat "$RUNNER_TEMP/pr_author")"
           CURRENT_VERSION="$(tr -d '[:space:]' < VERSION)"
           MAJOR="$(echo "$CURRENT_VERSION" | cut -d. -f1)"
           MINOR="$(echo "$CURRENT_VERSION" | cut -d. -f2)"
@@ -146,6 +184,12 @@ jobs:
           #     wedged every later bump on "tag already exists").
           #   - the tag is (re)created after each rebase with `tag -f`, so it always
           #     points at the commit actually being pushed, never a pre-rebase SHA.
+          # A tag that already exists can never be moved (v-tags-immutable), so say so
+          # plainly instead of retrying a push that cannot succeed.
+          if git ls-remote --exit-code --tags origin "refs/tags/v${NEW_VERSION}" >/dev/null; then
+            echo "::error::tag v${NEW_VERSION} already exists on origin; VERSION and the tags disagree"
+            exit 1
+          fi
           pushed=""
           for attempt in 1 2 3 4 5; do
             git tag -f "v${NEW_VERSION}"
@@ -165,7 +209,7 @@ jobs:
 
           # The bump commit carries [skip ci], which GitHub also applies to the tag-push
           # event, so the version tag fires nothing on its own. The release does not run in
-          # this repo: it is release.yml in the private sotto-ops repo, which this token
+          # this repo: it is release.yml in the private sotto-ops repo, which this job
           # cannot dispatch. The owner starts it there once this tag exists (mac-app/README.md,
           # "Automated releases").
           echo "tagged v${NEW_VERSION}; start the Release workflow in the sotto-ops repo for this tag"
