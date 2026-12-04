@@ -374,60 +374,114 @@ def _label_step_script() -> str:
     return next(s["run"] for s in jobs["label"]["steps"] if s.get("id") == "pr")
 
 
-def test_the_label_step_bumps_for_every_labeled_merge_since_the_last_tag(tmp_path: Path) -> None:
-    """A replaced or skipped run is caught up: two labeled merges since the tag, one bump."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
+class _Repo:
+    """A scratch main branch with merges, tags and bump commits, plus a stub `gh`."""
 
-    def git(*args: str) -> str:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.dir = root / "repo"
+        self.dir.mkdir()
+        self.prs: dict[str, dict] = {}
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "t")
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+
+    def git(self, *args: str) -> str:
         return subprocess.run(
-            ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+            ["git", "-C", str(self.dir), *args], check=True, capture_output=True, text=True
         ).stdout.strip()
 
-    git("init", "-q", "-b", "main")
-    git("config", "user.email", "t@example.invalid")
-    git("config", "user.name", "t")
-    git("commit", "-q", "--allow-empty", "-m", "base")
-    git("tag", "v1.0.0")
-    merges: dict[str, dict] = {}
-    for number, label in ((11, "version:patch"), (12, None), (13, "version:minor")):
-        git("checkout", "-q", "-b", f"f{number}")
-        git("commit", "-q", "--allow-empty", "-m", f"feature {number}")
-        git("checkout", "-q", "main")
-        git("merge", "-q", "--no-ff", f"f{number}", "-m", f"Merge pull request #{number}")
-        labels = [{"name": label}] if label else []
-        merges[git("rev-parse", "HEAD")] = {
+    def merge(self, number: int, label: str | None) -> None:
+        self.git("checkout", "-q", "-b", f"f{number}")
+        self.git("commit", "-q", "--allow-empty", "-m", f"feature {number}")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", f"f{number}", "-m", f"Merge pull request #{number}")
+        self.prs[self.git("rev-parse", "HEAD")] = {
             "number": number,
             "merged_at": "2026-12-04T00:00:00Z",
             "base": {"ref": "main"},
-            "labels": labels,
+            "labels": [{"name": label}] if label else [],
         }
-    head = git("rev-parse", "HEAD")
 
-    answers = tmp_path / "answers.json"
-    answers.write_text(json.dumps(merges))
-    stub = tmp_path / "bin"
-    stub.mkdir()
-    # A stub `gh api repos/R/commits/SHA/pulls --jq FILTER`: answer from the map, run the
-    # filter through jq like gh does.
-    (stub / "gh").write_text(
-        "#!/bin/bash\n"
-        'sha="$(printf "%s" "$2" | sed -n "s#.*/commits/\\([0-9a-f]*\\)/pulls#\\1#p")"\n'
-        f'jq -c --arg s "$sha" \'[.[$s] // empty]\' {answers} | jq -r "$4"\n'
-    )
-    (stub / "gh").chmod(0o755)
-    out = tmp_path / "out"
-    env = {
-        "PATH": f"{stub}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
-        "HOME": str(tmp_path),
-        "SHA": head,
-        "REPO": "o/r",
-        "GH_TOKEN": "x",
-        "GITHUB_OUTPUT": str(out),
-    }
-    subprocess.run(
-        ["bash", "-c", _label_step_script()], cwd=repo, env=env, check=True, capture_output=True
-    )
-    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
-    assert outputs["type"] == "minor"
-    assert sorted(outputs["numbers"].split()) == ["11", "13"]
+    def bump(self, version: str, covers: str) -> None:
+        self.git(
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            f"chore: bump version to {version} [skip ci]",
+            "-m",
+            f"Covers: {covers}",
+        )
+        self.git("tag", f"v{version}")
+
+    def run_label_step(self) -> dict[str, str]:
+        answers = self.root / "answers.json"
+        answers.write_text(json.dumps(self.prs))
+        stub = self.root / "bin"
+        stub.mkdir(exist_ok=True)
+        # `gh api repos/R/commits/SHA/pulls --jq FILTER`: answer from the map through jq.
+        (stub / "gh").write_text(
+            "#!/bin/bash\n"
+            'sha="$(printf "%s" "$2" | sed -n "s#.*/commits/\\([0-9a-f]*\\)/pulls#\\1#p")"\n'
+            f'jq -c --arg s "$sha" \'[.[$s] // empty]\' {answers} | jq -r "$4"\n'
+        )
+        (stub / "gh").chmod(0o755)
+        out = self.root / "out"
+        out.write_text("")
+        env = {
+            "PATH": f"{stub}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+            "HOME": str(self.root),
+            "REPO": "o/r",
+            "GH_TOKEN": "x",
+            "GITHUB_OUTPUT": str(out),
+        }
+        subprocess.run(
+            ["bash", "-c", _label_step_script()],
+            cwd=self.dir,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+
+def test_the_label_step_bumps_for_every_uncovered_labeled_merge(tmp_path: Path) -> None:
+    """A replaced or skipped run is caught up: two labeled merges, one bump."""
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(11, "version:patch")
+    repo.merge(12, None)
+    repo.merge(13, "version:minor")
+    out = repo.run_label_step()
+    assert out["type"] == "minor"
+    assert sorted(out["numbers"].split()) == ["11", "13"]
+
+
+def test_a_rerun_after_the_bump_finds_nothing(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(11, "version:patch")
+    repo.merge(13, "version:minor")
+    repo.bump("1.1.0", "#11 #13")
+    assert repo.run_label_step() == {"type": "", "numbers": ""}
+
+
+def test_a_merge_that_landed_before_the_bump_push_is_still_bumped(tmp_path: Path) -> None:
+    """Order M11, M12, bump(covers #11): #12 sits before the new tag but is uncovered."""
+    repo = _Repo(tmp_path)
+    repo.git("tag", "v1.0.0")
+    repo.merge(11, "version:minor")
+    repo.merge(12, "version:patch")
+    repo.bump("1.1.0", "#11")
+    assert repo.run_label_step() == {"type": "patch", "numbers": "12"}
+
+
+def test_with_no_tag_the_recent_merges_are_read(tmp_path: Path) -> None:
+    repo = _Repo(tmp_path)
+    repo.merge(21, "version:patch")
+    repo.merge(22, "version:major")
+    out = repo.run_label_step()
+    assert out["type"] == "major"
+    assert sorted(out["numbers"].split()) == ["21", "22"]

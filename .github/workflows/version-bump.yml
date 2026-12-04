@@ -21,18 +21,20 @@ on:
 # Serialize bumps so two near-simultaneous merges never race the VERSION edit and
 # the push. GitHub keeps one running and one pending run per group, and a newer
 # pending run replaces an older one, so a run cannot assume it sees every merge. Each
-# run therefore bumps for every labeled pull request merged since the last v* tag:
-# a replaced, skipped or failed run is caught up by the next one, and a re-run of a
-# finished bump finds nothing new.
+# run therefore reads the current tip of main and bumps for every labeled pull
+# request that no earlier bump commit covers (each bump commit names the pull
+# requests it covered in a `Covers:` line). A replaced, skipped or failed run is
+# caught up by the next one, and a re-run of a finished bump finds nothing new.
 concurrency:
   group: version-bump
   cancel-in-progress: false
 
 jobs:
   label:
-    # List the pull requests merged into main since the last v* tag and take the
-    # highest version label among them. No secret here; with no labeled pull request
-    # nothing is bumped.
+    # List the labeled pull requests merged into main that no bump commit covers yet
+    # and take the highest version label among them. The window is the first-parent
+    # history since the second newest v* tag on main, so a merge that landed between a
+    # bump and its push is still seen. No secret here.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -44,7 +46,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ github.sha }}
+          # The tip of main when this run starts, not the pushed commit: the bump
+          # commits that cover earlier merges sit after them.
+          ref: main
           fetch-depth: 0
           persist-credentials: false
 
@@ -53,15 +57,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          last="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$SHA" 2>/dev/null || true)"
+          tip="$(git rev-parse HEAD)"
+          last="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$tip" 2>/dev/null || true)"
+          prev=""
           if [ -n "$last" ]; then
-            merges="$(git rev-list --first-parent --merges "${last}..${SHA}")"
-          else
-            merges="$(git rev-list --merges --max-count=1 "$SHA")"
+            prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${last}^" 2>/dev/null || true)"
           fi
+          base="${prev:-$last}"
+          if [ -n "$base" ]; then
+            window="${base}..${tip}"
+          else
+            window="--max-count=50 ${tip}"
+          fi
+          # shellcheck disable=SC2086 # window is one range or two words on purpose
+          merges="$(git rev-list --first-parent --merges $window)"
+          # shellcheck disable=SC2086
+          covered=" $(git log --first-parent --format=%B $window \
+            | sed -n 's/^Covers: //p' | tr '#' ' ' | tr -s ' \n' ' ') "
           rank=0
           numbers=""
           for c in $merges; do
@@ -71,10 +85,12 @@ jobs:
             for _ in 1 2 3 4; do
               pr="$(gh api "repos/${REPO}/commits/${c}/pulls" \
                 --jq '[.[] | select(.merged_at != null and .base.ref == "main")][0] // empty')"
-              if [ -n "$pr" ] || [ "$c" != "$SHA" ]; then break; fi
+              if [ -n "$pr" ] || [ "$c" != "$tip" ]; then break; fi
               sleep 10
             done
             [ -n "$pr" ] || continue
+            number="$(printf '%s' "$pr" | jq -r '.number')"
+            case "$covered" in *" ${number} "*) continue ;; esac
             labels="$(printf '%s' "$pr" | jq -r '[.labels[].name] | join(" ")')"
             r=0
             case " $labels " in
@@ -83,7 +99,7 @@ jobs:
               *" version:patch "*) r=1 ;;
             esac
             if [ "$r" -gt 0 ]; then
-              numbers="${numbers:+$numbers }$(printf '%s' "$pr" | jq -r '.number')"
+              numbers="${numbers:+$numbers }${number}"
               if [ "$r" -gt "$rank" ]; then rank=$r; fi
             fi
           done
@@ -93,7 +109,7 @@ jobs:
             1) type="patch" ;;
             *) type="" ;;
           esac
-          echo "since ${last:-the start}: pull requests [${numbers}], bump: ${type:-none}"
+          echo "window ${window}: uncovered labeled pull requests [${numbers}], bump: ${type:-none}"
           echo "type=${type}" >> "$GITHUB_OUTPUT"
           echo "numbers=${numbers}" >> "$GITHUB_OUTPUT"
 
@@ -144,6 +160,7 @@ jobs:
         # or $(...) cannot break out of quoting or inject shell commands.
         env:
           BUMP_TYPE: ${{ needs.label.outputs.type }}
+          PR_NUMBERS: ${{ needs.label.outputs.numbers }}
           BASE_REF: main
         run: |
           set -e
@@ -201,7 +218,8 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add VERSION CHANGELOG.md
           [ -f "$ABOUT" ] && git add "$ABOUT"
-          git commit -m "chore: bump version to ${NEW_VERSION} [skip ci]"
+          COVERS="$(for n in $PR_NUMBERS; do printf '#%s ' "$n"; done)"
+          git commit -m "chore: bump version to ${NEW_VERSION} [skip ci]" -m "Covers: ${COVERS% }"
 
           # Land the bump commit and its tag together, riding out a concurrent merge.
           # The version-bump concurrency group serializes bump runs, but a regular
