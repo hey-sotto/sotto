@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Get Sotto</title>
+<meta name="description" content="Download Sotto for Mac (Apple Silicon) or Android. A private, self-hosted voice assistant.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="favicon-16.png" sizes="16x16" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,900;1,9..144,500&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#0b0d10; --ink2:#11151b; --ink3:#161c25; --ink4:#1d2531;
+    --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.16);
+    --text:#e9e5d9; --muted:#97a0ab; --faint:#6c7682;
+    --amber:#ffb454; --amber2:#ffd9a0; --amberdim:rgba(255,180,84,.14);
+    --teal:#5fd3c4; --tealdim:rgba(95,211,196,.13);
+    --coral:#ff8c6b; --coraldim:rgba(255,140,107,.13);
+    --violet:#b69cff; --violetdim:rgba(182,156,255,.13);
+    --maxw:1080px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0; background:var(--ink); color:var(--text); font-family:"Hanken Grotesk",sans-serif; font-size:17px; line-height:1.65; -webkit-font-smoothing:antialiased;
+    background-image:linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px); background-size:34px 34px; background-position:center top;}
+  .wrap{max-width:var(--maxw); margin:0 auto; padding:0 26px}
+  a{color:var(--amber); text-decoration:none; border-bottom:1px solid rgba(255,180,84,.32); transition:.18s}
+  a:hover{color:var(--amber2); border-color:var(--amber2)}
+  code,.mono{font-family:"JetBrains Mono",monospace}
+  code{background:var(--ink3); border:1px solid var(--line); padding:.08em .42em; border-radius:5px; font-size:.84em; color:var(--amber2)}
+
+  .topnav{position:sticky; top:0; z-index:60; backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); background:rgba(11,13,16,.8); border-bottom:1px solid var(--line)}
+  .topnav .inner{max-width:var(--maxw); margin:0 auto; padding:12px 26px; display:flex; align-items:center; gap:14px}
+  .brand{font-family:"Fraunces",serif; font-weight:900; font-size:19px; letter-spacing:-.01em; color:var(--text); border:none; display:inline-flex; align-items:center; gap:9px}
+  .brandmark{width:24px; height:23px; display:block}
+  .heromark{width:clamp(84px,17vw,150px); height:auto; aspect-ratio:396/372; display:block; margin:0 0 18px}
+  .brand em{color:var(--amber); font-style:normal}
+  .tag{font-family:"JetBrains Mono",monospace; font-size:9.5px; letter-spacing:.2em; text-transform:uppercase; color:var(--faint); border:1px solid var(--line); padding:2px 8px; border-radius:20px}
+  .navlinks{margin-left:auto; display:flex; gap:16px; font-family:"JetBrains Mono",monospace; font-size:12px; overflow-x:auto; white-space:nowrap}
+  .navlinks a{color:var(--muted); border:none}
+  .navlinks a:hover{color:var(--amber)}
+  .navlinks .site{color:var(--faint)}
+  @media(max-width:680px){ .navlinks{gap:13px; font-size:11px} .tag{display:none} }
+
+  header.mast{padding:78px 0 34px; border-bottom:1px solid var(--line); position:relative; overflow:hidden}
+  .mast .glow{position:absolute; inset:-40% 25% auto -10%; height:420px; background:radial-gradient(closest-side,rgba(255,180,84,.16),transparent 70%); filter:blur(8px); pointer-events:none}
+  .kicker{font-family:"JetBrains Mono",monospace; font-size:12px; letter-spacing:.34em; text-transform:uppercase; color:var(--amber); margin:0 0 18px}
+  h1.title{font-family:"Fraunces",serif; font-weight:900; font-size:clamp(54px,12vw,140px); line-height:.9; letter-spacing:-.025em; margin:0}
+  h1.title em{font-style:italic; font-weight:500; color:var(--amber)}
+  .sub{font-size:clamp(18px,2.4vw,24px); color:var(--muted); max-width:800px; margin:26px 0 0; line-height:1.5}
+  .sub b{color:var(--text); font-weight:600}
+  .metaline{display:flex; flex-wrap:wrap; gap:10px 26px; margin-top:34px; font-family:"JetBrains Mono",monospace; font-size:12.5px; color:var(--faint)}
+  .metaline span b{color:var(--teal); font-weight:500}
+
+  .rv{opacity:0; transform:translateY(14px); animation:rise .8s cubic-bezier(.2,.7,.2,1) forwards}
+  @keyframes rise{to{opacity:1; transform:none}}
+  .d1{animation-delay:.05s}.d2{animation-delay:.16s}.d3{animation-delay:.28s}.d4{animation-delay:.4s}
+  section{padding:58px 0; border-bottom:1px solid var(--line); scroll-margin-top:62px}
+  .seclabel{font-family:"JetBrains Mono",monospace; font-size:12px; letter-spacing:.26em; text-transform:uppercase; color:var(--faint); display:flex; align-items:center; gap:14px; margin:0 0 8px}
+  h2{font-family:"Fraunces",serif; font-weight:700; font-size:clamp(27px,4.2vw,44px); line-height:1.05; letter-spacing:-.015em; margin:0 0 20px}
+  h3{font-family:"Fraunces",serif; font-weight:600; font-size:22px; margin:32px 0 10px; letter-spacing:-.01em}
+  p{margin:0 0 16px}
+  .lead{font-size:19px; color:var(--text)}
+  .muted{color:var(--muted)}
+  .callout{border-left:2px solid var(--amber); background:var(--amberdim); border-radius:0 12px 12px 0; padding:16px 20px; margin:22px 0; font-size:15.5px}
+  .callout.teal{border-color:var(--teal); background:var(--tealdim)} .callout.coral{border-color:var(--coral); background:var(--coraldim)}
+  .callout .ct{font-family:"JetBrains Mono",monospace; font-size:11px; letter-spacing:.18em; text-transform:uppercase; display:block; margin-bottom:6px; color:var(--amber2)}
+  .callout.teal .ct{color:var(--teal)} .callout.coral .ct{color:var(--coral)}
+  footer{padding:46px 0 80px; color:var(--faint); font-family:"JetBrains Mono",monospace; font-size:12.5px}
+  footer b{color:var(--muted); font-weight:500}
+
+  /* Download call to action (shared by index.html and download.html). */
+  .cta{margin-top:34px; display:flex; flex-direction:column; align-items:flex-start; gap:14px}
+  .cta .row{display:flex; flex-wrap:wrap; gap:12px}
+  .cta .note{margin:0; font-size:15px; color:var(--muted)}
+  .cta .mobile{display:none; gap:12px}
+  .btn{display:inline-flex; align-items:center; justify-content:center; gap:9px; min-height:48px; padding:0 22px; border-radius:11px; font-family:"Hanken Grotesk",sans-serif; font-weight:700; font-size:16px; line-height:1.2; border:1px solid var(--line2); color:var(--text); background:var(--ink3); cursor:pointer; transition:.18s}
+  .btn:hover{color:var(--text); border-color:var(--amber); background:var(--ink4)}
+  .btn.primary{background:var(--amber); color:#0b0d10; border-color:var(--amber)}
+  .btn.primary:hover{background:var(--amber2); border-color:var(--amber2); color:#0b0d10}
+  .btn:focus-visible,.copybtn:focus-visible{outline:2px solid var(--teal); outline-offset:3px}
+  .btn svg,.copybtn svg{width:18px; height:18px; flex:none; display:inline-block}
+  @media(max-width:680px){
+    .cta{width:100%}
+    .cta .mobile{order:-1; display:flex; flex-direction:column; width:100%}
+    .cta .row{flex-direction:column; width:100%}
+    .btn{width:100%}
+    .cta .row .btn.primary{background:var(--ink3); color:var(--text); border-color:var(--line2)}
+    .cta .row .btn.primary:hover{background:var(--ink4); border-color:var(--amber); color:var(--text)}
+  }
+
+  header.mast{padding:64px 0 40px}
+  h1.title.dl{font-size:clamp(48px,9vw,96px)}
+  .ver{font-family:"JetBrains Mono",monospace; font-size:13px; color:var(--teal); margin:22px 0 0; min-height:1.2em}
+  section.plain{border-bottom:none; padding:26px 0}
+  .cards{display:grid; grid-template-columns:repeat(2,1fr); gap:14px}
+  .card{background:linear-gradient(160deg,var(--ink2),var(--ink)); border:1px solid var(--line); border-radius:13px; padding:24px; display:flex; flex-direction:column; gap:6px}
+  .card.amber{border-top:2px solid var(--amber)} .card.teal{border-top:2px solid var(--teal)}
+  .card h3{margin:0; font-size:24px}
+  .card p{margin:0 0 14px; color:var(--muted); font-size:15.5px; max-width:60ch}
+  .card .btn{margin-top:auto; align-self:flex-start}
+  .card.wide{grid-column:1/-1}
+  .soon{display:inline-flex; align-items:center; min-height:48px; padding:0 22px; border-radius:11px; border:1px dashed var(--line2); color:var(--muted); font-weight:600; font-size:16px; margin-top:auto; align-self:flex-start}
+  [hidden]{display:none !important}
+  .brewbox{display:flex; align-items:center; gap:12px; background:var(--ink2); border:1px solid var(--line); border-radius:12px; padding:10px 10px 10px 18px; margin:14px 0 0}
+  .brewbox code{flex:1; min-width:0; overflow-x:auto; white-space:nowrap; background:none; border:none; padding:0; font-size:14.5px; color:var(--amber2)}
+  .brewbox .prompt{color:var(--faint); font-family:"JetBrains Mono",monospace; font-size:14.5px; user-select:none}
+  .copybtn{display:inline-flex; align-items:center; gap:8px; min-height:40px; padding:0 14px; border-radius:9px; border:1px solid var(--line2); background:var(--ink3); color:var(--text); font-family:"Hanken Grotesk",sans-serif; font-weight:600; font-size:14px; cursor:pointer; transition:.18s; flex:none}
+  .copybtn:hover{border-color:var(--amber)}
+  .copybtn.done{border-color:var(--teal); color:var(--teal)}
+  .after{display:flex; flex-wrap:wrap; gap:10px 24px; align-items:center; margin-top:22px; color:var(--muted); font-size:15.5px}
+  .navlinks a[aria-current]{color:var(--amber)}
+  @media(max-width:680px){ .cards{grid-template-columns:1fr} .card .btn,.soon{align-self:stretch} .brewbox{flex-wrap:wrap} .brewbox code{white-space:normal; overflow-wrap:anywhere} .copybtn{width:100%; justify-content:center} }
+  @media(prefers-reduced-motion:reduce){ .rv{animation:none; opacity:1; transform:none} *{transition:none !important} }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="sotto-mark" viewBox="442 199 396 372"><path fill="#e8ddca" d="M777.28,490.12c31.3-30.68,48.46-70.21,48.46-111.99c0-91.65-83.32-166.21-185.74-166.21 c-102.42,0-185.74,74.56-185.74,166.21c0,91.65,83.32,166.21,185.74,166.21c22.27,0,43.99-3.48,64.65-10.34l65.22,23.27 c1.52,0.54,3.1,0.81,4.66,0.81c3.32,0,6.59-1.19,9.16-3.44c3.79-3.31,5.49-8.43,4.45-13.35L777.28,490.12z M757.78,478.22 l-4.66,4.25l10.43,49.14l-58.81-20.99l-3.69,1.31c-9.33,3.31-18.92,5.82-28.71,7.55c0.24-6.41,0.76-17.22,1.73-26.12 c1.49-13.6-1.49-25.4-7.86-28.35c-6.38-2.95-13.31,4.3-13.31,4.3s0.24-18.97-7.65-22.48c-7.89-3.51-15.94,6.54-15.94,6.54 c1.2-9.33-0.72-16.74-9.48-19.77c-8.77-3.03-17.85,14.27-17.85,14.27s0.32-62.97,0-77.47c-0.32-14.51-14.98-11-17.69-7.65 c-2.71,3.35-7.49,88.95-8.13,98.52c-0.06,0.96-0.32,2.04-0.73,3.22c-6.61,19.1-33.23,20.27-42.25,2.18 c-4.3-8.62-5.25-15.74-5.25-19.91c0-8.05,3.91-7.81,15.14-8.61c11.24-0.8,16.18-3.51,19.61-10.84s-1.91-15.14-0.4-23.27 c1.51-8.13,9.01-11,8.69-14.67c-0.21-2.47-6.16-4.6-10.01-5.73c-0.98-0.29-1.06-1.64-0.12-2.04c2.1-0.88,5.19-2.32,9.09-4.51 c6.5-3.65,3.59-11.24,0.64-16.42c-2.95-5.18-2.87-9.09-2.87-9.09c1.12-7.01,20.72-4.78,22.96-21.68 c2.23-16.9-29.75-46.84-29.33-60.9c0.52-17.49,18.59-24.89,21.13-25.84c17.92-5.95,37.32-9.21,57.57-9.21 c90.26,0,163.69,64.67,163.69,144.17C803.69,415.66,787.39,451.2,757.78,478.22z"/><circle cx="641.12" cy="374.97" r="16.34" fill="#ffb454"/><circle cx="690.29" cy="374.97" r="16.34" fill="#ffb454"/><circle cx="739.45" cy="374.97" r="16.34" fill="#ffb454"/></symbol></svg>
+
+<nav class="topnav">
+  <div class="inner">
+    <a href="index.html#top" class="brand"><svg class="brandmark" aria-hidden="true"><use href="#sotto-mark"/></svg>SOTTO</a>
+    <span class="tag">Design</span>
+    <div class="navlinks">
+      <a href="index.html#overview">Overview</a>
+      <a href="index.html#architecture">Architecture</a>
+      <a href="index.html#networking">Network</a>
+      <a href="index.html#hardware">Hardware</a>
+      <a href="index.html#app">App</a>
+      <a href="index.html#wireframes">Wireframes</a>
+      <a href="index.html#deploy">Deploy</a>
+      <a href="index.html#roadmap" class="site">Roadmap</a>
+      <a href="evaluations.html">Evals</a>
+      <a href="download.html" aria-current="page">Download</a>
+      <a href="https://github.com/hey-sotto/sotto" class="site">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="mast" id="top">
+  <div class="glow"></div>
+  <div class="wrap">
+    <svg class="heromark rv d1" aria-hidden="true"><use href="#sotto-mark"/></svg>
+    <h1 class="title dl rv d2">Get Sotto</h1>
+    <p class="sub rv d3">The brain runs on a Mac with Apple Silicon. The phone app pairs to it. Everything stays on hardware you own.</p>
+    <p class="ver rv d4" id="version" aria-live="polite"></p>
+  </div>
+</header>
+
+<section class="plain" id="mac">
+  <div class="wrap">
+    <div class="cards">
+      <div class="card amber wide">
+        <h3>macOS</h3>
+        <p>Apple Silicon (M1 or later), macOS 14 or newer. Open the .dmg and drag Sotto to Applications. There is no Intel build, because the models need Apple Silicon.</p>
+        <a class="btn primary" href="https://github.com/hey-sotto/sotto/releases" data-asset="mac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>Download for Mac</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="plain" id="homebrew">
+  <div class="wrap">
+    <h2>Homebrew</h2>
+    <p class="muted">Prefer a package manager? Install the same app from the command line.</p>
+    <div class="brewbox">
+      <span class="prompt" aria-hidden="true">$</span>
+      <code id="brew-cmd">brew install --cask hey-sotto/tap/sotto</code>
+      <button type="button" class="copybtn" data-copy="#brew-cmd" aria-describedby="copy-status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><span class="label">Copy</span></button>
+    </div>
+    <p id="copy-status" role="status" aria-live="polite" class="muted" style="margin:8px 0 0; min-height:1.4em; font-size:14px"></p>
+  </div>
+</section>
+
+<section class="plain" id="android">
+  <div class="wrap">
+    <h2>Android</h2>
+    <div class="cards">
+      <div class="card teal">
+        <h3>Google Play</h3>
+        <p>Updates arrive on their own.</p>
+        <a class="btn primary" id="play-link" href="https://play.google.com/store/apps/details?id=com.doyledit.sotto" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>Get it on Google Play</a>
+        <span class="soon" id="play-soon">Coming soon</span>
+      </div>
+      <div class="card teal">
+        <h3>APK</h3>
+        <p>Install the file directly. Android asks you to allow installs from your browser first.</p>
+        <a class="btn" href="https://github.com/hey-sotto/sotto/releases" data-asset="apk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>Download the APK</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="plain" id="need">
+  <div class="wrap">
+    <div class="callout teal">
+      <span class="ct">What you need</span>
+      A Mac with Apple Silicon running the Sotto app is the brain. The Android phone pairs to it over an encrypted link. Start with the <a href="quickstart.md">quickstart</a>, or read the <a href="setup.md">setup guide</a> for every step.
+    </div>
+    <p class="after"><a href="https://github.com/hey-sotto/sotto/releases">All releases</a><a href="https://github.com/hey-sotto/sotto">View on GitHub</a><a href="index.html">Back to the design</a></p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <p><b>Sotto</b> · open source under AGPL-3.0. This page loads no third-party scripts and no trackers. The download buttons ask GitHub for the latest release when you open the page.</p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  // Flip to true on the day the Play listing is live.
+  const PLAY_STORE_LIVE = false;
+
+  const API = "https://api.github.com/repos/hey-sotto/sotto/releases/latest";
+  const macPattern = /^Sotto-(\d+\.\d+\.\d+)\.dmg$/;
+  const apkPattern = /^sotto-(\d+\.\d+\.\d+)\.apk$/;
+
+  // Without JavaScript, with a failed request, or before the first published
+  // release, every button keeps its href to the releases page and the version
+  // line stays empty.
+  function pick(assets, pattern) {
+    for (const a of assets) {
+      const m = pattern.exec(a.name || "");
+      if (m && a.browser_download_url) return { url: a.browser_download_url, version: m[1] };
+    }
+    return null;
+  }
+
+  function applyRelease(release) {
+    const assets = Array.isArray(release && release.assets) ? release.assets : [];
+    const found = { mac: pick(assets, macPattern), apk: pick(assets, apkPattern) };
+    for (const el of document.querySelectorAll("[data-asset]")) {
+      const hit = found[el.dataset.asset];
+      if (hit) el.href = hit.url;
+    }
+    const v = (found.mac || found.apk || {}).version;
+    if (v) document.getElementById("version").textContent = "Version " + v;
+  }
+
+  if (PLAY_STORE_LIVE) {
+    document.getElementById("play-link").hidden = false;
+    document.getElementById("play-soon").hidden = true;
+  }
+
+  if (window.fetch) {
+    fetch(API, { headers: { Accept: "application/vnd.github+json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (release) { if (release) applyRelease(release); })
+      .catch(function () {});
+  }
+
+  for (const btn of document.querySelectorAll("[data-copy]")) {
+    btn.addEventListener("click", function () {
+      const text = document.querySelector(btn.dataset.copy).textContent.trim();
+      const label = btn.querySelector(".label");
+      const status = document.getElementById("copy-status");
+      function done(ok) {
+        label.textContent = ok ? "Copied" : "Copy failed";
+        status.textContent = ok ? "Copied to the clipboard." : "Select the command and copy it by hand.";
+        btn.classList.toggle("done", ok);
+        setTimeout(function () {
+          label.textContent = "Copy";
+          status.textContent = "";
+          btn.classList.remove("done");
+        }, 2200);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+      } else {
+        done(false);
+      }
+    });
+  }
+})();
+</script>
+
+</body>
+</html>
