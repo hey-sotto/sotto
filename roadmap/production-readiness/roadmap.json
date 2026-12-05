@@ -1,7 +1,7 @@
 {
   "title": "Sotto production readiness",
-  "version": "Version 7",
-  "date": "2026-11-25",
+  "version": "Version 8",
+  "date": "2026-12-04",
   "agreed": true,
   "goal": "The owner uses Sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
@@ -1631,12 +1631,10 @@
     {
       "id": "play-store",
       "title": "Publish the Android app on Google Play",
-      "detail": "Owner creates the Play developer account (personal accounts need 12 testers for 14 days); Claude prepares the policy audit (SMS and call permissions only as default Assistant), an app bundle signed with an upload key, privacy policy, data safety and listing, and API publishing from sotto-ops.",
+      "detail": "Owner's Play developer account is verified (2026-12-04). One release key signs both the Play build (given to Play App Signing) and the direct APK, so people can switch channels without losing data. Claude prepares the policy audit (SMS and call permissions only as default Assistant), the signed app bundle, privacy policy, data safety, listing and a public call for the 12 closed-test testers; the 14-day test starts before the first public release. Production rollout waits on first-release; API publishing from sotto-ops after that.",
       "epic": "install",
-      "status": "to_do",
-      "depends_on": [
-        "first-release"
-      ],
+      "status": "in_progress",
+      "depends_on": [],
       "gates": [
         {
           "gate": "D",
@@ -1660,6 +1658,35 @@
       ],
       "ref": "hey-sotto/sotto#50",
       "url": "https://github.com/hey-sotto/sotto/issues/50"
+    },
+    {
+      "id": "engine-autobump",
+      "title": "Move the Ollama pin automatically after a passing eval",
+      "detail": "Weekly on the mini: newest stable Ollama release at least 3 days old, installed beside the current one, overnight eval, then a pin PR that auto-merges only if no model drops past a margin against the pinned scores (and total drift stays inside it), every suite passed first try, every suite and model is present with peak memory in limit, and the recommended model is unchanged. Otherwise the PR waits for review. The mini switches engines the night after a merge and keeps the old one for rollback.",
+      "epic": "model-candidates",
+      "status": "to_do",
+      "depends_on": [
+        "engine-qwen4"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "approved_by": "owner",
+          "approved_on": "2026-12-04",
+          "evidence": "https://github.com/hey-sotto/sotto/issues/53"
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "ref": "hey-sotto/sotto#53",
+      "url": "https://github.com/hey-sotto/sotto/issues/53"
     }
   ],
   "timeline": [
@@ -1977,6 +2004,13 @@
       "author": "claude",
       "title": "Downloads page and Google Play added (Version 7)",
       "text": "The owner asked for Orca-style downloads and chose Google Play as the store, keeping the direct APK. The page is built now and merges with the first release; Play waits on the owner's developer account. IzzyOnDroid and the main F-Droid repo were offered and not chosen.",
+      "children": []
+    },
+    {
+      "date": "2026-12-04",
+      "author": "claude",
+      "title": "Ollama auto-bump agreed; Google Play started (Version 8)",
+      "text": "The owner chose auto-merging Ollama pin moves behind four guards (#53), with the mini switching engines after each merge. The Play account is verified, so the closed test now starts before the first release: one release key for Play and the direct APK, testers from a public call. Production on Play still waits on first-release.",
       "children": []
     }
   ],
