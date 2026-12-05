@@ -7,7 +7,7 @@ Importing :mod:`orchestrator.main` must open no database file and run no migrati
 because a script run from a development checkout would otherwise migrate the live
 store at the default data directory. The process-wide stores are therefore held by
 :class:`Lazy`, which builds the real object the first time anything touches it. The
-lifespan calls :meth:`Lazy.get` at startup so a bad store configuration still fails
+lifespan calls :meth:`Lazy.resolve` at startup so a bad store configuration still fails
 the service before it serves a request.
 """
 
@@ -37,7 +37,7 @@ class Lazy[T]:
         self._value: T | None = None
         self._built = False
 
-    def get(self) -> T:
+    def resolve(self) -> T:
         """Return the real object, building it on the first call.
 
         Returns:
@@ -64,4 +64,4 @@ class Lazy[T]:
         """Build the real object and return its attribute ``name``."""
         if name.startswith("__") or name in {"_factory", "_lock", "_value", "_built"}:
             raise AttributeError(name)
-        return getattr(self.get(), name)
+        return getattr(self.resolve(), name)

@@ -1081,7 +1081,7 @@ def _open_stores() -> None:
     """
     for handle in (store, _memory_stack, sync_store, _audit_log):
         if isinstance(handle, Lazy):
-            handle.get()
+            handle.resolve()
     key_rotation.warn_if_copy_pending(store)
     if crypto.encryption_enabled() and key_rotation.held_key_is_stale(store):
         # A SOTTO_STORE_KEY from before a rotation: do not seal writes under it. The
@@ -1513,9 +1513,9 @@ def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
 # Config only, no store opened: recall under store encryption still fails at import.
 crypto.assert_recall_safe(load_memory_retrieval_config().enabled)
 _memory_stack: Lazy[tuple[MemoryStore, MemoryRetriever | None]] = Lazy(_build_memory_stack)
-memory_store: MemoryStore = cast("MemoryStore", Lazy(lambda: _memory_stack.get()[0]))
+memory_store: MemoryStore = cast("MemoryStore", Lazy(lambda: _memory_stack.resolve()[0]))
 _memory_retriever: MemoryRetriever | None = (
-    cast("MemoryRetriever", Lazy(lambda: _memory_stack.get()[1]))
+    cast("MemoryRetriever", Lazy(lambda: _memory_stack.resolve()[1]))
     if load_memory_retrieval_config().enabled
     else None
 )
@@ -1726,7 +1726,7 @@ def _close_memory_stack() -> None:
     Close the stack's store instead; a stack never built closes nothing.
     """
     if _memory_stack.built:
-        _memory_stack.get()[0].close()
+        _memory_stack.resolve()[0].close()
 
 
 def _register_panic_teardown() -> None:
