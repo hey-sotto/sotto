@@ -1,3 +1,3 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
-"""Tests for the Sotto Evaluation suite (#379)."""
+"""Tests for the sotto Evaluation suite (#379)."""

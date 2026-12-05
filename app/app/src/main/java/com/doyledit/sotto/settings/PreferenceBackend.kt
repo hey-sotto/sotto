@@ -9,7 +9,7 @@ import android.content.SharedPreferences
 /**
  * The narrow key-value seam every app preference store is built over.
  *
- * Sotto's UI preferences are read synchronously during composition (the theme decides the
+ * sotto's UI preferences are read synchronously during composition (the theme decides the
  * first frame's palette, the text scale decides the transcript's type size), which is why they
  * sit on [SharedPreferences] rather than DataStore, exactly as
  * [com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore] documents for the start

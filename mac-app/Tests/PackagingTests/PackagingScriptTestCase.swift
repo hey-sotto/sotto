@@ -129,7 +129,7 @@ class PackagingScriptTestCase: XCTestCase {
             #!/bin/bash
             case "$1" in
             executable-name) echo SottoMenuBar ;;
-            app-name) echo Sotto.app ;;
+            app-name) echo sotto.app ;;
             info-plist) cat <<'PLIST'
             \(plist)
             PLIST
@@ -210,16 +210,16 @@ class PackagingScriptTestCase: XCTestCase {
     /// A fake unsigned app, tarred the way the build phase tars it. Returns the tar and its hash.
     func makeUnsignedTar() throws -> (tar: URL, sha: String) {
         let staging = root.appendingPathComponent("staging")
-        let contents = staging.appendingPathComponent("Sotto.app/Contents")
+        let contents = staging.appendingPathComponent("sotto.app/Contents")
         try write(plist, to: contents.appendingPathComponent("Info.plist"))
         try copyBinary(to: contents.appendingPathComponent("MacOS/SottoMenuBar"))
         try copyBinary(to: contents.appendingPathComponent("MacOS/sotto-sidecar"))
         let orchestrator = contents.appendingPathComponent("Resources/sotto-orchestrator")
         try copyBinary(to: orchestrator.appendingPathComponent("sotto-orchestrator"))
         try copyBinary(to: orchestrator.appendingPathComponent("_internal/libpython.dylib"))
-        let tar = root.appendingPathComponent("in/Sotto-unsigned.tar")
+        let tar = root.appendingPathComponent("in/sotto-unsigned.tar")
         try files.createDirectory(at: tar.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try shell("/usr/bin/tar", ["-cf", tar.path, "-C", staging.path, "Sotto.app"])
+        try shell("/usr/bin/tar", ["-cf", tar.path, "-C", staging.path, "sotto.app"])
         return try (tar, sha256(of: tar))
     }
 
@@ -248,7 +248,7 @@ class PackagingScriptTestCase: XCTestCase {
         )
         XCTAssertFalse(files.fileExists(atPath: result.stubs.log.path), "a signing tool ran", file: file, line: line)
         XCTAssertFalse(
-            files.fileExists(atPath: root.appendingPathComponent("dist/Sotto.app").path), "app left in dist",
+            files.fileExists(atPath: root.appendingPathComponent("dist/sotto.app").path), "app left in dist",
             file: file, line: line
         )
     }

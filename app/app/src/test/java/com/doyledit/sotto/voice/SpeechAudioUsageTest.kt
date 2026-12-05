@@ -10,7 +10,7 @@ import org.junit.Test
 /**
  * Unit tests for [speechAudioUsage] (issue #289). Assistant-usage audio is muted at the mixer
  * for an app that is not the registered assistant, which is why spoken replies were routed as
- * media; once Sotto holds the role the honest usage is the assistant one, so the routing has
+ * media; once sotto holds the role the honest usage is the assistant one, so the routing has
  * to follow the role rather than being pinned either way.
  */
 class SpeechAudioUsageTest {

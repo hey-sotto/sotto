@@ -9,7 +9,7 @@ import org.junit.Test
 
 /**
  * The rolling raw-audio buffer behind the voice-match window (issue #390): it retains only the
- * most recent samples and discards the rest, matching Sotto's "audio is ephemeral" rule. The
+ * most recent samples and discards the rest, matching sotto's "audio is ephemeral" rule. The
  * wrap-around is where a bug would hide (a snapshot out of order, or stale samples), so it is
  * pinned across the fill boundary.
  */

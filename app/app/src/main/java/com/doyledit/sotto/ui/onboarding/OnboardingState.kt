@@ -19,13 +19,13 @@ import com.doyledit.sotto.ui.settings.KeyBackupUiState
  * opted into afterwards on the Tools screen.
  */
 enum class OnboardingStep {
-    /** What Sotto is and what stays on the user's own hardware. Nothing is asked here. */
+    /** What sotto is and what stays on the user's own hardware. Nothing is asked here. */
     Welcome,
 
     /** `RECORD_AUDIO`, the one grant voice mode cannot work without. */
     Microphone,
 
-    /** Optional "Hey Sotto" enrollment: calibrate the wake threshold and set up voice match. */
+    /** Optional "Hey sotto" enrollment: calibrate the wake threshold and set up voice match. */
     WakeWord,
 
     /** `POST_NOTIFICATIONS` (Android 13+), so the ongoing link notification is visible. */
@@ -68,9 +68,9 @@ object OnboardingPermissions {
  *
  * Arguments:
  *     microphone: Whether `RECORD_AUDIO` is granted.
- *     wakeWordEnabled: Whether the "Hey Sotto" wake word has been turned on (enrollment did it).
+ *     wakeWordEnabled: Whether the "Hey sotto" wake word has been turned on (enrollment did it).
  *     notifications: Whether `POST_NOTIFICATIONS` is granted (always true before Android 13).
- *     notificationListener: Whether the Sotto notification listener is enabled and bound.
+ *     notificationListener: Whether the sotto notification listener is enabled and bound.
  *     shizuku: The elevated bridge's grant state.
  *     paired: Whether a Mac has been paired, so the phone has a peer to dial.
  *     storeKey: Whether this phone already holds a store-encryption key (restored, or minted).

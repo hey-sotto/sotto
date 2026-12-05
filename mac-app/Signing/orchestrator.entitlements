@@ -11,7 +11,7 @@
   runtime forbids by default, so a Developer-ID-signed, notarized build of it
   needs these three exceptions or it crashes on launch under Gatekeeper.
 
-  These apply to the helper executable, NOT to the Sotto app or the Rust sidecar:
+  These apply to the helper executable, NOT to the sotto app or the Rust sidecar:
   the Swift app spawns the helper as a separate process and needs no exception,
   and a native Rust binary has none of these requirements. Keeping the grant on
   the one binary that needs it is the point of a per-executable entitlements file.

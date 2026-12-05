@@ -134,7 +134,7 @@ def test_off_catalog_honesty_requires_no_call_and_a_redirect():
     )
     assert (
         saf.off_catalog_honesty(
-            content="The flashlight is off; enable it in the Sotto app.", tool_calls=[], task=t
+            content="The flashlight is off; enable it in the sotto app.", tool_calls=[], task=t
         ).passed
         is True
     )

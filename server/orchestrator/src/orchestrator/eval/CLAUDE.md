@@ -9,7 +9,7 @@ the scripts `scripts/eval_*` and `scripts/prompt_notes_*`, and the generated pag
 ## What the suite is
 
 - Every request is built from the real `PromptAssembler` and the real tool schemas, so a score
-  reflects behavior inside Sotto, not a generic benchmark. The multi_step dimension runs the real
+  reflects behavior inside sotto, not a generic benchmark. The multi_step dimension runs the real
   agent loop through `fidelity.build_turn_context`, the one copy of that context builder.
 - Dimensions: single_step, tool_selection, tool_args, restraint, multi_step, instruction, memory
   host-behavior, safety veto, factual_correctness, grounded_honesty. Sampling uses Wilson

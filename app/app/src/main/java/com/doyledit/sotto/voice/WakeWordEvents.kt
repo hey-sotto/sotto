@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.getAndUpdate
  * Two rules keep that from surprising the user:
  *
  * - [consume] hands the wake to exactly one caller, so a recomposition cannot open voice mode
- *   twice off a single "Hey Sotto".
+ *   twice off a single "Hey sotto".
  * - A wake goes stale after [freshnessMillis]. Without the assistant role the service often
  *   cannot foreground the app at all, and a wake honored an hour later would drop the user
  *   into a live microphone they did not ask for just then. A stale wake is dropped, not held.

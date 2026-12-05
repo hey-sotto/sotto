@@ -8,7 +8,7 @@ import com.doyledit.sotto.voice.enroll.SpeakerEmbedder
 import com.doyledit.sotto.voice.enroll.Voiceprint
 
 /**
- * The last check between a spotted "Hey Sotto" and opening a voice turn (issue #390). By default
+ * The last check between a spotted "Hey sotto" and opening a voice turn (issue #390). By default
  * every detection passes; the optional voice-match gate ([SpeakerVerifyingGate]) makes a
  * detection also have to sound like the enrolled owner.
  *
@@ -73,7 +73,7 @@ class SpeakerVerifyingGate(
         val active = embedderOrNull() ?: return true
         // Fall open on any embedding failure (shape mismatch, OOM, a partial window): the gate is
         // optional personalization, and a throw here would otherwise unwind the whole wake loop and
-        // disable "Hey Sotto" until the service is re-armed. A missing embedding admits, so does a
+        // disable "Hey sotto" until the service is re-armed. A missing embedding admits, so does a
         // failed one.
         return runCatching { admits(active.embed(window)) }
             .getOrElse {

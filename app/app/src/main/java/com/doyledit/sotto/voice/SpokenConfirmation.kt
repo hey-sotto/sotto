@@ -12,7 +12,7 @@ enum class SpokenAnswer { YES, NO, UNCLEAR }
  * turns what the owner said into [SpokenAnswer].
  *
  * The matcher works on whole words and approves only a plain yes. Every word of the answer must
- * be a yes word ("yes", "send it", "go ahead") or filler ("please", "um", "Sotto"), so "send it
+ * be a yes word ("yes", "send it", "go ahead") or filler ("please", "um", "sotto"), so "send it
  * to Dad instead" or "sure, but change it" is never a yes, and neither is an echo of the
  * read-back ("Text Mom: ... Send it?"). A negation or hesitation word anywhere ("no", "not",
  * "wait", "instead", "later") is [SpokenAnswer.NO]. Anything else is [SpokenAnswer.UNCLEAR], which

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Compare two voice-match d-vector models on real enrollment audio (issue #390).
 
-Embeds the owner's real "Hey Sotto" clips (clean, and augmented into noisy/reverberant room
+Embeds the owner's real "Hey sotto" clips (clean, and augmented into noisy/reverberant room
 conditions) with each candidate model, and reports how well the owner stays separated from a bank
 of other speakers. The point is to see whether the augmentation-trained model holds the owner's
 separation under real-world noise better than the clean-trained one.

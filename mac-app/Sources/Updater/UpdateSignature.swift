@@ -7,7 +7,7 @@ import Foundation
 /// Ed25519 verification of a downloaded release against the key in the running bundle.
 ///
 /// This is the whole trust anchor of the update path. The feed and the disk image are
-/// both fetched from a host Sotto does not control; what makes a release trustworthy is
+/// both fetched from a host sotto does not control; what makes a release trustworthy is
 /// that its bytes carry a signature from the private key the maintainer holds offline,
 /// whose public half is compiled into the bundle at package time. The scheme (Ed25519
 /// over the raw file bytes, base64 in `sparkle:edSignature`) is Sparkle's, so an

@@ -16,7 +16,7 @@ private let pairingWindowID = "pairing"
 /// The window id for the main workspace window.
 private let workspaceWindowID = "workspace"
 
-/// The Sotto macOS app: a regular Dock app with a main workspace window plus a menu-bar
+/// The sotto macOS app: a regular Dock app with a main workspace window plus a menu-bar
 /// companion.
 ///
 /// The workspace window is where the user works (a three-column sidebar/list/detail). The
@@ -88,7 +88,7 @@ struct SottoMenuBarApp: App {
         runner: LaunchdServiceRunner() // durable launchd agents; app is their controller
     )
 
-    /// Compares the model engine with the version Sotto is tested with. The pin comes from
+    /// Compares the model engine with the version sotto is tested with. The pin comes from
     /// the bundled evaluation data, so a development build has none and shows no note.
     private static let engineStatusModel = EngineStatusModel(
         checker: EngineChecker(
@@ -117,7 +117,7 @@ struct SottoMenuBarApp: App {
     }
 
     var body: some Scene {
-        Window("Sotto", id: workspaceWindowID) {
+        Window("sotto", id: workspaceWindowID) {
             WorkspaceContent(
                 model: model,
                 pairing: pairing,
@@ -138,7 +138,7 @@ struct SottoMenuBarApp: App {
             PanelContent(model: model, pairing: pairing, lock: lock)
         } label: {
             // The update loop hangs off the menu-bar item rather than the window: the
-            // workspace can be closed for days while Sotto keeps supervising services,
+            // workspace can be closed for days while sotto keeps supervising services,
             // and the daily check has to outlive it.
             WaveformGlyph(health: model.health, barCount: 5, tint: .primary)
                 .task { await updates.runAutomaticChecks() }
@@ -316,7 +316,7 @@ private struct WindowConfigurator: NSViewRepresentable {
 
 private final class WindowConfiguringView: NSView {
     /// Whether the launch preference has been applied once. The window can be reopened
-    /// later (via "Open Sotto"); we only honor the preference at the initial launch.
+    /// later (via "Open sotto"); we only honor the preference at the initial launch.
     private static var didApplyLaunchPreference = false
 
     override func viewDidMoveToWindow() {
@@ -341,7 +341,7 @@ private final class WindowConfiguringView: NSView {
 }
 
 private extension NSColor {
-    /// The Sotto near-black canvas (`#0B0D10`) as an AppKit color for the window background.
+    /// The sotto near-black canvas (`#0B0D10`) as an AppKit color for the window background.
     static let sottoSurface0 = NSColor(srgbRed: 11 / 255, green: 13 / 255, blue: 16 / 255, alpha: 1)
 }
 

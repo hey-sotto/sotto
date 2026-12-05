@@ -39,7 +39,7 @@ public struct OllamaEnginePuller: EnginePulling {
     /// Creates a puller.
     ///
     /// - Parameters:
-    ///   - authority: The engine's `host:port`. Always Sotto's own engine address, never the
+    ///   - authority: The engine's `host:port`. Always sotto's own engine address, never the
     ///     proxy, since the proxy fronts model traffic from the orchestrator, not downloads.
     ///   - transport: The HTTP seam.
     public init(authority: String, transport: any HTTPTransport = URLSessionTransport()) {

@@ -17,7 +17,7 @@ import kotlin.math.sqrt
  * dominating the average by sheer magnitude.
  *
  * A reminder the UI must carry: this is a casual personalization gate, not authentication. A
- * short "Hey Sotto" is little audio for speaker verification, and any such gate is replayable
+ * short "Hey sotto" is little audio for speaker verification, and any such gate is replayable
  * and defeatable by a recording. The per-use tool-consent layer stays the real gate for
  * anything sensitive.
  */

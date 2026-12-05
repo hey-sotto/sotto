@@ -3,7 +3,7 @@
 
 """Guard: the model-tier vocabulary is gone from the code, the specs and the docs.
 
-Sotto runs one server model since #418. The tier aliases, the per-tier settings
+sotto runs one server model since #418. The tier aliases, the per-tier settings
 and the router knobs were removed, and a leftover mention in a spec, a deploy
 file or a comment would describe a system that no longer exists. This test scans
 the live sources for that vocabulary. History stays outside the scan on purpose:

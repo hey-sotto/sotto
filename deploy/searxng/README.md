@@ -1,6 +1,6 @@
 # SearXNG for web search
 
-Sotto's `web_search` tool queries a SearXNG instance you run. This directory is that
+sotto's `web_search` tool queries a SearXNG instance you run. This directory is that
 instance: a pinned container, bound to loopback only, running five engines.
 
 | Engine | Why |

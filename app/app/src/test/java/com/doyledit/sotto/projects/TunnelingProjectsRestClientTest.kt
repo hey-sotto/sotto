@@ -185,7 +185,7 @@ class TunnelingProjectsRestClientTest {
     fun aNotes404CarriesTheErrorEnvelope() {
         val envelope =
             """{"error":{"message":"unknown project: p1","type":"not_found","param":"project_id","code":"not_found"}}"""
-        // An older Sotto Mac answers a route it does not have with its own envelope: the type is
+        // An older sotto Mac answers a route it does not have with its own envelope: the type is
         // not_found too, but the code is null. Only the code tells the two apart.
         val olderSotto =
             """{"error":{"message":"Not Found","type":"not_found","param":null,"code":null}}"""

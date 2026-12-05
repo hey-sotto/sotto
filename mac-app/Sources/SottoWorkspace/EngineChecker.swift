@@ -66,7 +66,7 @@ public struct FoundationEngineProcess: EngineProcessRunning {
     }
 }
 
-/// Compares the model engine on this Mac with the version Sotto is tested with.
+/// Compares the model engine on this Mac with the version sotto is tested with.
 ///
 /// It only reads versions: `GET /api/version` from an engine that is already running, or
 /// the binary's own `--version`. It never loads a model, pulls one, or calls a chat or
@@ -74,9 +74,9 @@ public struct FoundationEngineProcess: EngineProcessRunning {
 public struct EngineChecker: Sendable {
     /// Where the engine to read lives.
     public enum Source: Sendable {
-        /// An outside instance Sotto adopted: ask it over HTTP, never launch anything.
+        /// An outside instance sotto adopted: ask it over HTTP, never launch anything.
         case adopted
-        /// An engine Sotto would launch itself: run the binary's own `--version`.
+        /// An engine sotto would launch itself: run the binary's own `--version`.
         case launched
         /// First run, before anything is started: an engine that already answers wins,
         /// else the binary, else absent.
@@ -133,7 +133,7 @@ public struct EngineChecker: Sendable {
             return .absent(pin: pin)
         }
         // The version command is a client call to the server at OLLAMA_HOST, so point it at
-        // the address Sotto's own engine serves, not whatever else answers on the default.
+        // the address sotto's own engine serves, not whatever else answers on the default.
         let output = await process.output(
             of: binary, arguments: ["--version"], environment: ["OLLAMA_HOST": authority]
         )

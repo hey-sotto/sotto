@@ -8,7 +8,7 @@ import Foundation
 /// which are resident, and the download that adds another.
 ///
 /// Split from the completion extension because it is a different contract with a
-/// different shape: Sotto's own `{models, active, recommended, evaluations_url, loaded}`
+/// different shape: sotto's own `{models, active, recommended, evaluations_url, loaded}`
 /// listing rather than OpenAI's model list, and a newline-delimited progress stream
 /// rather than SSE.
 public extension OrchestratorClient {

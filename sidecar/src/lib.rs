@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 SOTTO contributors
 
-//! SOTTO iroh transport sidecar.
+//! sotto iroh transport sidecar.
 //!
 //! One Rust daemon owns the iroh endpoint and exposes a local socket so the
 //! Python orchestrator, the Kotlin app, and the Swift mac-app all speak one

@@ -99,7 +99,7 @@ struct ModelsModelTests {
         await model.reload()
 
         #expect(model.active == "gemma4:31b")
-        #expect(model.headerText == "Sotto is using gemma4:31b")
+        #expect(model.headerText == "sotto is using gemma4:31b")
         #expect(model.phase == .idle)
     }
 
@@ -116,7 +116,7 @@ struct ModelsModelTests {
         // It fires every time the app comes forward; a banner for that reads as a fault.
         #expect(model.errorMessage == nil)
         #expect(model.installed.map(\.name) == ["gemma4:26b"])
-        #expect(model.headerText == "Sotto is using gemma4:26b")
+        #expect(model.headerText == "sotto is using gemma4:26b")
     }
 
     @Test("a reload before any read has landed still reports its failure")
@@ -241,7 +241,7 @@ struct ModelsModelTests {
         #expect(service.catalogCalls == 2)
         #expect(model.errorMessage == nil)
         #expect(model.installed.map(\.name) == ["gemma4:31b"])
-        #expect(model.headerText == "Sotto is using gemma4:31b")
+        #expect(model.headerText == "sotto is using gemma4:31b")
         guard case .finished = model.eval?.state else {
             Issue.record("the eval did not finish")
             return

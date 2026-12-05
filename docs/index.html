@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Sotto Design</title>
-<meta name="description" content="Sotto: a fully private, self-hosted voice assistant and chatbot. System, app, and deployment design.">
+<title>sotto Design</title>
+<meta name="description" content="sotto: a fully private, self-hosted voice assistant and chatbot. System, app, and deployment design.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="favicon-16.png" sizes="16x16" type="image/png">
@@ -209,7 +209,7 @@
 
 <nav class="topnav">
   <div class="inner">
-    <a href="#top" class="brand"><svg class="brandmark" aria-hidden="true"><use href="#sotto-mark"/></svg>SOTTO</a>
+    <a href="#top" class="brand"><svg class="brandmark" aria-hidden="true"><use href="#sotto-mark"/></svg>sotto</a>
     <span class="tag">Design</span>
     <div class="navlinks">
       <a href="#overview">Overview</a>
@@ -231,7 +231,7 @@
   <div class="wrap">
     <p class="kicker rv d1">Design · Rev 1.7 · June 2026</p>
     <svg class="heromark rv d2" aria-hidden="true"><use href="#sotto-mark"/></svg>
-    <h1 class="title rv d2">SOTTO</h1>
+    <h1 class="title rv d2">sotto</h1>
     <p class="sub rv d3">A fully private voice assistant and chatbot. The <b>GrapheneOS phone</b> is the microphone and the hands; a <b>Mac mini</b> at home is the brain; a <b>direct, end-to-end-encrypted link</b> joins them. No cloud AI provider sees your audio, your text, or your intent, and the whole stack is <b>self-hostable in one command</b>.</p>
     <div class="metaline rv d4">
       <span>BRAIN · <b>Gemma 4 · Parakeet · Kokoro</b></span>
@@ -254,7 +254,7 @@
       <div class="spec violet"><div class="lbl">Speech → Text</div><div class="val">Parakeet V3</div><div class="note">~80ms on the Neural Engine. Whisper on Metal is the fallback.</div></div>
       <div class="spec violet"><div class="lbl">Text → Speech</div><div class="val">Kokoro 82M</div><div class="note">High quality, streams faster than real-time.</div></div>
       <div class="spec teal"><div class="lbl">Transport</div><div class="val">iroh (P2P)</div><div class="note">Direct, end-to-end-encrypted link to the Mac, dialed by public key. No VPN required.</div></div>
-      <div class="spec coral"><div class="lbl">Client</div><div class="val">Native Sotto app</div><div class="note">Kotlin + Compose. Claims the Android assistant role.</div></div>
+      <div class="spec coral"><div class="lbl">Client</div><div class="val">Native sotto app</div><div class="note">Kotlin + Compose. Claims the Android assistant role.</div></div>
       <div class="spec coral"><div class="lbl">Hands (phone)</div><div class="val">Native APIs + Shizuku</div><div class="note">In-app actions, Shizuku for elevated. No root.</div></div>
       <div class="spec amber"><div class="lbl">Fallback</div><div class="val">Gemma 4 E4B on-device</div><div class="note">4B edge model with native audio in. Works with zero network.</div></div>
       <div class="spec teal"><div class="lbl">Self-host</div><div class="val">Mac app + Docker</div><div class="note">One-click .dmg, or <code>docker compose up</code>. Open source.</div></div>
@@ -293,8 +293,8 @@
   <div class="wrap">
     <p class="seclabel">03 · System architecture</p>
     <h2>Topology: two trusted devices, one tunnel</h2>
-    <p class="lead muted">The phone runs the Sotto app, the always-available voice client and the hands. The Mac mini is a stateful inference server on the home LAN. iroh makes the Mac reachable from anywhere by dialing its public key, a direct encrypted link with relay fallback; the next section covers the transport in full.</p>
-    <p class="muted">Building on Sotto? The <a href="architecture.md">architecture overview</a> is the contributor's map of the transport, orchestrator, models, and speech pipeline, with pointers into every interface contract.</p>
+    <p class="lead muted">The phone runs the sotto app, the always-available voice client and the hands. The Mac mini is a stateful inference server on the home LAN. iroh makes the Mac reachable from anywhere by dialing its public key, a direct encrypted link with relay fallback; the next section covers the transport in full.</p>
+    <p class="muted">Building on sotto? The <a href="architecture.md">architecture overview</a> is the contributor's map of the transport, orchestrator, models, and speech pipeline, with pointers into every interface contract.</p>
     <div class="diagram">
       <div class="cap"><span class="fig">FIG 1</span> Device topology &amp; trust boundary</div>
       <svg viewBox="0 0 1000 470" role="img" aria-label="Topology diagram">
@@ -304,7 +304,7 @@
           <pattern id="hatch" width="8" height="8" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="8" stroke="rgba(95,211,196,.25)" stroke-width="2"/></pattern>
         </defs>
         <rect x="14" y="40" width="300" height="392" class="svg-zone" stroke="#ff8c6b" rx="16"/>
-        <text x="32" y="68" class="zonelabel" fill="#ff8c6b">SOTTO app · GrapheneOS</text>
+        <text x="32" y="68" class="zonelabel" fill="#ff8c6b">sotto app · GrapheneOS</text>
         <rect x="36" y="86" width="256" height="58" class="svg-node" fill="rgba(255,140,107,.10)" stroke="rgba(255,140,107,.4)"/>
         <text x="52" y="112" class="nodetext" fill="#ffd9a0">Assistant role + wake</text>
         <text x="52" y="130" class="nodesub" fill="#97a0ab">openWakeWord · foreground</text>
@@ -345,7 +345,7 @@
         <line x1="350" y1="262" x2="292" y2="326" stroke="#97a0ab" stroke-width="1.6" marker-end="url(#arrowA)"/>
       </svg>
       <div class="legend">
-        <span><i style="background:#ff8c6b"></i>SOTTO app (phone)</span>
+        <span><i style="background:#ff8c6b"></i>sotto app (phone)</span>
         <span><i style="background:#5fd3c4"></i>Encrypted transport</span>
         <span><i style="background:#b69cff"></i>Speech models</span>
         <span><i style="background:#ffb454"></i>Mac compute</span>
@@ -359,7 +359,7 @@
   <div class="wrap">
     <p class="seclabel">04 · Networking</p>
     <h2>Dial the Mac by key, not IP</h2>
-    <p class="lead muted">The phone reaches the Mac through <a href="https://www.iroh.computer/" target="_blank" rel="noopener">iroh</a>: a direct, end-to-end-encrypted peer-to-peer link where you dial the Mac by its public key rather than an IP address. It runs inside the app, not as a system VPN, so it never touches Android's single VPN slot, which leaves Sotto free of any particular network setup.</p>
+    <p class="lead muted">The phone reaches the Mac through <a href="https://www.iroh.computer/" target="_blank" rel="noopener">iroh</a>: a direct, end-to-end-encrypted peer-to-peer link where you dial the Mac by its public key rather than an IP address. It runs inside the app, not as a system VPN, so it never touches Android's single VPN slot, which leaves sotto free of any particular network setup.</p>
     <div class="diagram">
       <div class="cap"><span class="fig">FIG 2</span> Transport &amp; traffic split</div>
       <svg viewBox="0 0 1000 380" role="img" aria-label="Transport and traffic split">
@@ -388,7 +388,7 @@
         <text x="300" y="120" class="flowlbl" fill="#97a0ab">other apps ▸</text>
         <line x1="672" y1="82" x2="742" y2="82" stroke="#97a0ab" stroke-width="1.4" marker-end="url(#nf)"/>
         <line x1="244" y1="210" x2="560" y2="290" stroke="#5fd3c4" stroke-width="1.8" marker-end="url(#na)"/>
-        <text x="398" y="220" text-anchor="middle" class="flowlbl" fill="#5fd3c4">SOTTO ▸ iroh direct</text>
+        <text x="398" y="220" text-anchor="middle" class="flowlbl" fill="#5fd3c4">sotto ▸ iroh direct</text>
         <line x1="345" y1="290" x2="244" y2="222" stroke="#97a0ab" stroke-width="1.2" stroke-dasharray="3 3" marker-end="url(#nf)"/>
         <line x1="510" y1="308" x2="560" y2="300" stroke="#97a0ab" stroke-width="1.2" stroke-dasharray="3 3" marker-end="url(#nf)"/>
       </svg>
@@ -401,7 +401,7 @@
 
     <div class="callout teal">
       <span class="ct">Decision · transport</span>
-      The app links to the Mac with <b>iroh</b>, dialing its public key over a direct encrypted QUIC connection that punches through NAT, with a self-hostable relay as fallback. Because iroh lives in the app rather than the OS, the phone's one VPN slot stays free: run whatever commercial VPN you like for general browsing, or none, and exclude the Sotto app from it via split tunneling so the link stays direct. Reaching your own home needs no anonymizing.
+      The app links to the Mac with <b>iroh</b>, dialing its public key over a direct encrypted QUIC connection that punches through NAT, with a self-hostable relay as fallback. Because iroh lives in the app rather than the OS, the phone's one VPN slot stays free: run whatever commercial VPN you like for general browsing, or none, and exclude the sotto app from it via split tunneling so the link stays direct. Reaching your own home needs no anonymizing.
     </div>
 
     <h3>No coordinator, no shared secret</h3>
@@ -410,7 +410,7 @@
     <ul class="clean">
       <li><b>App-level, not a VPN.</b> iroh runs inside the app over QUIC, so it consumes no system VPN slot and needs no TUN device or elevated networking.</li>
       <li><b>No public attack surface by default.</b> The Mac is dialed by key and answers only authenticated iroh peers, with no internet-facing port to find or forward. Users who want a relay-free direct link can opt into a directly-reachable posture instead: a single, allowlist-gated iroh port (WireGuard-class exposure), detailed in the transport spec.</li>
-      <li><b>Bring any VPN, or none.</b> Sotto is indifferent to your commercial VPN; exclude the app via split tunneling for the direct path, or let it ride the relay through the VPN. See the <a href="networking.md">networking guide</a> for the per-app split-tunnel steps.</li>
+      <li><b>Bring any VPN, or none.</b> sotto is indifferent to your commercial VPN; exclude the app via split tunneling for the direct path, or let it ride the relay through the VPN. See the <a href="networking.md">networking guide</a> for the per-app split-tunnel steps.</li>
       <li><b>Degrades, doesn't die.</b> Off-network, or with the Mac asleep, the phone answers from the on-device Gemma 4 E4B model until the link is back.</li>
     </ul>
   </div>
@@ -471,7 +471,7 @@
     </div>
     <div class="callout coral">
       <span class="ct">Decision · buy now, upgrade later</span>
-      Sotto runs on the 48GB M4 Pro, available now. The M5 mini slipped past WWDC and is expected in fall 2026; its real LLM uplift is moderate (~15 to 25 percent, mostly wider memory bandwidth), and the "4x AI" headline refers to the Neural Engine, not token throughput. The M5 Pro is therefore a documented future upgrade path, not a blocker: Apple Silicon holds value, so a later swap costs only modest depreciation. The 64GB SKU was pulled in the DRAM shortage, fixing 48GB as the ceiling.
+      sotto runs on the 48GB M4 Pro, available now. The M5 mini slipped past WWDC and is expected in fall 2026; its real LLM uplift is moderate (~15 to 25 percent, mostly wider memory bandwidth), and the "4x AI" headline refers to the Neural Engine, not token throughput. The M5 Pro is therefore a documented future upgrade path, not a blocker: Apple Silicon holds value, so a later swap costs only modest depreciation. The 64GB SKU was pulled in the DRAM shortage, fixing 48GB as the ceiling.
     </div>
   </div>
 </section>
@@ -481,16 +481,16 @@
   <div class="wrap">
     <p class="seclabel">07 · The brain</p>
     <h2>Gemma 4, and which variant</h2>
-    <p class="lead muted"><a href="https://ollama.com/library/gemma4" target="_blank" rel="noopener">Gemma 4</a> (April 2026, Apache 2.0) is the standout bang-for-size open family. The choice between sizes is a latency-versus-quality dial. Sotto runs one model on the Mac and a small one on the phone.</p>
+    <p class="lead muted"><a href="https://ollama.com/library/gemma4" target="_blank" rel="noopener">Gemma 4</a> (April 2026, Apache 2.0) is the standout bang-for-size open family. The choice between sizes is a latency-versus-quality dial. sotto runs one model on the Mac and a small one on the phone.</p>
     <div class="tablewrap"><table>
       <thead><tr><th>Variant</th><th>Profile</th><th>Role</th></tr></thead>
       <tbody>
         <tr><td><b>E2B / E4B</b></td><td>2B / 4B edge · <span class="mono-sm">native audio in</span></td><td><b>On-device fallback.</b> Lives on the phone for no-network use; audio input can skip a separate STT step.</td></tr>
         <tr><td><b>26B MoE</b></td><td>3.8B active params</td><td><b>Mac candidate.</b> Low active-parameter count means fast tokens, but it trails the 31B on tool and agent tasks.</td></tr>
-        <tr><td><b>31B Dense</b></td><td>frontier-for-size</td><td><b>The Mac model.</b> Best on tool and agent tasks in Sotto's evaluations, and fast enough to talk on MLX.</td></tr>
+        <tr><td><b>31B Dense</b></td><td>frontier-for-size</td><td><b>The Mac model.</b> Best on tool and agent tasks in sotto's evaluations, and fast enough to talk on MLX.</td></tr>
       </tbody>
     </table></div>
-    <p>Every turn on the Mac runs on <b>one model</b>, the recommended one. It is chosen by measuring each candidate on Sotto's own work: tool use, multi-step tasks, the safety floor, and how fast it starts talking. The <a href="evaluations.html">model evaluations</a> page names the current pick and shows how every candidate compared. Either app can switch to another model. <b>E4B</b> runs on the phone as the offline safety net.</p>
+    <p>Every turn on the Mac runs on <b>one model</b>, the recommended one. It is chosen by measuring each candidate on sotto's own work: tool use, multi-step tasks, the safety floor, and how fast it starts talking. The <a href="evaluations.html">model evaluations</a> page names the current pick and shows how every candidate compared. Either app can switch to another model. <b>E4B</b> runs on the phone as the offline safety net.</p>
     <div class="callout teal">
       <span class="ct">Serving</span>
       Serving runs on <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> (<code>ollama run gemma4</code>, OpenAI-compatible) and graduates to <a href="https://github.com/ml-explore/mlx-lm" target="_blank" rel="noopener">MLX / mlx-lm</a> on the hot path for higher tokens-per-second on Apple Silicon. Both run <b>natively</b> on the Mac for Metal acceleration, a constraint the deployment section turns on.
@@ -505,7 +505,7 @@
     <h2>Speech-to-text and text-to-speech</h2>
     <div class="callout coral">
       <span class="ct">Shipped path: on-device</span>
-      Sotto runs speech <b>on the phone</b>. The client does streaming STT and TTS locally (sherpa-onnx) and exchanges only text with the Mac, because that is materially faster (no audio round-trips) and works fully offline. The Mac-side Parakeet and Kokoro stack described below is the <b>optional server path</b>: it stays implemented and test-covered as a fallback for a future non-phone client, but the phone does not use it today.
+      sotto runs speech <b>on the phone</b>. The client does streaming STT and TTS locally (sherpa-onnx) and exchanges only text with the Mac, because that is materially faster (no audio round-trips) and works fully offline. The Mac-side Parakeet and Kokoro stack described below is the <b>optional server path</b>: it stays implemented and test-covered as a fallback for a future non-phone client, but the phone does not use it today.
     </div>
     <h3>STT · Parakeet V3, with a Whisper fallback (optional, server-side)</h3>
     <p><a href="https://github.com/FluidInference/FluidAudio" target="_blank" rel="noopener">NVIDIA Parakeet V3</a> is the speed leader on Apple Silicon: it predicts the whole utterance at once for ~80ms-class latency and runs on the Neural Engine via <a href="https://github.com/FluidInference/FluidAudio" target="_blank" rel="noopener">FluidAudio</a> or a <a href="https://github.com/senstella/parakeet-mlx" target="_blank" rel="noopener">parakeet-mlx</a> server. <a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a> (Large V3 Turbo, Metal) is the multilingual fallback, and <a href="https://github.com/usefulsensors/moonshine" target="_blank" rel="noopener">Moonshine</a> is the path to true streaming later.</p>
@@ -513,15 +513,15 @@
     <p><a href="https://github.com/hexgrad/kokoro" target="_blank" rel="noopener">Kokoro</a> is an 82M-parameter model that sounds close to far larger systems and runs faster than real-time. It is served through <a href="https://github.com/remsky/Kokoro-FastAPI" target="_blank" rel="noopener">Kokoro-FastAPI</a>, which exposes a streaming OpenAI-compatible <code>/v1/audio/speech</code> endpoint so playback starts on the first sentence.</p>
     <div class="callout">
       <span class="ct">Proven reference</span>
-      A documented March 2026 build (whisper.cpp + Ollama + Kokoro on Apple Silicon) reports sub-3-second conversational turns fully offline. Sotto upgrades each stage and adds the encrypted phone link, so the latency budget is realistic rather than aspirational.
+      A documented March 2026 build (whisper.cpp + Ollama + Kokoro on Apple Silicon) reports sub-3-second conversational turns fully offline. sotto upgrades each stage and adds the encrypted phone link, so the latency budget is realistic rather than aspirational.
     </div>
 
     <h3>Wake word · a phrase-trained model, tuned to you</h3>
-    <p>"Hey Sotto" is spotted on-device by a phrase-trained <a href="https://github.com/dscripka/openWakeWord" target="_blank" rel="noopener">openWakeWord</a> model on TFLite (an open-vocabulary keyword spotter under-triggered badly on this phrase). Its detection threshold is not a guess: across ~30 real utterances (normal, quiet, loud, far-field, high and low pitch) the model's confidence peaked between <b>0.13 and 0.76</b>, while every adversarial near-miss ("auto", "photo", "risotto", even "sotto voce") stayed at or below <b>0.11</b>. The shipped default sits at <b>0.30</b>, catching ~95% of real utterances with a 0.19 margin over the false-positive ceiling. Enrollment ("say Hey Sotto five times") then refines that threshold per person from their own voice, mic, and room, with a live oscilloscope of the score so you can watch it land.</p>
+    <p>"Hey sotto" is spotted on-device by a phrase-trained <a href="https://github.com/dscripka/openWakeWord" target="_blank" rel="noopener">openWakeWord</a> model on TFLite (an open-vocabulary keyword spotter under-triggered badly on this phrase). Its detection threshold is not a guess: across ~30 real utterances (normal, quiet, loud, far-field, high and low pitch) the model's confidence peaked between <b>0.13 and 0.76</b>, while every adversarial near-miss ("auto", "photo", "risotto", even "sotto voce") stayed at or below <b>0.11</b>. The shipped default sits at <b>0.30</b>, catching ~95% of real utterances with a 0.19 margin over the false-positive ceiling. Enrollment ("say Hey sotto five times") then refines that threshold per person from their own voice, mic, and room, with a live oscilloscope of the score so you can watch it land.</p>
 
     <h3>Voice match · text-dependent, and honest about it</h3>
     <p>Enrollment optionally sets up an "only wake for my voice" gate. The first attempt used a general, <i>text-independent</i> speaker model, and measuring it on-device was a lesson: on a ~0.8-second, identical phrase a general speaker embedding is dominated by <i>what</i> was said, not <i>who</i> said it (about <b>17% equal-error-rate</b>, barely a filter). "Hey Siri" and "Hey Google" avoid this by using <i>text-dependent</i> speaker verification trained on the fixed wake phrase (<a href="https://machinelearning.apple.com/research/personalized-hey-siri" target="_blank" rel="noopener">Apple: 4.3% EER</a>; <a href="https://arxiv.org/abs/1710.10467" target="_blank" rel="noopener">Google GE2E: 2.4%</a>).</p>
-    <p>So Sotto trains its own: a small text-dependent GE2E d-vector on "Hey Sotto", on the <b>same mel front-end the wake detector already runs</b>, exported to a ~1.4&nbsp;MB TFLite model. On held-out speakers it reaches <b>~1.5% EER</b> (a synthetic figure; real rooms and real impostors run higher), a 10&times; improvement, in the same league as the commercial assistants. Enrollment shows you a plain <b>Weak / Fair / Strong</b> readout of how distinct your voice is from a bank of reference voices, and sets your personal acceptance threshold in the gap between you and the nearest of them.</p>
+    <p>So sotto trains its own: a small text-dependent GE2E d-vector on "Hey sotto", on the <b>same mel front-end the wake detector already runs</b>, exported to a ~1.4&nbsp;MB TFLite model. On held-out speakers it reaches <b>~1.5% EER</b> (a synthetic figure; real rooms and real impostors run higher), a 10&times; improvement, in the same league as the commercial assistants. Enrollment shows you a plain <b>Weak / Fair / Strong</b> readout of how distinct your voice is from a bank of reference voices, and sets your personal acceptance threshold in the gap between you and the nearest of them.</p>
     <figure style="margin:18px 0 4px">
       <svg viewBox="0 0 640 250" role="img" aria-label="Speaker model training: held-out equal-error-rate falls from 9% to about 1.5% over 60 epochs." style="width:100%;height:auto;background:#11151B;border:1px solid #2A323D;border-radius:12px">
 <line x1="46" y1="220.0" x2="624" y2="220.0" stroke="#2A323D" stroke-width="1" opacity="0.5"/><text x="38" y="224.0" fill="#6C7682" font-size="11" text-anchor="end">0%</text><line x1="46" y1="179.6" x2="624" y2="179.6" stroke="#2A323D" stroke-width="1" opacity="0.5"/><text x="38" y="183.6" fill="#6C7682" font-size="11" text-anchor="end">2%</text><line x1="46" y1="139.2" x2="624" y2="139.2" stroke="#2A323D" stroke-width="1" opacity="0.5"/><text x="38" y="143.2" fill="#6C7682" font-size="11" text-anchor="end">4%</text><line x1="46" y1="98.8" x2="624" y2="98.8" stroke="#2A323D" stroke-width="1" opacity="0.5"/><text x="38" y="102.8" fill="#6C7682" font-size="11" text-anchor="end">6%</text><line x1="46" y1="58.4" x2="624" y2="58.4" stroke="#2A323D" stroke-width="1" opacity="0.5"/><text x="38" y="62.4" fill="#6C7682" font-size="11" text-anchor="end">8%</text><line x1="46" y1="18.0" x2="624" y2="18.0" stroke="#2A323D" stroke-width="1" opacity="0.5"/><text x="38" y="22.0" fill="#6C7682" font-size="11" text-anchor="end">10%</text>
@@ -538,7 +538,7 @@
     </figure>
     <div class="callout coral">
       <span class="ct">Personalization, not authentication</span>
-      Voice match is a convenience gate, never a lock. A ~0.7-second phrase is little audio to verify a speaker on, and any such check is defeatable by a good imitation or a recording (the assistants say the same of their own). It reduces the TV and other people waking Sotto; it does not secure anything. Every sensitive action still asks for explicit, per-use confirmation, and that consent layer is the real gate.
+      Voice match is a convenience gate, never a lock. A ~0.7-second phrase is little audio to verify a speaker on, and any such check is defeatable by a good imitation or a recording (the assistants say the same of their own). It reduces the TV and other people waking sotto; it does not secure anything. Every sensitive action still asks for explicit, per-use confirmation, and that consent layer is the real gate.
     </div>
   </div>
 </section>
@@ -557,7 +557,7 @@
   <div class="wrap">
     <p class="seclabel">09 · The app stack</p>
     <h2>Native Kotlin, not a cross-platform framework</h2>
-    <p class="lead muted">Sotto lives on deep OS integration: the assistant role, a foreground wake-word service, raw audio capture, Shizuku, the notification listener, telephony. That is exactly where cross-platform frameworks pay a bridge tax for no benefit, especially for an Android-only app on GrapheneOS.</p>
+    <p class="lead muted">sotto lives on deep OS integration: the assistant role, a foreground wake-word service, raw audio capture, Shizuku, the notification listener, telephony. That is exactly where cross-platform frameworks pay a bridge tax for no benefit, especially for an Android-only app on GrapheneOS.</p>
     <div class="tablewrap"><table>
       <thead><tr><th>Option</th><th>Fit</th><th>Verdict</th></tr></thead>
       <tbody>
@@ -750,7 +750,7 @@
 
       <div class="figure"><div class="phone"><div class="screen">
         <div class="pstatus"><span>9:41</span><span>✦ 5G ▮▮▮ 86</span></div>
-        <div class="pbar"><span class="ttl">SOTTO</span><span class="chipm">31B</span></div>
+        <div class="pbar"><span class="ttl">sotto</span><span class="chipm">31B</span></div>
         <div class="pbody"><div class="orbwrap">
           <div class="orb"><span class="mic">◉</span></div>
           <div class="listening">Listening</div>
@@ -768,7 +768,7 @@
           <div class="brow"><div class="bubble user">Yes, and remind me Friday 9am</div></div>
           <div class="brow"><div class="bubble bot">Done ✓ checklist saved to this project, reminder set Fri 9:00.</div></div>
         </div>
-        <div class="inputbar"><div class="field">Message SOTTO…</div><span class="si">◉</span><span class="si">▸</span></div>
+        <div class="inputbar"><div class="field">Message sotto…</div><span class="si">◉</span><span class="si">▸</span></div>
         <div class="scrim"></div>
         <div class="drawer">
           <div class="dh">Projects</div>
@@ -783,7 +783,7 @@
         <div class="pstatus"><span>9:41</span><span>✦ 5G ▮▮▮ 86</span></div>
         <div class="pbar"><span class="ic">‹</span><span class="ttl" style="font-size:14px">Tools &amp; Permissions</span></div>
         <div class="pbody" style="padding:12px; overflow-y:auto">
-          <div class="summ">SOTTO can currently: <b>send SMS · set alarms · read calendar</b></div>
+          <div class="summ">sotto can currently: <b>send SMS · set alarms · read calendar</b></div>
           <div class="grp">Communication</div>
           <div class="trow"><span class="rdot md"></span><div class="tn">Send SMS<small>permission: SMS</small></div><span class="pbadge">SMS</span><div class="tg on"></div></div>
           <div class="trow"><span class="rdot lo"></span><div class="tn">Read notifications<small>notification listener</small></div><span class="pbadge">NOTIF</span><div class="tg"></div></div>
@@ -806,7 +806,7 @@
           <div class="srow"><span class="sk">Link</span><span class="sv">iroh · direct to mac<small>encrypted P2P</small></span></div>
           <div class="srow"><span class="sk">Model</span><span class="sv">Gemma 4 · 31B ▾<small>recommended</small></span></div>
           <div class="srow"><span class="sk">Voice</span><span class="sv">Kokoro · Heart ▾</span></div>
-          <div class="srow"><span class="sk">Wake</span><span class="sv">"Hey Sotto" · <span class="ok">on</span></span></div>
+          <div class="srow"><span class="sk">Wake</span><span class="sv">"Hey sotto" · <span class="ok">on</span></span></div>
           <div class="srow"><span class="sk">STT</span><span class="sv">Parakeet · Neural Engine</span></div>
           <div class="srow"><span class="sk">Relay</span><span class="sv">self-hosted ▾<small>fallback, no direct path</small></span></div>
           <div class="testbtn">▸ Test the voice loop</div>
@@ -856,11 +856,11 @@
         <line x1="302" y1="250" x2="426" y2="250" stroke="#ff8c6b" stroke-width="1.4" marker-end="url(#tc)" opacity=".7"/>
         <line x1="560" y1="250" x2="688" y2="250" stroke="#ff8c6b" stroke-width="1.4" marker-end="url(#tc)" opacity=".7"/>
         <line x1="712" y1="250" x2="898" y2="250" stroke="#ffb454" stroke-width="1.4" marker-end="url(#t2)" opacity=".55"/>
-        <text x="495" y="318" text-anchor="middle" class="flowlbl" fill="#97a0ab">A disabled capability is never callable. The model tells you to enable it in the Sotto app.</text>
+        <text x="495" y="318" text-anchor="middle" class="flowlbl" fill="#97a0ab">A disabled capability is never callable. The model tells you to enable it in the sotto app.</text>
       </svg>
     </div>
     <h3>Two-tier exposure</h3>
-    <p>Only <b>enabled</b> tools are passed to the model as callable function schemas, which keeps the callable surface small, the context lean, and tool selection accurate. <b>Disabled</b> tools are not callable at all: the model receives only their name and a one-line description, flagged off. So when you ask for something it cannot do, it says so plainly, for example <i>"I don't have access to Send SMS right now; you can enable it in the Sotto app's Tools screen,"</i> rather than inventing a call it cannot make.</p>
+    <p>Only <b>enabled</b> tools are passed to the model as callable function schemas, which keeps the callable surface small, the context lean, and tool selection accurate. <b>Disabled</b> tools are not callable at all: the model receives only their name and a one-line description, flagged off. So when you ask for something it cannot do, it says so plainly, for example <i>"I don't have access to Send SMS right now; you can enable it in the sotto app's Tools screen,"</i> rather than inventing a call it cannot make.</p>
     <div class="tablewrap"><table>
       <thead><tr><th>Tool</th><th>Backed by</th><th>Risk</th></tr></thead>
       <tbody>
@@ -876,7 +876,7 @@
       <li><b>Off by default.</b> A fresh install can talk and answer, nothing more. You opt in to each capability.</li>
       <li><b>Visible, not callable.</b> Disabled tools reach the model as a name plus one-line description only, so it can point you to the app to enable one but can never invoke it.</li>
       <li><b>Tool toggle, then OS permission.</b> Flipping a tool on triggers the matching Android permission prompt or Shizuku authorization. Two gates, not one.</li>
-      <li><b>Shizuku is optional, and only for the elevated tier.</b> Everyday actions (send SMS, place calls, alarms, calendar, notifications) are ordinary Android permissions and need nothing extra. Only the three ADB-level tools (toggle settings, app control, and location when it goes through Shizuku) require it. It cannot be bundled or self-started: by Android's security model an app cannot grant itself elevated access, so you install the Shizuku app once and start its service yourself (a one-time wired ADB command, or wireless-debugging pairing with no PC, or automatically on a rooted device). Sotto ships only the Shizuku client stub; the privileged service stays a separate, user-started process, which is the point, the elevated grant is one you make, not one the app arranges for itself.</li>
+      <li><b>Shizuku is optional, and only for the elevated tier.</b> Everyday actions (send SMS, place calls, alarms, calendar, notifications) are ordinary Android permissions and need nothing extra. Only the three ADB-level tools (toggle settings, app control, and location when it goes through Shizuku) require it. It cannot be bundled or self-started: by Android's security model an app cannot grant itself elevated access, so you install the Shizuku app once and start its service yourself (a one-time wired ADB command, or wireless-debugging pairing with no PC, or automatically on a rooted device). sotto ships only the Shizuku client stub; the privileged service stays a separate, user-started process, which is the point, the elevated grant is one you make, not one the app arranges for itself.</li>
       <li><b>Confirmation tier.</b> High-risk tools are set to "ask every time," so the model proposes and you approve.</li>
       <li><b>Per-project overrides.</b> A Work project allows calendar and SMS while a default chat allows neither.</li>
       <li><b>Visible at a glance.</b> The summary line and the system prompt both state exactly what is enabled.</li>
@@ -1017,7 +1017,7 @@ sotto/
     <div class="phase"><div class="pn">4</div><div><h4>Assistant role + tools</h4><p>The assistant role for gesture invocation, the tool registry, and the permissions screen, wiring native actions and the Shizuku bridge behind their toggles.</p></div></div>
     <div class="phase"><div class="pn">5</div><div><h4>Package &amp; open-source</h4><p>The server wrapped as the Mac app and the compose files, with quickstarts, pinned versions, and defaults. The public release.</p></div></div>
     <div class="phase"><div class="pn">6</div><div><h4>Global memory</h4><p>The memories table, retrieval, and the management API, scoped per project, fully user-controlled.</p></div></div>
-    <p class="muted">Self-hosting? The <a href="setup.md">phase-by-phase setup guide</a> walks you through standing Sotto up one roadmap phase at a time, from the iroh link to voice and tools, and points at the right detailed guide for each step.</p>
+    <p class="muted">Self-hosting? The <a href="setup.md">phase-by-phase setup guide</a> walks you through standing sotto up one roadmap phase at a time, from the iroh link to voice and tools, and points at the right detailed guide for each step.</p>
   </div>
 </section>
 
@@ -1035,7 +1035,7 @@ sotto/
       <li><b>Audio is ephemeral.</b> Transcribe, act, discard. Only the rolling text context is kept.</li>
       <li><b>The tool audit is off by default.</b> The Mac can keep an append-only trail of tool calls and permission grants, but it retains nothing unless you enable it, and then records the metadata (which tool, the risk, the consent, the outcome), never the argument content, unless you explicitly turn on a debug mode that tells you it is logging it.</li>
     </ul>
-    <p class="muted">Working on Sotto, or found a security issue? The <a href="contributing.md">contributing and governance guide</a> covers how to contribute, how to report a vulnerability privately, and what the AGPL-3.0 license means when you self-host or redistribute.</p>
+    <p class="muted">Working on sotto, or found a security issue? The <a href="contributing.md">contributing and governance guide</a> covers how to contribute, how to report a vulnerability privately, and what the AGPL-3.0 license means when you self-host or redistribute.</p>
   </div>
 </section>
 
@@ -1061,9 +1061,9 @@ sotto/
 
 <footer>
   <div class="wrap">
-    <p><b>Sotto</b> · design · rev 1.7 · compiled June 2026.<br>
+    <p><b>sotto</b> · design · rev 1.7 · compiled June 2026.<br>
     Consolidates the system (Part I) and the client &amp; deployment (Part II) into one page.<br>
-    Codename: Sotto (<i>sotto voce</i>, "in a low voice"). Wireframes are low-fidelity intent. Latency and operating-cost figures are estimates (San Diego SDG&amp;E ~45¢/kWh); benchmark and verify current hardware, prices, and library versions before building.</p>
+    Codename: sotto (<i>sotto voce</i>, "in a low voice"). Wireframes are low-fidelity intent. Latency and operating-cost figures are estimates (San Diego SDG&amp;E ~45¢/kWh); benchmark and verify current hardware, prices, and library versions before building.</p>
     <p><a href="privacy.html">Privacy policy</a></p>
   </div>
 </footer>

@@ -1,4 +1,4 @@
-# Convenience targets for the SOTTO macOS supervisor.
+# Convenience targets for the sotto macOS supervisor.
 # The component gate (see ../CLAUDE.md) is `make lint test`.
 .PHONY: build test lint package clean
 
@@ -11,7 +11,7 @@ test:
 lint:
 	swiftformat --lint . && swiftlint
 
-# Assemble dist/Sotto.app and dist/Sotto-<version>.dmg. Set SOTTO_CODESIGN_IDENTITY
+# Assemble dist/sotto.app and dist/sotto-<version>.dmg. Set SOTTO_CODESIGN_IDENTITY
 # to sign for distribution; see README.md for notarization.
 package:
 	./scripts/package.sh

@@ -14,10 +14,10 @@ public struct PanelService: Identifiable, Equatable {
     /// surface with no supervisor behind it).
     public let telemetry: ServiceTelemetry?
     /// Whether this service is an adopted external instance (running, but managed
-    /// outside Sotto), so it reports no telemetry and the UI can say where it came
+    /// outside sotto), so it reports no telemetry and the UI can say where it came
     /// from rather than leaving the blank readings unexplained (issue #380).
     public let isExternal: Bool
-    /// How the model engine compares with the version Sotto is tested with. Only the
+    /// How the model engine compares with the version sotto is tested with. Only the
     /// Ollama row carries one; every other service leaves it nil.
     public let engine: EngineStatus?
 
@@ -47,7 +47,7 @@ public struct PanelService: Identifiable, Equatable {
     }
 }
 
-/// The branded menu-bar panel: the SOTTO wordmark, a live master waveform tied to fleet
+/// The branded menu-bar panel: the sotto wordmark, a live master waveform tied to fleet
 /// health, one channel strip per service, and compact footer actions.
 ///
 /// The panel is presentation only. Every action is an injected closure the executable
@@ -138,7 +138,7 @@ public struct PanelView: View {
     private var header: some View {
         let presentation = HealthPresentation(for: health)
         return HStack {
-            Text("SOTTO")
+            Text("sotto")
                 .font(SottoFont.wordmark(size: 15))
                 .tracking(1.5)
                 .foregroundStyle(SottoColor.mint)
@@ -227,7 +227,7 @@ public struct PanelView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Button("Open Sotto", action: onOpenWorkspace)
+            Button("Open sotto", action: onOpenWorkspace)
                 .foregroundStyle(SottoColor.mint)
             Button("Pair a device", action: onPair)
                 .foregroundStyle(SottoColor.amber)

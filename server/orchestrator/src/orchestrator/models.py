@@ -90,7 +90,7 @@ class Chat(Base):
     title: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
     # Where the chat started: ``app`` (typed, or voice mode in the app) or ``wake``
-    # (the "Hey Sotto" overlay). A wake chat starts hidden until it becomes a
+    # (the "Hey sotto" overlay). A wake chat starts hidden until it becomes a
     # conversation (chat organization, voice commands).
     origin: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'app'"))
     hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())

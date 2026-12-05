@@ -1,6 +1,6 @@
-# SOTTO Orchestrator
+# sotto Orchestrator
 
-A FastAPI service that exposes an OpenAI-compatible HTTP surface for the SOTTO
+A FastAPI service that exposes an OpenAI-compatible HTTP surface for the sotto
 platform. It currently ships stubs for the agent loop and the chat/project
 store so the wiring can be exercised end to end before the real
 implementations land.
@@ -62,7 +62,7 @@ uv run pytest
 
 ## Evaluation
 
-The `sotto-eval` CLI runs the Sotto Evaluation suite (#379), a deterministic
+The `sotto-eval` CLI runs the sotto Evaluation suite (#379), a deterministic
 model-fitness harness that scores a model tag against the real prompt
 assembly, tool schemas, and agent loop rather than a generic benchmark. Run
 `uv run sotto-eval --help` for the full flag list, or see

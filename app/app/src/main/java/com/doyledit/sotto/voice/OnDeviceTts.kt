@@ -55,7 +55,7 @@ import kotlin.coroutines.coroutineContext
  *
  * Arguments:
  *     appContext: The application context; assets, audio, and the files dir come from it.
- *     holdsAssistantRole: Whether Sotto is the phone's assistant, which decides how spoken
+ *     holdsAssistantRole: Whether sotto is the phone's assistant, which decides how spoken
  *         replies are routed (issue #289). Read once, on the first reply, off the main thread.
  */
 class OnDeviceTts(
@@ -78,7 +78,7 @@ class OnDeviceTts(
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
-    // Spoken-reply audio, routed as assistant speech only while Sotto actually holds the
+    // Spoken-reply audio, routed as assistant speech only while sotto actually holds the
     // assistant role and as media otherwise, since the system mutes assistant-usage audio for an
     // app that is not the registered assistant (see [speechAudioUsage]). Resolved lazily, on the
     // first spoken reply rather than at construction: reading the role is a binder call, and the

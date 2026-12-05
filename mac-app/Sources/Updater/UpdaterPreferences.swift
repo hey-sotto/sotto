@@ -5,7 +5,7 @@ import Foundation
 
 /// The three things the updater remembers between launches.
 public protocol UpdaterPreferences: AnyObject, Sendable {
-    /// Whether Sotto checks the feed on its own.
+    /// Whether sotto checks the feed on its own.
     var checksAutomatically: Bool { get set }
     /// When the feed was last checked, or nil.
     var lastCheck: Date? { get set }

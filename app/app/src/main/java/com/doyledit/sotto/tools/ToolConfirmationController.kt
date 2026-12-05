@@ -68,7 +68,7 @@ sealed interface ToolConfirmationEffect {
  * the app is on screen and clears the moment the confirmation resolves, is cancelled, or is
  * replaced by the next queued card.
  *
- * When the owner is talking to Sotto (in-app voice mode or the wake overlay), a card would defeat
+ * When the owner is talking to sotto (in-app voice mode or the wake overlay), a card would defeat
  * the point of hands-free, so an open voice surface registers a [VoiceConfirmer] with
  * [registerVoice], and a request arriving while one is registered and [VoiceConfirmer.canAsk]
  * allows it is asked out loud instead: no card, no tray alert (docs/specs/tools.md section 3.4).

@@ -1,4 +1,4 @@
-# Sotto Android app
+# sotto Android app
 
 The native Android client: the always-available voice client and the hands. Kotlin
 and Jetpack Compose with Material 3. It claims the Android assistant role, captures
@@ -87,7 +87,7 @@ barge-in tears it down and returns to Idle.
 Jetpack Compose + Material 3, Hilt, Kotlin Coroutines + Flow, OkHttp (HTTP + SSE
 via `okhttp-sse`, or its raw response body fed to the existing `ChatStreamParser`),
 Room + DataStore, WorkManager, `AudioRecord` / `AudioTrack`, sherpa-onnx for all
-on-device speech (streaming STT, Kokoro TTS, and the "Hey Sotto" keyword spotter),
+on-device speech (streaming STT, Kokoro TTS, and the "Hey sotto" keyword spotter),
 the Shizuku API, and kotlinx.serialization.
 
 The wake word runs on sherpa's `KeywordSpotter` rather than the openWakeWord /

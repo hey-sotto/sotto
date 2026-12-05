@@ -6,7 +6,7 @@ package com.doyledit.sotto.llm
 import kotlinx.coroutines.flow.Flow
 
 /**
- * The narrow seam between Sotto and whatever runtime executes the edge model on the phone.
+ * The narrow seam between sotto and whatever runtime executes the edge model on the phone.
  *
  * Keeping the seam this small is what lets the fallback's routing, prompting, and stream
  * envelope be unit-tested off-device: the only untestable part is the one implementation

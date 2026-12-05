@@ -105,7 +105,7 @@ cp -R "$K"/espeak-ng-data "$ASSETS/tts-en/"
 # *_dict files for English TTS, and they are ~16 MB of the bundle (ru_dict alone is 8 MB).
 find "$ASSETS/tts-en/espeak-ng-data" -maxdepth 1 -name '*_dict' ! -name 'en_dict' -delete
 
-# Wake word: the 3.3M-parameter gigaspeech KWS zipformer behind the "Hey Sotto" hotword
+# Wake word: the 3.3M-parameter gigaspeech KWS zipformer behind the "Hey sotto" hotword
 # service. It is an open-vocabulary keyword spotter, so the phrase is a line of BPE tokens in
 # keywords.txt rather than a per-phrase trained model, and it is ~100x smaller than the
 # dictation recognizer, which is what makes always-listening affordable on battery.

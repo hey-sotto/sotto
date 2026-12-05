@@ -77,7 +77,7 @@
                     .foregroundStyle(SottoColor.mint)
                     .sottoHeading()
                 PairingQRCode(ticket: ticket)
-                Text("Scan this with the Sotto app. A six-digit code will appear.")
+                Text("Scan this with the sotto app. A six-digit code will appear.")
                     .font(SottoFont.body(size: 13))
                     .foregroundStyle(SottoColor.slate)
                     .multilineTextAlignment(.center)
@@ -181,7 +181,7 @@
         @ViewBuilder let content: () -> Content
         var body: some View {
             VStack(spacing: 18) {
-                Text("SOTTO")
+                Text("sotto")
                     .font(SottoFont.wordmark(size: 13))
                     .tracking(1.5)
                     .foregroundStyle(SottoColor.slate)

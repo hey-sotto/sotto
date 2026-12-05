@@ -5,7 +5,7 @@ package com.doyledit.sotto.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// SOTTO brand palette, matching the design site (sotto.doyled-it.com): a warm amber
+// sotto brand palette, matching the design site (sotto.doyled-it.com): a warm amber
 // primary on a near-black canvas, with teal as the "connected / safe" secondary and soft
 // lavender for the speech pipeline. Amber leads, teal supports. Coral is reserved for
 // sensitive / error states and never co-occurs with amber as the sole distinguishing cue.

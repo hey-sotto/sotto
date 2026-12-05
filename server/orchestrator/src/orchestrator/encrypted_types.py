@@ -5,7 +5,7 @@
 
 These are the field-level half of the client-side-encrypted store (issue #311).
 Whole-database encryption (SQLCipher) was rejected: it needs a patched SQLite
-build (``pysqlcipher3``), a native dependency SOTTO does not ship, and it does not
+build (``pysqlcipher3``), a native dependency sotto does not ship, and it does not
 cover the Postgres deployment at all. Field-level encryption on the sensitive
 columns is pure-Python, portable across both dialects, and leaves indexes and
 foreign keys on identifier and timestamp columns intact so the store's queries

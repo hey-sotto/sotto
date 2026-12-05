@@ -10,7 +10,7 @@ import org.junit.Test
 
 /**
  * Unit tests for [AssistantRoleController] and the pre-Q settings reading behind it (issue
- * #289). Holding the assistant role is what makes the gesture reach Sotto at all, so the
+ * #289). Holding the assistant role is what makes the gesture reach sotto at all, so the
  * controller has to report the live answer (the user leaves the app to grant it and comes
  * back), and the legacy `assistant` secure setting has to be read as a component, not a
  * string compare that a similarly named package could satisfy.

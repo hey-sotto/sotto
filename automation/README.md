@@ -1,6 +1,6 @@
-# SOTTO autonomous engine
+# sotto autonomous engine
 
-This directory is the control surface for running SOTTO's roadmap autonomously.
+This directory is the control surface for running sotto's roadmap autonomously.
 Each issue goes through the pipeline in [`playbook.md`](playbook.md); the local
 runner drains ready issues back to back until none remain or a limit is hit. All
 state lives in GitHub and git, so any run resumes where the last one left off.

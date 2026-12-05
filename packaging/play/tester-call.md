@@ -8,11 +8,11 @@ shows.
 ## Post
 
 ```
-Looking for 12 Android testers for Sotto, a private voice assistant that runs on your own computer.
+Looking for 12 Android testers for sotto, a private voice assistant that runs on your own computer.
 
 Google requires a 14-day closed test with at least 12 testers before a new app can go public. That is the only reason for this post.
 
-What Sotto is: your phone is the microphone, a Mac at home is the brain, and an encrypted peer-to-peer link joins them. No cloud AI sees your voice or text. No account, no ads, no analytics. Open source (AGPL-3.0): https://github.com/hey-sotto/sotto
+What sotto is: your phone is the microphone, a Mac at home is the brain, and an encrypted peer-to-peer link joins them. No cloud AI sees your voice or text. No account, no ads, no analytics. Open source (AGPL-3.0): https://github.com/hey-sotto/sotto
 
 What you need:
 - An Android phone, Android 8 or newer, with an arm64 processor (most phones from the last several years). The download is large, around 600 MB, so use Wi-Fi.
@@ -20,7 +20,7 @@ What you need:
 - Without a Mac, you can still install the app and see onboarding and pairing. You cannot have a conversation. Your install still counts toward the 12, and that is useful help.
 
 What I am asking:
-1. Open <OPT_IN_LINK> on your phone, tap "Become a tester", and install Sotto.
+1. Open <OPT_IN_LINK> on your phone, tap "Become a tester", and install sotto.
 2. Stay opted in for 14 days in a row. If you opt out and back in, the count restarts. You do not have to use the app every day.
 3. If you can, try a voice command or two and tell me what broke. Bug reports go to https://github.com/hey-sotto/sotto/issues.
 

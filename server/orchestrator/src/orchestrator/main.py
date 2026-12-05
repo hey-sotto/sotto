@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-"""FastAPI application for the SOTTO orchestrator.
+"""FastAPI application for the sotto orchestrator.
 
 Exposes an OpenAI-compatible surface:
 
@@ -1201,9 +1201,9 @@ async def _shutdown_step(what: str, step: Awaitable[None]) -> None:
 
 
 app = FastAPI(
-    title="SOTTO Orchestrator",
+    title="sotto Orchestrator",
     version=__version__,
-    summary="OpenAI-compatible orchestration surface for SOTTO.",
+    summary="OpenAI-compatible orchestration surface for sotto.",
     lifespan=lifespan,
 )
 
@@ -1774,7 +1774,7 @@ def _recording_argument_content() -> bool:
     return _audit_log is not None and _audit_config.recording_argument_content
 
 
-# Name of the implicit project a stock client with no SOTTO routing falls back to.
+# Name of the implicit project a stock client with no sotto routing falls back to.
 DEFAULT_PROJECT_NAME = "default"
 
 # Cached id of the default project, resolved lazily on first use.
@@ -1790,7 +1790,7 @@ _default_project_lock = threading.Lock()
 def default_project() -> Project:
     """Return the default project, reusing the stored one across restarts.
 
-    A stock OpenAI SDK client that knows nothing about SOTTO projects sends no
+    A stock OpenAI SDK client that knows nothing about sotto projects sends no
     project id, so its turns fall back to this single implicit project (api.md
     section 7.3). The id is cached process-wide and recreated if the backing store
     no longer has it (for example after a test swaps in a fresh store). On a cold
@@ -1918,7 +1918,7 @@ def _resolve_project(project_id: str | None) -> Project:
     """Resolve the project a turn belongs to (api.md section 7.3, rules 3 and 4).
 
     An absent id falls back to the configured default project so a stock client
-    with no Sotto awareness still works; an unknown id is a 404 rather than a
+    with no sotto awareness still works; an unknown id is a 404 rather than a
     silent fallback, so a typo does not quietly answer from the wrong project.
 
     Arguments:
@@ -2173,7 +2173,7 @@ def _pick_id(header: str | None, body: str | None, *, field: str) -> str | None:
 
 
 def selected_model() -> str:
-    """Return the model Sotto runs, resolved on every call.
+    """Return the model sotto runs, resolved on every call.
 
     The model picked in an app wins, then ``SOTTO_MODEL``, then the recommended
     model from the packaged evaluation data.

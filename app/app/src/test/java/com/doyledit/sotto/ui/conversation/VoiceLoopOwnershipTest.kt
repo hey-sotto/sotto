@@ -95,7 +95,7 @@ class VoiceLoopOwnershipTest {
         val activity = VoiceOverlaySessionHost()
         activity.lifecycle.bindDictationOwnership(ownership, inApp, enabled = true, recreated = true)
         activity.toResumed()
-        // Home, then the overlay over the launcher, then Sotto comes back while the overlay is up.
+        // Home, then the overlay over the launcher, then sotto comes back while the overlay is up.
         activity.toHidden()
         val overlayHost = VoiceOverlaySessionHost()
         overlayHost.lifecycle.bindDictationOwnership(ownership, overlay, enabled = true)

@@ -13,7 +13,7 @@ import com.doyledit.sotto.assist.AssistMode
 /**
  * Bridges an assist gesture to the conversation screen (issue #289). The gesture lands in
  * [com.doyledit.sotto.MainActivity] before any screen exists, so it waits in the
- * [AssistInvocations] latch until this effect claims it, exactly the way a spotted "Hey Sotto"
+ * [AssistInvocations] latch until this effect claims it, exactly the way a spotted "Hey sotto"
  * does ([WakeWordHandoff]).
  *
  * A voice invocation opens the full-screen voice loop, which is what the user summoned the

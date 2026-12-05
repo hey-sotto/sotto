@@ -129,7 +129,7 @@ class WakeWord private constructor(context: Context) {
         WakeWordListener(
             source = MicrophoneFrameSource(),
             // The phrase-trained openWakeWord model replaces sherpa's open-vocabulary spotter,
-            // which under-triggered on "Hey Sotto" (issue #288). Its front-end and classifier
+            // which under-triggered on "Hey sotto" (issue #288). Its front-end and classifier
             // run on TFLite (see TfliteOwwRuntime); SherpaWakeWordEngine is retained for reference.
             // The detection threshold is the per-user value (enrollment calibration or the manual
             // slider), read at build time; a change re-arms the service to pick it up (#390).

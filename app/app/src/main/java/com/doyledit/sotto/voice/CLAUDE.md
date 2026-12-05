@@ -12,7 +12,7 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
 - `StreamingSpeechSegmenter` hands each completed sentence of the streaming reply to
   `OnDeviceTts.startStreaming`/`submit` as the model generates, so the first words are audible before
   the reply finishes.
-- **The loop is half-duplex: the mic is closed while a reply plays.** Listening through Sotto's own
+- **The loop is half-duplex: the mic is closed while a reply plays.** Listening through sotto's own
   loud `USAGE_ASSISTANT` TTS let the recognizer transcribe it and trip false barge-ins that cut
   replies off (platform AEC is best-effort). Push-to-talk still interrupts by holding the button.
   `BargeInDetector` is kept for a future full-duplex pass (tuning against real echo cancellation is
@@ -76,7 +76,7 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   warm. **In-app voice mode and composer dictation therefore stop capturing when the app leaves the
   screen** (Home, another app, screen off): the engine is cancelled at ON_STOP, a composer partial
   is lost, and the voice loop reopens its mic on return.
-- **While Sotto is off screen the wake listener gets the mic back** (`AppMicPolicy`, driven by
+- **While sotto is off screen the wake listener gets the mic back** (`AppMicPolicy`, driven by
   `WakeWordHandoff` from lifecycle events, since the window recomposer is paused at ON_STOP): with
   the app away (voice mode up or a composer capture just cancelled), it awaits the recorder's
   release (`awaitReleased`, bounded 2 s) and then resumes the listener; with voice mode up it
@@ -111,7 +111,7 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
 
 ## Spoken tool confirmation
 
-High-risk tools are confirmed out loud when the owner is talking to Sotto. An open voice surface
+High-risk tools are confirmed out loud when the owner is talking to sotto. An open voice surface
 registers a `VoiceConfirmationSession` with `ToolConfirmationController.registerVoice`;
 `VoiceSurfaceGate` decides; `SpokenConfirmation` builds the read-back and classifies the answer;
 `ToolConfirmationCard` (hosted by `ToolConfirmationHost`) is the fallback. One pending entry resolves
@@ -190,7 +190,7 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   match at a complete phrase, so `TEXT JANE` switches `TEXT JANE DOE` off) and **never boost a bare
   name.**
 - Contacts come from `READ_CONTACTS` only (never call log or SMS): all up to 50, else starred by pin,
-  then nickname/relation, then Sotto's own count of executed texts and calls (`ContactHistoryStore`,
+  then nickname/relation, then sotto's own count of executed texts and calls (`ContactHistoryStore`,
   cleared by Erase everything), capped at 50 (`HotwordContactSelector`). `ContactHistoryStore`
   instances share one lock and never evict the contact just recorded.
 - **Three sherpa 1.13.3 gotchas, enforced in `SttDecoding`**: hotwords must be **uppercase**
@@ -254,7 +254,7 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   `START_NOT_STICKY` service survives neither): on Android 14+ the platform strips the mic from any
   foreground service started from the background, and holding `ROLE_ASSISTANT` does not lift that. A
   silent restart crash-loops a deaf service (verified on a Pixel 9 Pro). So on 14+ it posts a quiet
-  "'Hey Sotto' is paused, tap to resume" notification (`WakeWordService.postReArmPrompt`, low
+  "'Hey sotto' is paused, tap to resume" notification (`WakeWordService.postReArmPrompt`, low
   importance, `AUTO_CANCEL`, a no-op unless `WakeWord.isArmed`) whose tap opens `MainActivity` and
   re-arms from the foreground. Only pre-14 takes the silent `WakeWordService.start` path.
 - Spotting in real rooms and always-listening battery cost are `test:hardware`.
@@ -280,7 +280,7 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   `Modifier.preferredFrameRate(120f)`, since an LTPO display **caps a small animation at 60 Hz**.
 - Voice match is a personalization gate, not authentication (a short phrase is replayable); the
   per-use tool-consent layer is the real gate, and the UI says so.
-- The model is a **text-dependent** GE2E d-vector trained on synthetic "Hey Sotto" on the device's own
+- The model is a **text-dependent** GE2E d-vector trained on synthetic "Hey sotto" on the device's own
   32-bin melspectrogram front-end (`hey_sotto_speaker.tflite`, `TfliteSpeakerEmbedder`: fixed
   147-frame window, phrase at the end). A text-independent model (CAM++) was about 17% EER on a 0.8 s
   phrase (`scripts/wakeword/voicematch_*`).

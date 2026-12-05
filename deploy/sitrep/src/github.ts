@@ -145,7 +145,7 @@ function rollupState(runs: { status: string; conclusion: string | null }[]): str
 
 /** The CI state of a commit, from the Actions API. The Checks API would be the
  *  natural source, but its "Checks" permission is GitHub-App-only and cannot be
- *  granted to a fine-grained PAT, so the call 403s with no fix. Sotto's CI is
+ *  granted to a fine-grained PAT, so the call 403s with no fix. sotto's CI is
  *  entirely GitHub Actions, so the workflow runs for the head SHA are the same
  *  signal and need only "Actions" read, which a fine-grained token can hold.
  *  A re-run adds another record per workflow, so keep the latest per workflow

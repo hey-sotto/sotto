@@ -3,7 +3,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Themed-icon (Android 13+) monochrome variant of the Sotto mark: one flat colour
+    <!-- Themed-icon (Android 13+) monochrome variant of the sotto mark: one flat colour
          that the launcher tints. Same geometry as ic_launcher_foreground. -->
     <group
         android:scaleX="0.161290"

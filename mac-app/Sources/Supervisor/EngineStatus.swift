@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// How the model engine on this Mac compares with the version Sotto is tested with.
+/// How the model engine on this Mac compares with the version sotto is tested with.
 ///
 /// Data, not strings in views: the Services pane and the first-run step both render the
 /// same value. It is deliberately never an error. A different engine still runs, so a
@@ -16,7 +16,7 @@ public enum EngineStatus: Sendable, Equatable {
     /// The engine binary on this Mac is a different version. Nothing says it is running, so
     /// the note says "installed".
     case differsInstalled(installed: EngineVersion, pinned: EngineVersion)
-    /// No engine is installed where Sotto would launch one.
+    /// No engine is installed where sotto would launch one.
     case absent(pinned: EngineVersion)
     /// The engine's version could not be read (unreachable, or unparseable output).
     case unknown
@@ -78,11 +78,11 @@ public enum EngineStatus: Sendable, Equatable {
     public var note: String? {
         switch self {
         case let .differs(running, pinned):
-            "Model engine \(running.text) is running; Sotto is tested with \(pinned.text)."
+            "Model engine \(running.text) is running; sotto is tested with \(pinned.text)."
         case let .differsInstalled(installed, pinned):
-            "Model engine \(installed.text) is installed; Sotto is tested with \(pinned.text)."
+            "Model engine \(installed.text) is installed; sotto is tested with \(pinned.text)."
         case let .absent(pinned):
-            "No model engine found. Sotto is tested with Ollama \(pinned.text)."
+            "No model engine found. sotto is tested with Ollama \(pinned.text)."
         case .matches, .unknown, .unpinned:
             nil
         }

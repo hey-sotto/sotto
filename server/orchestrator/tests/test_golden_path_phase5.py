@@ -3,7 +3,7 @@
 
 """Contract test: the Phase 5 golden-path full-stack compose bring-up.
 
-Issue #89 pins the automated golden path that proves SOTTO's packaging actually
+Issue #89 pins the automated golden path that proves sotto's packaging actually
 works: CI brings up the compose stack from a clean checkout, every service reports
 healthy, one text completion turn succeeds end to end against a fake model, and the
 teardown leaves nothing behind. The bring-up runs in GitHub Actions (it needs a

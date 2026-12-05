@@ -40,7 +40,7 @@ object SpokenText {
     const val BACK: String = "Back"
 
     /** What the pre-first-token placeholder says, in place of its randomly chosen word. */
-    const val THINKING: String = "Sotto is thinking"
+    const val THINKING: String = "sotto is thinking"
 
     /**
      * Names the state of the link to the Mac.

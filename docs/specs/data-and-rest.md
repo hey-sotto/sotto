@@ -1,4 +1,4 @@
-# Sotto data and REST contract
+# sotto data and REST contract
 
 > Status: living contract. This document is the source of truth for the persistence layer and the projects/chats/messages REST surface. It will change as the implementation lands. When code and this document disagree, fix one of them in the same PR. No em dashes anywhere in this file.
 
@@ -35,7 +35,7 @@ Authentication is the iroh peer identity, established at the transport layer. Th
 
 - The Mac holds an **allowlist of iroh peer public keys** (the owner's phone, the owner's mac-app, any other trusted device). The sidecar refuses any iroh connection whose peer public key is not on the allowlist before a single byte of HTTP is forwarded.
 - On every forwarded request the sidecar sets a trusted header `X-Sotto-Peer-Id` to the verified peer public key (iroh `NodeId`, z-base-32 string). The orchestrator may read this header for logging and future per-peer scoping. The orchestrator trusts it **only** because the server binds to loopback and only the sidecar can reach it. Clients never set this header themselves; if it arrives on a non-loopback connection it is ignored.
-- Sotto is currently single-owner. Project, chat, and message rows are **not** scoped per peer in this revision. `X-Sotto-Peer-Id` is recorded but not used for authorization yet. Per-peer scoping is a documented future change and the column choices below leave room for it.
+- sotto is currently single-owner. Project, chat, and message rows are **not** scoped per peer in this revision. `X-Sotto-Peer-Id` is recorded but not used for authorization yet. Per-peer scoping is a documented future change and the column choices below leave room for it.
 
 ## 2. Identifiers, timestamps, and JSON conventions
 
@@ -108,7 +108,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | `project_id` | string (uuid) or null | The owning project, or `null` for a project-less chat (the design doc's "Recent, no project"). |
 | `title` | string or null | Defaults to `null` for a chat created through `POST /v1/chats`. A chat is auto-titled by the completion turn that stores its first message, whether that turn created the chat or named an existing untitled, empty one (#396): it starts with a stand-in, the first six words of the user's first message on one line (capped at 60 characters), and once the reply is done the same model writes a title of at most five words that replaces the stand-in unless the chat was renamed meanwhile, so a rename always wins. See `api.md` section 7.6. Only the first turn of a chat titles it. |
 | `created_at` | number | Unix seconds. |
-| `origin` | string | Where the chat started: `app`, or `wake` for a chat the "Hey Sotto" overlay started. |
+| `origin` | string | Where the chat started: `app`, or `wake` for a chat the "Hey sotto" overlay started. |
 | `hidden` | boolean | `true` for a voice chat kept out of the chat list (the drawer's "Voice commands" row). A wake chat starts hidden and is promoted, permanently, by a turn from the app, by its third user turn, or by the owner's "Keep" (`PATCH` with `"hidden": false`). Reading it never promotes it. |
 | `pinned` | boolean | Whether the owner pinned the chat. A pinned chat in a project shows in both places. |
 | `shared` | boolean | Whether the chat feeds its project's notes. Off for every new chat. Only a chat in a project other than the default one can be shared. |
@@ -772,7 +772,7 @@ def store_factory(request, tmp_path):
 
 The completions endpoint is the only writer of messages in this revision. The streaming wire format (OpenAI-compatible SSE) is specified separately; here only the persistence interaction matters:
 
-- A completions request may carry a Sotto-specific `chat_id` (extension field on the request body, ignored by stock OpenAI clients). When present, the orchestrator:
+- A completions request may carry a sotto-specific `chat_id` (extension field on the request body, ignored by stock OpenAI clients). When present, the orchestrator:
   1. `append_message(chat_id, Message(role="user", content=...))` for the incoming user turn,
   2. runs the agent loop,
   3. `append_message(chat_id, Message(role="assistant", content=...))` for the reply (after the stream completes, with the full assembled content),

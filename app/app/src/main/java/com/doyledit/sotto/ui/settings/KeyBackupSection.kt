@@ -410,8 +410,8 @@ private fun noticeText(notice: KeyBackupNotice): String =
         // unlocked under another key keeps it until it locks, so the notice has to say how to
         // make the restore take effect.
         KeyBackupNotice.RESTORED ->
-            "Restored. Your Mac picks up this key the next time it is locked and you use Sotto. " +
-                "If it is unlocked right now, choose Lock now in Sotto's menu bar on the Mac."
+            "Restored. Your Mac picks up this key the next time it is locked and you use sotto. " +
+                "If it is unlocked right now, choose Lock now in sotto's menu bar on the Mac."
     }
 
 private fun problemText(problem: KeyBackupProblem): String =
@@ -427,8 +427,8 @@ private fun problemText(problem: KeyBackupProblem): String =
 
         is KeyBackupProblem.Restore ->
             when (problem.reason) {
-                RestoreFailure.NOT_A_BACKUP -> "That file is not a Sotto store-key backup."
-                RestoreFailure.UNSUPPORTED_VERSION -> "That backup was written by a newer version of Sotto."
+                RestoreFailure.NOT_A_BACKUP -> "That file is not a sotto store-key backup."
+                RestoreFailure.UNSUPPORTED_VERSION -> "That backup was written by a newer version of sotto."
                 RestoreFailure.WRONG_PASSPHRASE -> "Wrong passphrase, or the file has been altered."
                 RestoreFailure.NOT_A_STORE_KEY -> "That file did not contain a store key."
                 RestoreFailure.NOT_INSTALLED -> "The key could not be saved on this phone."

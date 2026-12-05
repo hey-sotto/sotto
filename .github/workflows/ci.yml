@@ -1,6 +1,6 @@
 name: CI
 
-# Format, lint, build, and unit-test the SOTTO codebase on every pull request and
+# Format, lint, build, and unit-test the sotto codebase on every pull request and
 # on pushes to main. Jobs are scoped per language: the Python orchestrator, the
 # Rust sidecar and its data-plane integration, the relay container, the Android
 # app, and the macOS supervisor each run their own component gate.

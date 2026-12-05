@@ -61,7 +61,7 @@ _CAPTURE_TEMPERATURE = 0.2
 # The wire ``object`` type for the capture turn artifact (spec section 7). The
 # proposals ride the completion's SSE stream out of band of the OpenAI chunk
 # shape: a stock client ignores any data event that is not a
-# ``chat.completion.chunk`` (api.md section 8.4), while the SOTTO phone reads this
+# ``chat.completion.chunk`` (api.md section 8.4), while the sotto phone reads this
 # one, shows the proposals for confirmation, and POSTs the confirmed ones back to
 # ``/v1/memories`` with ``source: assistant``. Nothing is stored without that
 # round trip.

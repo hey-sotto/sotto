@@ -6,7 +6,7 @@ import SwiftUI
 
 /// The first-run "Choose a model" step.
 ///
-/// Reading order: what Sotto recommends and whether it is here, the download if one is
+/// Reading order: what sotto recommends and whether it is here, the download if one is
 /// needed, any other model already on this Mac, then the proxy switch. State is never
 /// colour alone: each row carries an icon and words, and coral is only for a real error.
 struct ModelStepView: View {
@@ -34,7 +34,7 @@ struct ModelStepView: View {
             if choice.brainIsRunning {
                 note(
                     "arrow.triangle.2.circlepath",
-                    "Sotto's brain is already running. A model you choose here applies after the model "
+                    "sotto's brain is already running. A model you choose here applies after the model "
                         + "engine and brain restart. Restart them from Services."
                 )
             }
@@ -93,7 +93,7 @@ struct ModelStepView: View {
             note(
                 "questionmark.circle",
                 "The model engine is not answering yet, so its models could not be listed. "
-                    + "You can continue. Pick a model in Models once Sotto is running."
+                    + "You can continue. Pick a model in Models once sotto is running."
             )
         } else {
             recommendedBlock

@@ -72,12 +72,12 @@ class ChatCompletionRequest(BaseModel):
         top_p: Nucleus-sampling probability mass forwarded to the backend, or None.
         max_tokens: Upper bound on generated tokens, or None for the backend default.
         stop: Up to four stop sequences, a single string or a list, or None.
-        project_id: SOTTO routing extension: the owning project (api.md section 7).
-        chat_id: SOTTO routing extension: the target chat (api.md section 7).
+        project_id: sotto routing extension: the owning project (api.md section 7).
+        chat_id: sotto routing extension: the target chat (api.md section 7).
         store: When false the turn is not recorded: no chat is created and no
             messages are persisted (api.md section 7.5). None (absent, or an
             explicit null, which OpenAI types as legal) means unset, which is the
-            stateful behavior every Sotto client wants.
+            stateful behavior every sotto client wants.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -133,8 +133,8 @@ class ChatCompletionResponse(BaseModel):
         model: The backend tag of the selected model that produced the completion.
         choices: The generated choices.
         usage: Token accounting for the completion.
-        project_id: SOTTO routing extension: the resolved owning project (api.md 7).
-        chat_id: SOTTO routing extension: the resolved target chat (api.md 7), or
+        project_id: sotto routing extension: the resolved owning project (api.md 7).
+        chat_id: sotto routing extension: the resolved target chat (api.md 7), or
             None for a ``store: false`` turn that resolved no chat (api.md 7.5).
     """
 
@@ -602,7 +602,7 @@ class ChatOut(BaseModel):
         project_id: Owning project, or null for a project-less chat.
         title: Chat title, or null.
         created_at: Unix timestamp (seconds) when the chat was created.
-        origin: Where the chat started: ``app``, or ``wake`` for the "Hey Sotto"
+        origin: Where the chat started: ``app``, or ``wake`` for the "Hey sotto"
             overlay.
         hidden: Whether the chat is a hidden voice chat, kept out of the chat list.
         pinned: Whether the owner pinned the chat.
@@ -835,9 +835,9 @@ class LoadedModel(BaseModel):
 class ModelsList(BaseModel):
     """Response body for ``GET /v1/models`` (issue #226, #418).
 
-    The Sotto model-management shape, distinct from OpenAI's ``{"object": "list",
+    The sotto model-management shape, distinct from OpenAI's ``{"object": "list",
     "data": [...]}``: it carries which models are installed (each with its
-    verdict), which single model Sotto is using, which one is recommended, and
+    verdict), which single model sotto is using, which one is recommended, and
     which are resident.
 
     Arguments:

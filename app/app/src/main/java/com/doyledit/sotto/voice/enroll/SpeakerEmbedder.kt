@@ -31,7 +31,7 @@ interface SpeakerEmbedder {
     fun release()
 
     companion object {
-        /** The trained text-dependent "Hey Sotto" d-vector, alongside the openWakeWord models. */
+        /** The trained text-dependent "Hey sotto" d-vector, alongside the openWakeWord models. */
         const val SPEAKER_MODEL: String = "oww/hey_sotto_speaker.tflite"
 
         /** The shared openWakeWord mel front-end (also drives the wake detector). */
@@ -89,7 +89,7 @@ interface SpeakerEmbedder {
  * The [SpeakerEmbedder] backed by TensorFlow Lite: it runs the shared openWakeWord melspectrogram
  * over the wake window (the exact 32-bin front-end the wake detector already streams on-device),
  * places the frames into the fixed window the d-vector was trained on (phrase at the end,
- * silence-padded), and runs the trained "Hey Sotto" text-dependent d-vector.
+ * silence-padded), and runs the trained "Hey sotto" text-dependent d-vector.
  *
  * This replaces the earlier text-independent sherpa CAM++ model (30 MB, ~17% EER on a short
  * phrase); a phrase-specialized d-vector reaches single-digit EER at ~1.4 MB (#390).

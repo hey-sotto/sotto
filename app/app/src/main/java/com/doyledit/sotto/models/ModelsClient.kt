@@ -95,7 +95,7 @@ data class LoadedModel(
  * The `GET /v1/models` body: the installed set, the model in use, the recommended model,
  * where the full comparison lives, and the resident set.
  *
- * This is Sotto's own management shape, not OpenAI's `{"object": "list", ...}`: it carries
+ * This is sotto's own management shape, not OpenAI's `{"object": "list", ...}`: it carries
  * the verdicts, the pin, and the residency the picker renders.
  *
  * @property models every installed model, each with its verdict.

@@ -71,7 +71,7 @@ class ToolLinkTimeoutTest {
 
         assertEquals(listOf<SottoAlert>(SottoAlert.LinkPaused), notifier.posted)
         assertTrue(SottoAlert.LinkPaused.standing)
-        assertEquals("Sotto link paused, open Sotto to reconnect", SottoAlert.LinkPaused.title)
+        assertEquals("sotto link paused, open sotto to reconnect", SottoAlert.LinkPaused.title)
         assertTrue(AlertSlot.entries.count { it.notificationId == AlertSlot.LINK_PAUSED.notificationId } == 1)
     }
 

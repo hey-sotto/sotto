@@ -2,7 +2,7 @@
   "name": "sotto-sitrep-worker",
   "private": true,
   "version": "0.0.0",
-  "description": "Cloudflare Worker that renders the live Sotto situation report behind Cloudflare Access",
+  "description": "Cloudflare Worker that renders the live sotto situation report behind Cloudflare Access",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",

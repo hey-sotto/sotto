@@ -189,7 +189,7 @@ def test_the_readme_matches_the_release_pipeline() -> None:
         assert stale not in text, stale
     assert "could not dispatch" not in text
     assert "dispatches `release.yml`" not in text
-    assert "Sotto.icns" not in text
+    assert "sotto.icns" not in text.lower()
     assert "AppIcon.icns" in text
     for word in ("EvalData", "suite_version", "comparison.json"):
         assert word in text

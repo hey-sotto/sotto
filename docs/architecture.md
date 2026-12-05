@@ -3,7 +3,7 @@
 
 # Architecture overview
 
-This is the contributor's map of Sotto: how the pieces fit, what each one owns,
+This is the contributor's map of sotto: how the pieces fit, what each one owns,
 and where to read the exact contract when you need interface detail. It covers
 the four load-bearing subsystems (the transport, the orchestrator, the models,
 and the speech pipeline) and how a single turn moves through them.
@@ -16,7 +16,7 @@ design page and a spec disagree, the design page wins and the spec is corrected.
 
 ## Two trusted devices, one link
 
-Sotto is a fully private voice assistant and chatbot with no third-party AI
+sotto is a fully private voice assistant and chatbot with no third-party AI
 provider in the path. It is two trusted devices joined by one encrypted link:
 
 - **The phone (`app/`)** is the always-available voice client and the hands. It
@@ -40,7 +40,7 @@ whose reply is spoken, so everything below the front end is shared.
 ```
    Phone (GrapheneOS)                                Mac mini (home LAN)
  +---------------------+        iroh QUIC          +--------------------------+
- |  Sotto app          |  (dial by public key,     |  orchestrator (FastAPI)  |
+ |  sotto app          |  (dial by public key,     |  orchestrator (FastAPI)  |
  |  capture · VAD      |===== E2E encrypted, ======|  agent loop · store      |
  |  playback · tools   |   direct P2P or relay)    |  STT · LLM · TTS         |
  +---------------------+                           +--------------------------+

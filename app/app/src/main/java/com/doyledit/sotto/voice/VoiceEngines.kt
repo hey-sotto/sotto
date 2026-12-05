@@ -8,7 +8,7 @@ import com.doyledit.sotto.voice.bias.ContactSpeechBiasSource
 
 /**
  * The process-wide warm speech engine (issue #388 follow-up). Loading the streaming STT model is
- * the gap between spotting "Hey Sotto" and being able to hear the user: a cold
+ * the gap between spotting "Hey sotto" and being able to hear the user: a cold
  * [OnDeviceDictation] built per invocation spends seconds loading the zipformer before the mic is
  * useful. Holding one warm instance for the process closes that gap: every surface that dictates
  * (the in-app voice mode, the composer, and the background wake overlay) shares it, and the

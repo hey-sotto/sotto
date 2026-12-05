@@ -82,7 +82,7 @@ COPYRIGHT_MARK = re.compile(
     r"Copyright\s*(?:\(c\)|\(C\)|©)\s*(?:20\d\d(?:-20\d\d)?\s+)?(?P<who>[^<\"\n]+)|"
     r"Copyright\s+20\d\d(?:-20\d\d)?\s+(?P<who2>[^<\"\n]+)"
 )
-PUBLIC_NAMES = ("doyled-it", "SOTTO")
+PUBLIC_NAMES = ("doyled-it", "sotto")
 
 
 def _allowed(who: str) -> bool:
@@ -156,7 +156,7 @@ def test_the_identity_matcher_flags_any_other_name_and_accepts_the_public_one() 
     assert foreign_identities("@author Some Person") == ["Some Person"]
     assert foreign_identities("Author: Some Person") == ["Some Person"]
     assert foreign_identities("<string>Copyright © 2026 Some Person</string>") == ["Some Person"]
-    assert foreign_identities('authors = [{ name = "SOTTO" }]') == []
+    assert foreign_identities('authors = [{ name = "sotto" }]') == []
     assert foreign_identities("<string>Copyright © 2026 SOTTO contributors</string>") == []
     assert foreign_identities("Copyright (C) <year>  <name of author>") == []
     assert foreign_identities("Author: doyled-it") == []

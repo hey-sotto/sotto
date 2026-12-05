@@ -3,7 +3,7 @@
 
 """Contract test: the site's contributing and governance page stays honest.
 
-`docs/contributing.md` surfaces SOTTO's governance on the published site for
+`docs/contributing.md` surfaces sotto's governance on the published site for
 issue #60: how to contribute, how to report a security issue privately, and what
 the AGPL-3.0 license means for someone self-hosting or redistributing. The
 canonical files (`CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`) live at the repo
@@ -112,7 +112,7 @@ def test_agpl_network_clause_is_explained(contributing: str) -> None:
 
 
 def test_self_hosting_imposes_no_obligation(contributing: str) -> None:
-    # The reassurance a self-hoster needs: running SOTTO privately for yourself,
+    # The reassurance a self-hoster needs: running sotto privately for yourself,
     # unmodified or modified, triggers no distribution obligation.
     assert "self-host" in contributing.lower() or "self host" in contributing.lower()
 

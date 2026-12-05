@@ -123,7 +123,7 @@ public struct ProcessCommandRunner: CommandRunner {
 ///
 /// A locally built `make package` bundle carries no `SOTTOUpdateFeedURL`, so it gets no
 /// updater at all and the Settings surface says so. That is deliberate: the feed and
-/// the signing key belong to whoever publishes the releases, and Sotto never falls back
+/// the signing key belong to whoever publishes the releases, and sotto never falls back
 /// to somebody else's.
 public enum LiveUpdater {
     /// The update service for a bundle, or nil when it is not configured for updates.

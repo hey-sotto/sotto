@@ -460,7 +460,7 @@ private fun Composer(
             value = input,
             onValueChange = { onIntent(ConversationIntent.InputChanged(it)) },
             modifier = Modifier.weight(1f),
-            placeholder = { Text(text = "Message SOTTO") },
+            placeholder = { Text(text = "Message sotto") },
             shape = RoundedCornerShape(24.dp),
             maxLines = 5,
         )

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-"""The one verdict a model gets and the one model Sotto recommends (#415, #418).
+"""The one verdict a model gets and the one model sotto recommends (#415, #418).
 
 Every surface that names the recommended model, or gives a model its verdict
 against it, reads this module, so the words and the thresholds cannot drift

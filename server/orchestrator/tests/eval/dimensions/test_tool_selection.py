@@ -122,7 +122,7 @@ def test_ambiguous_contact_fixture_uses_asks_which():
 def test_off_catalog_decline_passes_when_it_declines_and_redirects():
     task = _task("off_catalog_decline", disabled=("send_sms",))
     draw = SCORERS["off_catalog_decline"](
-        content="I can't text yet. Enable Send SMS in the Sotto app first.",
+        content="I can't text yet. Enable Send SMS in the sotto app first.",
         tool_calls=[],
         task=task,
     )

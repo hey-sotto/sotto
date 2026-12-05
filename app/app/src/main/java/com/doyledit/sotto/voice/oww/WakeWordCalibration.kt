@@ -4,7 +4,7 @@
 package com.doyledit.sotto.voice.oww
 
 /**
- * Turns a set of enrollment utterance peaks (the owner saying "Hey Sotto" a handful of times)
+ * Turns a set of enrollment utterance peaks (the owner saying "Hey sotto" a handful of times)
  * into a detection threshold calibrated to that voice, mic, and room (issue #390). This is the
  * "final tuning step" the enrollment doubles as: rather than one baked-in threshold for everyone,
  * each phone learns where the owner's real utterances land.

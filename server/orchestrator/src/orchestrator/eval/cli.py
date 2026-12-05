@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     """
     parser = argparse.ArgumentParser(
         prog="sotto-eval",
-        description="Run the Sotto model-fitness evaluation suite (#379).",
+        description="Run the sotto model-fitness evaluation suite (#379).",
     )
     parser.add_argument(
         "--model",

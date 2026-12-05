@@ -3,7 +3,7 @@
 
 """Shared OpenAI-compatible transcription backend.
 
-Both recognizers SOTTO ships (Parakeet V3 via parakeet-mlx on the Mac, whisper.cpp
+Both recognizers sotto ships (Parakeet V3 via parakeet-mlx on the Mac, whisper.cpp
 in the Linux container path and as the multilingual fallback) expose the same
 OpenAI transcription shape: a multipart ``POST /v1/audio/transcriptions``
 returning ``verbose_json`` plus a ``GET /health`` probe (server/stt/README.md,

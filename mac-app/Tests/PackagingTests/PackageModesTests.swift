@@ -14,17 +14,17 @@ final class PackageModesTests: PackagingScriptTestCase {
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertEqual(forbiddenLog, "", "the build phase called a signing tool")
 
-        let tar = unsignedDir.appendingPathComponent("Sotto-unsigned.tar")
+        let tar = unsignedDir.appendingPathComponent("sotto-unsigned.tar")
         XCTAssertTrue(files.fileExists(atPath: tar.path))
         let manifest = try String(
             contentsOf: unsignedDir.appendingPathComponent("build-manifest.txt"), encoding: .utf8
         )
         let lines = manifest.split(separator: "\n").map(String.init)
         XCTAssertTrue(
-            try lines.contains("\(sha256(of: tar))  Sotto-unsigned.tar"), "tar hash line: \(manifest)"
+            try lines.contains("\(sha256(of: tar))  sotto-unsigned.tar"), "tar hash line: \(manifest)"
         )
         XCTAssertTrue(
-            lines.contains { $0.hasPrefix("macho ") && $0.hasSuffix("Sotto.app/Contents/MacOS/sotto-sidecar") },
+            lines.contains { $0.hasPrefix("macho ") && $0.hasSuffix("sotto.app/Contents/MacOS/sotto-sidecar") },
             "sidecar Mach-O line: \(manifest)"
         )
         XCTAssertTrue(
@@ -34,9 +34,9 @@ final class PackageModesTests: PackagingScriptTestCase {
         XCTAssertFalse(manifest.contains("data.json"), "only Mach-O files are listed per file")
 
         let listing = try shell("/usr/bin/tar", ["-tf", tar.path])
-        XCTAssertTrue(listing.contains("Sotto.app/Contents/Info.plist"), listing)
-        XCTAssertTrue(listing.contains("Sotto.app/Contents/Resources/sotto-orchestrator/_internal/data.json"), listing)
-        XCTAssertTrue(listing.contains("Sotto.app/Contents/Resources/EvalData/suite_version"), listing)
+        XCTAssertTrue(listing.contains("sotto.app/Contents/Info.plist"), listing)
+        XCTAssertTrue(listing.contains("sotto.app/Contents/Resources/sotto-orchestrator/_internal/data.json"), listing)
+        XCTAssertTrue(listing.contains("sotto.app/Contents/Resources/EvalData/suite_version"), listing)
     }
 
     func testTheBuildPhaseSourceNamesNoSigningMaterial() throws {
@@ -62,7 +62,7 @@ final class PackageModesTests: PackagingScriptTestCase {
         let lib = try XCTUnwrap(log.firstIndex { $0.hasSuffix("libpython.dylib") })
         let main = try XCTUnwrap(log.firstIndex { $0.hasSuffix("sotto-orchestrator/sotto-orchestrator") })
         let sidecar = try XCTUnwrap(log.firstIndex { $0.hasSuffix("sotto-sidecar") })
-        let app = try XCTUnwrap(log.firstIndex { $0.hasSuffix("Sotto.app") })
+        let app = try XCTUnwrap(log.firstIndex { $0.hasSuffix("sotto.app") })
         let dmg = try XCTUnwrap(log.firstIndex { $0.hasPrefix("hdiutil") })
         XCTAssertLessThan(lib, main)
         XCTAssertLessThan(main, app)
@@ -72,8 +72,8 @@ final class PackageModesTests: PackagingScriptTestCase {
         XCTAssertTrue(log[app].contains("--force"))
 
         let dist = root.appendingPathComponent("dist")
-        XCTAssertTrue(files.fileExists(atPath: dist.appendingPathComponent("Sotto.app/Contents/Info.plist").path))
-        XCTAssertTrue(files.fileExists(atPath: dist.appendingPathComponent("Sotto-9.9.9.dmg").path))
+        XCTAssertTrue(files.fileExists(atPath: dist.appendingPathComponent("sotto.app/Contents/Info.plist").path))
+        XCTAssertTrue(files.fileExists(atPath: dist.appendingPathComponent("sotto-9.9.9.dmg").path))
     }
 
     func testAWrongHashFailsBeforeAnythingIsUnpackedOrSigned() throws {
@@ -152,8 +152,8 @@ final class PackageModesTests: PackagingScriptTestCase {
         XCTAssertEqual(result.status, 0, result.output)
         let probe = try String(contentsOf: root.appendingPathComponent("uv-env.log"), encoding: .utf8)
         XCTAssertTrue(probe.contains("identity=[]"), "build ran with signing variables stripped: \(probe)")
-        XCTAssertTrue(files.fileExists(atPath: root.appendingPathComponent("dist/Sotto-9.9.9.dmg").path))
-        XCTAssertTrue(files.fileExists(atPath: unsignedDir.appendingPathComponent("Sotto-unsigned.tar").path))
+        XCTAssertTrue(files.fileExists(atPath: root.appendingPathComponent("dist/sotto-9.9.9.dmg").path))
+        XCTAssertTrue(files.fileExists(atPath: unsignedDir.appendingPathComponent("sotto-unsigned.tar").path))
     }
 
     func testAnUnknownModeIsRefused() throws {

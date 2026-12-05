@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 SOTTO contributors
 
-//! `sotto-sidecar`: the SOTTO iroh transport daemon.
+//! `sotto-sidecar`: the sotto iroh transport daemon.
 //!
 //! One binary with a subcommand selecting role. It owns one iroh endpoint and
 //! the node identity, and exposes a local control socket. See
@@ -25,7 +25,7 @@ use sotto_sidecar::node::{Role, Sidecar};
 use sotto_sidecar::smoke::{self, SmokeOptions};
 use sotto_sidecar::trust::TrustStore;
 
-/// The SOTTO iroh transport sidecar.
+/// The sotto iroh transport sidecar.
 #[derive(Debug, Parser)]
 #[command(name = "sotto-sidecar", version)]
 struct Cli {

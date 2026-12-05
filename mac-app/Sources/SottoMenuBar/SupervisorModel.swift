@@ -22,11 +22,11 @@ final class SupervisorModel: ObservableObject {
     /// The latest known process telemetry per service.
     @Published private(set) var telemetry: [ManagedService: ServiceTelemetry]
 
-    /// Services running as adopted external instances (managed outside Sotto), so the
+    /// Services running as adopted external instances (managed outside sotto), so the
     /// UI can say so rather than leaving their blank telemetry unexplained (issue #380).
     @Published private(set) var external: Set<ManagedService>
 
-    /// How the model engine compares with the version Sotto is tested with, from the last
+    /// How the model engine compares with the version sotto is tested with, from the last
     /// snapshot. Nil until read, and nil when no engine reader was supplied.
     @Published private(set) var engineStatus: EngineStatus?
 

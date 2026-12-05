@@ -1,6 +1,6 @@
-# Sotto quickstart: the full stack from a clean machine
+# sotto quickstart: the full stack from a clean machine
 
-This takes you from a clean machine to a running Sotto server that a paired phone
+This takes you from a clean machine to a running sotto server that a paired phone
 can talk to over the private iroh link. The shortest route is the signed release
 (next section). The other two start from a cloned repository. It is the operator entry
 point for the whole stack. For the transport link on its own (the Phase 0 iroh
@@ -28,28 +28,28 @@ change.
 ## Install from the release
 
 This route needs no clone and no server setup. You need an Apple silicon Mac
-and an Android phone (GrapheneOS is the one Sotto is built and tested on).
+and an Android phone (GrapheneOS is the one sotto is built and tested on).
 
 1. **Download the Mac app.** On the
-   [Releases page](https://github.com/hey-sotto/sotto/releases) get `Sotto-<version>.dmg`.
-   Open it and drag Sotto to Applications.
-2. **Open Sotto.** The release is signed and notarized by Apple, so macOS opens it
+   [Releases page](https://github.com/hey-sotto/sotto/releases) get `sotto-<version>.dmg`.
+   Open it and drag sotto to Applications.
+2. **Open sotto.** The release is signed and notarized by Apple, so macOS opens it
    with no warning beyond the usual "downloaded from the internet" prompt. If macOS
    says it cannot check the app for malware, do not open it anyway. That means the
    download is damaged or is not the official one. Download it again.
    The first start takes up to two minutes while macOS checks the bundled files.
-3. **Ollama and Dependencies.** Sotto needs Ollama to run the model. If you already run
-   Ollama, Sotto attaches to it. If not, install it from
+3. **Ollama and Dependencies.** sotto needs Ollama to run the model. If you already run
+   Ollama, sotto attaches to it. If not, install it from
    [ollama.com](https://ollama.com/download) and open it once. The Dependencies step
    lists each helper as ready or missing. Fix anything marked missing, then press Check
    again. The model row may say missing at this point. That is expected, because you
-   choose it in the next step. Sotto was tested against one Ollama version. If yours
+   choose it in the next step. sotto was tested against one Ollama version. If yours
    differs, you see an amber note with a link to that version. It is a hint, not an
    error, and you can continue.
 4. **Choose a model.** The Model step marks the recommended model. Click Download and
    wait. It is a large file, so use a fast connection. You can pick a different
    model, or add one later in the Models pane.
-5. **Always on.** Choose whether Sotto starts when you log in and whether it opens its
+5. **Always on.** Choose whether sotto starts when you log in and whether it opens its
    window at launch. Both are in Settings later.
 6. **Start the services.** The first-run steps do not start them, and pairing needs them
    running. Continue through the first run and skip the pairing step (the services are
@@ -70,13 +70,13 @@ and an Android phone (GrapheneOS is the one Sotto is built and tested on).
    Allow it for this one install, then turn it off again. If you ever find the
    digest was wrong after installing, uninstall the app. Deleting the file does not
    remove it.
-8. **Set up the phone.** Open Sotto on the phone. Allow the microphone and
-   notifications when Android asks. To use the assist gesture, set Sotto as the
+8. **Set up the phone.** Open sotto on the phone. Allow the microphone and
+   notifications when Android asks. To use the assist gesture, set sotto as the
    digital assistant in Android settings. Save the key backup the app offers.
 9. **Pair.** On the Mac, open Devices and press Pair a device. The Mac shows a QR code.
    On the phone, start pairing and scan it. Both screens then show the same six
    digits. Confirm on each device only if the digits match.
-10. **Say something.** Say "Hey Sotto", or hold the assist gesture, and ask a
+10. **Say something.** Say "Hey sotto", or hold the assist gesture, and ask a
     question. The first words of the reply should play while the rest is still being
     written.
 
@@ -90,11 +90,11 @@ release to check against.
 - APK signing certificate SHA-256: not yet published
 
 If something fails, the Services tab in the Mac app shows each part and its log.
-The rest of this page is for people who run Sotto from a clone.
+The rest of this page is for people who run sotto from a clone.
 
 ## 0. What you are standing up
 
-The Sotto server is a small set of cooperating services on one home machine:
+The sotto server is a small set of cooperating services on one home machine:
 
 - the **orchestrator** (`server/orchestrator/`), the FastAPI brain that owns the
   agent loop and the chat, project, and memory store,
@@ -170,7 +170,7 @@ permissions; you never place it in `.env` or in `docs/`.
 
 ## 3. Pull the models
 
-Sotto runs one model. Pull the recommended one (the `recommended` tag in
+sotto runs one model. Pull the recommended one (the `recommended` tag in
 [`server/orchestrator/eval/comparison/v1/comparison.json`](../server/orchestrator/eval/comparison/v1/comparison.json))
 and the embedding model once into whichever Ollama you are using. To run a different
 model, pick it in either app, or set `SOTTO_MODEL` in
@@ -277,13 +277,13 @@ orchestrator you just verified.
 
 - [`bootstrap.md`](bootstrap.md): the full iroh link runbook and connectivity smoke
   test.
-- [`networking.md`](networking.md): running Sotto alongside a commercial VPN.
+- [`networking.md`](networking.md): running sotto alongside a commercial VPN.
 - [`specs/`](specs/): the implementation contracts (API, transport, config, data,
   tools, memory) that are the source of truth when the prose and the code disagree.
 - [`../deploy/README.md`](../deploy/README.md): the deploy variants at a glance.
 
 ## License
 
-Sotto is licensed under the GNU AGPL-3.0-only ([`../LICENSE`](../LICENSE)). Running a
+sotto is licensed under the GNU AGPL-3.0-only ([`../LICENSE`](../LICENSE)). Running a
 modified version as a network service obligates you to offer your source to its
 users.

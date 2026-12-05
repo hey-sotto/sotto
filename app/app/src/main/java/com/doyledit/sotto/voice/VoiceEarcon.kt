@@ -14,10 +14,10 @@ import kotlin.math.sin
 /**
  * A short "I'm listening" chime played the instant the microphone goes hot (issue #388 follow-up).
  * A spotted wake opens the overlay with a load delay before capture actually starts, so without a
- * cue the user cannot tell when Sotto can hear them. This is that cue: two quick ascending notes
+ * cue the user cannot tell when sotto can hear them. This is that cue: two quick ascending notes
  * with a soft envelope, synthesized on the fly (no bundled asset).
  *
- * It is routed as [AudioAttributes.USAGE_ASSISTANT], the same path Sotto's spoken replies use, so
+ * It is routed as [AudioAttributes.USAGE_ASSISTANT], the same path sotto's spoken replies use, so
  * it is audible wherever the reply is (a sonification usage rides the notification volume, which is
  * routinely low or ducked, and was inaudible in testing). Playback runs on its own short-lived
  * thread that holds the track for the whole clip and releases it after, so nothing garbage-collects

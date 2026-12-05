@@ -3,7 +3,7 @@
 
 """Background model work that yields to live turns.
 
-Sotto serves one local model, and Ollama answers one request at a time. Work the
+sotto serves one local model, and Ollama answers one request at a time. Work the
 owner did not ask for right now (note extraction, a project's prompt pre-warm)
 must never delay a turn the owner is waiting on. So that work goes through this
 queue, which runs one job at a time, only while no live turn is using the model,

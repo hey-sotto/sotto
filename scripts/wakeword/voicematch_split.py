@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Split one recording of repeated "Hey Sotto" into per-utterance clips (issue #390).
+"""Split one recording of repeated "Hey sotto" into per-utterance clips (issue #390).
 
-Record a single take saying "Hey Sotto" ~15 times with a short pause between each (vary
+Record a single take saying "Hey sotto" ~15 times with a short pause between each (vary
 it: normal, quiet, loud, close, far, fast, slow), in any format ffmpeg can read. This
 converts it to 16 kHz mono and cuts it on silence into individual clips for
 ``voicematch_eval.py``.

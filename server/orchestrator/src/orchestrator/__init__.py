@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-"""SOTTO orchestrator package.
+"""sotto orchestrator package.
 
 A FastAPI service that exposes an OpenAI-compatible HTTP surface, plus
 placeholders for the agent loop and a chat/project store interface.

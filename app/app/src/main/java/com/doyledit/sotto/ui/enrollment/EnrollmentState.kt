@@ -11,7 +11,7 @@ enum class EnrollmentPhase {
     /** Explanation and the start button (which asks for the microphone if it is not granted). */
     Intro,
 
-    /** Capturing "Hey Sotto" utterances, the live graph scrolling. */
+    /** Capturing "Hey sotto" utterances, the live graph scrolling. */
     Listening,
 
     /** The recommended threshold and the voice-match choice, with accept or redo. */

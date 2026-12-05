@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-# SOTTO STT container entrypoint (whisper.cpp server).
+# sotto STT container entrypoint (whisper.cpp server).
 #
 # The model is injected via config, never baked into the image: WHISPER_MODEL
 # names a ggml weights file that must be mounted at runtime (config-and-secrets.md

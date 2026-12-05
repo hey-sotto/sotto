@@ -17,9 +17,9 @@ public protocol SettingsApplier: Sendable {
     /// - Parameter configuration: The ports and relay to launch with.
     func apply(_ configuration: ServiceConfiguration) async
 
-    /// Registers or unregisters Sotto as a login item.
+    /// Registers or unregisters sotto as a login item.
     ///
-    /// - Parameter enabled: Whether Sotto should launch at login.
+    /// - Parameter enabled: Whether sotto should launch at login.
     /// - Throws: When the registration is refused (an unsigned or misplaced bundle,
     ///   which is the normal case during local development).
     func setLoginItem(enabled: Bool) async throws

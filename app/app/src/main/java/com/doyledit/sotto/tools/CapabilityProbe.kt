@@ -22,7 +22,7 @@ import kotlinx.coroutines.flow.merge
  *
  *  - **A runtime permission** ([CAPABILITY_PERMISSIONS]): `sms`, `phone_call`, `contacts`, and
  *    the two calendar keys. Granted when the app currently holds the matching `android.permission.*`.
- *  - **A special access**: `notifications`, granted when the user has enabled the SOTTO
+ *  - **A special access**: `notifications`, granted when the user has enabled the sotto
  *    notification listener in system settings and Android has bound it.
  *  - **The Shizuku bridge**: `shizuku`, granted when the bridge is authorized. This is also the
  *    `shizuku` flag of the report, which gates every elevated tool.
@@ -47,7 +47,7 @@ import kotlinx.coroutines.flow.merge
  *     permissions: The runtime-permission source (the app's live granted permissions).
  *     notifications: The notification-listener access, read for its enablement only.
  *     shizuku: Whether the Shizuku bridge is authorized right now.
- *     holdsAssistant: Whether Sotto holds the Assistant role. Google Play allows `SEND_SMS` only
+ *     holdsAssistant: Whether sotto holds the Assistant role. Google Play allows `SEND_SMS` only
  *         then, so `sms` is not reported (and the Mac stops offering `send_sms`) without it.
  */
 class CapabilityProbe(

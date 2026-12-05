@@ -5,7 +5,7 @@ import Foundation
 
 /// A release version, ordered the way a human expects.
 ///
-/// Sotto versions come from the top-level `VERSION` file (`0.14.2`), macOS reports its
+/// sotto versions come from the top-level `VERSION` file (`0.14.2`), macOS reports its
 /// own as two or three numbers, and engine builds can carry a `-dev` suffix, so this
 /// parses all three shapes into one comparable value. Comparison is numeric per
 /// component (`0.9` is older than `0.10`, which a string compare gets backwards) and a

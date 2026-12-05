@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-"""Apply and verify per-file AGPL-3.0 license headers across the SOTTO tree.
+"""Apply and verify per-file AGPL-3.0 license headers across the sotto tree.
 
-SOTTO is licensed under the GNU AGPL-3.0 (see the LICENSE file at the repository
+sotto is licensed under the GNU AGPL-3.0 (see the LICENSE file at the repository
 root). This tool stamps a short, SPDX-based header onto every first-party source
 file so the license travels with each file when it is copied out of the tree.
 

@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 /**
  * The always-listening hotword foreground service (issue #288, part of the voice-invocation
  * epic #282). It runs the process-scoped [com.doyledit.sotto.voice.WakeWordListener] in a
- * service-owned scope so "Hey Sotto" opens a voice turn hands-free, alongside (not instead of)
+ * service-owned scope so "Hey sotto" opens a voice turn hands-free, alongside (not instead of)
  * the existing push-to-talk and the voice-mode button.
  *
  * It runs only when the user turned the wake word on and the microphone permission is granted
@@ -57,7 +57,7 @@ class WakeWordService : Service() {
             stopSelf()
             return
         }
-        // Warm the shared recognizer while we listen for the wake, so a spotted "Hey Sotto" meets
+        // Warm the shared recognizer while we listen for the wake, so a spotted "Hey sotto" meets
         // an already-loaded STT model instead of a multi-second cold load before it can hear the
         // user (issue #388 follow-up). The mic is opened only per turn, so this holds no recorder.
         VoiceEngines.prewarm(this)
@@ -92,11 +92,11 @@ class WakeWordService : Service() {
 
     /**
      * Turn a spotted wake into a voice turn. The primary path is the assistant session overlay
-     * ([SottoVoiceInteractionService.showSession]): as the bound assistant Sotto may draw that
+     * ([SottoVoiceInteractionService.showSession]): as the bound assistant sotto may draw that
      * window over the current app from the background, which the background-activity-start rules
      * exempt (issue #388), so a wake reaches a voice turn wherever the phone is.
      *
-     * The fallback (Sotto is not the active assistant, so no session is bound) is the older path:
+     * The fallback (sotto is not the active assistant, so no session is bound) is the older path:
      * latch the wake and try to bring the app forward. A bare background `startActivity` is
      * silently refused on Android 10+, so that leg lands only when the app is already visible, and
      * the latch lets the wake be honored the moment a screen next composes. On the overlay path the

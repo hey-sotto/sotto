@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Generate a synthetic multi-speaker "Hey Sotto" corpus for TD-SV training (issue #390).
+"""Generate a synthetic multi-speaker "Hey sotto" corpus for TD-SV training (issue #390).
 
 Uses a multi-speaker Piper model to render the fixed wake phrase for many speakers, several
 stochastic utterances each (varied length/noise for intra-speaker variation), 16 kHz mono wav,
@@ -24,7 +24,7 @@ SR = 16_000
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--piper-model", required=True)
-    ap.add_argument("--phrase", default="Hey Sotto")
+    ap.add_argument("--phrase", default="Hey sotto")
     ap.add_argument("--speakers", type=int, default=350)
     ap.add_argument("--utts", type=int, default=8)
     ap.add_argument("--out", required=True)

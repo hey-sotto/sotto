@@ -88,7 +88,7 @@ final class SignPhaseHardeningTests: PackagingScriptTestCase {
         let outside = root.appendingPathComponent("outside-payload")
         try copyBinary(to: outside)
         let result = try signHostile([[
-            "name": "Sotto.app/Contents/MacOS/sotto-extra", "kind": "symlink", "target": outside.path,
+            "name": "sotto.app/Contents/MacOS/sotto-extra", "kind": "symlink", "target": outside.path,
         ]])
         assertRefusedBeforeSigning(result, message: "refusing archive entry")
         XCTAssertFalse(
@@ -98,7 +98,7 @@ final class SignPhaseHardeningTests: PackagingScriptTestCase {
     }
 
     func testASymlinkedSidecarOrAppIsRefused() throws {
-        for name in ["Sotto.app/Contents/MacOS/sotto-sidecar", "Other.app"] {
+        for name in ["sotto.app/Contents/MacOS/sotto-sidecar", "Other.app"] {
             try? files.removeItem(at: root.appendingPathComponent("in"))
             try? files.removeItem(at: root.appendingPathComponent("staging"))
             try? files.removeItem(at: root.appendingPathComponent("sign-stubs"))
@@ -113,24 +113,24 @@ final class SignPhaseHardeningTests: PackagingScriptTestCase {
     }
 
     func testAParentDirectoryEntryIsRefusedWithTheScriptsOwnMessage() throws {
-        let result = try signHostile([["name": "Sotto.app/../escape", "content": "x"]])
+        let result = try signHostile([["name": "sotto.app/../escape", "content": "x"]])
         assertRefusedBeforeSigning(result, message: "refusing archive entry")
     }
 
     func testAHardLinkAndASpecialFileAreRefused() throws {
         let hard = try signHostile([[
-            "name": "Sotto.app/Contents/hard", "kind": "hardlink", "target": "Sotto.app/Contents/Info.plist",
+            "name": "sotto.app/Contents/hard", "kind": "hardlink", "target": "sotto.app/Contents/Info.plist",
         ]])
         assertRefusedBeforeSigning(hard, message: "refusing archive entry")
         try? files.removeItem(at: root.appendingPathComponent("in"))
         try? files.removeItem(at: root.appendingPathComponent("staging"))
         try? files.removeItem(at: root.appendingPathComponent("sign-stubs"))
-        let fifo = try signHostile([["name": "Sotto.app/Contents/pipe", "kind": "fifo"]])
+        let fifo = try signHostile([["name": "sotto.app/Contents/pipe", "kind": "fifo"]])
         assertRefusedBeforeSigning(fifo, message: "refusing archive entry")
     }
 
     func testASetuidFileIsRefused() throws {
-        let result = try signHostile([["name": "Sotto.app/Contents/MacOS/suid", "mode": "2541", "content": "x"]])
+        let result = try signHostile([["name": "sotto.app/Contents/MacOS/suid", "mode": "2541", "content": "x"]])
         assertRefusedBeforeSigning(result, message: "refusing archive entry")
     }
 
@@ -209,7 +209,7 @@ final class SignPhaseHardeningTests: PackagingScriptTestCase {
         let stubs = try makeSignStubs()
         let input = try makeUnsignedTar()
         let evil = root.appendingPathComponent("evil.tar")
-        try craftTar(base: input.tar, extra: [["name": "Sotto.app/Contents/evil-marker", "content": "evil"]], to: evil)
+        try craftTar(base: input.tar, extra: [["name": "sotto.app/Contents/evil-marker", "content": "evil"]], to: evil)
         // A shasum that swaps the original input for the evil tar right after it hashes.
         try write(
             "#!/bin/bash\n/usr/bin/shasum \"$@\"\ncp \"\(evil.path)\" \"\(input.tar.path)\"\n",
@@ -218,11 +218,11 @@ final class SignPhaseHardeningTests: PackagingScriptTestCase {
         let result = try run(["sign", "--input", input.tar.path, "--sha256", input.sha], path: stubs.path)
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertFalse(
-            files.fileExists(atPath: root.appendingPathComponent("dist/Sotto.app/Contents/evil-marker").path),
+            files.fileExists(atPath: root.appendingPathComponent("dist/sotto.app/Contents/evil-marker").path),
             "bytes swapped in after the hash were signed"
         )
         XCTAssertTrue(
-            files.fileExists(atPath: root.appendingPathComponent("dist/Sotto.app/Contents/Info.plist").path)
+            files.fileExists(atPath: root.appendingPathComponent("dist/sotto.app/Contents/Info.plist").path)
         )
     }
 

@@ -48,7 +48,7 @@ public struct OnboardingView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("SOTTO")
+            Text("sotto")
                 .font(SottoFont.wordmark(size: 13))
                 .foregroundStyle(SottoColor.amber)
             Text(onboarding.step.title)

@@ -1,6 +1,6 @@
 # Mac app guide
 
-`mac-app/` is the SwiftPM package (no Xcode project) behind the Sotto Dock app: a three-column
+`mac-app/` is the SwiftPM package (no Xcode project) behind the sotto Dock app: a three-column
 workspace window plus a menu-bar companion that supervises the native services. The root
 `CLAUDE.md` still applies.
 
@@ -118,7 +118,7 @@ native macOS runner (no Xcode on Linux).
 
 ## Models
 
-- Leads with "Sotto is using <tag>". Rows: recommended first (with `Download` when absent), then
+- Leads with "sotto is using <tag>". Rows: recommended first (with `Download` when absent), then
   the active model when not installed, then installed models. Verdict text comes from the server.
 - Nothing is optimistic: the server pins before it persists, so a rejected tag must not look
   active here. Residency is re-read after a switch, not inferred.
@@ -178,7 +178,7 @@ native macOS runner (no Xcode on Linux).
 - **Download** is an explicit tap, never on step entry or Continue. It goes straight to Ollama's
   `POST /api/pull` (`OllamaEnginePuller`, `EnginePulling`), because `/v1/models/pull` needs the
   orchestrator and the sidecar peer identity, neither up during a first run. It always targets
-  Sotto's own engine authority, never the proxy. Same rule as the Models pane: finished only on the
+  sotto's own engine authority, never the proxy. Same rule as the Models pane: finished only on the
   terminal `success` line; a stream that stops is a failed, partial download. A non-200 answer fails
   with the engine's own `{"error"}` text. Never call it in tests. VoiceOver hears quarter milestones of
   the largest layer only (at most every 10 s), the outcome once, and "stopped" when Stop is pressed
@@ -214,8 +214,8 @@ native macOS runner (no Xcode on Linux).
   (`ManagedService.isRequired`); their absence is not unhealthy.
 - `adoptExternal` (only Ollama): a healthy instance already on the port is tracked as
   running-external, with no owned process (telemetry `--`, monitor re-probes the endpoint). An
-  adopted instance keeps its own binary and env, so Sotto's `OLLAMA_KEEP_ALIVE=-1` and MLX
-  build guarantees do not apply. Settings -> Model engine "Let Sotto run the model engine"
+  adopted instance keeps its own binary and env, so sotto's `OLLAMA_KEEP_ALIVE=-1` and MLX
+  build guarantees do not apply. Settings -> Model engine "Let sotto run the model engine"
   (`manageModelEngine`, off by default) turns adoption off; it needs no competing Ollama on the
   port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a proxy. Bundled
   services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to restart.
@@ -224,8 +224,8 @@ native macOS runner (no Xcode on Linux).
   pin is only `pinned_engine` in the bundled `comparison.json` (`EnginePin`, the suite named by
   `suite_version`, read through the same helper as `ModelRecommendation`); never write a version
   into Swift, tests (use a fake like `9.9.9`), or docs. A dev
-  build has no pin and shows nothing. An adopted engine is read from `GET /api/version`, one Sotto
-  launches from `ollama --version` run with `OLLAMA_HOST` set to Sotto's authority (the command
+  build has no pin and shows nothing. An adopted engine is read from `GET /api/version`, one sotto
+  launches from `ollama --version` run with `OLLAMA_HOST` set to sotto's authority (the command
   asks a server, so without it a foreign Ollama answers; the `client version is` line wins), first
   run tries the API then the binary. No model route is ever called, and unreadable is `unknown`,
   never an error. MLX capability is inferred from the version match only (no direct probe).
@@ -249,7 +249,7 @@ native macOS runner (no Xcode on Linux).
 - `LockController` (in `Supervisor`) drives `POST /v1/lock` / `/v1/unlock` and reads
   `/health/ready` through `HTTPLockControl` (loopback, configured port). The menu-bar panel has
   "Lock now", a locked banner with a re-unlock key field, and an indicator. The system-wide chord
-  Control-Option-Command-L (Carbon `GlobalHotKey`, `PanicHotKey.swift`) locks even when Sotto is
+  Control-Option-Command-L (Carbon `GlobalHotKey`, `PanicHotKey.swift`) locks even when sotto is
   not frontmost. A `409 key_mismatch` from unlock shows a Restore-the-key message
   (`LockController.describe`). The Mac does not
   unmount volumes; an external script does that after the lock.
@@ -266,7 +266,7 @@ native macOS runner (no Xcode on Linux).
 - `scripts/package.sh` has two phases that share only a tarball. `build` runs all dependency code
   (swift, cargo, `scripts/build-orchestrator.sh`: PyInstaller onedir from
   `server/orchestrator/packaging/orchestrator.spec`, private uv env, build-only `packaging` extra,
-  `--locked`; the suite probe), assembles the unsigned app, writes `dist/unsigned/Sotto-unsigned.tar`
+  `--locked`; the suite probe), assembles the unsigned app, writes `dist/unsigned/sotto-unsigned.tar`
   and `build-manifest.txt`. It **exits non-zero when any signing variable is set**
   (`SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV`,
   `SIGN_KEYCHAIN`; `signing_variables()` is the one list) and fails on a symlink or special file in
@@ -344,17 +344,13 @@ native macOS runner (no Xcode on Linux).
   the README). It then requires a `vX.Y.Z` tag, `VERSION` equal to it, and its commit an ancestor
   of `origin/main`, and outputs one SHA that `dmg` and `apk` check out.
 - The in-file `if`, tag checks and preflight are consistency guards, not a boundary against
-  someone who can push a branch (`--ref <branch>` runs that branch's copy). The real boundary is
-  owner setup (the `sotto-ops` README): a single-writer private repo, the signing runner
-  registered to it alone (a runner group limited to
-  `hey-sotto/sotto-ops/.github/workflows/release.yml@refs/heads/main` where groups exist), the
-  dedicated runner user, and two repository secrets that expire within 30 days.
-- Release privilege: no job holds a write permission on `sotto-ops`, and every checkout of this
-  repo uses `persist-credentials: false`. `resolve` and `publish` run on hosted runners, so no
-  token ever sits on the signing machine. Only `publish` (`needs: [resolve, dmg, apk]`, no
-  repository code) writes, through `SOTTO_RELEASES_TOKEN` (contents: write on this repo only).
-  It fills a draft and creates one only when no release exists; it fails on a published release
-  and never overwrites its assets. A 401 from either token means it has expired.
+  someone who can push a branch. The real boundary is owner setup (the `sotto-ops` README):
+  single-writer private repo, signing runner registered to it alone, dedicated runner user, two
+  repository secrets that expire within 30 days.
+- Release privilege: no job can write to `sotto-ops`; checkouts of this repo use
+  `persist-credentials: false`; no token sits on the signing machine. Only the hosted `publish`
+  job writes, through `SOTTO_RELEASES_TOKEN`: it fills or creates a draft, fails on a published
+  release, never overwrites assets. A 401 from either token means it has expired.
 - The release pipeline's tests live in `sotto-ops`. Canaries here: the Gradle wrapper jar's pin
   (`test_the_gradle_wrapper_jar_matches_the_pin_in_sotto_ops`) and the Python the ops dmg job
   installs (`test_packaging.py`).
@@ -373,9 +369,8 @@ native macOS runner (no Xcode on Linux).
 
 ## Updater
 
-- The `Updater` library is Sotto's own. It keeps Sparkle's appcast format and Ed25519 scheme (an
-  existing Sparkle feed works) but not the framework: `mac-app` has no Xcode project, and
-  Sparkle's embedded, signed XPC services could not be verified by any CI job here.
+- The `Updater` library is sotto's own: Sparkle's appcast format and Ed25519 scheme, not the
+  framework, whose signed XPC services no CI job here (no Xcode project) could verify.
 - The trust anchor is the signature, never the feed or download host. An item with no
   `sparkle:edSignature`, a non-HTTPS enclosure, or bytes the bundle key did not sign is refused
   before anything touches disk. **Do not add an install path that skips that check.**
@@ -386,10 +381,14 @@ native macOS runner (no Xcode on Linux).
   release-side flow; the key stays offline.
 - The install swaps via a detached helper that waits for quit, moves the live bundle aside, and
   rolls back a failed copy. CI asserts the command sequence, not the relaunch (`test:manual`).
+- The bundle is `sotto.app`, the DMG `sotto-<version>.dmg`, the tar `sotto-unsigned.tar`. An install
+  made before the rename is still `Sotto.app`: the updater keeps the installed name and finds the
+  new bundle in the image by a case-insensitive match (`DiskImageInstaller.imageEntry`), so it never
+  relies on the volume's case rules. The data and log directories stay `SOTTO`.
 - Async tests wait on the thing itself (a task's `value`, a continuation gate, a `$published.values`
   loop), never on a `Task.yield()` count or a sleep: loaded CI runners flake on those.
 
 ## Keeping this file current
 
-Edit this file in the same PR as the code it describes. Replace stale lines instead of appending
-new ones. Record current behavior and traps, not history. Keep it under 400 lines.
+Edit it in the same PR as the code it describes. Replace stale lines, record current behavior and
+traps (not history), and keep it under 400 lines.

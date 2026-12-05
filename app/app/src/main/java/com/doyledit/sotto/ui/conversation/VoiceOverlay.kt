@@ -9,7 +9,7 @@ import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 
 /**
- * The bottom-anchored voice overlay a background "Hey Sotto" opens over whatever app is on
+ * The bottom-anchored voice overlay a background "Hey sotto" opens over whatever app is on
  * screen (issue #388). It runs the same [rememberVoiceLoop] the full-screen in-app voice mode
  * runs, drawn compact by [VoiceOverlayContent], and is hosted in the assistant session window
  * (see [com.doyledit.sotto.assist.SottoVoiceInteractionSession]).

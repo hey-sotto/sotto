@@ -42,7 +42,7 @@ import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 
 /**
- * The navigation drawer behind the menu button, laid out like the Claude app: the SOTTO
+ * The navigation drawer behind the menu button, laid out like the Claude app: the sotto
  * wordmark, a prominent New chat action, the core areas (tools and permissions), then the
  * chats owned by the Mac in three sections (Pinned, Projects with a collapsible group per
  * project, and Recents), the Voice commands row that opens the hidden voice chats, and a
@@ -110,14 +110,14 @@ fun ConversationDrawer(
 
 @Composable
 private fun DrawerHeader() {
-    // The wordmark is styled all-caps; spoken it has to be the name, not six letters.
+    // Spoken as the name, so TalkBack says the word rather than spelling it out.
     Text(
-        "SOTTO",
+        "sotto",
         style = MaterialTheme.typography.headlineSmall,
         modifier =
             Modifier
                 .padding(start = 16.dp, top = 12.dp, bottom = 12.dp)
-                .readsAs("Sotto", heading = true),
+                .readsAs("sotto", heading = true),
     )
 }
 

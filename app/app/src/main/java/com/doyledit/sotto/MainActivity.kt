@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
         ToolLoop.getInstance(applicationContext).onAppForeground()
     }
 
-    // A gesture on an already-running Sotto arrives here (the activity is singleTop), so the
+    // A gesture on an already-running sotto arrives here (the activity is singleTop), so the
     // second "Hey, assistant" is honored rather than swallowed by the live instance.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

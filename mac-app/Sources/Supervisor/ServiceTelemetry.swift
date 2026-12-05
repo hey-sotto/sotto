@@ -47,7 +47,7 @@ public struct ServiceTelemetry: Sendable, Equatable {
 /// The whole fleet's cost in one value, for the dashboard header.
 ///
 /// The per-service numbers say where the machine's time and memory went; this says how
-/// much of the machine Sotto is using at all, which is the question an operator asks
+/// much of the machine sotto is using at all, which is the question an operator asks
 /// first on a box they also use for other things.
 public struct FleetTelemetry: Sendable, Equatable {
     /// Summed CPU percentage across the services that reported one, or nil if none did.

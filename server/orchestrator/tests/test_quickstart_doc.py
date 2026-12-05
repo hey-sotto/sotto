@@ -4,7 +4,7 @@
 """Contract test: the full-stack quickstart stays true to the repository.
 
 `docs/quickstart.md` is the operator entry point for issue #56: it takes a new
-contributor from a clean machine to a running SOTTO stack. A quickstart that
+contributor from a clean machine to a running sotto stack. A quickstart that
 references a renamed file, a stale model tag, or a command that no longer exists
 is worse than none, so this test pins the doc to its sources of truth. If a path
 moves, the entrypoint script is renamed, or the recommended model changes in

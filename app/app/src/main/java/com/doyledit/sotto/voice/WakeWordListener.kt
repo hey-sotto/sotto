@@ -75,7 +75,7 @@ interface WakeWordEngine {
 }
 
 /**
- * The always-listening "Hey Sotto" loop (issue #288, part of the voice-invocation epic #282).
+ * The always-listening "Hey sotto" loop (issue #288, part of the voice-invocation epic #282).
  * It owns nothing heavier than a frame source and a keyword spotter: frames flow from the
  * microphone into the spotter, and a spotted phrase becomes a [WakeWordDetection] that
  * [com.doyledit.sotto.WakeWordService] turns into a hands-free voice turn.
@@ -344,12 +344,12 @@ private const val CAPTURE_ENDED = "Wake word capture ended"
 /**
  * How long after a detection further ones are ignored. Long enough to cover the phrase plus
  * the command that follows it (which the spotter also hears), short enough that a second,
- * deliberate "Hey Sotto" a moment later still lands.
+ * deliberate "Hey sotto" a moment later still lands.
  */
 const val DEFAULT_REFRACTORY_MILLIS: Long = 2_000
 
 /**
  * How much trailing raw audio the loop keeps for the voice-match gate: 1.5 s at 16 kHz, enough
- * to cover a "Hey Sotto" plus a little silence. Rolling and discarded, never persisted.
+ * to cover a "Hey sotto" plus a little silence. Rolling and discarded, never persisted.
  */
 const val DEFAULT_WINDOW_SAMPLES: Int = 24_000

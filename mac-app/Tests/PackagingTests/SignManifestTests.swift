@@ -8,12 +8,12 @@ import XCTest
 final class SignManifestTests: PackagingScriptTestCase {
     func goodManifest(for tar: (tar: URL, sha: String)) throws -> [String] {
         let files = [
-            "Sotto.app/Contents/MacOS/SottoMenuBar", "Sotto.app/Contents/MacOS/sotto-sidecar",
-            "Sotto.app/Contents/Resources/sotto-orchestrator/sotto-orchestrator",
-            "Sotto.app/Contents/Resources/sotto-orchestrator/_internal/libpython.dylib",
+            "sotto.app/Contents/MacOS/SottoMenuBar", "sotto.app/Contents/MacOS/sotto-sidecar",
+            "sotto.app/Contents/Resources/sotto-orchestrator/sotto-orchestrator",
+            "sotto.app/Contents/Resources/sotto-orchestrator/_internal/libpython.dylib",
         ]
         let any = try sha256(of: URL(fileURLWithPath: "/usr/bin/true"))
-        return ["\(tar.sha)  Sotto-unsigned.tar"] + files.map { "macho \(any) \($0)" }
+        return ["\(tar.sha)  sotto-unsigned.tar"] + files.map { "macho \(any) \($0)" }
     }
 
     func signWithManifest(_ lines: (String) throws -> [String]) throws -> SignResult {
@@ -35,7 +35,7 @@ final class SignManifestTests: PackagingScriptTestCase {
     func testAManifestWhoseMachOHashDoesNotMatchIsRefused() throws {
         let result = try signWithManifest { sha in
             var lines = try self.goodManifest(for: (URL(fileURLWithPath: "/x"), sha))
-            lines[1] = "macho \(String(repeating: "0", count: 64)) Sotto.app/Contents/MacOS/SottoMenuBar"
+            lines[1] = "macho \(String(repeating: "0", count: 64)) sotto.app/Contents/MacOS/SottoMenuBar"
             return lines
         }
         assertRefusedBeforeSigning(result, message: "manifest hash mismatch")
@@ -51,7 +51,7 @@ final class SignManifestTests: PackagingScriptTestCase {
     func testAManifestWhoseFirstLineIsNotTheTarHashIsRefused() throws {
         let result = try signWithManifest { sha in
             var lines = try self.goodManifest(for: (URL(fileURLWithPath: "/x"), sha))
-            lines[0] = "\(String(repeating: "1", count: 64))  Sotto-unsigned.tar"
+            lines[0] = "\(String(repeating: "1", count: 64))  sotto-unsigned.tar"
             return lines
         }
         assertRefusedBeforeSigning(result, message: "does not start with the verified tar hash")
@@ -72,7 +72,7 @@ final class SignManifestTests: PackagingScriptTestCase {
             goodManifest(for: (input.tar, input.sha)).joined(separator: "\n") + "\n", to: manifest
         )
         let result = try run(
-            ["sign", "--input", "in/Sotto-unsigned.tar", "--sha256", input.sha, "--manifest", "in/manifest.txt"],
+            ["sign", "--input", "in/sotto-unsigned.tar", "--sha256", input.sha, "--manifest", "in/manifest.txt"],
             path: stubs.path
         )
         XCTAssertEqual(result.status, 0, result.output)

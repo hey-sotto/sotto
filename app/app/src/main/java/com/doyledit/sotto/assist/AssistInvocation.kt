@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 
-/** How an assist gesture asked Sotto to open: with the microphone live, or at the composer. */
+/** How an assist gesture asked sotto to open: with the microphone live, or at the composer. */
 enum class AssistMode { VOICE, TEXT }
 
 /** An assist gesture waiting to be honored: what it asked for, and when it fired. */
@@ -18,7 +18,7 @@ data class AssistInvocation(
 )
 
 /**
- * The pure mapping from an incoming intent's action to the way Sotto should open (issue #289,
+ * The pure mapping from an incoming intent's action to the way sotto should open (issue #289,
  * part of the voice-invocation epic #282).
  *
  * Three system actions reach a registered assistant, and all three mean the same thing here:
@@ -45,7 +45,7 @@ object AssistIntents {
     private val ASSIST_ACTIONS = setOf(ACTION_ASSIST, ACTION_VOICE_COMMAND, ACTION_VOICE_ASSIST)
 
     /**
-     * How Sotto should open for [action], or null when this is not an assist invocation at all
+     * How sotto should open for [action], or null when this is not an assist invocation at all
      * (an ordinary launcher start, a notification tap, or an activity recreated with no action).
      *
      * Arguments:
@@ -93,7 +93,7 @@ class AssistInvocations(
      * Record that the assistant was summoned, replacing any invocation still waiting.
      *
      * Arguments:
-     *     mode: How the gesture asked Sotto to open.
+     *     mode: How the gesture asked sotto to open.
      */
     fun signal(mode: AssistMode) {
         _pending.value = AssistInvocation(mode, clock())

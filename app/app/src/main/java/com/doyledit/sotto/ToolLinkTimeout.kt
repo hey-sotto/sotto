@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * What [ToolLoopService] does when the platform ends its foreground-service time limit
  * (`onTimeout`): stop both standing loops, say so once, and stop the service. The platform
- * requires the service to stop promptly, and nothing restarts it until Sotto is opened, so the
+ * requires the service to stop promptly, and nothing restarts it until sotto is opened, so the
  * phone must not go quiet silently. The notice is a standing alert resolved by
  * [com.doyledit.sotto.notify.LinkLossWatcher] when the control stream opens again.
  *
@@ -43,7 +43,7 @@ class ToolLinkTimeout(
 
 /**
  * Clear the "link paused" notice because the service is running again: "paused" is no longer
- * true, so the owner who just reopened Sotto must not see it next to a retrying link. The
+ * true, so the owner who just reopened sotto must not see it next to a retrying link. The
  * control stream opening ([com.doyledit.sotto.notify.LinkLossWatcher]) is the backstop.
  *
  * Arguments:

@@ -285,7 +285,7 @@ class LocalDataEraserTest {
     @Test
     fun eraseEverythingEmptiesTheContactHistory() =
         runBlocking {
-            // The history (whom Sotto texted or called) is a preference file with no cache, so the
+            // The history (whom sotto texted or called) is a preference file with no cache, so the
             // erase's clear of that file is what empties it.
             filesDir = tmp.newFolder("files")
             val historyPrefs = FakePreferenceBackend()

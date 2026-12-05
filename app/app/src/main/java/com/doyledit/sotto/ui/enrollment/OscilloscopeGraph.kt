@@ -34,7 +34,7 @@ import com.doyledit.sotto.ui.theme.Teal
  * A small "oscilloscope" of the live wake score (issue #390): the per-hop probability scrolling
  * left to right, a threshold line the owner is calibrating against, a live dot at the leading edge,
  * and a teal flash when an utterance is captured. It is feedback, not decoration: the user watches
- * their "Hey Sotto" spike above the line (the trace goes teal the instant it clears the line, so the
+ * their "Hey sotto" spike above the line (the trace goes teal the instant it clears the line, so the
  * response is immediate rather than waiting for the capture) and, in advanced mode, sees where a
  * slider-chosen line sits against their voice.
  *

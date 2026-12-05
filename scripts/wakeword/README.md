@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-# "Hey Sotto" wake-word model
+# "Hey sotto" wake-word model
 
 The on-device wake word is a phrase-trained [openWakeWord](https://github.com/dscripka/openWakeWord)
 graph, replacing sherpa-onnx's open-vocabulary keyword spotter (whose English model its own
-maintainers rate under 10% recognition, and which under-triggered on "Hey Sotto"). Three models
+maintainers rate under 10% recognition, and which under-triggered on "Hey sotto"). Three models
 run in sequence on TFLite:
 
 1. `melspectrogram.tflite` — audio to mel frames (openWakeWord, Apache-2.0)
@@ -24,7 +24,7 @@ every SHA-256, and installs all five files only if all verify (needs an authenti
 ## Voice match (optional "only wake for my voice")
 
 Per-user wake-word enrollment (issue #390) doubles as an optional "only wake for my voice" gate.
-It uses a fourth model alongside the openWakeWord front-end: the trained text-dependent "Hey Sotto"
+It uses a fourth model alongside the openWakeWord front-end: the trained text-dependent "Hey sotto"
 d-vector `hey_sotto_speaker.tflite` (loaded by `SpeakerEmbedder` in `voice/enroll/`, run over the
 same `melspectrogram.tflite` the wake detector already streams), plus `voicematch_refs.bin`, a bank
 of reference-speaker embeddings for the enrollment "voice match strength" readout. Both are **not
@@ -40,8 +40,8 @@ phonetic content, not voice identity: measured **EER ~17%** (essentially useless
 is the same reason a generic model underperforms on short audio everywhere (an ECAPA-TDNN goes from
 2.3% EER at 2 s to 17% at 0.5 s). "Hey Siri" and "Hey Google" avoid this by using **text-dependent**
 speaker verification trained on the fixed wake phrase (Apple: 5-utterance enrollment, small d-vector,
-4.3% EER; Google: a GE2E LSTM d-vector, 2.4%). So Sotto trains its own small **text-dependent GE2E
-d-vector on "Hey Sotto"** and drops CAM++.
+4.3% EER; Google: a GE2E LSTM d-vector, 2.4%). So sotto trains its own small **text-dependent GE2E
+d-vector on "Hey sotto"** and drops CAM++.
 
 A feasibility spike (a 0.38M-param GRU d-vector trained on the synthetic multi-speaker corpus below)
 reached **1.5% held-out-speaker EER**, and a TDNN variant exports to TFLite at ~1.2 MB with exact
@@ -50,7 +50,7 @@ onnx2tf parity, replacing the 30 MB CAM++ model.
 The pipeline (all in this directory, working data under the gitignored `.voicematch/`):
 
 ```bash
-# 1. Synthesize a multi-speaker "Hey Sotto" corpus (hundreds of Piper speakers x several utts).
+# 1. Synthesize a multi-speaker "Hey sotto" corpus (hundreds of Piper speakers x several utts).
 uv run --with piper-tts --with numpy --with scipy --with soundfile voicematch_gen_corpus.py \
     --piper-model /path/to/en_US-libritts_r-medium.onnx --speakers 400 --utts 8 --out .voicematch/corpus
 
@@ -99,14 +99,14 @@ the owner's genuine scores toward the impostor crowd and turning a positive wors
 overlap. For a soft gate, rejecting the owner is the costly failure, so that is the wrong trade. The
 sharp clean-trained model is kept; the better robustness path is **enrollment-time** augmentation
 (keep the sharp model, make the owner's voiceprint and threshold robust to their own conditions),
-tracked separately. The tooling stays for when a corpus of real "Hey Sotto" speakers exists.
+tracked separately. The tooling stays for when a corpus of real "Hey sotto" speakers exists.
 
 ## Why these training choices
 
 - **Pronunciation.** espeak (Piper's G2P) renders "sotto" as /sˈɑːɾoʊ/ ("SAH-toh"), the wrong
   vowel. `hey_sotto.yaml` uses the spellings `hey soto` / `hey soh toh` / `hey so toe`, which
   render /soʊ/ ("SOH-toh", the *sotto voce* pronunciation). Confirm by ear on a generated clip.
-- **False accepts.** "Sotto" is phonetically close to common words, so the config lists
+- **False accepts.** "sotto" is phonetically close to common words, so the config lists
   `auto`, `photo`, `motto`, ... as adversarial negatives for the focal-loss head to separate.
 - Positives are synthetic (Piper multi-speaker VITS + SLERP); negatives are real (ACAV100M +
   MUSAN); augmentation is EQ, distortion, real RIR reverb, and SNR-mixed noise. See the

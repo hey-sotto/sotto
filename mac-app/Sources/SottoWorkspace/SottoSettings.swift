@@ -14,7 +14,7 @@ import Supervisor
 /// Text fields are "empty means unset": an empty relay is the default community relays.
 /// There is no model setting here: the model is chosen in the Models pane.
 public struct SottoSettings: Sendable, Equatable {
-    /// Whether Sotto registers itself as a login item.
+    /// Whether sotto registers itself as a login item.
     public var startAtLogin: Bool
     /// Whether the workspace window opens at launch.
     public var openWindowAtLaunch: Bool
@@ -37,7 +37,7 @@ public struct SottoSettings: Sendable, Equatable {
     /// default. Off keeps whatever was typed in the two proxy fields but applies none of it,
     /// so switching the proxy off and on again does not lose a URL or a key.
     public var routeThroughProxy: Bool
-    /// Whether Sotto runs Ollama itself rather than adopting an external instance. Off by
+    /// Whether sotto runs Ollama itself rather than adopting an external instance. Off by
     /// default; on requires no other Ollama on the port (see `ServiceConfiguration`).
     public var manageModelEngine: Bool
     /// Whether the orchestrator dispatches tools (`SOTTO_TOOLS_ENABLED`). On by default;
@@ -100,7 +100,7 @@ public struct SottoSettings: Sendable, Equatable {
 
     /// Sets "start at login", turning off the window preference that depends on it.
     ///
-    /// - Parameter enabled: Whether Sotto launches at login.
+    /// - Parameter enabled: Whether sotto launches at login.
     public mutating func setStartAtLogin(_ enabled: Bool) {
         startAtLogin = enabled
         if !enabled {

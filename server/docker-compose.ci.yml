@@ -1,4 +1,4 @@
-# SOTTO Phase 5 golden-path CI override (issue #89).
+# sotto Phase 5 golden-path CI override (issue #89).
 #
 # Layered on top of server/docker-compose.yml, this override turns the production
 # stack into one that a stock CI runner can bring up with no GPU and no pullable

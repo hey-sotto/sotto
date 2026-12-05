@@ -1,7 +1,7 @@
 # Moving the autonomous engine to the Mac mini
 
 The Mac mini is the right permanent home for the engine: it is always on, it does
-not sleep on a closed lid, and it is the actual SOTTO server. This is a one-time
+not sleep on a closed lid, and it is the actual sotto server. This is a one-time
 move. When it is done, the laptop plus `caffeinate` dance goes away.
 
 Do these in order on the Mac mini.
@@ -111,7 +111,7 @@ phase advancement are unchanged.
 
 ## Notes
 
-- The mini will also become the inference host (Ollama, Parakeet, Kokoro) for SOTTO
+- The mini will also become the inference host (Ollama, Parakeet, Kokoro) for sotto
   itself. Running the engine there is a stopgap that happens to share the box; keep
   an eye on resource contention once the models are loaded, and consider lowering
   the engine cadence (`StartInterval`) if needed.
@@ -150,7 +150,7 @@ If you would rather hand-pick rather than mirror everything:
 ```bash
 # GUI apps (casks)
 brew install --cask \
-  orbstack \      # containers + Docker engine; the SOTTO compose stack uses this
+  orbstack \      # containers + Docker engine; the sotto compose stack uses this
   wave \           # Wave terminal
   zen \            # Zen browser
   obsidian \       # notes
@@ -167,7 +167,7 @@ Notes:
 - Apple Music: built into macOS as Music.app, no install, just sign in.
 - Cask names occasionally differ from the app's display name. If one does not
   resolve, find it with `brew search <name>`.
-- OrbStack is worth installing regardless: it provides the Docker engine the SOTTO
+- OrbStack is worth installing regardless: it provides the Docker engine the sotto
   `docker compose` stacks (`server/docker-compose.yml`, `deploy/`) expect.
 - The Brewfile approach above is the reliable way to get parity; this list is just
   the SOTTO-relevant must-haves plus the apps you named.

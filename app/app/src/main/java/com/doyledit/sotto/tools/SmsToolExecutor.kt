@@ -67,7 +67,7 @@ fun interface SmsSender {
  * Arguments:
  *     permissions: The runtime-permission source gated on `SEND_SMS`.
  *     sender: The SMS submission seam.
- *     holdsAssistant: Whether Sotto holds the Assistant role right now. Google Play allows
+ *     holdsAssistant: Whether sotto holds the Assistant role right now. Google Play allows
  *         `SEND_SMS` only for the default Assistant handler, so a send is refused (and no card
  *         shown) while it is false, whatever the permission says.
  *     contacts: Resolves a contact name in `to` to a number. The default knows no contacts, so a
@@ -141,7 +141,7 @@ class SmsToolExecutor(
         }
 
     companion object {
-        /** The `unavailable` code when Sotto is not the default Assistant, so it may not text. */
+        /** The `unavailable` code when sotto is not the default Assistant, so it may not text. */
         const val ASSISTANT_ROLE_REQUIRED: String = "assistant_role_required"
 
         /** The runtime permission `send_sms` is backed by (docs/specs/tools.md section 6). */

@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (C) 2026 SOTTO contributors -->
 
-# Sotto setup, phase by phase
+# sotto setup, phase by phase
 
-This is the self-hoster's build-order map. Sotto ships as a
+This is the self-hoster's build-order map. sotto ships as a
 [roadmap that always leaves something working](index.html#roadmap): each phase
 stands up one more capability on top of a system that already runs, so you set it
 up the same way you would build it, one phase at a time. Stop at any phase and you
@@ -31,7 +31,7 @@ spec disagree, the spec wins; fix the spec and mirror it here in the same change
 
 **What you get:** a verified, end-to-end-encrypted iroh tunnel between the phone and
 the Mac, dialed by the Mac's public key, with a relay fallback for when the two
-peers cannot punch a direct path. Nothing else in Sotto is reachable from the phone
+peers cannot punch a direct path. Nothing else in sotto is reachable from the phone
 until this link is real, so it comes first.
 
 **What you stand up:** the Rust iroh sidecar (`sidecar/`), one daemon that owns the
@@ -134,7 +134,7 @@ the earlier phases changes.
 
 ## Where to go next
 
-- Building on Sotto rather than just running it? Start with the
+- Building on sotto rather than just running it? Start with the
   [architecture overview](architecture.md).
 - Standing up the server right now? Jump to the
   [full-stack quickstart](quickstart.md).

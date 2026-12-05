@@ -3,14 +3,14 @@
 # Copyright (C) 2026 SOTTO contributors
 
 #
-# Package the SOTTO macOS supervisor into a distributable .app bundle and .dmg, in two
+# Package the sotto macOS supervisor into a distributable .app bundle and .dmg, in two
 # phases that share nothing but a tarball.
 #
 #   package.sh build
 #       Everything that compiles or runs dependency code: swift build, cargo, the orchestrator
 #       PyInstaller build and the eval suite-version probe. It assembles the UNSIGNED app
-#       (Sotto.app with the orchestrator folder staged unsigned) and writes
-#       dist/unsigned/Sotto-unsigned.tar plus dist/unsigned/build-manifest.txt (the tar's
+#       (sotto.app with the orchestrator folder staged unsigned) and writes
+#       dist/unsigned/sotto-unsigned.tar plus dist/unsigned/build-manifest.txt (the tar's
 #       sha256, then one `macho <sha256> <path>` line per Mach-O file). It never reads
 #       SOTTO_CODESIGN_*, SOTTO_NOTARY_* or SOTTO_SIGN_* and never calls codesign, a keychain,
 #       notarytool or hdiutil.
@@ -133,7 +133,7 @@ script_path="$mac_app_dir/scripts/${script_path##*/}"
 
 dist_dir="${SOTTO_DIST_DIR:-dist}"
 unsigned_dir="$dist_dir/unsigned"
-tar_name="Sotto-unsigned.tar"
+tar_name="sotto-unsigned.tar"
 manifest_name="build-manifest.txt"
 
 usage() {
@@ -211,7 +211,7 @@ build_phase() {
     # Names are single-sourced in the Packaging library so the copied binary, the bundle
     # directory, and CFBundleExecutable stay in lockstep.
     executable="$("$packager" executable-name)"
-    app_bundle="$("$packager" app-name)" # e.g. Sotto.app
+    app_bundle="$("$packager" app-name)" # e.g. sotto.app
     release_bin="$release_dir/$executable"
     if [[ ! -x "$release_bin" ]]; then
         echo "package.sh: missing build artifact $release_bin" >&2
@@ -279,8 +279,8 @@ build_phase() {
         echo "package.sh: WARNING: $icon_src missing; bundle will use the generic icon" >&2
     fi
 
-    # Packaged Sotto Evaluation baselines (#379). These are committed reference reports
-    # generated on the reference host (docs/benchmarks/model-tiers.md, "Sotto Evaluation
+    # Packaged sotto Evaluation baselines (#379). These are committed reference reports
+    # generated on the reference host (docs/benchmarks/model-tiers.md, "sotto Evaluation
     # baselines"), one per measured model. They ship at Contents/Resources/EvalBaselines
     # so PackagedBaselines.swift can read them with no network and no live model. The suite
     # version is derived from orchestrator.eval.baseline.SUITE_VERSION via uv, which

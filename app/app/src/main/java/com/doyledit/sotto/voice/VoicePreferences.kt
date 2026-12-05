@@ -45,7 +45,7 @@ val PACE_OPTIONS =
 
 /**
  * The user's voice-mode preferences: which voice speaks, how fast, the input mode, and
- * whether the "Hey Sotto" wake word listens in the background. [wakeWord] is off by default:
+ * whether the "Hey sotto" wake word listens in the background. [wakeWord] is off by default:
  * an always-open microphone is a deliberate choice, never one the app makes for the user.
  */
 data class VoicePreferences(
@@ -53,7 +53,7 @@ data class VoicePreferences(
     val speed: Float = 1.0f,
     val mode: VoiceInputMode = VoiceInputMode.HANDS_FREE,
     val wakeWord: Boolean = false,
-    /** The "Hey Sotto" detection threshold, defaulting to the device-tuned ship value and
+    /** The "Hey sotto" detection threshold, defaulting to the device-tuned ship value and
      * overridden by per-user enrollment calibration or the advanced manual slider (#390). */
     val wakeThreshold: Float = OwwDetector.DEFAULT_THRESHOLD,
     /** Whether a spotted wake must also match the enrolled voiceprint (#390). Off by default,
@@ -70,7 +70,7 @@ data class VoicePreferences(
 )
 
 /**
- * The default voice-match acceptance similarity for the trained text-dependent "Hey Sotto"
+ * The default voice-match acceptance similarity for the trained text-dependent "Hey sotto"
  * d-vector (#390). On the model's held-out data, different speakers cluster near cosine 0
  * (p95 ~0.40) while the enrolled owner scores high (EER point ~0.59), so 0.5 rejects the large
  * majority of other voices while staying lenient on the owner. Enrollment refines this per user

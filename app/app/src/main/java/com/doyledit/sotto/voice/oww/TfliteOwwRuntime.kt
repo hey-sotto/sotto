@@ -11,7 +11,7 @@ import java.nio.ByteOrder
 /**
  * The [OwwTensorRuntime] backed by TensorFlow Lite, running the three openWakeWord graph models
  * from `assets/oww`: the Apache-2.0 melspectrogram and speech-embedding front-end, and the
- * trained "Hey Sotto" classifier. TFLite rather than onnxruntime because sherpa-onnx already
+ * trained "Hey sotto" classifier. TFLite rather than onnxruntime because sherpa-onnx already
  * bundles its own `libonnxruntime.so` with no Java API, so a second onnxruntime would ship a
  * duplicate native lib; TFLite is a separate runtime that coexists cleanly (issue #288).
  *

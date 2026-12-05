@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# SOTTO orchestrator image.
+# sotto orchestrator image.
 #
 # Builds the FastAPI service with uv, runs Alembic migrations against the
 # configured DATABASE_URL on start (config-and-secrets.md section 8: the schema
@@ -59,7 +59,7 @@ ENV SOTTO_ORCH_HOST=0.0.0.0 \
     SOTTO_ORCH_PORT=8000
 
 LABEL org.opencontainers.image.title="sotto-orchestrator" \
-      org.opencontainers.image.description="SOTTO FastAPI orchestrator exposing an OpenAI-compatible surface" \
+      org.opencontainers.image.description="sotto FastAPI orchestrator exposing an OpenAI-compatible surface" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
 EXPOSE 8000

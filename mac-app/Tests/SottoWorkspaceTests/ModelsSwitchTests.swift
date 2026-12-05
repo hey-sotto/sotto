@@ -26,7 +26,7 @@ struct ModelsSwitchTests {
 
         #expect(model.errorMessage != nil)
         #expect(model.active == "b:1b")
-        #expect(model.headerText == "Sotto is using b:1b")
+        #expect(model.headerText == "sotto is using b:1b")
         #expect(model.rows.filter(\.isInUse).map(\.tag) == ["b:1b"])
         #expect(model.phase == .idle)
     }
@@ -49,7 +49,7 @@ struct ModelsSwitchTests {
 
         #expect(service.activeRequests == ["b:1b"])
         #expect(model.active == "b:1b")
-        #expect(model.headerText == "Sotto is using b:1b")
+        #expect(model.headerText == "sotto is using b:1b")
     }
 
     @Test("a second switch while one is in flight is ignored")
@@ -90,7 +90,7 @@ struct ModelsServedTests {
 
         // Applied at once, from the reply itself.
         #expect(model.active == "b:1b")
-        #expect(model.headerText == "Sotto is using b:1b")
+        #expect(model.headerText == "sotto is using b:1b")
         // The resident set moved with the switch, so one quiet read follows.
         await settle { service.catalogCalls == 2 && model.isResident("b:1b") }
         #expect(model.isResident("b:1b"))

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-"""Deterministic work selector for the SOTTO autonomous engine.
+"""Deterministic work selector for the sotto autonomous engine.
 
 Reads the active milestone and kill switch from automation/STATE.json, then
 computes which issues in that milestone are actionable right now: open, not
@@ -252,7 +252,7 @@ def recover_stale() -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SOTTO autonomous work selector")
+    parser = argparse.ArgumentParser(description="sotto autonomous work selector")
     parser.add_argument("--list", action="store_true", help="print ready/blocked breakdown")
     parser.add_argument("--sync-labels", action="store_true", help="fix blocked/ready labels")
     parser.add_argument("--recover", action="store_true", help="reset stale in-progress claims")

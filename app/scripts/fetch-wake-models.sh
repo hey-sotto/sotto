@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 #
-# Fetch the gitignored "Hey Sotto" wake-word models into the app's assets/oww, from the GitHub
+# Fetch the gitignored "Hey sotto" wake-word models into the app's assets/oww, from the GitHub
 # release named in app/wakeword-models.sha256, and verify every SHA-256 before installing any.
 # Release builds and developers building from source use the same script.
 #

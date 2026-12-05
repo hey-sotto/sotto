@@ -264,7 +264,7 @@ async def test_adapter_emits_capture_artifact_after_terminal_before_done() -> No
 
     The proposals travel back as a turn artifact on the same SSE stream (memory.md
     section 7). It is not a ``chat.completion.chunk``, so a stock OpenAI client
-    ignores it (api.md section 8.4) while the SOTTO phone reads it; it MUST arrive
+    ignores it (api.md section 8.4) while the sotto phone reads it; it MUST arrive
     after the terminal chunk and before the ``[DONE]`` sentinel.
     """
     artifact = {"object": "sotto.memory.proposals", "data": [{"content": "A fact."}]}

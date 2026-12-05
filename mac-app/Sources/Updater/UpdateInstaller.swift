@@ -78,7 +78,7 @@ public enum InstallError: Error, Equatable {
 /// The Ed25519 check already happened (`SottoUpdateService.download`) and remains the
 /// trust anchor; this stage adds the sanity checks that a correctly signed image still
 /// has to hold this app and nothing broken. It mounts read-only and without Finder,
-/// checks that the bundle inside carries Sotto's own identifier and an internally valid
+/// checks that the bundle inside carries sotto's own identifier and an internally valid
 /// code signature (`codesign --verify` accepts an ad-hoc signature, so this catches a
 /// corrupt or half-copied bundle, not an impostor), copies it out to staging, and only
 /// then unmounts.
@@ -152,7 +152,7 @@ public struct DiskImageInstaller: UpdateInstaller {
     /// Verifies the bundle in the image and copies it into staging.
     private func stage(from mountPoint: String) async throws -> URL {
         let appName = installedAppURL.lastPathComponent
-        let mountedApp = "\(mountPoint)/\(appName)"
+        let mountedApp = "\(mountPoint)/\(Self.imageEntry(named: appName, in: mountPoint))"
 
         let identity = try await runner.run(Self.plutil, [
             "-extract", "CFBundleIdentifier", "raw", "-o", "-", "\(mountedApp)/Contents/Info.plist",
@@ -198,7 +198,7 @@ public struct DiskImageInstaller: UpdateInstaller {
     /// sequence. Then it moves the live app aside (never deletes it first), copies the
     /// new one in, rolls back if the copy fails, and relaunches. Every exit path ends by
     /// launching whichever bundle is in place, so a failed swap leaves the user with a
-    /// running Sotto rather than a Mac with none.
+    /// running sotto rather than a Mac with none.
     func swapScript(staged: URL) -> String {
         let live = Self.quoted(installedAppURL.path)
         let backup = Self.quoted("\(installedAppURL.path).sotto-old")
@@ -229,6 +229,20 @@ public struct DiskImageInstaller: UpdateInstaller {
     }
 
     // MARK: - Helpers
+
+    /// The entry in the mounted image that matches `name`, compared without regard to case.
+    ///
+    /// An install made before the app was renamed to `sotto.app` is still called `Sotto.app`,
+    /// while the image now holds `sotto.app`. A case-insensitive volume would resolve either
+    /// spelling, a case-sensitive one would not, so the lookup never relies on the volume.
+    /// Falls back to `name` itself when the directory cannot be listed or has no match.
+    static func imageEntry(named name: String, in directory: String) -> String {
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+        if entries.contains(name) {
+            return name
+        }
+        return entries.first { $0.caseInsensitiveCompare(name) == .orderedSame } ?? name
+    }
 
     /// The first mount point in an `hdiutil attach -plist` reply, or nil.
     static func mountPoint(inPlist data: Data) -> String? {

@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Sotto Privacy Policy</title>
-<meta name="description" content="The Sotto privacy policy: what the phone app and the Mac handle, where data goes, and every network destination.">
+<title>sotto Privacy Policy</title>
+<meta name="description" content="The sotto privacy policy: what the phone app and the Mac handle, where data goes, and every network destination.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="favicon-16.png" sizes="16x16" type="image/png">
@@ -86,7 +86,7 @@
 
 <nav class="topnav">
   <div class="inner">
-    <a href="index.html#top" class="brand"><svg class="brandmark" aria-hidden="true"><use href="#sotto-mark"/></svg>SOTTO</a>
+    <a href="index.html#top" class="brand"><svg class="brandmark" aria-hidden="true"><use href="#sotto-mark"/></svg>sotto</a>
     <span class="tag">Design</span>
     <div class="navlinks">
       <a href="index.html#overview">Overview</a>
@@ -109,7 +109,7 @@
   <div class="wrap">
     <svg class="heromark rv d1" aria-hidden="true"><use href="#sotto-mark"/></svg>
     <h1 class="title rv d2">Privacy <em>policy</em></h1>
-    <p class="sub rv d3">Sotto runs on two devices you own. <b>The people who make Sotto receive none of your data.</b> This page says what each device handles and every network address the software contacts.</p>
+    <p class="sub rv d3">sotto runs on two devices you own. <b>The people who make sotto receive none of your data.</b> This page says what each device handles and every network address the software contacts.</p>
     <p class="ver rv d4">Last updated December 4, 2026</p>
   </div>
 </header>
@@ -118,14 +118,14 @@
   <div class="wrap">
     <h2>The short version</h2>
     <ul>
-      <li>Sotto has no accounts, no analytics, no advertising, and no crash reporting. The software contains no code that sends usage data to its authors.</li>
+      <li>sotto has no accounts, no analytics, no advertising, and no crash reporting. The software contains no code that sends usage data to its authors.</li>
       <li>Your voice is turned into text on your phone with models that ship inside the app. The audio is discarded once it is transcribed.</li>
       <li>The text of your conversation goes from your phone to your own Mac over an end-to-end-encrypted connection. The Mac runs the language model and keeps your chats.</li>
       <li>The one third party on the path is an optional relay that forwards encrypted bytes when your phone and Mac cannot reach each other directly. By default that relay is run by number0, the makers of iroh. It cannot read what it forwards.</li>
     </ul>
     <div class="callout teal">
       <span class="ct">Who is responsible</span>
-      Sotto is open-source software (AGPL-3.0) published by the Sotto project. Because the authors never receive your data, there is nothing for the authors to delete on request. Your data sits on your phone and on your Mac, and you control both. Questions go to <code>privacy@sotto.doyled-it.com</code> or to the <a href="https://github.com/hey-sotto/sotto/issues">issue tracker</a>.
+      sotto is open-source software (AGPL-3.0) published by the sotto project. Because the authors never receive your data, there is nothing for the authors to delete on request. Your data sits on your phone and on your Mac, and you control both. Questions go to <code>privacy@sotto.doyled-it.com</code> or to the <a href="https://github.com/hey-sotto/sotto/issues">issue tracker</a>.
     </div>
   </div>
 </section>
@@ -137,19 +137,19 @@
     <div class="tablewrap"><table>
       <thead><tr><th>Data</th><th>Why</th><th>Where it goes</th></tr></thead>
       <tbody>
-        <tr><td><b>Microphone audio</b></td><td>Push to talk, the "Hey Sotto" wake word, and the assistant gesture.</td><td>Recognized on the phone by bundled speech models. The audio is not stored and is not sent to the Mac in normal use. The wake word runs on the phone and listens only while you have switched it on.</td></tr>
+        <tr><td><b>Microphone audio</b></td><td>Push to talk, the "Hey sotto" wake word, and the assistant gesture.</td><td>Recognized on the phone by bundled speech models. The audio is not stored and is not sent to the Mac in normal use. The wake word runs on the phone and listens only while you have switched it on.</td></tr>
         <tr><td><b>Text of your conversation</b></td><td>The model needs it to answer.</td><td>Sent to your paired Mac over the encrypted link. Replies stream back and are spoken on the phone by a bundled voice.</td></tr>
         <tr><td><b>Camera</b></td><td>Scanning the pairing QR code the Mac shows.</td><td>Each frame is decoded on the phone and not recorded or sent anywhere.</td></tr>
         <tr><td><b>Contacts</b></td><td>Turning "text Mom" into a phone number, when you enable the text or call tools.</td><td>Names are matched on the phone. The Mac never receives a phone number from the contact book. The Mac sees the name you spoke and the tool result.</td></tr>
         <tr><td><b>Calendar</b></td><td>Reading and adding events, when you enable the calendar tools.</td><td>Results the tool returns (event titles and times) go to your Mac so the model can answer. Nothing else leaves the phone.</td></tr>
         <tr><td><b>Notifications</b></td><td>Reading your active notifications when you ask, if you grant notification access in Android settings.</td><td>A snapshot is read on demand and returned to your Mac as a tool result. The app does not keep a copy.</td></tr>
         <tr><td><b>Clipboard</b></td><td>Reading or setting what you copied, when you enable the clipboard tools and ask for it.</td><td>The read tool returns the full clipboard text to your Mac as a tool result, and it is then stored in your chat history on the Mac. The write tool replaces the clipboard with the text you asked for. Nothing is read in the background.</td></tr>
-        <tr><td><b>Text messages and calls</b></td><td>Sending a text or placing a call after you confirm it, when you enable those tools.</td><td>The phone sends the message or starts the call. Sotto does not read your existing messages or your call log.</td></tr>
+        <tr><td><b>Text messages and calls</b></td><td>Sending a text or placing a call after you confirm it, when you enable those tools.</td><td>The phone sends the message or starts the call. sotto does not read your existing messages or your call log.</td></tr>
         <tr><td><b>Voice match</b></td><td>Optional. Recognizing that it is you who said the wake word.</td><td>A voiceprint is kept in an encrypted file on the phone. It never leaves the phone.</td></tr>
         <tr><td><b>Diagnostics log</b></td><td>A short local log of link events and timings so you can see why a turn was slow.</td><td>Stays on the phone for at most 7 days. It holds numbers and codes only, never words, names, or numbers you dialed. You can export or clear it.</td></tr>
       </tbody>
     </table></div>
-    <p>Every tool that acts on your phone is off until you turn it on, and the high-risk ones (texts, calls) ask for your confirmation each time. The settings screen has an Erase action that removes Sotto's local data from the phone and unpairs it.</p>
+    <p>Every tool that acts on your phone is off until you turn it on, and the high-risk ones (texts, calls) ask for your confirmation each time. The settings screen has an Erase action that removes sotto's local data from the phone and unpairs it.</p>
     <p>The phone also stores, in app-private storage, the pairing record for your Mac, the key that unlocks your Mac's encrypted store (sealed by the Android Keystore), your tool settings, a count of how often you texted or called each contact (it only ranks contact names for speech recognition and never leaves the phone), and a short queue of exchanges the phone handled offline until they can be reported to your Mac.</p>
   </div>
 </section>
@@ -157,7 +157,7 @@
 <section id="mac">
   <div class="wrap">
     <h2>What the Mac handles</h2>
-    <p>The Mac runs the language model and keeps your chats, projects, tool history, and (if you turn it on) memories in a database on its own disk. Nothing in that database is sent to the Sotto authors. By default the database is not encrypted by Sotto, so it is protected by your Mac's own disk security. You can switch on Sotto's at-rest encryption. The key then lives on your phone and the Mac holds it only in memory.</p>
+    <p>The Mac runs the language model and keeps your chats, projects, tool history, and (if you turn it on) memories in a database on its own disk. Nothing in that database is sent to the sotto authors. By default the database is not encrypted by sotto, so it is protected by your Mac's own disk security. You can switch on sotto's at-rest encryption. The key then lives on your phone and the Mac holds it only in memory.</p>
     <p>Memory recall is off by default. The language model runs on the Mac through Ollama, and by default prompts do not leave the machine.</p>
   </div>
 </section>
@@ -165,7 +165,7 @@
 <section id="network">
   <div class="wrap">
     <h2>Every network destination</h2>
-    <p>This is the full list of places the software contacts. It was checked against the source code for the phone app, the Mac app, the orchestrator, and the transport sidecar. Anything not listed here is not contacted by Sotto itself.</p>
+    <p>This is the full list of places the software contacts. It was checked against the source code for the phone app, the Mac app, the orchestrator, and the transport sidecar. Anything not listed here is not contacted by sotto itself.</p>
     <div class="tablewrap"><table>
       <thead><tr><th>Destination</th><th>From</th><th>What is sent</th><th>When</th></tr></thead>
       <tbody>
@@ -174,18 +174,18 @@
         <tr><td><b>Ollama model registry</b></td><td>Mac</td><td>A request to download a model you chose. Ollama performs the download.</td><td>Only when you pull or switch to a model that is not yet on the Mac.</td></tr>
         <tr><td><b>Search engines through a SearXNG you run</b><br><span class="muted">DuckDuckGo, Brave, Mojeek, Wikipedia, Open-Meteo</span></td><td>Mac</td><td>The search words, or the place name for a weather question, when the model decides to search.</td><td>Only if you set up web search (it needs <code>SOTTO_SEARXNG_URL</code>). It is off otherwise, and the supplied configuration avoids Google and Bing. Your Mac's IP address is visible to those sites.</td></tr>
         <tr><td><b>Mac app update feed</b><br><span class="muted"><code>sotto.doyled-it.com/appcast.xml</code></span></td><td>Mac app</td><td>A request for the feed file, which reveals your IP address to the host (GitHub Pages) and the app version in the request. When an update is available, the download comes from GitHub Releases (<code>github.com/hey-sotto/sotto/releases</code>), which sees your IP address too. Downloads are checked against a signature before install.</td><td>Only in release builds that carry a feed address. A locally built app does not check.</td></tr>
-        <tr><td><b>Google Play</b></td><td>Phone</td><td>Handled by Google Play, not by Sotto, under Google's terms. This covers installing and updating the Android app.</td><td>When you install or update from Google Play.</td></tr>
+        <tr><td><b>Google Play</b></td><td>Phone</td><td>Handled by Google Play, not by sotto, under Google's terms. This covers installing and updating the Android app.</td><td>When you install or update from Google Play.</td></tr>
       </tbody>
     </table></div>
     <p>The phone app makes no network request other than the link to your Mac and the relay. It has no update checker, no model downloader, no analytics, and no advertising code. The speech models and the wake-word models are packaged inside the app, so nothing is fetched on first launch. The optional on-device chat model for use without your Mac is copied onto the phone by you and is not downloaded by the app.</p>
-    <p>The optional speech services on the Mac (Kokoro for text to speech and Parakeet or whisper.cpp for speech to text) are separate components. When you install one, it may fetch its own model files from its upstream source. Sotto does not send your audio or text to any of them beyond your Mac.</p>
+    <p>The optional speech services on the Mac (Kokoro for text to speech and Parakeet or whisper.cpp for speech to text) are separate components. When you install one, it may fetch its own model files from its upstream source. sotto does not send your audio or text to any of them beyond your Mac.</p>
   </div>
 </section>
 
 <section id="website">
   <div class="wrap">
     <h2>This website</h2>
-    <p>These pages are served by GitHub Pages. They load three fonts (Fraunces, Hanken Grotesk, JetBrains Mono) from Google Fonts, so Google and GitHub see the IP address of anyone who opens a page. The pages have no analytics and no trackers, and Sotto sets no cookies. The download page asks the GitHub API for the newest release when it opens.</p>
+    <p>These pages are served by GitHub Pages. They load three fonts (Fraunces, Hanken Grotesk, JetBrains Mono) from Google Fonts, so Google and GitHub see the IP address of anyone who opens a page. The pages have no analytics and no trackers, and sotto sets no cookies. The download page asks the GitHub API for the newest release when it opens.</p>
   </div>
 </section>
 
@@ -196,7 +196,7 @@
     <div class="tablewrap"><table>
       <thead><tr><th>Permission</th><th>Used for</th></tr></thead>
       <tbody>
-        <tr><td><b>Microphone</b></td><td>Speaking to Sotto, and the wake word if you turn it on.</td></tr>
+        <tr><td><b>Microphone</b></td><td>Speaking to sotto, and the wake word if you turn it on.</td></tr>
         <tr><td><b>Camera</b></td><td>Scanning the pairing code. Optional, because the pairing ticket can be pasted instead.</td></tr>
         <tr><td><b>Network access</b></td><td>The encrypted link to your Mac and the relay.</td></tr>
         <tr><td><b>Notifications</b></td><td>The persistent link notification and alerts such as a lost connection.</td></tr>
@@ -205,7 +205,7 @@
         <tr><td><b>Contacts, Calendar, Send SMS, Phone call</b></td><td>The matching tools, only if you enable them, as described above.</td></tr>
         <tr><td><b>Set alarm</b></td><td>The timer and alarm tools, handled by your clock app.</td></tr>
         <tr><td><b>Notification access</b> (granted in Android settings)</td><td>The tool that reads your notifications when you ask.</td></tr>
-        <tr><td><b>Shizuku</b> (optional)</td><td>An advanced bridge that lets you grant extra phone controls to Sotto. It is off unless you set it up yourself.</td></tr>
+        <tr><td><b>Shizuku</b> (optional)</td><td>An advanced bridge that lets you grant extra phone controls to sotto. It is off unless you set it up yourself.</td></tr>
       </tbody>
     </table></div>
   </div>
@@ -218,7 +218,7 @@
       <li>The phone and Mac authenticate each other by public key. The Mac accepts only paired phones, and it opens no port to the internet.</li>
       <li>Your data stays until you remove it. Delete chats from the app or the Mac, unpair a device from Settings, or use Erase on the phone. Removing the Mac's database removes the rest. Uninstalling the Android app removes everything the app stored.</li>
       <li>If you turn on the Mac's at-rest encryption, keep a backup of the key from the phone's Settings. Without it the encrypted data cannot be recovered, by you or by anyone.</li>
-      <li>Sotto is not directed at children and has no age-specific features.</li>
+      <li>sotto is not directed at children and has no age-specific features.</li>
     </ul>
     <h3>Changes to this policy</h3>
     <p>If the software starts contacting a new destination or handling a new kind of data, this page changes in the same release, and the date at the top changes with it. The history is public in the project's repository.</p>
@@ -229,7 +229,7 @@
 
 <footer>
   <div class="wrap">
-    <p><b>Sotto</b> · open source under AGPL-3.0. <a href="index.html">Design</a> · <a href="privacy.html">Privacy policy</a> · <a href="https://github.com/hey-sotto/sotto">GitHub</a></p>
+    <p><b>sotto</b> · open source under AGPL-3.0. <a href="index.html">Design</a> · <a href="privacy.html">Privacy policy</a> · <a href="https://github.com/hey-sotto/sotto">GitHub</a></p>
   </div>
 </footer>
 

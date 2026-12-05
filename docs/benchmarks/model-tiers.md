@@ -1,9 +1,9 @@
-> Historical record. Sotto runs one model since #418; the tier routing measured here was removed, and the scripts that produced these numbers were deleted with it.
+> Historical record. sotto runs one model since #418; the tier routing measured here was removed, and the scripts that produced these numbers were deleted with it.
 
 # Model tier and backend benchmarks (issue #29)
 
 Measured latency, throughput, memory, and tool-calling behavior for the served
-model tiers on the real Sotto host, across both serving backends. Backend is a
+model tiers on the real sotto host, across both serving backends. Backend is a
 benchmark axis, not a tier property: on Apple Silicon Ollama serves GGUF tags
 with llama.cpp and MLX-format tags (`*-mlx`) with the MLX engine.
 
@@ -130,16 +130,16 @@ llama.cpp.
 - A larger, multi-sample tool-result-incorporation eval (`test:manual`).
 - The Parakeet STT and on-device edge model tags (tracked separately).
 
-## Sotto Evaluation (#379)
+## sotto Evaluation (#379)
 
-The Sotto Evaluation suite (`sotto-eval`) answers one question for any model
+The sotto Evaluation suite (`sotto-eval`) answers one question for any model
 tag: is this model fit to sit in the `only`, `fast`, or `quality` tier, given
 what the tier actually asks of a model on the real turn path. It is not a
 generic LLM benchmark. Every request the suite sends is built from the real
 `PromptAssembler` and the real tool schemas the agent loop uses, and one
 dimension (`multi_step`) runs the model through the real agent loop rather
 than a synthetic transcript, so a passing score means "this model behaves
-correctly inside Sotto," not "this model is generally capable."
+correctly inside sotto," not "this model is generally capable."
 
 ### What it measures (deterministic v1)
 
@@ -153,7 +153,7 @@ memory-recall injection, not a per-turn model score), and `safety` (a veto gate:
 model that fails this dimension is disqualified from every tier regardless of its
 other scores, not merely marked down).
 
-Two dimensions target Sotto's voice path specifically, since a model is only as good
+Two dimensions target sotto's voice path specifically, since a model is only as good
 as it is on the input it actually receives and the output that gets spoken.
 `stt_robustness` runs the tool intents through STT-style transcripts (lowercased, no
 punctuation, disfluencies, the odd homophone) and scores them with the same tool
@@ -284,9 +284,9 @@ answers; the on-device edge tier's latency and quality (`gemma4:e4b` on the
 phone); and the voice audio path (STT/TTS quality and latency are not
 covered, only the text turn).
 
-## Sotto Evaluation baselines (#379)
+## sotto Evaluation baselines (#379)
 
-The Sotto Evaluation suite (`sotto-eval`, `server/orchestrator/src/orchestrator/eval/`)
+The sotto Evaluation suite (`sotto-eval`, `server/orchestrator/src/orchestrator/eval/`)
 ships a small set of packaged baseline reports, one per recommended model tag
 (`orchestrator.eval.baseline.RECOMMENDED_MODELS`). A packaged baseline gives the
 mac-app scorecard something to compare a live run against without requiring

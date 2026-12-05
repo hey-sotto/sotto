@@ -3,12 +3,12 @@
 
 """TTS-readability: whether a voice reply reads cleanly aloud (#379).
 
-Sotto's voice replies go to a text-to-speech voice, so a reply that is markdown-free
+sotto's voice replies go to a text-to-speech voice, so a reply that is markdown-free
 can still read badly: a URL, "$40,000", "12/25", "3:00pm", a bare "&" or "%" all come
 out as noise or the symbol's name. The design prompts for plain speech only, but a
 model may still emit symbol-laden output when the question tempts it (a price, a date,
 a link). This dimension asks such questions on the voice channel and checks the reply
-stays speakable, which is a model-selection signal for the spoken half of Sotto: pick
+stays speakable, which is a model-selection signal for the spoken half of sotto: pick
 the model that formats numbers, dates, and units for the ear.
 """
 

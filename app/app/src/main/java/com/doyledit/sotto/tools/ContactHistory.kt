@@ -10,7 +10,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 /**
- * How often Sotto itself has texted or called one contact.
+ * How often sotto itself has texted or called one contact.
  *
  * Arguments:
  *     count: How many times a `send_sms` or `place_call` to the contact actually ran.
@@ -20,10 +20,10 @@ import kotlinx.serialization.json.Json
 data class ContactUse(val count: Int, val lastUsedMillis: Long)
 
 /**
- * Sotto's own record of whom it has texted or called (issue #450), which ranks the contacts the
+ * sotto's own record of whom it has texted or called (issue #450), which ranks the contacts the
  * speech recognizer is biased toward. Android stopped exposing contact frequency in Q
  * (`TIMES_CONTACTED` is always 0), and the call log and SMS store are hard-restricted, so this is
- * the one usage signal Sotto can have without asking for more than `READ_CONTACTS`. It lives
+ * the one usage signal sotto can have without asking for more than `READ_CONTACTS`. It lives
  * only on the phone, keyed by the contact's lookup key, and is never sent to the Mac.
  */
 interface ContactHistory {

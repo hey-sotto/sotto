@@ -13,10 +13,10 @@ import javax.crypto.spec.SecretKeySpec
 
 /** Why a backup file could not be turned back into the store key. */
 enum class RestoreFailure {
-    /** The text is not a Sotto store-key backup at all (wrong shape, unreadable fields). */
+    /** The text is not a sotto store-key backup at all (wrong shape, unreadable fields). */
     NOT_A_BACKUP,
 
-    /** A backup written by a newer Sotto than this one, so its layout is unknown. */
+    /** A backup written by a newer sotto than this one, so its layout is unknown. */
     UNSUPPORTED_VERSION,
 
     /** Authentication failed: the passphrase is wrong, or the file was altered. */
@@ -149,7 +149,7 @@ class Pbkdf2GcmEnvelope(
             fields.size <= VERSION_FIELD -> Parsed.Unreadable(RestoreFailure.NOT_A_BACKUP)
             "${fields[0]}$SEPARATOR${fields[1]}" != MAGIC -> Parsed.Unreadable(RestoreFailure.NOT_A_BACKUP)
             // The version is judged before the field count: a newer format is free to add fields,
-            // and it should read as "written by a newer Sotto", not as "not a backup".
+            // and it should read as "written by a newer sotto", not as "not a backup".
             fields[VERSION_FIELD] != VERSION -> Parsed.Unreadable(RestoreFailure.UNSUPPORTED_VERSION)
             fields.size != FIELD_COUNT -> Parsed.Unreadable(RestoreFailure.NOT_A_BACKUP)
             salt == null || rounds == null || sealed == null -> Parsed.Unreadable(RestoreFailure.NOT_A_BACKUP)

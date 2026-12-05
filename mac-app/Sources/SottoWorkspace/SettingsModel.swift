@@ -104,7 +104,7 @@ public final class SettingsModel: ObservableObject {
         markEdited()
     }
 
-    /// Sets whether Sotto manages the model engine itself rather than adopting an external one.
+    /// Sets whether sotto manages the model engine itself rather than adopting an external one.
     public func setManageModelEngine(_ enabled: Bool) {
         draft.manageModelEngine = enabled
         markEdited()

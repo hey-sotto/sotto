@@ -100,7 +100,7 @@ fun WakeWordStatusScreen(
         ) {
             StatusCard {
                 ToggleRow(
-                    title = "Listen for \"Hey Sotto\"",
+                    title = "Listen for \"Hey sotto\"",
                     subtitle = "Fires at ${percentOf(state.wakeThreshold)} confidence, tuned to your voice.",
                     checked = state.wakeWordOn,
                     onCheckedChange = viewModel::onToggleWakeWord,

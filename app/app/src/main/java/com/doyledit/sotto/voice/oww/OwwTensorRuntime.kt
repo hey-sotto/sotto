@@ -8,7 +8,7 @@ package com.doyledit.sotto.voice.oww
  * in [OpenWakeWordEngine] is pure and unit-testable without a model, and so the concrete runtime
  * (TensorFlow Lite on device, a fake in tests) is swappable. openWakeWord and LiveKit's
  * `livekit-wakeword` share this exact front-end (issue #388's sibling: replacing the sherpa
- * open-vocabulary spotter, which under-triggered on "Hey Sotto", with a phrase-trained model).
+ * open-vocabulary spotter, which under-triggered on "Hey sotto", with a phrase-trained model).
  *
  * All shapes and the sample rate come from the openWakeWord streaming contract:
  *   - 16 kHz mono float audio, stepped in 1280-sample (80 ms) hops.
@@ -42,7 +42,7 @@ interface OwwTensorRuntime {
     fun embedding(window: Array<FloatArray>): FloatArray
 
     /**
-     * The trained wake-word classifier head (the "Hey Sotto" model).
+     * The trained wake-word classifier head (the "Hey sotto" model).
      *
      * Arguments:
      *     features: the last 16 embeddings of 96 dims each (`features[frame][dim]`).

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# SOTTO iroh sidecar image.
+# sotto iroh sidecar image.
 #
 # One Rust binary owns the iroh endpoint and the node identity and exposes a
 # local control socket (transport.md, config-and-secrets.md section 4.6). On the

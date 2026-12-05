@@ -6,7 +6,7 @@ name 30, short description 80, full description 4000.
 ## App name
 
 ```
-Sotto
+sotto
 ```
 
 ## Short description
@@ -18,12 +18,12 @@ A private voice assistant for the Mac you own. No cloud AI.
 ## Full description
 
 ```
-Sotto is a voice assistant and chat app that runs on a computer you own. Your phone is the microphone and the hands. A Mac at home is the brain. The two talk over a direct, end-to-end-encrypted link, so no AI company ever sees your voice, your words, or what you asked for.
+sotto is a voice assistant and chat app that runs on a computer you own. Your phone is the microphone and the hands. A Mac at home is the brain. The two talk over a direct, end-to-end-encrypted link, so no AI company ever sees your voice, your words, or what you asked for.
 
-IMPORTANT: Sotto needs a Mac with Apple silicon (M1 or later) running the free Sotto Mac app. The phone app pairs with that Mac. Without it, Sotto can show you how to set up, but it cannot answer. Get the Mac app and the setup guide at https://sotto.doyled-it.com
+IMPORTANT: sotto needs a Mac with Apple silicon (M1 or later) running the free sotto Mac app. The phone app pairs with that Mac. Without it, sotto can show you how to set up, but it cannot answer. Get the Mac app and the setup guide at https://sotto.doyled-it.com
 
 HOW IT WORKS
-- Say "Hey Sotto", hold the button, or use your phone's assistant gesture.
+- Say "Hey sotto", hold the button, or use your phone's assistant gesture.
 - Your phone turns your speech into text with models built into the app. The audio is thrown away once it is transcribed.
 - The text goes to your Mac over an encrypted connection. The Mac runs the language model and sends the reply back.
 - Your phone speaks the reply, sentence by sentence, while the model is still writing.
@@ -45,7 +45,7 @@ THINGS IT CAN DO FOR YOU
 YOU STAY IN CONTROL
 - Every phone action is off until you turn it on in the Tools screen.
 - Texts and calls always ask you to confirm first.
-- Erase wipes Sotto's data from the phone and unpairs it.
+- Erase wipes sotto's data from the phone and unpairs it.
 
 GOOD TO KNOW
 - This is an early release. Expect rough edges, and tell us about them on GitHub.

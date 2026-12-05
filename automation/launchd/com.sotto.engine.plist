@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  launchd job for the SOTTO autonomous engine. Fires automation/run_engine.sh
+  launchd job for the sotto autonomous engine. Fires automation/run_engine.sh
   every 2 hours. Each run does at most one issue, respects the kill switch in
   automation/STATE.json, and no-ops while paused.
 

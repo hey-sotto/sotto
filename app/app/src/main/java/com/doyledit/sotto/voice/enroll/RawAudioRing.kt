@@ -5,7 +5,7 @@ package com.doyledit.sotto.voice.enroll
 
 /**
  * A fixed-size rolling buffer of raw 16 kHz mono float samples, holding only the most recent
- * [capacity] of them (issue #390). Two callers share it, both keeping to Sotto's "audio is
+ * [capacity] of them (issue #390). Two callers share it, both keeping to sotto's "audio is
  * ephemeral" rule (nothing is recorded or persisted, the window rolls forward and is discarded):
  *
  * - the always-listening wake loop, which snapshots the trailing ~1.5 s at a detection so the

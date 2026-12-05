@@ -99,7 +99,7 @@ struct ModelDetailView: View {
     private func downloadSection(_ row: ModelRow) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Not installed")
-            Text("Download it to this Mac before Sotto can use it.")
+            Text("Download it to this Mac before sotto can use it.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)
                 .fixedSize(horizontal: false, vertical: true)

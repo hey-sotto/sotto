@@ -40,7 +40,7 @@ sealed interface EnrollmentSignal {
     ) : EnrollmentSignal
 
     /**
-     * A captured "Hey Sotto" utterance closed (its score peaked above the capture floor). Emitted
+     * A captured "Hey sotto" utterance closed (its score peaked above the capture floor). Emitted
      * the instant the utterance ends, so the flash and progress are immediate; its voiceprint
      * follows in an [Embedded] once computed off the capture loop.
      *
@@ -69,7 +69,7 @@ sealed interface EnrollmentSignal {
 }
 
 /**
- * A single wake-word enrollment capture: the owner saying "Hey Sotto" a handful of times, turned
+ * A single wake-word enrollment capture: the owner saying "Hey sotto" a handful of times, turned
  * into a stream of [EnrollmentSignal]s (live scores, and one [EnrollmentSignal.Captured] per
  * utterance). A seam so the enrollment ViewModel is driven by a fake in unit tests, with the real
  * microphone and models behind [MicEnrollmentSession].

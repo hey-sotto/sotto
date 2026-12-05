@@ -58,7 +58,7 @@ public struct MemoriesPane: View {
         } message: { _ in
             // Said plainly because it is true: memory.md section 3.6 makes this an
             // immediate hard delete of the row and its vector, with no undo behind it.
-            Text("Sotto forgets it immediately, and there is no undo.")
+            Text("sotto forgets it immediately, and there is no undo.")
         }
     }
 
@@ -131,7 +131,7 @@ public struct MemoriesPane: View {
             Text(model.filter == .all ? "Nothing remembered yet" : "Nothing in this scope")
                 .font(SottoFont.body(size: 12))
                 .foregroundStyle(SottoColor.slate)
-            Text("A memory is one durable fact Sotto may recall in a later, unrelated chat.")
+            Text("A memory is one durable fact sotto may recall in a later, unrelated chat.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slateDim)
                 .multilineTextAlignment(.center)
@@ -178,7 +178,7 @@ public struct MemoriesPane: View {
                 .font(SottoFont.heading(size: 16))
                 .foregroundStyle(SottoColor.mint)
                 .sottoHeading()
-            Text("One durable fact, in plain prose. Sotto may recall it in any later chat the scope allows.")
+            Text("One durable fact, in plain prose. sotto may recall it in any later chat the scope allows.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)
             TextEditor(text: $contentDraft)

@@ -6,7 +6,7 @@ import SwiftUI
 public extension Color {
     /// Builds an opaque sRGB color from a 0xRRGGBB integer.
     ///
-    /// The Sotto palette is shared with the Android app, which specifies colors as hex.
+    /// The sotto palette is shared with the Android app, which specifies colors as hex.
     /// Using the same literal here keeps the two products byte-for-byte identical.
     ///
     /// - Parameter hex: A 24-bit `0xRRGGBB` value.
@@ -18,7 +18,7 @@ public extension Color {
     }
 }
 
-/// The Sotto color tokens, shared with the phone's `Color.kt` so the Mac and the phone
+/// The sotto color tokens, shared with the phone's `Color.kt` so the Mac and the phone
 /// render one identity: a warm amber primary on a near-black canvas.
 public enum SottoColor {
     /// The canvas: panel and window background (Ink0, near-black).

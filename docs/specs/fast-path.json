@@ -348,7 +348,7 @@
         "templates": [
           "stop [the | my] (music | playback)"
         ],
-        "note": "A bare 'stop' declines: it may mean a ringing alarm or Sotto's own voice."
+        "note": "A bare 'stop' declines: it may mean a ringing alarm or sotto's own voice."
       },
       {
         "intent": "next",

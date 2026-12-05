@@ -35,7 +35,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  *   reopen is the exception: it awaits the listener's recorder first (`AppMicPolicy`). While the
  *   app is off screen, in-app voice mode's capture is gone, so the listener gets the mic back
  *   once that recorder is closed (only when the wake word is armed).
- * - A spotted "Hey Sotto" waits in the wake latch until a composition claims it, which is what
+ * - A spotted "Hey sotto" waits in the wake latch until a composition claims it, which is what
  *   makes a wake survive the app not being on screen when it fired. Exactly one claim wins, so
  *   a recomposition cannot open voice mode twice off one phrase, and a wake that waited past
  *   its freshness window is dropped rather than arming the microphone out of the blue.

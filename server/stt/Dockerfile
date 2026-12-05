@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# SOTTO STT image: whisper.cpp server.
+# sotto STT image: whisper.cpp server.
 #
 # On the Mac, Parakeet V3 runs natively on the Neural Engine and is supervised by
 # the mac-app, so it is not containerized. This image is the multilingual
@@ -54,7 +54,7 @@ EXPOSE 8001
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 LABEL org.opencontainers.image.title="sotto-stt" \
-      org.opencontainers.image.description="SOTTO whisper.cpp speech-to-text fallback service" \
+      org.opencontainers.image.description="sotto whisper.cpp speech-to-text fallback service" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
 # Drop privileges: whisper-server runs as an unprivileged user, not root. The

@@ -74,7 +74,7 @@ public struct ProjectsPane: View {
             // with it, and a confirmation that hid that would be the last chance to say so.
             Text(
                 "\"\(project.name)\" is removed, along with its chats and their messages, "
-                    + "its notes, its tool overrides, and everything Sotto remembered for it."
+                    + "its notes, its tool overrides, and everything sotto remembered for it."
             )
         }
     }

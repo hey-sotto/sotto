@@ -1,4 +1,4 @@
-# SOTTO macOS supervisor
+# sotto macOS supervisor
 
 A SwiftUI menu-bar app that makes the Mac mini a one-click appliance. It launches and
 supervises the required fleet (the native model engine Ollama on Metal, the
@@ -66,8 +66,8 @@ CI runs this gate on a macOS runner (see `../.github/workflows/ci.yml`).
 ```bash
 cd mac-app
 make package
-# -> dist/Sotto.app          the menu-bar app bundle
-# -> dist/Sotto-<version>.dmg a compressed disk image of it
+# -> dist/sotto.app          the menu-bar app bundle
+# -> dist/sotto-<version>.dmg a compressed disk image of it
 ```
 
 `package.sh` has two phases, so a dependency build step (a Gradle plugin, a cargo `build.rs`, a
@@ -75,7 +75,7 @@ uv or PyInstaller hook, a Swift package plugin) never runs beside signing materi
 
 | Command | What it does |
 |---|---|
-| `package.sh build` | Compiles and assembles the unsigned app into `dist/unsigned/Sotto-unsigned.tar` and writes `dist/unsigned/build-manifest.txt` (the tar's sha256, then one `macho <sha256> <path>` line per Mach-O file). Exits non-zero when any `SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV` or `SIGN_KEYCHAIN` variable is set, so no dependency hook inherits one. |
+| `package.sh build` | Compiles and assembles the unsigned app into `dist/unsigned/sotto-unsigned.tar` and writes `dist/unsigned/build-manifest.txt` (the tar's sha256, then one `macho <sha256> <path>` line per Mach-O file). Exits non-zero when any `SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV` or `SIGN_KEYCHAIN` variable is set, so no dependency hook inherits one. |
 | `package.sh sign --input <tar> --sha256 <hex> [--manifest <file>]` | Copies the tar into a private folder, then hashes only the copy (non-zero exit on a mismatch, before anything is unpacked). It lists the archive, refuses absolute or `..` entries, symlinks, hard links, devices, fifos and setuid modes, unpacks without owners or metadata, and checks the tree again. It then runs only codesign, the orchestrator signing and verification, hdiutil, notarytool, stapler, spctl and shasum, found by absolute system path with `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and all other variables dropped. Runs no swift, cargo, uv, pip, python, gradle or npm. `--manifest` is a cross-check: its first line must be the verified hash and its Mach-O lines must match the unpacked tree exactly. Relative paths resolve against the caller's directory. |
 | `package.sh` | Build, then sign the tar just made; the build child has every signing variable removed. This is `make package`. |
 
@@ -112,7 +112,7 @@ entitlements and `release-env.sh`), and refuses a symlink at any listed path or 
 repo runs its own trusted copy of the script against the checkout it will sign from, pins the
 output, and the owner reviews the diff whenever a signing script changes.
 
-The build phase builds `--configuration release`, assembles `Sotto.app/Contents` around the
+The build phase builds `--configuration release`, assembles `sotto.app/Contents` around the
 `SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, renders
 the committed app icon `Resources/AppIcon.icns` into `Contents/Resources/AppIcon.icns`, stages the sidecar into
 `Contents/MacOS` and the orchestrator folder (unsigned) into `Contents/Resources/sotto-orchestrator`.
@@ -162,7 +162,7 @@ launched by default, and their absence is not an unhealthy state.
 
 ## Updates
 
-Sotto updates itself, and only from releases the maintainer signed. There is no Sparkle
+sotto updates itself, and only from releases the maintainer signed. There is no Sparkle
 dependency: the mechanism is the `Updater` library, roughly 500 lines with the whole
 path (feed, selection, verification, install) under unit test. Sparkle's *feed format*
 and Ed25519 signing scheme are kept, so an existing Sparkle appcast works unchanged, but
@@ -174,19 +174,19 @@ How it behaves:
 - A build only checks for updates when it was packaged with both a feed URL and the
   matching public key (see below). A local `make package` bundle has neither, so it never
   checks, and the Settings pane says so.
-- With a feed configured, Sotto reads it once a day (one HTTPS GET of a static file,
+- With a feed configured, sotto reads it once a day (one HTTPS GET of a static file,
   carrying nothing about the user or the Mac) and shows what it found in Settings ->
   Updates. The user can turn that off; "Check now" is always there.
 - Nothing downloads or installs without a click. A download is rejected unless its size
   matches the feed and its Ed25519 signature verifies against the key in the running
   bundle, so a compromised download host cannot hand the app a binary the maintainer did
   not sign.
-- Installing mounts the image read-only, checks that the bundle inside carries Sotto's
+- Installing mounts the image read-only, checks that the bundle inside carries sotto's
   own identifier and an internally valid code signature (`codesign --verify` accepts an
   ad-hoc signature, so this catches a corrupt or half-copied bundle rather than an
   impostor; the Ed25519 signature is what makes the release trustworthy), copies it to a
   staging directory and re-checks it there after the quit, then hands
-  a detached helper the swap: it waits for Sotto to quit, moves the live app aside (never
+  a detached helper the swap: it waits for sotto to quit, moves the live app aside (never
   deletes it first), copies the new one in, rolls back if the copy fails, and relaunches.
 
 ### Publishing a release
@@ -219,9 +219,9 @@ same laptop. It signs the disk image with the offline key and writes the feed th
 at `https://sotto.doyled-it.com/appcast.xml` (the file is `docs/appcast.xml`):
 
 ```bash
-gh release download vX.Y.Z --pattern 'Sotto-*.dmg' --dir ~/Downloads
+gh release download vX.Y.Z --pattern 'sotto-*.dmg' --dir ~/Downloads
 mac-app/scripts/make-appcast.sh \
-  --dmg ~/Downloads/Sotto-X.Y.Z.dmg \
+  --dmg ~/Downloads/sotto-X.Y.Z.dmg \
   --key ~/.config/sotto/update-key \
   --public-key "<the public value from release.env>" \
   --summary "One short line of what changed."
@@ -231,7 +231,7 @@ git add docs/appcast.xml
 The helper refuses a key inside any git work tree, a key readable by group or others, a
 download URL that is not HTTPS, and a signature that does not verify against `--public-key`
 (or `SOTTO_UPDATE_PUBLIC_KEY`), so a wrong key file fails here and not on every installed app. The
-enclosure points at the release asset (`https://github.com/hey-sotto/sotto/releases/download/vX.Y.Z/Sotto-X.Y.Z.dmg`),
+enclosure points at the release asset (`https://github.com/hey-sotto/sotto/releases/download/vX.Y.Z/sotto-X.Y.Z.dmg`),
 which exists for the public only after you publish the draft, so commit the feed at that step
 (Owner runbook, step F), not before. Both the feed that is written and the feed that is read
 go through the same `Appcast` type, so a published feed cannot drift into a shape the app
@@ -501,8 +501,8 @@ pre-release, which is not the app.
    ```bash
    cd mac-app
    ./scripts/package.sh
-   xcrun stapler validate dist/Sotto-*.dmg
-   spctl --assess --type execute --verbose=4 dist/Sotto.app
+   xcrun stapler validate dist/sotto-*.dmg
+   spctl --assess --type execute --verbose=4 dist/sotto.app
    ```
 
    Leave `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY` unset for this run. Success is a
@@ -520,7 +520,7 @@ pre-release, which is not the app.
    cd /path/to/the/five/model/files
    shasum -a 256 -c <(grep -v '^#\|^release-tag' /path/to/sotto/app/wakeword-models.sha256)
    gh release create wake-models-v1 --repo hey-sotto/sotto --prerelease \
-     --title "Wake-word models v1" --notes "Models for the Hey Sotto wake word." \
+     --title "Wake-word models v1" --notes "Models for the Hey sotto wake word." \
      embedding_model.tflite hey_sotto.tflite hey_sotto_speaker.tflite melspectrogram.tflite voicematch_refs.bin
    ```
 3. **C. The update key pair.** Run `keygen` as in "Publishing a release" above, in a plain terminal
@@ -557,26 +557,26 @@ pre-release, which is not the app.
    vX.Y.Z` shows a draft on this repository with the `.dmg` and the `.apk`. The job summary
    prints the APK certificate SHA-256; write it down.
 6. **E. Test on a clean Mac and the real phone.** Use a Mac, or a fresh user account, that has
-   never run Sotto. Download the draft's `.dmg` in a browser (Safari), never with `gh`, which
+   never run sotto. Download the draft's `.dmg` in a browser (Safari), never with `gh`, which
    does not quarantine the file and so skips Gatekeeper. Precondition: this must print a
    value, and if it prints nothing the test proves nothing:
 
    ```bash
-   xattr -p com.apple.quarantine ~/Downloads/Sotto-X.Y.Z.dmg
+   xattr -p com.apple.quarantine ~/Downloads/sotto-X.Y.Z.dmg
    ```
 
    Then check:
    - Gatekeeper opens the disk image and the app with no warning, with the network unplugged
      too (a stapled build needs no Apple lookup).
-   - Run Sotto once straight from the mounted disk image, without copying it. Quit it, eject,
+   - Run sotto once straight from the mounted disk image, without copying it. Quit it, eject,
      reboot, and confirm the services still start (`grep -l Volumes ~/Library/LaunchAgents/com.doyled-it.sotto.*.plist`
      prints nothing).
    - Ollama.app with no command-line link: install the official Ollama app, decline its
-     "install command line" prompt, and open Sotto. Dependencies must see the engine, not
+     "install command line" prompt, and open sotto. Dependencies must see the engine, not
      report it missing.
    - A Mac with no model yet: the Model step offers the recommended model with a Download
      button, and the Models pane offers it after launch.
-   - Engine pin: compare the engine version Sotto reports with the live one
+   - Engine pin: compare the engine version sotto reports with the live one
      (`curl -s localhost:11434/api/version`). A newer engine shows the amber note, not an error.
    - First orchestrator start: from a cold launch, Services shows the orchestrator ready
      inside the 120 s readiness window, with no restart loop (Gatekeeper scans every library
@@ -593,7 +593,7 @@ pre-release, which is not the app.
       or another network) and a private browser window:
 
       ```bash
-      curl -fsSIL "https://github.com/hey-sotto/sotto/releases/download/vX.Y.Z/Sotto-X.Y.Z.dmg"
+      curl -fsSIL "https://github.com/hey-sotto/sotto/releases/download/vX.Y.Z/sotto-X.Y.Z.dmg"
       ```
 
       That must end in a 200, and `https://github.com/hey-sotto/sotto/releases` must load in a
@@ -603,7 +603,7 @@ pre-release, which is not the app.
 
       ```bash
       printf '%s\n\n%s\n\n%s\n' \
-        '## Sotto X.Y.Z' \
+        '## sotto X.Y.Z' \
         'APK signing certificate SHA-256: <the digest from step D>' \
         'Check it with `apksigner verify --print-certs sotto-X.Y.Z.apk`.' > ~/notes-X.Y.Z.md
       gh release edit vX.Y.Z --notes-file ~/notes-X.Y.Z.md

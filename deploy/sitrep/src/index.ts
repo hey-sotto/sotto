@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 SOTTO contributors
 
-// sitrep.doyled-it.com: the Sotto situation report, live on every refresh.
+// sitrep.doyled-it.com: the sotto situation report, live on every refresh.
 //
 // The repository is private and this page renders its entire backlog, so the
 // Worker fails closed. Every request must carry a Cloudflare Access assertion

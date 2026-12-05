@@ -1,12 +1,12 @@
-# Sotto latency budgets and measurement
+# sotto latency budgets and measurement
 
 > Status: living contract. This document is the single source of truth for the voice loop's per-stage latency budgets and for how those numbers are measured. The numbers themselves come from the design (`docs/index.html`, FIG 3 "Request lifecycle & latency budget"); when this file and the design disagree, the design is the intent and this file should be corrected. Update this file in the same PR that changes a budget or the way it is measured.
 
 ## 0. Why budgets exist
 
-Sotto's whole reason to be a home server rather than a cloud call is perceived speed with privacy. The design commits to first audio back in roughly 1.5 to 2.5 seconds for a short command, and it hits that number not by making any one stage instant but by streaming: the first spoken sentence starts playing while the model is still generating and while later sentences are still being synthesized. That trick only holds if each stage stays inside its slice of the budget, so each stage gets a named target and a way to measure against it.
+sotto's whole reason to be a home server rather than a cloud call is perceived speed with privacy. The design commits to first audio back in roughly 1.5 to 2.5 seconds for a short command, and it hits that number not by making any one stage instant but by streaming: the first spoken sentence starts playing while the model is still generating and while later sentences are still being synthesized. That trick only holds if each stage stays inside its slice of the budget, so each stage gets a named target and a way to measure against it.
 
-A budget is a threshold, not a promise about a specific run. It is objective (a millisecond number, pass or fail) but it only means something on real Sotto silicon, so measuring it is a `test:hardware` acceptance, never a CI gate (see `docs/specs/testing.md` section 1). CI verifies the measurement harness logic with fakes; a human runs the harness against the real backends and records the numbers.
+A budget is a threshold, not a promise about a specific run. It is objective (a millisecond number, pass or fail) but it only means something on real sotto silicon, so measuring it is a `test:hardware` acceptance, never a CI gate (see `docs/specs/testing.md` section 1). CI verifies the measurement harness logic with fakes; a human runs the harness against the real backends and records the numbers.
 
 ## 1. The budgets
 
@@ -66,7 +66,7 @@ The real numbers are captured on a Mac mini with the speech stack resident, as p
 ## Human acceptance required: voice-loop latency budgets
 
 CI-tier work (the harness and its tests) is complete and green on this PR. The
-following need real Sotto hardware and cannot be verified by a runner.
+following need real sotto hardware and cannot be verified by a runner.
 
 ### test:hardware
 - [ ] STT latency: transcribe the shared short-command fixture with real

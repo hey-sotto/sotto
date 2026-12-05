@@ -93,7 +93,7 @@ def _card(css_class: str, label: str, tag: str, bullets: list[str]) -> str:
 
 
 def render_recommended_strip(comparison: Comparison) -> str:
-    """Render the two `.tcard` divs under "What Sotto runs".
+    """Render the two `.tcard` divs under "What sotto runs".
 
     Arguments:
         comparison: The cross-model comparison.
@@ -191,7 +191,7 @@ def render_leaderboard_head(comparison: Comparison) -> str:
         cells.append(
             _th(
                 "Untuned",
-                "Tool and agent score with Sotto's standard prompt, before the model's "
+                "Tool and agent score with sotto's standard prompt, before the model's "
                 "prompt notes.",
                 "num",
             )
@@ -371,7 +371,7 @@ def render_leaderboard_notes() -> str:
     band = _points(COMPARABLE_BAND)
     return "\n    ".join(
         [
-            "<li><b>MM</b> = multimodal (accepts images; Sotto tests text-only).</li>",
+            "<li><b>MM</b> = multimodal (accepts images; sotto tests text-only).</li>",
             f"<li><b>Not fit</b> = safety below {floor}%, or a first content token slower "
             f"than {budget} ms. Not-fit rows are dimmed.</li>",
             "<li>A verdict compares a model's tool and agent score with the recommended "

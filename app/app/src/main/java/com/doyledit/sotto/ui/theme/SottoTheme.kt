@@ -9,7 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.doyledit.sotto.settings.ThemeMode
 
-// SOTTO is a dark-first product, so the app ships one deliberate near-black scheme rather
+// sotto is a dark-first product, so the app ships one deliberate near-black scheme rather
 // than following the system light/dark toggle. Amber is the primary (send bubbles, primary
 // actions), teal is the "connected / safe" secondary, lavender the tertiary (speech), and
 // layered near-black surfaces separate the canvas, cards, and received bubbles.
@@ -56,7 +56,7 @@ private val SottoTrueBlackColors =
     )
 
 /**
- * The app theme: the SOTTO amber-on-near-black palette over Material 3.
+ * The app theme: the sotto amber-on-near-black palette over Material 3.
  *
  * Dark-only by design (see [SottoColors]); [theme] chooses how deep the black goes, not whether
  * the app is dark, and the amber / teal / coral palette is identical either way.

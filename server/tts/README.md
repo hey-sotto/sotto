@@ -6,7 +6,7 @@ which exposes a streaming, OpenAI-compatible `/v1/audio/speech` endpoint so play
 starts on the first sentence.
 
 This directory holds the Kokoro-FastAPI service definition. The `Dockerfile` is a
-thin SOTTO layer over the upstream Kokoro-FastAPI image (CPU by default; override
+thin sotto layer over the upstream Kokoro-FastAPI image (CPU by default; override
 the `KOKORO_BASE` build arg for the CUDA variant). The voice is not baked into the
 image: the orchestrator selects it per request from `SOTTO_TTS_VOICE`.
 

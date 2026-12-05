@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// The metadata that describes the SOTTO macOS app bundle.
+/// The metadata that describes the sotto macOS app bundle.
 ///
 /// A manifest is the single source of truth for the `.app` bundle's `Info.plist`.
 /// `scripts/package.sh` renders it (via the `sotto-package` CLI) into
@@ -22,13 +22,13 @@ public struct BundleManifest: Sendable, Equatable {
     /// The marketing version shown to users (CFBundleShortVersionString), sourced from
     /// the top-level `VERSION` file.
     public let shortVersion: String
-    /// The build version (CFBundleVersion). SOTTO reuses the marketing version.
+    /// The build version (CFBundleVersion). sotto reuses the marketing version.
     public let bundleVersion: String
     /// The minimum macOS this bundle runs on (LSMinimumSystemVersion).
     public let minimumSystemVersion: String
-    /// Whether the app is a dock-less menu-bar agent (LSUIElement). SOTTO ships as a
+    /// Whether the app is a dock-less menu-bar agent (LSUIElement). sotto ships as a
     /// regular Dock app with a menu-bar companion, so this is a general capability of
-    /// `BundleManifest`, not something SOTTO's own manifest turns on.
+    /// `BundleManifest`, not something sotto's own manifest turns on.
     public let isMenuBarAgent: Bool
     /// The HTTPS appcast the built app checks for releases (SOTTOUpdateFeedURL), or nil.
     /// Empty and nil both omit the key, which is what leaves a build with no updater.
@@ -39,7 +39,7 @@ public struct BundleManifest: Sendable, Equatable {
     /// The base name (without extension) of the `.icns` in `Contents/Resources` that
     /// Finder and the Dock show (CFBundleIconFile). Nil emits no icon key, leaving the
     /// generic bundle icon. `scripts/package.sh` copies `Resources/AppIcon.icns` into the
-    /// bundle to match SOTTO's value.
+    /// bundle to match sotto's value.
     public let iconFile: String?
 
     /// Creates a bundle manifest.
@@ -53,7 +53,7 @@ public struct BundleManifest: Sendable, Equatable {
     ///     bundleVersion: The build version (CFBundleVersion).
     ///     minimumSystemVersion: The minimum macOS (LSMinimumSystemVersion).
     ///     isMenuBarAgent: Whether the app is a dock-less menu-bar agent
-    ///         (LSUIElement). SOTTO's own manifest sets this to false.
+    ///         (LSUIElement). sotto's own manifest sets this to false.
     ///     updateFeedURL: The HTTPS appcast URL, or nil for a build with no updater.
     ///     updatePublicKey: The base64 Ed25519 public key, or nil.
     ///     iconFile: The base name of the bundle's `.icns` (CFBundleIconFile), or nil for
@@ -90,7 +90,7 @@ public struct BundleManifest: Sendable, Equatable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// The name of the assembled bundle directory, for example `Sotto.app`.
+    /// The name of the assembled bundle directory, for example `sotto.app`.
     public var appBundleName: String {
         "\(bundleName).app"
     }
@@ -170,17 +170,17 @@ public struct BundleManifest: Sendable, Equatable {
     }
 }
 
-/// SOTTO's fixed app-bundle identity, independent of the release version.
+/// sotto's fixed app-bundle identity, independent of the release version.
 ///
 /// This is the single source of truth for the names the packaging pipeline uses. Both
 /// the rendered `Info.plist` (via `BundleManifest.sotto(version:)`) and
 /// `scripts/package.sh` (via the `sotto-package` CLI) read from here, so the copied
 /// binary's name, the `.app` directory name, and `CFBundleExecutable` cannot drift.
 public enum SottoIdentity {
-    /// The bundle's base name; the `.app` is `Sotto.app`.
-    public static let bundleName = "Sotto"
+    /// The bundle's base name; the `.app` is `sotto.app`.
+    public static let bundleName = "sotto"
     /// The user-facing name shown in Finder and the menu bar.
-    public static let displayName = "Sotto"
+    public static let displayName = "sotto"
     /// The reverse-DNS bundle identifier.
     public static let bundleIdentifier = "com.doyled-it.sotto.macapp"
     /// The executable inside `Contents/MacOS/`; matches the SwiftPM product name.
@@ -190,18 +190,18 @@ public enum SottoIdentity {
     public static let iconFile = "AppIcon"
     /// The minimum macOS, matching `platforms: [.macOS(.v14)]` in `Package.swift`.
     public static let minimumSystemVersion = "14.0"
-    /// The assembled bundle directory name, for example `Sotto.app`.
+    /// The assembled bundle directory name, for example `sotto.app`.
     public static var appBundleName: String {
         "\(bundleName).app"
     }
 }
 
 public extension BundleManifest {
-    /// The manifest for SOTTO's menu-bar supervisor.
+    /// The manifest for sotto's menu-bar supervisor.
     ///
     /// Identity comes from `SottoIdentity`: bundle identifier
     /// `com.doyled-it.sotto.macapp`, the `SottoMenuBar` executable, the `AppIcon.icns`
-    /// app icon, and a macOS 14 floor. SOTTO is a regular Dock app that also shows a
+    /// app icon, and a macOS 14 floor. sotto is a regular Dock app that also shows a
     /// menu-bar item, so it is not a dock-less agent. Only the version varies per build.
     ///
     /// The update feed and its signing key are not defaults: a build only checks for
@@ -213,7 +213,7 @@ public extension BundleManifest {
     ///     updateFeedURL: The HTTPS appcast URL, or nil for a build with no updater.
     ///     updatePublicKey: The base64 Ed25519 public key releases are signed with.
     ///
-    /// Returns: The SOTTO app-bundle manifest for `version`.
+    /// Returns: The sotto app-bundle manifest for `version`.
     static func sotto(
         version: String,
         updateFeedURL: String? = nil,

@@ -14,7 +14,7 @@ const val MAX_TEXT_SCALE = 2.4f
 /**
  * How dark the canvas is.
  *
- * Sotto is a dark-first product: the identity is amber on near-black and the app deliberately
+ * sotto is a dark-first product: the identity is amber on near-black and the app deliberately
  * does not follow the system light/dark toggle (CLAUDE.md, Branding). So the theme choice is
  * how deep the black goes, not whether the app is dark, and the amber / teal / coral palette is
  * identical in both.

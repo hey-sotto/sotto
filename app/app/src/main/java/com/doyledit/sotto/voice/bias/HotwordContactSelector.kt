@@ -8,7 +8,7 @@ import com.doyledit.sotto.tools.ContactUse
 
 /**
  * Picks which contacts' names the recognizer is biased toward (issue #450), from what an app
- * holding only `READ_CONTACTS` can read plus Sotto's own [ContactUse] history. It never needs
+ * holding only `READ_CONTACTS` can read plus sotto's own [ContactUse] history. It never needs
  * `READ_CALL_LOG` or `READ_SMS`.
  *
  * Only contacts with a phone number are candidates, since nothing else can be texted or called.
@@ -18,7 +18,7 @@ import com.doyledit.sotto.tools.ContactUse
  *
  * 1. starred contacts, by pinned position (pinned first, in pin order);
  * 2. then contacts with a nickname or named in a relation row;
- * 3. then contacts Sotto itself has texted or called, most used first, then most recent.
+ * 3. then contacts sotto itself has texted or called, most used first, then most recent.
  *
  * Contacts in none of those are left out instead of filling the rest at random. They still
  * work through plain decoding, the transcript name correction and the resolver; they only lose
@@ -33,7 +33,7 @@ object HotwordContactSelector {
      *
      * Arguments:
      *     contacts: The whole contact book.
-     *     uses: Sotto's own text and call history, by lookup key.
+     *     uses: sotto's own text and call history, by lookup key.
      *     cap: The most contacts to return.
      */
     fun select(

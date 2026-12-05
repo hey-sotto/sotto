@@ -51,8 +51,8 @@ private func attachOutput(mountPoint: String = "/private/tmp/dmg.abc") -> Comman
 }
 
 final class DiskImageInstallerTests: XCTestCase {
-    private let diskImage = URL(fileURLWithPath: "/tmp/sotto-updates/Sotto-1.0.0.dmg")
-    private let installed = URL(fileURLWithPath: "/Applications/Sotto.app")
+    private let diskImage = URL(fileURLWithPath: "/tmp/sotto-updates/sotto-1.0.0.dmg")
+    private let installed = URL(fileURLWithPath: "/Applications/sotto.app")
     private let staging = URL(fileURLWithPath: "/tmp/sotto-updates/staging")
 
     private func makeInstaller(_ runner: FakeCommandRunner) -> DiskImageInstaller {
@@ -94,11 +94,11 @@ final class DiskImageInstallerTests: XCTestCase {
         let identity = try XCTUnwrap(runner.call(to: "plutil"))
         XCTAssertEqual(identity.arguments, [
             "-extract", "CFBundleIdentifier", "raw", "-o", "-",
-            "/private/tmp/dmg.abc/Sotto.app/Contents/Info.plist",
+            "/private/tmp/dmg.abc/sotto.app/Contents/Info.plist",
         ])
         let codesign = try XCTUnwrap(runner.call(to: "codesign"))
         XCTAssertEqual(codesign.arguments, [
-            "--verify", "--deep", "--strict", "/private/tmp/dmg.abc/Sotto.app",
+            "--verify", "--deep", "--strict", "/private/tmp/dmg.abc/sotto.app",
         ])
 
         // Order matters: nothing is copied out of the image until both checks pass.
@@ -159,7 +159,7 @@ final class DiskImageInstallerTests: XCTestCase {
 
         let ditto = try XCTUnwrap(runner.call(to: "ditto"))
         XCTAssertEqual(ditto.arguments, [
-            "/private/tmp/dmg.abc/Sotto.app", staging.appendingPathComponent("Sotto.app").path,
+            "/private/tmp/dmg.abc/sotto.app", staging.appendingPathComponent("sotto.app").path,
         ])
         let copy = try XCTUnwrap(runner.commands.firstIndex { $0.executable == "/usr/bin/ditto" })
         let detach = try XCTUnwrap(runner.commands.firstIndex {
@@ -181,26 +181,26 @@ final class DiskImageInstallerTests: XCTestCase {
         // It cannot replace a running bundle, so it waits for this pid to exit first.
         XCTAssertTrue(script.contains("kill -0 4242"), script)
         // The live app is moved aside, not deleted: a failed copy is recoverable.
-        XCTAssertTrue(script.contains("/Applications/Sotto.app.sotto-old"), script)
+        XCTAssertTrue(script.contains("/Applications/sotto.app.sotto-old"), script)
         XCTAssertTrue(script.contains("/usr/bin/ditto"), script)
         XCTAssertTrue(script.contains("/usr/bin/open"), script)
         // The live app is only ever removed after the copy that replaced it, on the
         // rollback path; nothing deletes it up front.
-        let moveAside = try XCTUnwrap(script.range(of: "/bin/mv '/Applications/Sotto.app'"))
+        let moveAside = try XCTUnwrap(script.range(of: "/bin/mv '/Applications/sotto.app'"))
         let copy = try XCTUnwrap(script.range(of: "/usr/bin/ditto"))
-        let remove = try XCTUnwrap(script.range(of: "/bin/rm -rf '/Applications/Sotto.app'"))
+        let remove = try XCTUnwrap(script.range(of: "/bin/rm -rf '/Applications/sotto.app'"))
         XCTAssertLessThan(moveAside.lowerBound, copy.lowerBound)
         XCTAssertLessThan(copy.lowerBound, remove.lowerBound)
     }
 
     func testTheHelperRelaunchesEvenWhenItCannotSwap() async throws {
         // The failure to expect on a read-only or protected install location is the move
-        // aside. If the helper gave up there, Sotto would simply never come back.
+        // aside. If the helper gave up there, sotto would simply never come back.
         let runner = readyRunner()
         try await makeInstaller(runner).install(diskImage)
 
         let script = try XCTUnwrap(runner.commands.last?.arguments.last)
-        let moveAside = try XCTUnwrap(script.range(of: "/bin/mv '/Applications/Sotto.app'"))
+        let moveAside = try XCTUnwrap(script.range(of: "/bin/mv '/Applications/sotto.app'"))
         let rest = String(script[moveAside.upperBound...])
         let recovery = try XCTUnwrap(rest.range(of: "exit 1"))
         XCTAssertTrue(
@@ -217,7 +217,7 @@ final class DiskImageInstallerTests: XCTestCase {
         try await makeInstaller(runner).install(diskImage)
 
         let script = try XCTUnwrap(runner.commands.last?.arguments.last)
-        let staged = staging.appendingPathComponent("Sotto.app").path
+        let staged = staging.appendingPathComponent("sotto.app").path
         let recheck = try XCTUnwrap(script.range(of: "/usr/bin/codesign --verify --deep --strict '\(staged)'"))
         let copy = try XCTUnwrap(script.range(of: "/usr/bin/ditto '\(staged)'"))
         XCTAssertLessThan(recheck.lowerBound, copy.lowerBound)
@@ -227,7 +227,7 @@ final class DiskImageInstallerTests: XCTestCase {
     func testQuotesPathsThatWouldOtherwiseBreakTheHelper() async throws {
         let runner = readyRunner()
         let installer = DiskImageInstaller(
-            installedAppURL: URL(fileURLWithPath: "/Volumes/it's mine/Sotto.app"),
+            installedAppURL: URL(fileURLWithPath: "/Volumes/it's mine/sotto.app"),
             bundleIdentifier: "com.doyled-it.sotto.macapp",
             runner: runner,
             stagingDirectory: staging,
@@ -236,7 +236,19 @@ final class DiskImageInstallerTests: XCTestCase {
         try await installer.install(diskImage)
 
         let script = try XCTUnwrap(runner.commands.last?.arguments.last)
-        XCTAssertTrue(script.contains(#"'/Volumes/it'\''s mine/Sotto.app'"#), script)
+        XCTAssertTrue(script.contains(#"'/Volumes/it'\''s mine/sotto.app'"#), script)
+    }
+
+    func testImageEntryFindsTheRenamedBundleForAnOldCapitalizedInstall() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("sotto.app"), withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertEqual(DiskImageInstaller.imageEntry(named: "Sotto.app", in: dir.path), "sotto.app")
+        XCTAssertEqual(DiskImageInstaller.imageEntry(named: "sotto.app", in: dir.path), "sotto.app")
+        XCTAssertEqual(DiskImageInstaller.imageEntry(named: "Other.app", in: dir.path), "Other.app")
     }
 
     /// Asserts an async call throws a specific `InstallError`.

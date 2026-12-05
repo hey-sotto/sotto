@@ -65,7 +65,7 @@ final class MakeAppcastScriptTests: XCTestCase {
         let keyFile = dir.appendingPathComponent("update-key")
         try String(privateKey).write(to: keyFile, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
-        let dmg = dir.appendingPathComponent("Sotto-9.8.7.dmg")
+        let dmg = dir.appendingPathComponent("sotto-9.8.7.dmg")
         let bytes = Data("not a real disk image".utf8)
         try bytes.write(to: dmg)
         let feed = dir.appendingPathComponent("docs/appcast.xml")
@@ -81,7 +81,7 @@ final class MakeAppcastScriptTests: XCTestCase {
         let xml = try String(contentsOf: feed, encoding: .utf8)
         XCTAssertTrue(xml.contains("sparkle:edSignature="), xml)
         XCTAssertTrue(
-            xml.contains(#"url="https://github.com/hey-sotto/sotto/releases/download/v9.8.7/Sotto-9.8.7.dmg""#),
+            xml.contains(#"url="https://github.com/hey-sotto/sotto/releases/download/v9.8.7/sotto-9.8.7.dmg""#),
             xml
         )
         XCTAssertTrue(xml.contains("length=\"\(bytes.count)\""), xml)
@@ -93,7 +93,7 @@ final class MakeAppcastScriptTests: XCTestCase {
 
     func testAKeyInsideTheRepositoryIsRefused() throws {
         let dir = try scratch()
-        let dmg = dir.appendingPathComponent("Sotto-1.2.3.dmg")
+        let dmg = dir.appendingPathComponent("sotto-1.2.3.dmg")
         try Data("x".utf8).write(to: dmg)
         let repoRoot = macApp.deletingLastPathComponent()
         let key = repoRoot.appendingPathComponent("mac-app/.test-update-key-\(UUID().uuidString)")
@@ -109,7 +109,7 @@ final class MakeAppcastScriptTests: XCTestCase {
 
     func testAPlainHTTPDownloadURLIsRefused() throws {
         let dir = try scratch()
-        let dmg = dir.appendingPathComponent("Sotto-1.2.3.dmg")
+        let dmg = dir.appendingPathComponent("sotto-1.2.3.dmg")
         let key = dir.appendingPathComponent("k")
         try Data("x".utf8).write(to: dmg)
         try Data("k".utf8).write(to: key)
@@ -135,7 +135,7 @@ final class MakeAppcastScriptTests: XCTestCase {
     }
 
     private func appcast(_ dir: URL, key: URL, publicKey: String?, environment: [String: String] = [:]) throws -> Run {
-        let dmg = dir.appendingPathComponent("Sotto-1.2.3.dmg")
+        let dmg = dir.appendingPathComponent("sotto-1.2.3.dmg")
         try Data("x".utf8).write(to: dmg)
         var args = ["--dmg", dmg.path, "--key", key.path, "--out", dir.appendingPathComponent("a.xml").path]
         if let publicKey {

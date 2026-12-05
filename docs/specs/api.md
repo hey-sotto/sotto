@@ -1,12 +1,12 @@
-# Sotto Contract Spec: OpenAI-compatible HTTP API
+# sotto Contract Spec: OpenAI-compatible HTTP API
 
 > Status: living contract. This document is the single source of truth for the wire shape of `POST /v1/chat/completions`. It will change as the orchestrator grows. When this file and `docs/index.html` disagree on intent, the design page wins and this file must be corrected. When this file and the code under `server/orchestrator/` disagree on the wire shape, this file wins and the code must be corrected.
 
 ## 1. Purpose and audience
 
-This spec defines the HTTP contract that every Sotto client (the Kotlin phone app, the Swift mac-app, scripts, and stock OpenAI SDK clients) uses to talk to the Python orchestrator. It is written to be concrete enough that two independent agents, one implementing the server and one implementing a client, produce byte-compatible code without further coordination.
+This spec defines the HTTP contract that every sotto client (the Kotlin phone app, the Swift mac-app, scripts, and stock OpenAI SDK clients) uses to talk to the Python orchestrator. It is written to be concrete enough that two independent agents, one implementing the server and one implementing a client, produce byte-compatible code without further coordination.
 
-The contract is deliberately a strict subset of the OpenAI Chat Completions API plus a small, optional, backward-compatible set of Sotto extensions. A client built against the stock OpenAI SDK, pointed at a Sotto base URL, MUST work for both non-streamed and streamed chat completions without modification. Sotto-specific behavior (project and chat routing) MUST be reachable through mechanisms the stock SDK already exposes (`extra_headers`, `extra_body`, and the `model` field).
+The contract is deliberately a strict subset of the OpenAI Chat Completions API plus a small, optional, backward-compatible set of sotto extensions. A client built against the stock OpenAI SDK, pointed at a sotto base URL, MUST work for both non-streamed and streamed chat completions without modification. sotto-specific behavior (project and chat routing) MUST be reachable through mechanisms the stock SDK already exposes (`extra_headers`, `extra_body`, and the `model` field).
 
 This document covers only the HTTP surface. The iroh transport, the sidecar daemon, the `ChatStore` persistence contract, and the agent loop are referenced where they touch the wire but are specified in their own documents.
 
@@ -33,7 +33,7 @@ The relevant facts for an HTTP implementer:
 - On the Mac, the orchestrator listens on loopback only (`127.0.0.1:8000` today). The sidecar accepts iroh connections, terminates QUIC, and proxies the bytes to and from that loopback HTTP listener.
 - On the client, the sidecar exposes a loopback HTTP listener that forwards to the Mac's orchestrator over the iroh link. A stock OpenAI SDK therefore uses a base URL like `http://127.0.0.1:<local-sidecar-port>/v1`.
 - The iroh connection is dialed by the Mac's public key, with a self-hostable relay used only as fallback for hole-punching. No bearer token is required or checked.
-- The sidecar pair negotiates a fixed ALPN, `sotto/http/1`, so Sotto traffic is distinguishable from other iroh protocols on the same node.
+- The sidecar pair negotiates a fixed ALPN, `sotto/http/1`, so sotto traffic is distinguishable from other iroh protocols on the same node.
 
 ### 3.1 Authentication is the peer identity
 
@@ -59,7 +59,7 @@ Consequences for the HTTP contract:
 | `GET` | `/v1/tools/policy` | Each tool's stored row and effective enablement at `scope=global` or `scope=project&scope_id=<id>` (tools.md 4.4); `effective` is false for every tool while tool dispatch is off. |
 | `PUT` | `/v1/tools/policy` | Write one tool toggle (tools.md 4.4). With phone sync configured, a global or project write goes through the sync change log stamped with the Mac's endpoint id, and answers `503` `sync_starting` (nothing written) while the sidecar has not reported that id within 5 s; a chat-scope write, and any write without sync, goes straight to the policy store. |
 
-The management surface for projects, chats, messages, and project notes is specified in `data-and-rest.md` section 4. Two parts of it matter to a turn here. A chat carries its organization state alongside its id and title: `origin` (`app`, or `wake` for a chat the "Hey Sotto" overlay started), `hidden` (a voice chat kept out of the chat list until it is promoted), `pinned`, `shared` (the chat feeds its project's notes), `last_activity_at` (the chat list's sort key), and `user_turns`; `PATCH /v1/chats/{id}` pins, keeps, shares, and moves a chat, and naming the default project (the one whose `is_default` is true) moves a chat out of its project. And notes are a project resource: `GET /v1/projects/{id}/notes` lists a project's notes with the size of the notes block every chat in the project will carry (`tokens_used` against a 600-token `token_cap`), and `PATCH` / `DELETE /v1/notes/{id}` let the owner edit or remove one. A chat keeps the block its notes session started with, so a note written mid-session does not change an open chat's system message; a session ends after 30 minutes with no turn in the chat (agent-loop.md section 7). `POST /v1/chats/{id}/warm` asks the Mac to warm a chat's prompt when the owner opens it (`202`, no body).
+The management surface for projects, chats, messages, and project notes is specified in `data-and-rest.md` section 4. Two parts of it matter to a turn here. A chat carries its organization state alongside its id and title: `origin` (`app`, or `wake` for a chat the "Hey sotto" overlay started), `hidden` (a voice chat kept out of the chat list until it is promoted), `pinned`, `shared` (the chat feeds its project's notes), `last_activity_at` (the chat list's sort key), and `user_turns`; `PATCH /v1/chats/{id}` pins, keeps, shares, and moves a chat, and naming the default project (the one whose `is_default` is true) moves a chat out of its project. And notes are a project resource: `GET /v1/projects/{id}/notes` lists a project's notes with the size of the notes block every chat in the project will carry (`tokens_used` against a 600-token `token_cap`), and `PATCH` / `DELETE /v1/notes/{id}` let the owner edit or remove one. A chat keeps the block its notes session started with, so a note written mid-session does not change an open chat's system message; a session ends after 30 minutes with no turn in the chat (agent-loop.md section 7). `POST /v1/chats/{id}/warm` asks the Mac to warm a chat's prompt when the owner opens it (`202`, no body).
 
 All request and response bodies are UTF-8 JSON unless the response is an SSE stream (section 8). The base path is `/v1` to mirror OpenAI.
 
@@ -77,8 +77,8 @@ All request and response bodies are UTF-8 JSON unless the response is an SSE str
 | `top_p` | number | no | backend default | `0.0`–`1.0`. Forwarded to the backend. |
 | `max_tokens` | integer | no | backend default | Upper bound on generated tokens. |
 | `stop` | string or array of strings | no | null | Up to 4 stop sequences. |
-| `project_id` | string | no | null | Sotto extension. See section 7. |
-| `chat_id` | string | no | null | Sotto extension. See section 7. |
+| `project_id` | string | no | null | sotto extension. See section 7. |
+| `chat_id` | string | no | null | sotto extension. See section 7. |
 | `store` | boolean | no | `true` | Whether the turn is recorded in the `ChatStore`. `false` is the stateless completion. See 7.5. |
 
 The server MUST accept and silently ignore unknown body fields it does not implement (for example `presence_penalty`, `frequency_penalty`, `seed`, `tools`, `n`, `user`). This keeps stock SDK clients working as the backend grows. The server MUST NOT reject a request solely because it carries an unrecognized OpenAI field. `n > 1` is not supported; if sent, the server treats it as `1` and returns a single choice.
@@ -93,7 +93,7 @@ The server MUST accept and silently ignore unknown body fields it does not imple
 
 ## 6. Model selection
 
-Sotto runs one server model (#418). A client does not choose it per request: the request `model` field names the service, and the server runs the turn on the model selected in section 6.1.
+sotto runs one server model (#418). A client does not choose it per request: the request `model` field names the service, and the server runs the turn on the model selected in section 6.1.
 
 - The request `model` MUST be the string `"sotto"`. Any other value (an old tier alias, a backend tag, an empty string) MUST return `404` with an `error.code` of `model_not_found` (section 9). The check runs before any chat is created, so a rejected request leaves no orphan chat.
 - The response `model` field reports the backend tag that served the turn (for example `gemma4:26b-mlx`), in the non-streamed body and in every SSE chunk, so a client can show which model answered. The server reads the selection once per turn, so every chunk of one reply names the same tag even if the selection changes mid-turn.
@@ -102,7 +102,7 @@ Sotto runs one server model (#418). A client does not choose it per request: the
 
 ### 6.1 Model management (pick, pin, download)
 
-The apps manage the one server model directly (#226, #418): pick the model every turn uses, keep it **pinned resident** on the Mac (so a turn never pays a cold model load), and **download** new models. This is Sotto's own management surface, distinct from OpenAI's model-list shape.
+The apps manage the one server model directly (#226, #418): pick the model every turn uses, keep it **pinned resident** on the Mac (so a turn never pays a cold model load), and **download** new models. This is sotto's own management surface, distinct from OpenAI's model-list shape.
 
 The model in use resolves in this order, on every turn:
 
@@ -155,7 +155,7 @@ The selected model is pinned on startup too, whatever its source. The startup pi
 
 ## 7. Carrying `project_id` and `chat_id`
 
-A Sotto conversation is persisted in the `ChatStore` under a project and a chat. The request must convey which project and chat it belongs to, without breaking stock OpenAI SDK clients that know nothing about these concepts.
+A sotto conversation is persisted in the `ChatStore` under a project and a chat. The request must convey which project and chat it belongs to, without breaking stock OpenAI SDK clients that know nothing about these concepts.
 
 Two channels are supported. HTTP headers are canonical.
 
@@ -193,7 +193,7 @@ client.chat.completions.create(
 1. If a header is present, it takes precedence over the corresponding body field.
 2. If both a header and a body field are present and they disagree, the server MUST reject with `400 invalid_request_error`, `code` `id_conflict`, naming the field. Silent precedence on a mismatch hides client bugs.
 3. If neither is present:
-   - `project_id` defaults to the server's configured default project (so a stock client with no Sotto awareness still works).
+   - `project_id` defaults to the server's configured default project (so a stock client with no sotto awareness still works).
    - `chat_id` absent means "start a new chat." The server creates a chat via `ChatStore.create_chat(project_id)` and MUST return the new id to the client.
 4. A `project_id` that does not exist MUST return `404 not_found`, `code` `project_not_found`, including a named project deleted between its lookup and the creation of the turn's new chat. When the request named no project and the default project is deleted in that window, the server resolves the default once more (recreating it) and creates the chat there, rather than answering a 404 about an id the client never sent. A `chat_id` that does not exist (or names a chat in no project) MUST return `404 not_found`, `code` `chat_not_found`. A `chat_id` that exists resolves to the project the chat is in now, even when the request named a different project: the chat wins, because it was moved (`PATCH /v1/chats/{id}` with `project_id`, `data-and-rest.md` 4.8), possibly from another device, while a client still held the old binding. The turn runs in the chat's current project and echoes that project's id (7.4), which the client adopts as its new binding. This holds on the fused voice turn too. A named project that does not exist is still a `404` `project_not_found` when the named chat cannot be resolved; when the chat exists, the chat's project is used even if the named one was deleted since.
 
@@ -210,9 +210,9 @@ The one carve-out is a `store: false` turn that resolved no chat: there is no ch
 
 ### 7.5 Opting out of persistence: `store: false`
 
-Rule 3 above means the default completion is stateful: a request with no `chat_id` creates a chat. That is the right default for every Sotto client, because the chat is the conversation the user will scroll back to. It is the wrong default for a caller that only wants an answer (a health probe, a one-shot script, a stock OpenAI SDK client that knows nothing about chats), because every such call would leave behind a chat nobody can reopen.
+Rule 3 above means the default completion is stateful: a request with no `chat_id` creates a chat. That is the right default for every sotto client, because the chat is the conversation the user will scroll back to. It is the wrong default for a caller that only wants an answer (a health probe, a one-shot script, a stock OpenAI SDK client that knows nothing about chats), because every such call would leave behind a chat nobody can reopen.
 
-The `store` request field is the opt-out. It borrows OpenAI's field name because the shape and the intent (a boolean saying "do not retain this turn") line up, but note two deliberate differences: Sotto defaults it to **true** where OpenAI defaults to false, and Sotto's flag governs the user's own canonical chat record rather than OpenAI's distillation and evals retention. A stock client that sends `store: false` out of habit therefore gets a turn Sotto does not record, which is the conservative reading of the same request.
+The `store` request field is the opt-out. It borrows OpenAI's field name because the shape and the intent (a boolean saying "do not retain this turn") line up, but note two deliberate differences: sotto defaults it to **true** where OpenAI defaults to false, and sotto's flag governs the user's own canonical chat record rather than OpenAI's distillation and evals retention. A stock client that sends `store: false` out of habit therefore gets a turn sotto does not record, which is the conservative reading of the same request.
 
 - `store` absent, null, or `true` (the default): section 7.3 applies unchanged. The chat is resolved or created, the user and assistant messages are persisted per `data-and-rest.md` section 6, and the ids are echoed per 7.4. Absent and explicit null mean the same thing, because OpenAI types the field as boolean-or-null and section 5.1 forbids rejecting a request over a legal OpenAI value.
 - `store: false`: the turn is **not recorded**. No chat is created, and no message is written, not even when the request named an existing `chat_id`. The turn still runs with the resolved project's instructions, tool policy, and memory scope, because those are read-only context.
@@ -231,7 +231,7 @@ Two scope notes:
 
 `store` is scoped to `POST /v1/chat/completions`. The fused `POST /v1/voice/turn` fallback has no equivalent and always resolves a chat; it exists to record a spoken conversation, so there is no stateless case to serve.
 
-Sotto's own clients (the Android app and the mac-app) do not send `store: false`; they want the durable record and the echoed id.
+sotto's own clients (the Android app and the mac-app) do not send `store: false`; they want the durable record and the echoed id.
 
 ### 7.6 Titling a chat on its first turn
 
@@ -266,7 +266,7 @@ Two optional request headers mark a turn the phone's voice mode sends. Neither g
 
 ### 7.8 Wake-word turns: `X-Sotto-Origin`
 
-Most "Hey Sotto" requests are one-off commands ("set a timer"), and listing each as a chat would bury the conversations the owner wants to return to. The optional `X-Sotto-Origin` request header says a turn came from the phone's wake-word overlay (`SottoVoiceInteractionSession`, which the assist gesture also lands in), so the chat it starts is kept out of the chat list. Like the headers in 7.7 it grants nothing.
+Most "Hey sotto" requests are one-off commands ("set a timer"), and listing each as a chat would bury the conversations the owner wants to return to. The optional `X-Sotto-Origin` request header says a turn came from the phone's wake-word overlay (`SottoVoiceInteractionSession`, which the assist gesture also lands in), so the chat it starts is kept out of the chat list. Like the headers in 7.7 it grants nothing.
 
 | Header | Meaning |
 | --- | --- |
@@ -346,8 +346,8 @@ The single field `stream` selects the response form. Everything else about the r
 | `model` | string | The backend tag that served the turn (section 6). |
 | `choices` | array | Exactly one element. See below. |
 | `usage` | object | Always present. `{prompt_tokens, completion_tokens, total_tokens}`. |
-| `project_id` | string | Sotto extension. Resolved project id. |
-| `chat_id` | string or null | Sotto extension. Resolved chat id, or null for a `store: false` turn that resolved no chat (7.5). |
+| `project_id` | string | sotto extension. Resolved project id. |
+| `chat_id` | string or null | sotto extension. Resolved chat id, or null for a `store: false` turn that resolved no chat (7.5). |
 
 Each choice:
 
@@ -359,7 +359,7 @@ Each choice:
 }
 ```
 
-`finish_reason` values: `stop` (natural end or stop sequence hit), `length` (hit `max_tokens` or context limit), `tool_calls` (model requested a tool; tool payload shape is out of scope here and will be specified with the tool contract). `content_filter` is not used by Sotto.
+`finish_reason` values: `stop` (natural end or stop sequence hit), `length` (hit `max_tokens` or context limit), `tool_calls` (model requested a tool; tool payload shape is out of scope here and will be specified with the tool contract). `content_filter` is not used by sotto.
 
 ### 8.2 Streamed response (`stream: true`): exact SSE shape
 
@@ -405,7 +405,7 @@ A conforming stream MUST emit chunks in exactly this order:
 4. Optional usage-only chunk. Present only if requested (8.5). `"choices": []` and a populated `usage` object.
 5. Sentinel. `data: [DONE]\n\n`.
 
-Between step 4 and step 5 the server MAY emit Sotto's out-of-band memory-capture artifact (`memory.md` section 7; a stock client ignores it per 8.4), and it finishes the post-reply work of 7.6 (the new chat's title), which emits nothing. A client MAY therefore read `[DONE]` as "the chat record, title included, is settled".
+Between step 4 and step 5 the server MAY emit sotto's out-of-band memory-capture artifact (`memory.md` section 7; a stock client ignores it per 8.4), and it finishes the post-reply work of 7.6 (the new chat's title), which emits nothing. A client MAY therefore read `[DONE]` as "the chat record, title included, is settled".
 
 The server SHOULD send chunks as they are produced and MUST NOT buffer the whole completion before emitting the first chunk; first-token latency is a product requirement (voice turns start speaking on the first sentence).
 
@@ -420,7 +420,7 @@ Matching OpenAI semantics exactly:
 - If the request omits `stream_options` or sets `stream_options.include_usage` to `false`, the stream MUST NOT include a usage-only chunk, and `usage` on every content chunk is `null` or absent.
 - If `stream_options.include_usage` is `true`, the server MUST, after the terminal chunk and before `[DONE]`, emit exactly one additional chunk with `"choices": []` and a fully populated `usage` object. All earlier chunks still carry `usage: null`.
 
-Clients that want token counts from a stream MUST set `{"stream_options": {"include_usage": true}}`. The Sotto phone client SHOULD set it.
+Clients that want token counts from a stream MUST set `{"stream_options": {"include_usage": true}}`. The sotto phone client SHOULD set it.
 
 ### 8.6 finish_reason placement
 
@@ -569,7 +569,7 @@ X-Sotto-Chat-Id: chat_456
 {
   "model": "sotto",
   "messages": [
-    {"role": "system", "content": "You are Sotto. Reply in plain speech."},
+    {"role": "system", "content": "You are sotto. Reply in plain speech."},
     {"role": "user", "content": "What time is sunset today?"}
   ]
 }

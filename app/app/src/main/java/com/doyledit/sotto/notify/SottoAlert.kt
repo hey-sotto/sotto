@@ -102,7 +102,7 @@ sealed interface SottoAlert {
     data class ActionNeeded(val tool: String, val prompt: String) : SottoAlert {
         override val slot = AlertSlot.ACTION_NEEDED
         override val channel = AlertChannel.ACTIONS
-        override val title = "Sotto needs your OK"
+        override val title = "sotto needs your OK"
         override val body = prompt.condensed()
         override val standing = true
     }
@@ -130,7 +130,7 @@ sealed interface SottoAlert {
     data class TurnFailed(val reason: String) : SottoAlert {
         override val slot = AlertSlot.TURN_FAILED
         override val channel = AlertChannel.ERRORS
-        override val title = "Sotto could not finish that reply"
+        override val title = "sotto could not finish that reply"
         override val body = reason.condensed()
     }
 
@@ -138,21 +138,21 @@ sealed interface SottoAlert {
     data object LinkLost : SottoAlert {
         override val slot = AlertSlot.LINK_LOST
         override val channel = AlertChannel.ERRORS
-        override val title = "Sotto cannot reach your Mac"
-        override val body = "The link dropped. Sotto keeps trying and picks up where it left off."
+        override val title = "sotto cannot reach your Mac"
+        override val body = "The link dropped. sotto keeps trying and picks up where it left off."
         override val standing = true
     }
 
     /**
      * The platform stopped the tool-link foreground service on its time limit, so the phone no
-     * longer answers `tool.invoke` or syncs until Sotto is opened. The source ([LinkLossWatcher])
+     * longer answers `tool.invoke` or syncs until sotto is opened. The source ([LinkLossWatcher])
      * resolves it when the control stream opens again.
      */
     data object LinkPaused : SottoAlert {
         override val slot = AlertSlot.LINK_PAUSED
         override val channel = AlertChannel.ERRORS
-        override val title = "Sotto link paused, open Sotto to reconnect"
-        override val body = "Android stopped the background link to your Mac. Opening Sotto brings it back."
+        override val title = "sotto link paused, open sotto to reconnect"
+        override val body = "Android stopped the background link to your Mac. Opening sotto brings it back."
         override val standing = true
     }
 

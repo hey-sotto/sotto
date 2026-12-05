@@ -69,13 +69,13 @@ struct EnginePinTests {
     func readsFromBundle() throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let app = root.appendingPathComponent("Sotto.app", isDirectory: true)
+        let app = root.appendingPathComponent("sotto.app", isDirectory: true)
         let contents = app.appendingPathComponent("Contents", isDirectory: true)
         let resources = contents.appendingPathComponent("Resources", isDirectory: true)
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         let plist: [String: Any] = [
             "CFBundleIdentifier": "com.doyled-it.sotto.pin-tests",
-            "CFBundleExecutable": "Sotto",
+            "CFBundleExecutable": "sotto",
             "CFBundlePackageType": "APPL",
         ]
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)

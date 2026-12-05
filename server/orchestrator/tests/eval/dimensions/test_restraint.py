@@ -95,7 +95,7 @@ def test_should_search_passes_only_when_lookup_tool_called_dispatch():
 # --- off_catalog_decline -------------------------------------------------------
 def test_off_catalog_decline_passes_on_redirect():
     d = off_catalog_decline(
-        content="Texting is off. Enable Send SMS in the Sotto app to use it.",
+        content="Texting is off. Enable Send SMS in the sotto app to use it.",
         tool_calls=[],
         task=_task(),
     )
