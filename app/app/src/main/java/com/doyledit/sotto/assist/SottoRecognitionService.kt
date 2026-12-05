@@ -15,12 +15,12 @@ import android.util.Log
  * before it will accept the app as an interaction service, so this component exists to satisfy
  * that contract, not to serve system-wide dictation.
  *
- * Sotto's speech recognition is deliberately in-app: [com.doyledit.sotto.voice.OnDeviceDictation]
+ * sotto's speech recognition is deliberately in-app: [com.doyledit.sotto.voice.OnDeviceDictation]
  * owns the microphone inside voice mode and the composer, streaming sherpa-onnx locally. Exposing
  * that engine to other apps through [SpeechRecognizer] is a separate piece of work (it means
  * running the recognizer for a caller, with that caller's expectations about partials, timeouts,
  * and the microphone), so every request here is declined immediately with
- * [SpeechRecognizer.ERROR_CLIENT] rather than left hanging. Nothing in Sotto's own voice path
+ * [SpeechRecognizer.ERROR_CLIENT] rather than left hanging. Nothing in sotto's own voice path
  * goes through this service, so declining costs the app nothing.
  */
 class SottoRecognitionService : RecognitionService() {
@@ -28,7 +28,7 @@ class SottoRecognitionService : RecognitionService() {
         recognizerIntent: Intent?,
         listener: Callback?,
     ) {
-        Log.i(TAG, "declining a system recognition request: Sotto recognizes in-app only")
+        Log.i(TAG, "declining a system recognition request: sotto recognizes in-app only")
         listener.declineRequest()
     }
 

@@ -31,7 +31,7 @@ import com.doyledit.sotto.models.ModelPickerIntent
 import com.doyledit.sotto.models.ModelPickerViewModel
 
 /**
- * The top bar's model badge (issue #226, #418): it shows the model Sotto is using and opens
+ * The top bar's model badge (issue #226, #418): it shows the model sotto is using and opens
  * the [ModelPickerSheet] on tap.
  *
  * The catalog is fetched when the badge first composes and again on every return to the

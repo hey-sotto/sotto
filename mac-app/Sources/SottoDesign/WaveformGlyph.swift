@@ -4,7 +4,7 @@
 import Supervisor
 import SwiftUI
 
-/// The living master waveform: the SOTTO signature, shown tiny in the menu-bar icon and
+/// The living master waveform: the sotto signature, shown tiny in the menu-bar icon and
 /// large in the panel header.
 ///
 /// Its color and motion express the aggregate `SupervisorHealth`: a calm teal ripple
@@ -43,7 +43,7 @@ public struct WaveformGlyph: View {
         // the only thing on screen when the window is closed. Call sites that already state the
         // health in words beside it (the panel header, the sidebar footer) hide it instead.
         .accessibilityElement()
-        .accessibilityLabel("Sotto, \(presentation.title)")
+        .accessibilityLabel("sotto, \(presentation.title)")
     }
 
     private func draw(in context: GraphicsContext, size: CGSize, color: Color, date: Date) {

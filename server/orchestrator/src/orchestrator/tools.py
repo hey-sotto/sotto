@@ -3,7 +3,7 @@
 
 """The canonical tool interface, the v1 registry, and two-tier exposure.
 
-The orchestrator owns the single source of truth for tools: the **SOTTO tool
+The orchestrator owns the single source of truth for tools: the **sotto tool
 descriptor** (docs/specs/tools.md section 1.1). Every tool is defined once as a
 :class:`ToolDescriptor`; both the OpenAI function schema handed to the model
 (section 1.2) and the runtime :class:`~orchestrator.model.types.ToolSpec` the
@@ -87,7 +87,7 @@ _SHIZUKU_CAPABILITY = "shizuku"
 
 @dataclass(frozen=True, slots=True)
 class ToolDescriptor:
-    """The SOTTO tool descriptor: the single source of truth for one tool.
+    """The sotto tool descriptor: the single source of truth for one tool.
 
     Defined once in the orchestrator; the OpenAI function schema (section 1.2)
     and the runtime ``ToolSpec`` are both derived from it. Construction validates

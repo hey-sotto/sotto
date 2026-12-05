@@ -164,7 +164,7 @@ public extension ServiceSpec {
             arguments: ["serve"],
             // OLLAMA_KEEP_ALIVE=-1 keeps a loaded model resident instead of unloading it
             // after Ollama's 5-minute idle default, so a turn after a quiet spell does not
-            // cold-load a 26-31B model. This matters only when Sotto manages Ollama; an
+            // cold-load a 26-31B model. This matters only when sotto manages Ollama; an
             // adopted external instance (adoptExternal) keeps its own config. Mirrors the
             // deploy/mac-mini launchd agent.
             environment: [
@@ -176,8 +176,8 @@ public extension ServiceSpec {
             // Ollama is often already running under its own agent (Homebrew, an
             // observability-proxy stack), so by default adopt a healthy external instance
             // rather than spawning a duplicate that clashes on the port (#380). When the
-            // operator opts into Sotto managing the model engine, stop adopting and own the
-            // agent (so its version and env are Sotto's); that requires no competing
+            // operator opts into sotto managing the model engine, stop adopting and own the
+            // agent (so its version and env are sotto's); that requires no competing
             // external Ollama on the port.
             adoptExternal: !configuration.manageModelEngine
         )

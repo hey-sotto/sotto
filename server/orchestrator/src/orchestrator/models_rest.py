@@ -5,8 +5,8 @@
 
 The app drives these to pick the single model every turn uses, keep it pinned
 resident on the mini (fixing cold-load latency), and download new models with a
-completion the app can notify on. This is Sotto's own management surface, distinct
-from the OpenAI-compatible completion surface: ``GET /v1/models`` returns the Sotto
+completion the app can notify on. This is sotto's own management surface, distinct
+from the OpenAI-compatible completion surface: ``GET /v1/models`` returns the sotto
 shape (``{models, active, recommended, evaluations_url, loaded}``, each model with
 its verdict), not OpenAI's ``{"object": "list", ...}``.
 
@@ -186,7 +186,7 @@ def get_prompt_anchor() -> PromptAnchor:
     return main.anchor_prompt_cache
 
 
-# A cold pin of the largest model Sotto runs (a 31B at Q4 read from disk into unified
+# A cold pin of the largest model sotto runs (a 31B at Q4 read from disk into unified
 # memory) takes tens of seconds; five minutes leaves wide headroom while still freeing the
 # switch lock if the backend hangs, so one stuck pin cannot block every later switch. The
 # cleanup after a saved switch can re-pin, a cold load too, so it gets the same bound, and
@@ -536,7 +536,7 @@ async def list_models(
         reports_dir: The directory of evaluation reports run on this Mac.
 
     Returns:
-        The Sotto ``{models, active, recommended, evaluations_url, loaded}`` listing.
+        The sotto ``{models, active, recommended, evaluations_url, loaded}`` listing.
 
     Raises:
         APIError: ``502`` when the backend is unreachable.

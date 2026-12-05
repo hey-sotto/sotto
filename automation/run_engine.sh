@@ -3,7 +3,7 @@
 # Copyright (C) 2026 SOTTO contributors
 
 #
-# Local driver for the SOTTO autonomous engine. Drains ready issues back to back:
+# Local driver for the sotto autonomous engine. Drains ready issues back to back:
 # each iteration, headless Claude does the creative work for ONE issue (code,
 # tests, review, commit) and writes a handoff file, then this script does the
 # mechanical git and GitHub steps (push, PR, CI wait, merge, relabel, decision
@@ -200,7 +200,7 @@ ship_handoff() {
 }
 
 {
-  echo "=== SOTTO engine run $STAMP (model: $MODEL, max $MAX_ISSUES) ==="
+  echo "=== sotto engine run $STAMP (model: $MODEL, max $MAX_ISSUES) ==="
 
   # Self-heal from any prior interrupted run before doing anything else.
   clean_main

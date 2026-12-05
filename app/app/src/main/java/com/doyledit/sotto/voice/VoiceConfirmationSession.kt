@@ -145,7 +145,7 @@ fun interface QuestionInterrupts {
 enum class ConfirmationVoiceState { IDLE, SPEAKING, LISTENING }
 
 /**
- * Confirms a high-risk tool out loud while the owner is talking to Sotto (docs/specs/tools.md
+ * Confirms a high-risk tool out loud while the owner is talking to sotto (docs/specs/tools.md
  * section 3.4, spoken confirmation): "if I say 'hey sotto, text mom that I'm on my way home',
  * I'll have to tap a pop-up on my phone? that defeats the whole purpose".
  *

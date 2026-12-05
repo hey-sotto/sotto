@@ -1,4 +1,4 @@
-# SOTTO server stack (Mac-friendly default).
+# sotto server stack (Mac-friendly default).
 #
 # On macOS, Docker cannot reach the Apple GPU, so the model engine (Ollama) runs
 # NATIVELY on the host and these containers reach it via host.docker.internal. Only

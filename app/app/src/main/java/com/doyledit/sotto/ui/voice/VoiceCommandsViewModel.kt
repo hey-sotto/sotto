@@ -71,7 +71,7 @@ sealed interface VoiceCommandsIntent {
 }
 
 /**
- * Drives the Voice commands screen: the chats the "Hey Sotto" overlay started, which stay out
+ * Drives the Voice commands screen: the chats the "Hey sotto" overlay started, which stay out
  * of the drawer's list until promoted. It lists them newest first and offers Keep, Pin, and
  * Delete, each one change on the Mac followed by a fresh read. Opening one shows its
  * transcript read-only: it sends no PATCH and no turn, so reading a voice command never

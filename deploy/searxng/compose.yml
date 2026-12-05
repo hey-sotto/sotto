@@ -1,4 +1,4 @@
-# SearXNG for Sotto's web_search tool. Loopback only: the orchestrator on the same
+# SearXNG for sotto's web_search tool. Loopback only: the orchestrator on the same
 # Mac reaches it at http://127.0.0.1:8888 (SOTTO_SEARXNG_URL). Nothing here is
 # reachable from the network. See README.md for the first-run steps.
 #

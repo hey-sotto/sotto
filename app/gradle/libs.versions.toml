@@ -1,4 +1,4 @@
-# Version catalog for the SOTTO Android app. Toolchain and library versions live
+# Version catalog for the sotto Android app. Toolchain and library versions live
 # here so the module build files stay declarative. See app/README.md for the
 # rationale behind the pinned toolchain values.
 [versions]

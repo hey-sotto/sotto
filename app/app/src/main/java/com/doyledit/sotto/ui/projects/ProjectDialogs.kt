@@ -154,7 +154,7 @@ internal fun NoteEditDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Sotto never rewrites a note you edited.",
+                    "sotto never rewrites a note you edited.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -189,7 +189,7 @@ internal fun DeleteNoteDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Delete this note?") },
-        text = { Text("Sotto will not write this note again.") },
+        text = { Text("sotto will not write this note again.") },
         confirmButton = {
             TextButton(onClick = onConfirm) { Text("Delete", color = MaterialTheme.colorScheme.error) }
         },

@@ -42,7 +42,7 @@ PORT = int(os.environ.get("STANDIN_PORT", "11434"))
 
 # The fixed reply the model role streams back. Deterministic so the golden-path
 # assertion on the turn is stable; the content is irrelevant to the model engine.
-REPLY = "SOTTO golden path ok."
+REPLY = "sotto golden path ok."
 
 # A stable id echoed on every chunk of the one streamed response, as the OpenAI
 # SSE contract requires (api.md section 6, framing rule 7).

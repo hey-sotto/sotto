@@ -19,10 +19,10 @@ struct SidebarItemTests {
         }
     }
 
-    @Test("items are grouped into SOTTO and SYSTEM")
+    @Test("items are grouped into sotto and SYSTEM")
     func groups() {
         #expect(SidebarGroup.sotto.items == [.chats, .projects, .memory])
-        // Models sits under SYSTEM, not SOTTO: it is about what the brain is running
+        // Models sits under SYSTEM, not sotto: it is about what the brain is running
         // on, next to the services that serve it, rather than about its content.
         #expect(SidebarGroup.system.items == [.models, .services, .devices, .settings])
     }

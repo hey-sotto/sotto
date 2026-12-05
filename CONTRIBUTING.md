@@ -1,6 +1,6 @@
-# Contributing to Sotto
+# Contributing to sotto
 
-Thanks for your interest in contributing. Sotto is a fully private, self-hosted
+Thanks for your interest in contributing. sotto is a fully private, self-hosted
 voice assistant and chatbot built from three components: a Python FastAPI server
 (the orchestrator and speech services), an Android client in Kotlin and Jetpack
 Compose, and a SwiftUI macOS supervisor app. This document covers how to set up a

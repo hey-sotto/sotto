@@ -9,7 +9,7 @@ import Foundation
 /// `SOTTOUpdatePublicEDKey`), never checked into the repository and never defaulted: a
 /// build with no feed simply has no updater, which is the right answer for a locally
 /// built `make package` bundle and for anyone self-hosting their own releases. Nothing
-/// in Sotto phones anywhere until this is configured *and* the user leaves automatic
+/// in sotto phones anywhere until this is configured *and* the user leaves automatic
 /// checks on.
 public struct UpdaterConfiguration: Sendable, Equatable {
     /// The `Info.plist` key holding the appcast URL.

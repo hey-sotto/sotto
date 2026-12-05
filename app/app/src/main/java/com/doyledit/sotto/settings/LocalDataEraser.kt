@@ -140,7 +140,7 @@ class LocalDataEraser(
                 VoicePreferencesStore.FILE,
                 OnboardingCompletionStore.FILE,
                 BlockedGrantStore.FILE,
-                // Sotto's own count of whom it texted or called (issue #450), which ranks the
+                // sotto's own count of whom it texted or called (issue #450), which ranks the
                 // contact names the recognizer is biased toward.
                 ContactHistoryStore.FILE,
                 // What a finished key rotation still owes (a confirm, a backup): booleans only.

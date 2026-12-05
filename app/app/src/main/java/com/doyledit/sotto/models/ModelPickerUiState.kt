@@ -41,7 +41,7 @@ data class ModelPickerRow(
  *
  * @property installed every model installed on the mini.
  * @property activeModel the model every turn runs on, or null until the first catalog read
- *     lands. Sotto runs one model, so there is no routing state to stand in for it.
+ *     lands. sotto runs one model, so there is no routing state to stand in for it.
  * @property recommended the recommended model's tag, or null until the first read.
  * @property evaluationsUrl where the full model comparison is published, or null until the
  *     first read.

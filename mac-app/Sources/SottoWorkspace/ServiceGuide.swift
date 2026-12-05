@@ -19,16 +19,16 @@ enum ServiceGuide {
                 + "Needed for any conversation, whether you type or talk."
         case "parakeet":
             "Turns your speech into text. "
-                + "Needed only when you talk to Sotto by voice, not for typing."
+                + "Needed only when you talk to sotto by voice, not for typing."
         case "kokoro":
-            "Speaks Sotto's replies out loud. "
+            "Speaks sotto's replies out loud. "
                 + "Needed only when you want answers read back to you."
         case "orchestrator":
             "The brain that runs the conversation, calls tools, and keeps your chats and memory. "
                 + "Needed for everything, and it needs the Model engine running."
         case "sidecar":
             "The private, encrypted link to your phone. "
-                + "Needed to pair and use Sotto from your phone, not for using this Mac directly."
+                + "Needed to pair and use sotto from your phone, not for using this Mac directly."
         default:
             ""
         }

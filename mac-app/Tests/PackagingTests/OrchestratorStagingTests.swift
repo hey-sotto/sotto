@@ -113,7 +113,7 @@ final class OrchestratorStagingTests: XCTestCase {
     }
 
     func testAFolderBuildIsStagedWholeUnderResources() throws {
-        let contents = root.appendingPathComponent("Sotto.app/Contents")
+        let contents = root.appendingPathComponent("sotto.app/Contents")
         let result = try stage(source: makeFolderBuild(), contents: contents)
         XCTAssertEqual(result.status, 0, result.output)
         let helper = contents.appendingPathComponent("Resources/sotto-orchestrator")
@@ -128,7 +128,7 @@ final class OrchestratorStagingTests: XCTestCase {
     func testASingleBinaryOverrideKeepsTheMacOSLocation() throws {
         let binary = root.appendingPathComponent("prebuilt-orchestrator")
         try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: binary)
-        let contents = root.appendingPathComponent("Sotto.app/Contents")
+        let contents = root.appendingPathComponent("sotto.app/Contents")
         let result = try stage(source: binary, contents: contents)
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertTrue(files.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/sotto-orchestrator").path))
@@ -148,7 +148,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let log = root.appendingPathComponent("codesign.log")
         let stub = try makeCodesignStub(log: log)
 
-        let contents = root.appendingPathComponent("Sotto.app/Contents")
+        let contents = root.appendingPathComponent("sotto.app/Contents")
         let result = try stage(
             source: makeFolderBuild(), contents: contents,
             environment: ["SOTTO_TEST_CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
@@ -171,7 +171,7 @@ final class OrchestratorStagingTests: XCTestCase {
     }
 
     func testAnAdHocSignatureVerifiesAndCarriesTheThreeEntitlements() throws {
-        let contents = root.appendingPathComponent("Sotto.app/Contents")
+        let contents = root.appendingPathComponent("sotto.app/Contents")
         let result = try stage(source: makeFolderBuild(), contents: contents)
         XCTAssertEqual(result.status, 0, result.output)
         let main = contents.appendingPathComponent("Resources/sotto-orchestrator/sotto-orchestrator").path
@@ -196,7 +196,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let log = root.appendingPathComponent("codesign.log")
         let stub = try makeCodesignStub(log: log)
         let result = try stage(
-            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            source: makeFolderBuild(), contents: root.appendingPathComponent("sotto.app/Contents"),
             environment: ["SOTTO_TEST_CODESIGN": stub.path, "STUB_SKIP": "pkg/sub/ext.so"]
         )
         XCTAssertNotEqual(result.status, 0, "an unsigned Mach-O must not pass: \(result.output)")
@@ -207,7 +207,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let log = root.appendingPathComponent("codesign.log")
         let stub = try makeCodesignStub(log: log)
         let result = try stage(
-            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            source: makeFolderBuild(), contents: root.appendingPathComponent("sotto.app/Contents"),
             environment: ["SOTTO_TEST_CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test"]
         )
         XCTAssertEqual(result.status, 0, result.output)
@@ -216,7 +216,7 @@ final class OrchestratorStagingTests: XCTestCase {
     func testAMachOWithoutTheHardenedRuntimeFlagFailsTheStage() throws {
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
-            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            source: makeFolderBuild(), contents: root.appendingPathComponent("sotto.app/Contents"),
             environment: ["SOTTO_TEST_CODESIGN": stub.path, "STUB_NORUNTIME": "libpython.dylib"]
         )
         XCTAssertNotEqual(result.status, 0, result.output)
@@ -227,7 +227,7 @@ final class OrchestratorStagingTests: XCTestCase {
     func testARealIdentityWithoutASecureTimestampFailsTheStage() throws {
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
-            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            source: makeFolderBuild(), contents: root.appendingPathComponent("sotto.app/Contents"),
             environment: [
                 "SOTTO_TEST_CODESIGN": stub.path, "SOTTO_CODESIGN_IDENTITY": "Developer ID Application: Test",
                 "STUB_NOTIMESTAMP": "pkg/sub/ext.so",
@@ -250,7 +250,7 @@ final class OrchestratorStagingTests: XCTestCase {
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fileStub.path)
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
-            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            source: makeFolderBuild(), contents: root.appendingPathComponent("sotto.app/Contents"),
             environment: ["SOTTO_TEST_CODESIGN": stub.path, "SOTTO_TEST_TOOL_DIR": bin.path]
         )
         XCTAssertNotEqual(result.status, 0, "a missed Mach-O must not pass: \(result.output)")
@@ -265,7 +265,7 @@ final class OrchestratorStagingTests: XCTestCase {
         try Data(header).write(to: build.appendingPathComponent("_internal/Foo.class"))
         let stub = try makeCodesignStub(log: root.appendingPathComponent("codesign.log"))
         let result = try stage(
-            source: build, contents: root.appendingPathComponent("Sotto.app/Contents"),
+            source: build, contents: root.appendingPathComponent("sotto.app/Contents"),
             environment: ["SOTTO_TEST_CODESIGN": stub.path]
         )
         XCTAssertEqual(result.status, 0, "a class file must not fail the stage: \(result.output)")
@@ -278,7 +278,7 @@ final class OrchestratorStagingTests: XCTestCase {
         let usedLog = root.appendingPathComponent("used.log")
         let used = try makeCodesignStub(log: usedLog)
         let result = try stage(
-            source: makeFolderBuild(), contents: root.appendingPathComponent("Sotto.app/Contents"),
+            source: makeFolderBuild(), contents: root.appendingPathComponent("sotto.app/Contents"),
             environment: ["CODESIGN": ignored.path, "SOTTO_TEST_CODESIGN": used.path]
         )
         XCTAssertEqual(result.status, 0, result.output)
@@ -287,7 +287,7 @@ final class OrchestratorStagingTests: XCTestCase {
     }
 
     func testAFolderAlreadyStagedIsSignedInPlaceWithoutBeingCopied() throws {
-        let contents = root.appendingPathComponent("Sotto.app/Contents")
+        let contents = root.appendingPathComponent("sotto.app/Contents")
         let staged = contents.appendingPathComponent("Resources/sotto-orchestrator")
         try files.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.copyItem(at: makeFolderBuild(), to: staged)
@@ -302,7 +302,7 @@ final class OrchestratorStagingTests: XCTestCase {
     }
 
     func testASingleBinaryAlreadyStagedIsSignedInPlace() throws {
-        let contents = root.appendingPathComponent("Sotto.app/Contents")
+        let contents = root.appendingPathComponent("sotto.app/Contents")
         let main = contents.appendingPathComponent("MacOS/sotto-orchestrator")
         try files.createDirectory(at: main.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: main)
@@ -317,7 +317,7 @@ final class OrchestratorStagingTests: XCTestCase {
 
     func testAnExecutableFromInsideAFolderBuildIsRefusedAsASingleBinary() throws {
         let inner = try makeFolderBuild().appendingPathComponent("sotto-orchestrator")
-        let contents = root.appendingPathComponent("Sotto.app/Contents")
+        let contents = root.appendingPathComponent("sotto.app/Contents")
         let result = try stage(source: inner, contents: contents)
         XCTAssertNotEqual(result.status, 0, result.output)
         XCTAssertTrue(result.output.contains("_internal"), result.output)

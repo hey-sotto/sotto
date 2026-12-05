@@ -13,15 +13,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Where this phone's assistant role stands for Sotto. */
+/** Where this phone's assistant role stands for sotto. */
 enum class AssistantRoleStatus {
     /** This device has no assistant role to hold (it exposes neither the role nor the setting). */
     UNSUPPORTED,
 
-    /** The role exists and some other app (or none) holds it; Sotto may ask for it. */
+    /** The role exists and some other app (or none) holds it; sotto may ask for it. */
     AVAILABLE,
 
-    /** Sotto is this phone's assistant, so the assist gesture reaches it. */
+    /** sotto is this phone's assistant, so the assist gesture reaches it. */
     HELD,
 }
 
@@ -33,7 +33,7 @@ fun interface AssistantRoleSource {
 
 /**
  * The app's view of the Android assistant role (issue #289, part of the voice-invocation epic
- * #282), which is what makes an assist gesture reach Sotto at all and what lets a spoken reply
+ * #282), which is what makes an assist gesture reach sotto at all and what lets a spoken reply
  * route as assistant audio ([com.doyledit.sotto.voice.speechAudioUsage]).
  *
  * The role is granted outside the app: the user leaves for the role dialog (or the voice-input
@@ -52,16 +52,16 @@ class AssistantRoleController(
     /** The last read status. */
     val status: StateFlow<AssistantRoleStatus> = _status.asStateFlow()
 
-    /** Whether Sotto is the phone's assistant right now. */
+    /** Whether sotto is the phone's assistant right now. */
     val holdsRole: Boolean get() = _status.value == AssistantRoleStatus.HELD
 
-    /** Whether there is a role to ask for: it exists on this device and Sotto does not hold it. */
+    /** Whether there is a role to ask for: it exists on this device and sotto does not hold it. */
     val canRequest: Boolean get() = _status.value == AssistantRoleStatus.AVAILABLE
 
     /** Re-read the role (on resume, or after the role dialog returns) and return the answer. */
     fun refresh(): AssistantRoleStatus = source.status().also { _status.value = it }
 
-    /** Re-read the role and say whether Sotto holds it. */
+    /** Re-read the role and say whether sotto holds it. */
     fun refreshHeld(): Boolean = refresh() == AssistantRoleStatus.HELD
 
     companion object {
@@ -85,7 +85,7 @@ class AssistantRoleController(
  *    exists, whether it holds it, and can launch the system's role-request dialog.
  *  - **Android 8 and 9** (the app's `minSdk` is 26) have no role API. The assistant is the
  *    `assistant` secure setting, readable but not writable by an app, so the request leg opens
- *    the voice-input settings screen and the user picks Sotto there.
+ *    the voice-input settings screen and the user picks sotto there.
  *
  * The setting parsing is pure and unit-tested: the value is a flattened component
  * (`package/class`) or a bare package, and a prefix compare would let a lookalike package

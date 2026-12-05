@@ -4,13 +4,13 @@
 package com.doyledit.sotto.tools
 
 /**
- * Notices that the Assistant role moved while the app was away. Android tells no one, and Sotto
+ * Notices that the Assistant role moved while the app was away. Android tells no one, and sotto
  * reports `sms` to the Mac only while it holds the role (`CapabilityProbe`), so the app re-reads
  * the role each time it comes to the foreground and asks for a fresh `caps.report` when the value
  * changed. The first [check] only records the baseline, since the opening report is already fresh.
  *
  * Arguments:
- *     holdsAssistant: Whether Sotto holds the Assistant role right now.
+ *     holdsAssistant: Whether sotto holds the Assistant role right now.
  *     onChanged: Called when the answer differs from the last check.
  */
 class AssistantRoleWatcher(

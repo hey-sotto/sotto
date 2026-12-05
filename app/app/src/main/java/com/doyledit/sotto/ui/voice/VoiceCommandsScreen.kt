@@ -43,7 +43,7 @@ import com.doyledit.sotto.ui.conversation.MarkdownText
 import com.doyledit.sotto.ui.conversation.chatDisplayTitle
 
 /**
- * The Voice commands screen: the chats "Hey Sotto" started, which stay out of the drawer's
+ * The Voice commands screen: the chats "Hey sotto" started, which stay out of the drawer's
  * list until kept. Each row offers Keep, Pin and Delete; tapping a row shows its transcript
  * read-only, which never promotes it (there is no composer, and nothing is sent).
  *
@@ -109,7 +109,7 @@ private fun VoiceCommandList(
         if (state.chats.isEmpty() && state.error == null) {
             item {
                 Text(
-                    "No voice commands. Chats you start with \"Hey Sotto\" wait here until you keep them.",
+                    "No voice commands. Chats you start with \"Hey sotto\" wait here until you keep them.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(16.dp),
@@ -137,7 +137,7 @@ private fun VoiceCommandList(
 }
 
 /**
- * A voice command's transcript, read-only: the owner's words and Sotto's replies. A load that
+ * A voice command's transcript, read-only: the owner's words and sotto's replies. A load that
  * failed says so, with a way back to the list, rather than showing an empty transcript.
  */
 @Composable

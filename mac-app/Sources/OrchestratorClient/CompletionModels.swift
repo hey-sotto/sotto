@@ -50,12 +50,12 @@ public struct ChatCompletionRequest: Sendable, Equatable {
     public var maxTokens: Int?
     /// Up to four stop sequences, or nil.
     public var stop: [String]?
-    /// Sotto routing extension: the owning project (api.md section 7).
+    /// sotto routing extension: the owning project (api.md section 7).
     public var projectID: String?
-    /// Sotto routing extension: the target chat (api.md section 7).
+    /// sotto routing extension: the target chat (api.md section 7).
     public var chatID: String?
     /// When false the turn is not recorded (api.md section 7.5). Nil leaves the
-    /// stateful default, which is what every Sotto surface wants.
+    /// stateful default, which is what every sotto surface wants.
     public var store: Bool?
     /// Ask for the trailing usage-only chunk on a streamed turn (api.md 8.5).
     public var includeUsage: Bool

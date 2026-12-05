@@ -30,7 +30,7 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
     }
 
     func testTheBundledOrchestratorFolderIsTheFirstTrustedDirectory() {
-        let bundle = root.appendingPathComponent("Sotto.app")
+        let bundle = root.appendingPathComponent("sotto.app")
         let directories = ProcessServiceRunner.trustedDirectories(forBundleAt: bundle)
         XCTAssertEqual(
             directories.first?.path,
@@ -44,7 +44,7 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
     }
 
     func testTheFolderBuildShadowsAStrayCopyInMacOS() throws {
-        let bundle = root.appendingPathComponent("Sotto.app")
+        let bundle = root.appendingPathComponent("sotto.app")
         let helper = try makeExecutable(
             "sotto-orchestrator",
             in: bundle.appendingPathComponent("Contents/Resources/sotto-orchestrator")
@@ -57,7 +57,7 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
     }
 
     func testTheSidecarStillResolvesFromContentsMacOS() throws {
-        let bundle = root.appendingPathComponent("Sotto.app")
+        let bundle = root.appendingPathComponent("sotto.app")
         let sidecar = try makeExecutable("sotto-sidecar", in: bundle.appendingPathComponent("Contents/MacOS"))
         let locator = ExecutableLocator(
             trustedDirectories: ProcessServiceRunner.trustedDirectories(forBundleAt: bundle)
@@ -66,7 +66,7 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
     }
 
     func testTheTrustedListIncludesTheOfficialOllamaAppFolder() {
-        let paths = ProcessServiceRunner.trustedDirectories(forBundleAt: root.appendingPathComponent("Sotto.app"))
+        let paths = ProcessServiceRunner.trustedDirectories(forBundleAt: root.appendingPathComponent("sotto.app"))
             .map(\.path)
         XCTAssertTrue(paths.contains(ProcessServiceRunner.ollamaAppDirectory.path))
         XCTAssertEqual(ProcessServiceRunner.ollamaAppDirectory.path, "/Applications/Ollama.app/Contents/Resources")

@@ -4,7 +4,7 @@
 import CoreText
 import SwiftUI
 
-/// The SOTTO type system: the phone's Fraunces + Hanken Grotesk pairing on the Mac.
+/// The sotto type system: the phone's Fraunces + Hanken Grotesk pairing on the Mac.
 ///
 /// Fraunces (a display serif) carries the wordmark, window headings, and the one
 /// aggregate status line; Hanken Grotesk carries everything else. The two variable TTFs
@@ -32,7 +32,7 @@ public enum SottoFont {
         }
     }
 
-    /// The `SOTTO` wordmark font (Fraunces Black, the heavy display logotype).
+    /// The `sotto` wordmark font (Fraunces Black, the heavy display logotype).
     public static func wordmark(size: CGFloat = 15) -> Font {
         scaled(serif, size: size).weight(.black)
     }

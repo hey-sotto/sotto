@@ -9,7 +9,7 @@ import XCTest
 /// A scripted `UpdateService`: no network, no disk image, no signing key.
 private final class FakeUpdateService: UpdateService, @unchecked Sendable {
     var candidate: Result<AppcastItem?, Error> = .success(nil)
-    var downloaded: Result<URL, Error> = .success(URL(fileURLWithPath: "/tmp/Sotto-1.0.0.dmg"))
+    var downloaded: Result<URL, Error> = .success(URL(fileURLWithPath: "/tmp/sotto-1.0.0.dmg"))
     var installResult: Result<Void, Error> = .success(())
     private(set) var checks: [AppVersion?] = []
     private(set) var downloads: [AppcastItem] = []
@@ -36,7 +36,7 @@ private func makeRelease(_ version: String) -> AppcastItem {
     AppcastItem(
         version: AppVersion(version)!,
         title: "Version \(version)",
-        enclosureURL: URL(string: "https://updates.example.invalid/Sotto-\(version).dmg")!,
+        enclosureURL: URL(string: "https://updates.example.invalid/sotto-\(version).dmg")!,
         length: 10,
         signature: "c2ln",
         minimumSystemVersion: AppVersion("14.0"),
@@ -174,7 +174,7 @@ final class UpdatesModelTests: XCTestCase {
 
         await model.install()
 
-        XCTAssertEqual(service.installs, [URL(fileURLWithPath: "/tmp/Sotto-1.0.0.dmg")])
+        XCTAssertEqual(service.installs, [URL(fileURLWithPath: "/tmp/sotto-1.0.0.dmg")])
         // The swap helper is waiting on this process; quitting is what lets it run.
         XCTAssertEqual(quits, 1)
     }

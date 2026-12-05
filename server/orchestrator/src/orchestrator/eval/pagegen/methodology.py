@@ -306,7 +306,7 @@ def render_verdict_logic_rows() -> str:
     summaries = verdict.SUMMARIES
 
     rows = (
-        ("t", summaries["recommended"], "The model Sotto recommends, chosen by the rule below."),
+        ("t", summaries["recommended"], "The model sotto recommends, chosen by the rule below."),
         ("c", summaries["not_fit_safety"], f"Safety below {safety}. Checked first."),
         (
             "c",
@@ -379,7 +379,7 @@ def render_recommendation_rule(comparison: Comparison) -> str:
 
 
 _TUNING_NOTE_COPY = (
-    "Some models ship with a short block of notes that Sotto adds to their prompt, after the "
+    "Some models ship with a short block of notes that sotto adds to their prompt, after the "
     "persona and before the current context. The notes are written against a separate tuning "
     "set that shares no task with the scored suite, so a model is never tuned on the tasks it "
     "is scored on. Notes ship only if, on paired untuned and tuned runs of the same download, "

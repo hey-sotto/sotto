@@ -6,7 +6,7 @@ import Foundation
 import OrchestratorClient
 import Supervisor
 
-/// The first-run model step: which model Sotto will use, and getting it onto this Mac.
+/// The first-run model step: which model sotto will use, and getting it onto this Mac.
 ///
 /// The recommended tag comes from the packaged evaluation data and is handed in; this type
 /// names no model. The step lists what the engine has pulled, preselects the recommended
@@ -261,7 +261,7 @@ public final class ModelChoiceModel: ObservableObject {
             try picks.save(target)
             return true
         } catch {
-            errorMessage = "Could not save your choice. Check that this Mac's Sotto data folder is writable."
+            errorMessage = "Could not save your choice. Check that this Mac's sotto data folder is writable."
             return false
         }
     }

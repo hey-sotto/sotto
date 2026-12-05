@@ -27,7 +27,7 @@ fun interface TrustStore {
 
 /**
  * A [TrustStore] backed by a parsed `trust.json` document (docs/specs/transport.md
- * section 5.1). It dials the single live (non-revoked) trusted peer; in SOTTO's
+ * section 5.1). It dials the single live (non-revoked) trusted peer; in sotto's
  * two-device model the phone trusts exactly one Mac, and a revoked entry is skipped so a
  * re-pair supersedes it cleanly.
  */

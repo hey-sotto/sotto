@@ -362,7 +362,7 @@ def format_report(report: RecallReport) -> str:
         A multi-line, human-readable summary.
     """
     lines = [
-        "SOTTO memory recall-quality report",
+        "sotto memory recall-quality report",
         f"  source:   {report.source}",
         f"  embedder: {report.embedder_model}",
         f"  memories: {report.num_memories}   queries: {report.num_queries}",
@@ -413,7 +413,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(
         prog="sotto-memory-recall",
-        description="Measure SOTTO memory recall quality over a labeled fixture.",
+        description="Measure sotto memory recall quality over a labeled fixture.",
     )
     parser.add_argument(
         "--embedder",

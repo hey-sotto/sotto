@@ -104,7 +104,7 @@ fun VoicePreferencesForm(
         )
         SectionLabel("Wake word")
         SwitchRow(
-            title = "“Hey Sotto”",
+            title = "“Hey sotto”",
             subtitle = "Listens on-device in the background. The mic stays open, and Android shows the mic indicator.",
             checked = preferences.wakeWord,
             onCheckedChange = { onChange(preferences.copy(wakeWord = it)) },

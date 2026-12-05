@@ -18,7 +18,7 @@ struct AppSettingsApplier: SettingsApplier {
         await supervisor.reconfigure(specs: ServiceSpec.defaults(configuration: configuration))
     }
 
-    /// Registers or unregisters Sotto as a login item.
+    /// Registers or unregisters sotto as a login item.
     ///
     /// Registration needs a properly located and signed app bundle, so it can fail
     /// during local development; the failure is thrown rather than logged, so Settings

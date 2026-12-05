@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// The model engine version Sotto is tested with.
+/// The model engine version sotto is tested with.
 ///
 /// The pin has one source: `pinned_engine` in the packaged `comparison.json`, which the
 /// evaluation tooling writes and `package.sh` stages under the bundle's `EvalData`

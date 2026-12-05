@@ -1,4 +1,4 @@
-# SOTTO full in-container GPU stack for Linux + NVIDIA.
+# sotto full in-container GPU stack for Linux + NVIDIA.
 #
 # Unlike macOS, a Linux host with an NVIDIA card can pass the GPU into containers,
 # so EVERYTHING runs in-container here, including Ollama. Requires the NVIDIA

@@ -9,7 +9,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * The bundled bank of reference voiceprints (issue #390): many distinct speakers' "Hey Sotto"
+ * The bundled bank of reference voiceprints (issue #390): many distinct speakers' "Hey sotto"
  * embeddings, produced by `scripts/wakeword/voicematch_build_refs.py` with the same d-vector model
  * the app runs. It exists so enrollment can tell the owner how distinct their voice is from a set
  * of other voices (the "voice match strength" readout), and so their per-user threshold can be set

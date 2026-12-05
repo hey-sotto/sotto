@@ -6,11 +6,11 @@ import Foundation
 
 /// One step of the guided first run, in order.
 public enum OnboardingStep: String, Sendable, CaseIterable, Identifiable {
-    /// What Sotto is, and what this Mac is about to become.
+    /// What sotto is, and what this Mac is about to become.
     case welcome
     /// What is installed, what is missing, and how to fix it.
     case dependencies
-    /// Which model Sotto uses, and getting it onto this Mac.
+    /// Which model sotto uses, and getting it onto this Mac.
     case model
     /// Whether the appliance comes up on its own at login.
     case launch
@@ -26,7 +26,7 @@ public enum OnboardingStep: String, Sendable, CaseIterable, Identifiable {
     /// The step heading.
     public var title: String {
         switch self {
-        case .welcome: "Welcome to Sotto"
+        case .welcome: "Welcome to sotto"
         case .dependencies: "What this Mac needs"
         case .model: "Choose a model"
         case .launch: "Always on"
@@ -41,9 +41,9 @@ public enum OnboardingStep: String, Sendable, CaseIterable, Identifiable {
         case .welcome:
             "This Mac becomes the brain. Nothing you say leaves it, and no third party ever sees it."
         case .dependencies:
-            "Sotto runs the model engine, the brain, and the encrypted link as local services."
+            "sotto runs the model engine, the brain, and the encrypted link as local services."
         case .model:
-            "Sotto answers with one model that runs on this Mac. The recommended one is ready to go."
+            "sotto answers with one model that runs on this Mac. The recommended one is ready to go."
         case .launch:
             "The brain answers only while it is running, so most people have it start at login."
         case .pairing:

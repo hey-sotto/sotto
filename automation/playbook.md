@@ -1,4 +1,4 @@
-# SOTTO autonomous engine playbook
+# sotto autonomous engine playbook
 
 This is the exact procedure the engine runs for ONE issue per invocation, whether
 driven by a foreground session or the scheduled cron routine. It is intentionally

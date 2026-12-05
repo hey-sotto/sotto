@@ -27,7 +27,7 @@ interface ShizukuBridge {
 
     /**
      * Asks the user to grant this app the Shizuku permission, suspending until the request
-     * resolves. This is the only path to a grant: SOTTO never assumes elevated access, so a
+     * resolves. This is the only path to a grant: sotto never assumes elevated access, so a
      * grant is always the result of an explicit, user-driven request (design section 12,
      * "off by default"). Implementations treat a call while the binder is
      * [ShizukuBinderStatus.Absent] as a no-op, since there is nothing to request against.

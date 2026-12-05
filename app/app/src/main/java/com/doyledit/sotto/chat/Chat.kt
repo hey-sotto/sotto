@@ -14,7 +14,7 @@ package com.doyledit.sotto.chat
  * turn must send alongside the chat id to append to it (docs/specs/api.md 7.3).
  *
  * The organization fields mirror the same section: [origin] is `app` or `wake` (the
- * "Hey Sotto" overlay), [hidden] is a voice chat kept out of the list until promoted,
+ * "Hey sotto" overlay), [hidden] is a voice chat kept out of the list until promoted,
  * [pinned] and [shared] are the owner's flags, [lastActivityAt] is the list's sort key
  * (unix seconds), and [userTurns] counts the user turns the chat has recorded. An older
  * Mac that sends none of them decodes to the defaults.

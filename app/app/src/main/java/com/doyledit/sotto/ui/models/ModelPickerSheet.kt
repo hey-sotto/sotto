@@ -46,7 +46,7 @@ import com.doyledit.sotto.ui.theme.Teal
  * model first (installed or not), each with its one-line verdict, then a field to download
  * another model and a link to the published comparison.
  *
- * Sotto runs one model on the Mac. Picking an installed row makes it the model every turn
+ * sotto runs one model on the Mac. Picking an installed row makes it the model every turn
  * runs on and pins it resident; a row that is not installed offers a download instead. The
  * composable is a pure function of [state]; every action leaves through [onIntent].
  */

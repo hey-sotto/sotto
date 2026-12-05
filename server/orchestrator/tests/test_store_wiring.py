@@ -53,7 +53,7 @@ def test_to_sync_url_defaults_driverless_postgres_to_psycopg() -> None:
     """A driver-less ``postgresql://`` URL is pinned to the installed psycopg driver.
 
     SQLAlchemy would otherwise default a bare ``postgresql://`` to psycopg2, which
-    SOTTO does not ship, surfacing as a confusing late import error. The scheme is
+    sotto does not ship, surfacing as a confusing late import error. The scheme is
     authoritative, so the supported sync driver is chosen here instead.
     """
     assert to_sync_url("postgresql://u:p@h/db") == "postgresql+psycopg://u:p@h/db"

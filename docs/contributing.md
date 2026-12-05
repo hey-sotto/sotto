@@ -3,7 +3,7 @@
 
 # Contributing and governance
 
-This page is the published orientation for anyone who wants to work on Sotto,
+This page is the published orientation for anyone who wants to work on sotto,
 report a security issue, or understand what the license asks of them. It is a
 map, not the rulebook. The canonical governance files live at the repository
 root and are the source of truth; where this page and one of them disagree, the
@@ -15,7 +15,7 @@ The three things you probably came here for:
 - [Reporting a security issue](#reporting-a-security-issue): do it privately, never in a public issue.
 - [The license: AGPL-3.0](#the-license-agpl-30): what copyleft and the network-use clause mean for you.
 
-If you are here to stand Sotto up rather than change it, start with the
+If you are here to stand sotto up rather than change it, start with the
 [architecture overview](architecture.md) for the contributor's map of the system
 and the [setup guide](setup.md) for the phase-by-phase build order.
 
@@ -50,7 +50,7 @@ at the repository root. The short version:
 
 ## Reporting a security issue
 
-Sotto's whole reason to exist is to keep your audio, text, and intent on hardware
+sotto's whole reason to exist is to keep your audio, text, and intent on hardware
 you control, so security and privacy reports are handled with care and in private.
 
 **Do not open a public GitHub issue for a vulnerability.** A public issue
@@ -60,13 +60,13 @@ flow, which creates a report visible only to the maintainers. The full policy,
 including scope, response expectations, and safe-harbor terms, is in
 [SECURITY.md](https://github.com/hey-sotto/sotto/blob/main/SECURITY.md).
 
-If you want to understand what Sotto defends and from whom before you dig in, the
+If you want to understand what sotto defends and from whom before you dig in, the
 [threat model](specs/threat-model.md) is the authoritative statement of the
 trust boundaries and the default-deny posture.
 
 ## The license: AGPL-3.0
 
-Sotto is licensed under the
+sotto is licensed under the
 [GNU Affero General Public License v3.0](https://github.com/hey-sotto/sotto/blob/main/LICENSE)
 (AGPL-3.0-only). By contributing, you agree your contributions are licensed under it.
 Every first-party source file carries an SPDX header so the license travels with
@@ -78,7 +78,7 @@ and the freedom to run, study, and change it. The plain GPL requires you to shar
 your source only when you distribute the software in binary form. The AGPL adds one clause on top,
 and it is the reason to choose the AGPL over the GPL for a networked service:
 
-- **The network-use clause (Section 13).** If you run a modified version of Sotto
+- **The network-use clause (Section 13).** If you run a modified version of sotto
   and let other people interact with it over a network, that counts. Section 13
   obliges you to offer those users the corresponding source of your modified
   version. You cannot take the code, change it, put it behind a network service,
@@ -86,7 +86,7 @@ and it is the reason to choose the AGPL over the GPL for a networked service:
 
 For the person this project is built for, that clause changes nothing:
 
-- **Self-hosting for yourself imposes no obligation.** Running Sotto privately on
+- **Self-hosting for yourself imposes no obligation.** Running sotto privately on
   your own Mac and phone, whether stock or with your own changes, is not
   distribution and is not offering it to other users over a network. You owe no
   one your source. Self-host freely, modify freely, keep it to yourself.

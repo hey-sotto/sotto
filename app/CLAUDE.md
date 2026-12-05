@@ -1,6 +1,6 @@
 # Android app guide
 
-`app/` is the Sotto phone client (Kotlin, Jetpack Compose, Material 3): the microphone and the
+`app/` is the sotto phone client (Kotlin, Jetpack Compose, Material 3): the microphone and the
 hands. It claims the assistant role, captures and plays audio, and runs tool calls as device
 actions. The root `CLAUDE.md` still applies. Code lives under
 `app/src/main/java/com/doyledit/sotto/`.
@@ -128,7 +128,7 @@ Voice, wake word, overlay and spoken confirmation: read
   compose-time caps gate has no live caller.
 - **No phone number reaches the Mac from the phone.** A resolved number lives only in the arguments
   the phone executes, the confirmation, and the card.
-- **`SEND_SMS` only while Sotto holds the Assistant role** (Play policy, every build). The SMS row
+- **`SEND_SMS` only while sotto holds the Assistant role** (Play policy, every build). The SMS row
   cannot be enabled and never requests the permission otherwise (`ToolsListViewModel.canEnable`), and
   `SmsToolExecutor` refuses in `prepare` and `execute` with `unavailable` (`assistant_role_required`),
   and `CapabilityProbe` leaves `sms` out of `caps.report` so the Mac stops offering `send_sms`;

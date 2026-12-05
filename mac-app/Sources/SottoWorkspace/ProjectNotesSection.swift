@@ -76,7 +76,7 @@ struct ProjectNotesSection: View {
             }
             Button("Cancel", role: .cancel) { deletingNote = nil }
         } message: { _ in
-            Text("Sotto will not write this note again.")
+            Text("sotto will not write this note again.")
         }
     }
 
@@ -159,7 +159,7 @@ struct ProjectNotesSection: View {
                 .font(SottoFont.heading(size: 16))
                 .foregroundStyle(SottoColor.mint)
                 .sottoHeading()
-            Text("Sotto never rewrites a note you edited.")
+            Text("sotto never rewrites a note you edited.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)
             TextField("Note", text: $noteDraft, axis: .vertical)

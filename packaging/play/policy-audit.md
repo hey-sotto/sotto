@@ -24,7 +24,7 @@ wake-word models) and the pack about 620 MB. The pack is read through the normal
 The direct APK build is unaffected. Not verified on a device (bundletool is not installed here): install
 the closed-test build once and confirm the speech models load before you invite testers.
 
-### 2. `SEND_SMS` is allowed only while Sotto is the default Assistant (fixed in this PR)
+### 2. `SEND_SMS` is allowed only while sotto is the default Assistant (fixed in this PR)
 
 Policy: [Use of SMS or Call Log permission groups](https://support.google.com/googleplay/android-developer/answer/10208820).
 Confirmed from the page: the SMS and Call Log permissions are restricted, and an app must remove them
@@ -34,10 +34,10 @@ the app stops being the default it must stop using the permission. The page also
 intent, which needs no permission, for apps that only start a text.
 
 Gate in place, in every build: the Tools screen offers the SMS tool and requests `SEND_SMS` only while
-`AssistantRole` reports the role held. Otherwise the row says texting needs Sotto set as the default
+`AssistantRole` reports the role held. Otherwise the row says texting needs sotto set as the default
 assistant and opens that setting. `SmsToolExecutor` re-checks the role in `prepare` and `execute`, and
 returns `unavailable` (`assistant_role_required`) without sending when it is lost, so a user who stops
-using Sotto as Assistant is never prompted and never texted through.
+using sotto as Assistant is never prompted and never texted through.
 
 Console form: App content > Sensitive app permissions > SMS and Call Log. Pick "Default Assistant handler"
 and `SEND_SMS`. The fallback if Play still refuses is to drop the permission from the Play build and hand
@@ -49,7 +49,7 @@ Policy: [Permissions and APIs that Access Sensitive Information](https://support
 The page says broad contacts access is being restricted from January 27, 2027, and that apps which do
 not need it for core functionality should use the Android Contact Picker.
 
-Why Sotto still needs it: a spoken "text Mom" cannot go through a picker. The app resolves the name on the
+Why sotto still needs it: a spoken "text Mom" cannot go through a picker. The app resolves the name on the
 phone and never sends a number to the Mac. The risk is a reviewer deciding the voice flow is not core.
 Keep the justification below, make sure the permission is requested only when the text or call tool is
 enabled (it is), and be ready to show the flow on video. If it is refused, the fallback is a
@@ -83,7 +83,7 @@ Console form: App content > Foreground services. Draft answers are in the table 
 
 ### 6. Reviewers cannot see the core function without a Mac
 
-Play's App access form asks for credentials or steps so a reviewer can use every feature. Sotto needs a
+Play's App access form asks for credentials or steps so a reviewer can use every feature. sotto needs a
 paired Mac with a model. Provide a screen recording of a full turn, the pairing steps, and a plain statement
 that the app is a client for the user's own computer. Without it, expect a "could not test your app"
 rejection at production review. The closed test is not blocked by this. The README has the text.
@@ -93,7 +93,7 @@ rejection at production review. The closed test is not blocked by this. The READ
 Policy: [AI-Generated Content](https://support.google.com/googleplay/android-developer/answer/14094294).
 The page covers apps where a text chatbot is a central feature and makes the developer responsible for
 preventing offensive output under the Inappropriate Content, child safety and deceptive behavior
-policies. The text fetched does not describe an in-app reporting requirement. Sotto runs a model the user
+policies. The text fetched does not describe an in-app reporting requirement. sotto runs a model the user
 chooses on their own Mac, so the developer does not control the output. Answer the content rating and
 Console questionnaires as "AI chatbot, user-selected local model". As a low-cost hedge, a "report this
 reply" action would help; it is not required by the text I read.
@@ -109,7 +109,7 @@ the dependency from the Play build until the tools exist.
 
 ## Component by component
 
-| Entry | Why Sotto uses it | Policy and URL | Allowed? | Console form |
+| Entry | Why sotto uses it | Policy and URL | Allowed? | Console form |
 |---|---|---|---|---|
 | `RECORD_AUDIO` | Push to talk, wake word, assistant gesture. Audio is transcribed on the phone and discarded. | [Sensitive information](https://support.google.com/googleplay/android-developer/answer/9888170): dangerous permission, runtime request with a clear explanation, honor a refusal. | Yes | Data safety. The runtime prompt is the disclosure. |
 | `CAMERA` (and `camera.any` not required) | Scan the pairing QR code. Frames are decoded on the phone. | Same. | Yes | Data safety. |
@@ -143,10 +143,10 @@ the dependency from the Play build until the tools exist.
 
 Use case: Default Assistant handler.
 
-> Sotto is a voice assistant that the user selects as their default digital assistant in Android settings.
-> One assistant feature is hands-free texting: the user says "text Mom I'm running late", Sotto shows the
+> sotto is a voice assistant that the user selects as their default digital assistant in Android settings.
+> One assistant feature is hands-free texting: the user says "text Mom I'm running late", sotto shows the
 > recipient and the message, and sends it only after the user confirms by voice or on screen. The feature
-> is off until the user turns on the Send text tool, and Sotto asks for the permission only then. Sotto
+> is off until the user turns on the Send text tool, and sotto asks for the permission only then. sotto
 > does not read, receive or store the user's messages and does not request any Call Log permission. No
 > message content is sent to the developer.
 
@@ -162,7 +162,7 @@ Use case: Default Assistant handler.
 
 ### Foreground service: `microphone` (`WakeWordService`)
 
-> Feature: the user turns on "Hey Sotto" in Settings. The service listens on the phone for the wake
+> Feature: the user turns on "Hey sotto" in Settings. The service listens on the phone for the wake
 > phrase so the user can start a voice command hands-free. Audio is processed on the phone and discarded.
 > Impact if interrupted: hands-free start stops; push to talk still works. The system microphone
 > indicator is shown the whole time.
@@ -170,7 +170,7 @@ Use case: Default Assistant handler.
 
 ### `READ_CONTACTS` justification
 
-> Sotto resolves a spoken contact name ("call Dan") to a number on the phone so a voice command can reach
+> sotto resolves a spoken contact name ("call Dan") to a number on the phone so a voice command can reach
 > the right person. The contact book is read only after the user enables the text or call tool and only
 > to match the name the user spoke. Phone numbers stay on the phone and are never sent to the developer or
 > to the user's computer. A picker cannot serve a hands-free voice command.
@@ -178,7 +178,7 @@ Use case: Default Assistant handler.
 ### App access
 
 > The app is a client for the user's own computer. Full function needs a Mac with Apple silicon running the
-> free Sotto app. Instructions and a video of a full voice turn are at `<REVIEW_VIDEO_URL>`. Without a
+> free sotto app. Instructions and a video of a full voice turn are at `<REVIEW_VIDEO_URL>`. Without a
 > paired computer, the app still opens, shows onboarding, and explains pairing.
 
 ### Ads

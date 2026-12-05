@@ -221,7 +221,7 @@ private fun AboutSection(state: SettingsUiState) {
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Privacy policy") }
         Text(
-            "Sotto runs on hardware you own. No third-party service sees your audio, your text, " +
+            "sotto runs on hardware you own. No third-party service sees your audio, your text, " +
                 "or your intent.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

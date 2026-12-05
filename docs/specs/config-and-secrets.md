@@ -1,10 +1,10 @@
-# Sotto contract: configuration and secrets
+# sotto contract: configuration and secrets
 
-> Status: living contract. This document is the single source of truth for Sotto configuration and secret handling. It changes as the system grows. When it disagrees with `docs/index.html`, the design page is the intent and this spec is corrected to match. When code disagrees with this spec, treat it as a bug in the code or a PR against this spec, never a silent divergence.
+> Status: living contract. This document is the single source of truth for sotto configuration and secret handling. It changes as the system grows. When it disagrees with `docs/index.html`, the design page is the intent and this spec is corrected to match. When code disagrees with this spec, treat it as a bug in the code or a PR against this spec, never a silent divergence.
 
 ## 1. Why this document exists
 
-Sotto is built from independent pieces that must agree on a small set of names and shapes without ever reading each other's source:
+sotto is built from independent pieces that must agree on a small set of names and shapes without ever reading each other's source:
 
 - the Python orchestrator (`server/orchestrator/`),
 - the Rust iroh sidecar daemon (one implementation, shared by all hosts),
@@ -18,7 +18,7 @@ Scope: this spec covers configuration (the knobs) and secrets (the sensitive mat
 
 ## 2. Configuration model and precedence
 
-Sotto server-side processes are configured by environment variables. A process resolves each value in this order, first hit wins:
+sotto server-side processes are configured by environment variables. A process resolves each value in this order, first hit wins:
 
 1. a real environment variable already set in the process (what Compose injects, what a launchd or systemd unit sets),
 2. a variable loaded from a `.env` file in the working directory, if present,
@@ -39,7 +39,7 @@ This is the exact content of the committed `server/.env.example`. Copy it to `.e
 
 ```bash
 # ---------------------------------------------------------------------------
-# Sotto server configuration. Copy to .env and edit. NEVER commit .env.
+# sotto server configuration. Copy to .env and edit. NEVER commit .env.
 # Every value here is a non-secret placeholder or a safe local default.
 # Secrets (the iroh identity key) live in files referenced by path, not here.
 # ---------------------------------------------------------------------------
@@ -69,7 +69,7 @@ DATABASE_URL=sqlite+aiosqlite:///./data/sotto.db
 # SOTTO_STORE_REQUIRE_EXISTING=1
 
 # --- Model ---------------------------------------------------------------
-# Sotto runs one model. Pick it in either app (the choice is saved in
+# sotto runs one model. Pick it in either app (the choice is saved in
 # SOTTO_MODEL_PREFS_FILE). Unset, the server uses SOTTO_MODEL, else the
 # recommended model from the packaged evaluation data (eval/comparison).
 # On Linux + NVIDIA set a GGUF tag, for example gemma4:26b.
@@ -218,17 +218,17 @@ The owner drives the trail over the peer-authenticated data plane: `GET /v1/audi
 
 The guiding rule: nothing secret is ever committed, ever printed in logs, or ever placed in `docs/` (the Pages site is world-readable even though the repo is private).
 
-What is secret in Sotto:
+What is secret in sotto:
 
 - The iroh identity secret key, the Ed25519 private key at `SOTTO_IROH_SECRET_KEY_FILE`. This is the only true cryptographic secret on the server. It is the device's identity; anyone holding it can impersonate the peer.
 - The Postgres password embedded in `DATABASE_URL` when the container variant is used.
 - `SOTTO_OLLAMA_API_KEY` only when a user opts into it (it is empty by default). It is an optional outbound credential, handled like any secret: `.env` only, never committed, never logged.
-- The mac-app distribution-signing material, used only when building a signed, notarized `.dmg` (`mac-app/scripts/package.sh`, runbook in `mac-app/README.md`). None of it is Sotto runtime config; it is the maintainer's Apple credentials, secret by the same rule and never committed:
+- The mac-app distribution-signing material, used only when building a signed, notarized `.dmg` (`mac-app/scripts/package.sh`, runbook in `mac-app/README.md`). None of it is sotto runtime config; it is the maintainer's Apple credentials, secret by the same rule and never committed:
   - The Developer ID Application certificate and its private key. These live in the login keychain of the Mac that runs the build; `SOTTO_CODESIGN_IDENTITY` names which identity to use, and the name itself is not secret, but the private key it resolves to is.
   - The App Store Connect API key for notarization: the `.p8` key file (`SOTTO_NOTARY_KEY` points at its path), plus the Key ID (`SOTTO_NOTARY_KEY_ID`) and Issuer ID (`SOTTO_NOTARY_ISSUER`). Apple issues the `.p8` once and never re-downloads it, so it is kept outside the repo (for example under `~/Library/Application Support/SOTTO/` or a password manager). The Key ID and Issuer ID are low-sensitivity identifiers but travel with the key, so treat the set as one secret. All three are set together or not at all: with none set, `package.sh` signs without notarizing; a real Developer ID build that is not notarized is blocked by Gatekeeper off the build Mac.
 - The Android release keystore and its passphrase, used only to sign the release APK (`app/scripts/sign-apk.sh`, runbook in `mac-app/README.md`). The keystore (`SOTTO_ANDROID_KEYSTORE`) and the mode 600 file holding its passphrase (`SOTTO_ANDROID_KEYSTORE_PASS_FILE`, optionally `SOTTO_ANDROID_KEY_PASS_FILE`) live on the release runner under `~/.config/sotto/`, never in the repo or in GitHub secrets. The passphrase is read by `apksigner` from the file, never from a command line or the log. The alias is not secret. `ANDROID_HOME`, `ANDROID_SDK_ROOT` and `JAVA_HOME` sit in the same `release.env` and are plain paths. Losing the keystore means installed phones cannot update, so back it up offline. The signing certificate SHA-256 is public by design: it is how a stranger verifies the APK.
 
-A third category, between the two, is **sensitive data that is not a committed secret**: the canonical store file (`DATABASE_URL`) and the `SOTTO_STORE_KEY` bring-up override. The store file holds the user's chats, projects, memory, tool-audit trail, and permission grants; when `SOTTO_STORE_ENCRYPTION` is off (the default) those are plaintext, and even when it is on the file is not something to hand around. It carries no key material, so it is not a Section 5 committed secret (it is git-ignored data, not `.env`), but it must be protected by owner-only file permissions and, where the operator chooses, a mounted encrypted volume (Section 8.1) and SOTTO's own at-rest encryption (Section 8.2). `SOTTO_STORE_KEY`, when set, is the AES session key in the clear and is a full secret by the rule above: `.env` only, never committed, never logged.
+A third category, between the two, is **sensitive data that is not a committed secret**: the canonical store file (`DATABASE_URL`) and the `SOTTO_STORE_KEY` bring-up override. The store file holds the user's chats, projects, memory, tool-audit trail, and permission grants; when `SOTTO_STORE_ENCRYPTION` is off (the default) those are plaintext, and even when it is on the file is not something to hand around. It carries no key material, so it is not a Section 5 committed secret (it is git-ignored data, not `.env`), but it must be protected by owner-only file permissions and, where the operator chooses, a mounted encrypted volume (Section 8.1) and sotto's own at-rest encryption (Section 8.2). `SOTTO_STORE_KEY`, when set, is the AES session key in the clear and is a full secret by the rule above: `.env` only, never committed, never logged.
 
 What is NOT secret and is therefore safe to commit or display:
 
@@ -243,9 +243,9 @@ Storage and handling:
 - In containers, mount the secret key from a path outside the image (a bind mount or a Docker/Compose secret), never bake it into a layer. Provide `DATABASE_URL` for the Postgres service through the environment or a Compose secret, not a committed file.
 - `.gitignore` already excludes `.env*`. Add `secrets/` and `run/` to it before either directory is first created so a stray key or socket cannot be staged. Do not `git add -f` anything under those paths.
 
-Sotto requires no bearer token or API key for its own auth, and never validates one on its inbound surface. Because the Mac exposes no public endpoint and the only remote path is an authenticated iroh connection, app-layer auth is the peer's public key (Section 6). Do not add an inbound token scheme to the orchestrator's HTTP surface; it would add a secret to manage for no security gain.
+sotto requires no bearer token or API key for its own auth, and never validates one on its inbound surface. Because the Mac exposes no public endpoint and the only remote path is an authenticated iroh connection, app-layer auth is the peer's public key (Section 6). Do not add an inbound token scheme to the orchestrator's HTTP surface; it would add a secret to manage for no security gain.
 
-The one permitted token is outbound and optional: `SOTTO_OLLAMA_API_KEY` (Section 4.1), empty by default. A user who chooses to place an authenticating gateway in front of their own Ollama (for example the self-hosted ollama-admin observable proxy, for usage metrics) can set it so the orchestrator sends `Authorization: Bearer` on its backend calls. It is strictly opt-in, off by default, lives only in `.env`, and changes nothing about Sotto's own auth posture. It is not an inbound auth scheme, and the default zero-config posture remains token-free.
+The one permitted token is outbound and optional: `SOTTO_OLLAMA_API_KEY` (Section 4.1), empty by default. A user who chooses to place an authenticating gateway in front of their own Ollama (for example the self-hosted ollama-admin observable proxy, for usage metrics) can set it so the orchestrator sends `Authorization: Bearer` on its backend calls. It is strictly opt-in, off by default, lives only in `.env`, and changes nothing about sotto's own auth posture. It is not an inbound auth scheme, and the default zero-config posture remains token-free.
 
 ## 6. The trust store: peer public-key allowlist
 
@@ -348,17 +348,17 @@ The check is on the store file, not just its parent directory, so it fails close
 
 The guard lives in the migration runner, before the parent directory is created, so every store construction path (the chat, memory, audit, and sync stores each apply migrations) fails closed uniformly rather than the check sitting on one caller.
 
-Relocating SOTTO's data onto an operator-controlled (for example encrypted) volume is supported by making the paths configurable, not by SOTTO managing the volume:
+Relocating sotto's data onto an operator-controlled (for example encrypted) volume is supported by making the paths configurable, not by sotto managing the volume:
 
 - The store path is `DATABASE_URL` (point the SQLite path at the mounted volume).
 - Sidecar state, including the identity secret key and trust store, is `SOTTO_SIDECAR_STATE_DIR` (and the explicit `SOTTO_IROH_SECRET_KEY_FILE` / `SOTTO_TRUST_STORE` overrides).
 - Model preferences are `SOTTO_MODEL_PREFS_FILE`; any other per-user state the mac-app owns follows the same rule: an absolute path under the chosen volume, set in the environment the mac-app hands the services.
 
-Creating, mounting, and locking the volume itself is operator machine-hardening, out of scope for SOTTO (epic #309).
+Creating, mounting, and locking the volume itself is operator machine-hardening, out of scope for sotto (epic #309).
 
 ### 8.2 At-rest store encryption and the panic lock
 
-Relocating the store onto an encrypted volume (Section 8.1) hardens the whole machine but is the operator's job, not SOTTO's. Independently of it, SOTTO client-side-encrypts its own store so the Mac holds only ciphertext for the sensitive columns, and the decryption key never rests on the Mac's disk. This defends the store's confidentiality even against root on a powered-off or locked box (threat-model.md section 4), which volume encryption alone does not once the volume is mounted.
+Relocating the store onto an encrypted volume (Section 8.1) hardens the whole machine but is the operator's job, not sotto's. Independently of it, sotto client-side-encrypts its own store so the Mac holds only ciphertext for the sensitive columns, and the decryption key never rests on the Mac's disk. This defends the store's confidentiality even against root on a powered-off or locked box (threat-model.md section 4), which volume encryption alone does not once the volume is mounted.
 
 Three knobs and one control plane govern it:
 

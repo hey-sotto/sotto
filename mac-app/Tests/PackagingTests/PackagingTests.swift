@@ -8,7 +8,7 @@ import XCTest
 final class PackagingTests: XCTestCase {
     func testSottoManifestCarriesTheAppIdentity() {
         let manifest = BundleManifest.sotto(version: "1.2.3")
-        XCTAssertEqual(manifest.bundleName, "Sotto")
+        XCTAssertEqual(manifest.bundleName, "sotto")
         XCTAssertEqual(manifest.bundleIdentifier, "com.doyled-it.sotto.macapp")
         XCTAssertEqual(manifest.executableName, "SottoMenuBar")
         // A regular Dock app with a menu-bar companion, not a dock-less agent.
@@ -18,7 +18,7 @@ final class PackagingTests: XCTestCase {
     }
 
     func testAppBundleNameHasTheAppExtension() {
-        XCTAssertEqual(BundleManifest.sotto(version: "0.1.0").appBundleName, "Sotto.app")
+        XCTAssertEqual(BundleManifest.sotto(version: "0.1.0").appBundleName, "sotto.app")
     }
 
     func testManifestIdentityComesFromTheSharedSource() {
@@ -29,7 +29,7 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(manifest.bundleName, SottoIdentity.bundleName)
         XCTAssertEqual(manifest.executableName, SottoIdentity.executableName)
         XCTAssertEqual(manifest.appBundleName, SottoIdentity.appBundleName)
-        XCTAssertEqual(SottoIdentity.appBundleName, "Sotto.app")
+        XCTAssertEqual(SottoIdentity.appBundleName, "sotto.app")
     }
 
     func testInfoPlistParsesAsAPropertyListWithTypedValues() throws {
@@ -43,7 +43,7 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(dict["CFBundlePackageType"] as? String, "APPL")
         XCTAssertEqual(dict["CFBundleInfoDictionaryVersion"] as? String, "6.0")
         XCTAssertEqual(dict["LSMinimumSystemVersion"] as? String, "14.0")
-        // LSUIElement is a real boolean, false, since SOTTO is a regular Dock app.
+        // LSUIElement is a real boolean, false, since sotto is a regular Dock app.
         XCTAssertEqual(dict["LSUIElement"] as? Bool, false)
         // The Dock/Finder icon is named so package.sh's AppIcon.icns is picked up.
         XCTAssertEqual(dict["CFBundleIconFile"] as? String, "AppIcon")

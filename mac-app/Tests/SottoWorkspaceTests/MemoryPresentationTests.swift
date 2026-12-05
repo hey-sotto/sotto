@@ -50,7 +50,7 @@ struct MemoryPresentationTests {
     @Test("the source is named for a human, and an unknown one is not dressed up")
     func sourceLabels() {
         #expect(MemoryDetailView.sourceLabel(.user) == "You added this")
-        #expect(MemoryDetailView.sourceLabel(.assistant) == "Sotto suggested it, you confirmed")
+        #expect(MemoryDetailView.sourceLabel(.assistant) == "sotto suggested it, you confirmed")
         #expect(MemoryDetailView.sourceLabel(.import) == "Imported")
         #expect(MemoryDetailView.sourceLabel(.unknown) == "Added some other way")
     }

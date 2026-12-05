@@ -20,13 +20,13 @@ struct EngineStatusTests {
     func older() {
         let status = EngineStatus.assess(running: EngineVersion(text: "9.9.1"), pin: pin)
         #expect(status == .differs(running: EngineVersion(text: "9.9.1"), pinned: pin))
-        #expect(status.note == "Model engine 9.9.1 is running; Sotto is tested with 9.9.9.")
+        #expect(status.note == "Model engine 9.9.1 is running; sotto is tested with 9.9.9.")
     }
 
     @Test("a newer engine reads the same, so the note covers both directions")
     func newer() {
         let status = EngineStatus.assess(running: EngineVersion(text: "10.0.0"), pin: pin)
-        #expect(status.note == "Model engine 10.0.0 is running; Sotto is tested with 9.9.9.")
+        #expect(status.note == "Model engine 10.0.0 is running; sotto is tested with 9.9.9.")
     }
 
     @Test("an unknown version shows nothing")
@@ -48,7 +48,7 @@ struct EngineStatusTests {
     @Test("an absent engine names the pin and links its release page")
     func absent() throws {
         let status = EngineStatus.absent(pin: pin)
-        #expect(status.note == "No model engine found. Sotto is tested with Ollama 9.9.9.")
+        #expect(status.note == "No model engine found. sotto is tested with Ollama 9.9.9.")
         let guide = try #require(status.guide)
         #expect(guide.url.absoluteString == "https://github.com/ollama/ollama/releases/tag/v9.9.9")
         #expect(guide.label == "Get Ollama 9.9.9")
@@ -70,9 +70,9 @@ struct EngineStatusTests {
     func installedDiffers() throws {
         let older = EngineStatus.assess(installed: EngineVersion(text: "9.9.1"), pin: pin)
         #expect(older == .differsInstalled(installed: EngineVersion(text: "9.9.1"), pinned: pin))
-        #expect(older.note == "Model engine 9.9.1 is installed; Sotto is tested with 9.9.9.")
+        #expect(older.note == "Model engine 9.9.1 is installed; sotto is tested with 9.9.9.")
         let newer = EngineStatus.assess(installed: EngineVersion(text: "10.0.0"), pin: pin)
-        #expect(newer.note == "Model engine 10.0.0 is installed; Sotto is tested with 9.9.9.")
+        #expect(newer.note == "Model engine 10.0.0 is installed; sotto is tested with 9.9.9.")
         let guide = try #require(older.guide)
         #expect(guide.url.absoluteString == "https://github.com/ollama/ollama/releases/tag/v9.9.9")
     }

@@ -19,7 +19,7 @@ data class NotificationSummary(
 
 /**
  * Exposes the phone's active notifications (docs/specs/tools.md section 6, `read_notifications`).
- * Notification access is a special access, not a runtime permission: the user grants the SOTTO
+ * Notification access is a special access, not a runtime permission: the user grants the sotto
  * notification listener in system settings. The on-device implementation is backed by a
  * `NotificationListenerService`; unit tests supply a fake so the executor's gate and mapping run
  * without one.

@@ -17,7 +17,7 @@ public enum ModelTag {
     }
 }
 
-/// The model Sotto recommends, read from the packaged evaluation data.
+/// The model sotto recommends, read from the packaged evaluation data.
 ///
 /// One source, the same file the orchestrator reads, by the same rule as the server's
 /// `load_comparison` and `recommended_tag`: the one suite `package.sh` names in

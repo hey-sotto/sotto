@@ -120,7 +120,7 @@ fun ToolsScreen(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Text(
-                "SOTTO can only use what you switch on here. Everything is off by default.",
+                "sotto can only use what you switch on here. Everything is off by default.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

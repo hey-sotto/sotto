@@ -10,13 +10,13 @@ private let twoItemFeed = """
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
-    <title>Sotto</title>
+    <title>sotto</title>
     <item>
       <title>Version 0.14.0</title>
       <sparkle:shortVersionString>0.14.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <description>Older release.</description>
-      <enclosure url="https://example.invalid/Sotto-0.14.0.dmg" length="100"
+      <enclosure url="https://example.invalid/sotto-0.14.0.dmg" length="100"
                  type="application/x-apple-diskimage" sparkle:edSignature="c2lnLTE=" />
     </item>
     <item>
@@ -25,7 +25,7 @@ private let twoItemFeed = """
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description><![CDATA[Newer <b>release</b>.]]></description>
       <sparkle:releaseNotesLink>https://example.invalid/notes/0.15.0</sparkle:releaseNotesLink>
-      <enclosure url="https://example.invalid/Sotto-0.15.0.dmg" length="2048"
+      <enclosure url="https://example.invalid/sotto-0.15.0.dmg" length="2048"
                  type="application/x-apple-diskimage" sparkle:edSignature="c2lnLTI=" />
     </item>
   </channel>
@@ -40,7 +40,7 @@ final class AppcastParserTests: XCTestCase {
         let older = items[0]
         XCTAssertEqual(older.version, AppVersion("0.14.0"))
         XCTAssertEqual(older.title, "Version 0.14.0")
-        XCTAssertEqual(older.enclosureURL.absoluteString, "https://example.invalid/Sotto-0.14.0.dmg")
+        XCTAssertEqual(older.enclosureURL.absoluteString, "https://example.invalid/sotto-0.14.0.dmg")
         XCTAssertEqual(older.length, 100)
         XCTAssertEqual(older.signature, "c2lnLTE=")
         XCTAssertEqual(older.minimumSystemVersion, AppVersion("14.0"))
@@ -155,14 +155,14 @@ final class AppcastParserTests: XCTestCase {
         let item = try AppcastItem(
             version: XCTUnwrap(AppVersion("1.2.3")),
             title: "Version 1.2.3",
-            enclosureURL: XCTUnwrap(URL(string: "https://example.invalid/Sotto-1.2.3.dmg")),
+            enclosureURL: XCTUnwrap(URL(string: "https://example.invalid/sotto-1.2.3.dmg")),
             length: 4096,
             signature: "c2lnbmF0dXJl",
             minimumSystemVersion: AppVersion("14.0"),
             releaseNotesURL: URL(string: "https://example.invalid/notes"),
             summary: "Fixes & <things>, and the ]]> bug."
         )
-        let rendered = Appcast(title: "Sotto", items: [item]).rss()
+        let rendered = Appcast(title: "sotto", items: [item]).rss()
 
         let parsed = try AppcastParser.parse(Data(rendered.utf8))
         XCTAssertEqual(parsed, [item])
@@ -174,7 +174,7 @@ final class UpdateCheckTests: XCTestCase {
         AppcastItem(
             version: AppVersion(version)!,
             title: "Version \(version)",
-            enclosureURL: URL(string: "https://example.invalid/Sotto-\(version).dmg")!,
+            enclosureURL: URL(string: "https://example.invalid/sotto-\(version).dmg")!,
             length: 10,
             signature: "c2ln",
             minimumSystemVersion: minimumSystem.flatMap(AppVersion.init),

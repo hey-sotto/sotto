@@ -1,8 +1,8 @@
-# Sotto Contract: Agent Loop and Model Client
+# sotto Contract: Agent Loop and Model Client
 
 > Status: living contract. This document is the source of truth for the agent loop and the model-client abstraction. It will change as the implementation lands. When code and this doc disagree, fix one of them in the same PR. Last revised June 2026.
 
-This spec defines the boundary that lets Sotto's orchestrator reason, stream, and call tools without ever requiring a GPU in CI. It replaces the echo placeholder in `server/orchestrator/src/orchestrator/agent.py` with a real, streaming, tool-dispatching agent loop, and it pins down the `ModelClient` interface plus the deterministic fake used in tests.
+This spec defines the boundary that lets sotto's orchestrator reason, stream, and call tools without ever requiring a GPU in CI. It replaces the echo placeholder in `server/orchestrator/src/orchestrator/agent.py` with a real, streaming, tool-dispatching agent loop, and it pins down the `ModelClient` interface plus the deterministic fake used in tests.
 
 Two independent agents should be able to implement the two sides of this contract (the loop and a model backend, or the loop and the app transport) and produce compatible code from this document alone. Where that requires exact field names, wire shapes, and ordering, they are given here.
 
@@ -170,7 +170,7 @@ The other native `/api/*` endpoints carry model management (tags/ps/generate/pul
 
 ## 5. Model selection
 
-Sotto runs one server model (#418). Each turn runs on the tag `selected_model()` returns, and nothing in the loop chooses between models.
+sotto runs one server model (#418). Each turn runs on the tag `selected_model()` returns, and nothing in the loop chooses between models.
 
 `selected_model()` (in `main.py`) resolves the tag on every call, first match wins:
 
@@ -421,7 +421,7 @@ whole prompt as `prompt_eval_count` even on a cache hit.
 
 ### 7.4 Background model work yields to live turns
 
-Sotto serves one model, and Ollama answers one request at a time, so work the owner is not
+sotto serves one model, and Ollama answers one request at a time, so work the owner is not
 waiting on (note extraction, a project's prompt pre-warm) must never delay a live turn. That
 work goes through one queue (`background_work.background_work`, started and closed by the
 app lifespan):
@@ -754,7 +754,7 @@ data: [DONE]
 `send_sms` is in `disabled_tools`. The model, seeing it only in the OFF catalog, must not call it:
 
 ```
-data: {"choices":[{"index":0,"delta":{"content":"Texting is off right now. You can turn on Send SMS in the Sotto app's Tools screen."},"finish_reason":null}]}
+data: {"choices":[{"index":0,"delta":{"content":"Texting is off right now. You can turn on Send SMS in the sotto app's Tools screen."},"finish_reason":null}]}
 data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 data: [DONE]
 ```

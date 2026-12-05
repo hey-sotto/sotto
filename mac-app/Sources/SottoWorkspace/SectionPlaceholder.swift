@@ -7,7 +7,7 @@ import SwiftUI
 /// A calm, branded empty state for a section whose real surface is not built yet.
 ///
 /// Not "coming soon" chrome: a symbol, a Fraunces title, and one line naming the surface,
-/// centered on the deep-teal canvas, so an unbuilt section still reads as SOTTO.
+/// centered on the deep-teal canvas, so an unbuilt section still reads as sotto.
 public struct SectionPlaceholder: View {
     private let systemImage: String
     private let title: String
@@ -93,11 +93,11 @@ public extension SectionPlaceholder {
     private static func blurb(for item: SidebarItem) -> String {
         switch item {
         case .chats:
-            "Your conversations with Sotto will live here."
+            "Your conversations with sotto will live here."
         case .projects:
             "Group related chats and context into projects."
         case .memory:
-            "What Sotto remembers across conversations."
+            "What sotto remembers across conversations."
         case .models:
             "Which model the brain runs, and what else is installed."
         case .settings:
@@ -112,7 +112,7 @@ public extension SectionPlaceholder {
     SectionPlaceholder(
         systemImage: "bubble.left.and.bubble.right",
         title: "Chats",
-        blurb: "Your conversations with Sotto will live here."
+        blurb: "Your conversations with sotto will live here."
     )
     .frame(width: 520, height: 400)
 }

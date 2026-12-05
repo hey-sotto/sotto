@@ -74,7 +74,7 @@ DerivedData/
 *.xcscmblueprint
 **/xcuserdata/
 
-# SOTTO local engine runtime
+# sotto local engine runtime
 automation/.engine-logs/
 automation/.engine.lock.d/
 

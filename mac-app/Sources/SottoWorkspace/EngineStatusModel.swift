@@ -8,7 +8,7 @@ import Supervisor
 ///
 /// The supervisor's monitor ticks every few seconds, so the engine is read only when the
 /// answer could have changed: the first time, when the source switches between an adopted
-/// outside instance and one Sotto launches, and whenever the engine goes from not running
+/// outside instance and one sotto launches, and whenever the engine goes from not running
 /// to running (the only moment its version can change). A result that could not settle
 /// anything (`absent`, `unknown`) is not kept: it is read again once `retryInterval` has
 /// passed. An adopted engine that is not up yet is not asked at all. A read that finishes

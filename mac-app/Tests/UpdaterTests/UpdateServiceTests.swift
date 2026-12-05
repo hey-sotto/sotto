@@ -64,14 +64,14 @@ final class SottoUpdateServiceTests: XCTestCase {
         let item = AppcastItem(
             version: AppVersion(version)!,
             title: "Version \(version)",
-            enclosureURL: URL(string: "https://updates.example.invalid/Sotto-\(version).dmg")!,
+            enclosureURL: URL(string: "https://updates.example.invalid/sotto-\(version).dmg")!,
             length: length,
             signature: signature,
             minimumSystemVersion: AppVersion("14.0"),
             releaseNotesURL: nil,
             summary: nil
         )
-        return Data(Appcast(title: "Sotto", items: [item]).rss().utf8)
+        return Data(Appcast(title: "sotto", items: [item]).rss().utf8)
     }
 
     private func makeService(
@@ -117,8 +117,8 @@ final class SottoUpdateServiceTests: XCTestCase {
         let file = try await makeService(transport: transport).download(item) { _ in }
 
         XCTAssertEqual(try Data(contentsOf: file), payload)
-        XCTAssertEqual(file.lastPathComponent, "Sotto-0.15.0.dmg")
-        XCTAssertEqual(transport.downloaded.map(\.lastPathComponent), ["Sotto-0.15.0.dmg"])
+        XCTAssertEqual(file.lastPathComponent, "sotto-0.15.0.dmg")
+        XCTAssertEqual(transport.downloaded.map(\.lastPathComponent), ["sotto-0.15.0.dmg"])
     }
 
     func testDownloadRefusesBytesTheKeyDidNotSign() async throws {
@@ -134,7 +134,7 @@ final class SottoUpdateServiceTests: XCTestCase {
             _ = try await self.makeService(transport: transport).download(item) { _ in }
         }
         XCTAssertFalse(
-            FileManager.default.fileExists(atPath: staging.appendingPathComponent("Sotto-0.15.0.dmg").path),
+            FileManager.default.fileExists(atPath: staging.appendingPathComponent("sotto-0.15.0.dmg").path),
             "an unverified image is never left on disk"
         )
     }

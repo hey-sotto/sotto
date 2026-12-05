@@ -105,6 +105,6 @@ private class PlatformClipboard(private val context: Context) : Clipboard {
     override fun write(text: String) {
         // A null service is a genuine failure, not a silent no-op that would report a false Ok.
         val clipboard = manager ?: error("no clipboard service")
-        clipboard.setPrimaryClip(ClipData.newPlainText("SOTTO", text))
+        clipboard.setPrimaryClip(ClipData.newPlainText("sotto", text))
     }
 }

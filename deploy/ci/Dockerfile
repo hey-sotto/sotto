@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# SOTTO CI stand-in image (Phase 5 golden path, issue #89).
+# sotto CI stand-in image (Phase 5 golden path, issue #89).
 #
 # A deterministic stand-in for the three backends that would otherwise need a
 # model or a GPU (the Ollama model engine and the two speech services), so the
@@ -23,7 +23,7 @@ ENV STANDIN_ROLE=model \
     STANDIN_PORT=11434
 
 LABEL org.opencontainers.image.title="sotto-ci-stand-in" \
-      org.opencontainers.image.description="Deterministic CI stand-in for SOTTO's model and speech backends" \
+      org.opencontainers.image.description="Deterministic CI stand-in for sotto's model and speech backends" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
 # Drop privileges: the stand-in serves stdlib HTTP on a high port and needs no

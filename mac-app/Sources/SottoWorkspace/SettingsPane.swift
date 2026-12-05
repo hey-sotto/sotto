@@ -9,9 +9,9 @@ import SwiftUI
 /// The Settings section of the workspace: everything about how this Mac runs the
 /// appliance, in one scrolling column.
 ///
-/// Six groups, in the order they matter to somebody who just installed this: how Sotto
+/// Six groups, in the order they matter to somebody who just installed this: how sotto
 /// starts, where the services listen, which model answers, which tools the phone may
-/// run, how the link falls back, and how a newer Sotto arrives. Ports, models, and the relay are saved together
+/// run, how the link falls back, and how a newer sotto arrives. Ports, models, and the relay are saved together
 /// (they only reach a service when it next starts); a tool toggle is written through on
 /// the spot, because the canonical store is what the dispatcher reads.
 public struct SettingsPane: View {
@@ -62,16 +62,16 @@ public struct SettingsPane: View {
     // MARK: - Groups
 
     private var launchGroup: some View {
-        group("Startup", "When Sotto is running and whether it opens a window.") {
+        group("Startup", "When sotto is running and whether it opens a window.") {
             toggleRow(
-                "Start Sotto when I log in",
+                "Start sotto when I log in",
                 help: "The brain only answers while it is running.",
                 isOn: model.draft.startAtLogin,
                 set: model.setStartAtLogin
             )
             toggleRow(
                 "Open the main window at launch",
-                help: "Off keeps Sotto in the menu bar until you open it.",
+                help: "Off keeps sotto in the menu bar until you open it.",
                 isOn: model.draft.openWindowAtLaunch,
                 set: model.setOpenWindowAtLaunch
             )
@@ -101,8 +101,8 @@ public struct SettingsPane: View {
             "How the brain reaches Ollama. It talks to Ollama directly unless you turn the proxy on."
         ) {
             toggleRow(
-                "Let Sotto run the model engine",
-                help: "Sotto owns the Ollama agent (its version and settings), instead of using "
+                "Let sotto run the model engine",
+                help: "sotto owns the Ollama agent (its version and settings), instead of using "
                     + "one already running. Turn off any other Ollama first, or leave this off to "
                     + "use the running one.",
                 isOn: model.draft.manageModelEngine,
@@ -152,7 +152,7 @@ public struct SettingsPane: View {
 
     @ViewBuilder private var updatesGroup: some View {
         if let updates {
-            group("Updates", "How this Mac gets a newer Sotto. Nothing installs itself.") {
+            group("Updates", "How this Mac gets a newer sotto. Nothing installs itself.") {
                 UpdatesSection(model: updates)
             }
         }
@@ -216,7 +216,7 @@ public struct SettingsPane: View {
         } else if model.isDirty {
             Text(
                 "Ports, models, and the relay apply the next time each service starts. "
-                    + "This window follows a port change at the next launch of Sotto."
+                    + "This window follows a port change at the next launch of sotto."
             )
             .font(SottoFont.body(size: 11))
             .foregroundStyle(SottoColor.slate)

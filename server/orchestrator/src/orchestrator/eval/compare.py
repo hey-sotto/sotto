@@ -5,7 +5,7 @@
 
 The per-model scorecard answers "is this model good enough for a role". This
 module answers the next question: given several candidates, "which one should
-Sotto run". It measures each model on the orthogonal axes a private voice
+sotto run". It measures each model on the orthogonal axes a private voice
 assistant cares about, then names one model to run.
 
 The recommendation is not decided here. ``compare_models`` hands the reports to
@@ -320,7 +320,7 @@ def render_comparison(comparison: ModelComparison) -> str:
     """
     lines: list[str] = []
     lines.append(
-        f"Sotto model comparison - recommendation pinned to ollama {comparison.pinned_engine}"
+        f"sotto model comparison - recommendation pinned to ollama {comparison.pinned_engine}"
     )
     lines.append("")
     header = (

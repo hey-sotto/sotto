@@ -33,7 +33,7 @@ data class ContactNumber(val number: String, val label: String)
  *     displayName: The name the address book shows.
  *     nicknames: Every nickname the contact has.
  *     numbers: Every phone number on the contact.
- *     key: The contact's lookup key, which keys Sotto's own [ContactHistory]. Empty when unknown.
+ *     key: The contact's lookup key, which keys sotto's own [ContactHistory]. Empty when unknown.
  *     starred: Whether the owner starred the contact (a favorite).
  *     pinned: The contact's pinned position among favorites, 1 first; 0 or less when unpinned.
  *     namedInRelation: Whether a relation row (mother, spouse, ...) names this contact.

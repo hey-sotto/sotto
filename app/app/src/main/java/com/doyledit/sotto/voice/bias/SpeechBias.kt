@@ -82,7 +82,7 @@ fun SpeechBiasSource.forCapture(contactBias: Boolean): SpeechBias =
  *
  * Arguments:
  *     contacts: The contact book.
- *     history: Sotto's own text and call history, which ranks contacts.
+ *     history: sotto's own text and call history, which ranks contacts.
  *     permissions: Used to check `READ_CONTACTS` before the book is touched.
  */
 class ContactSpeechBiasSource(

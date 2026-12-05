@@ -6,7 +6,7 @@ changes between releases, so match each answer to the closest question on screen
 [Play help page](https://support.google.com/googleplay/android-developer/answer/9898843) says every app
 needs a rating, answers must be accurate, and a new questionnaire is required when answers change.
 
-Sotto's content comes from a language model that the user runs on their own Mac. The developer ships no
+sotto's content comes from a language model that the user runs on their own Mac. The developer ships no
 content. Answer for what the app can show, and say honestly that a generated reply may contain anything
 the chosen model can write.
 

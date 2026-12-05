@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 #
-# Render the SOTTO LaunchAgents from sotto-mini.env and load them, so the
+# Render the sotto LaunchAgents from sotto-mini.env and load them, so the
 # orchestrator, iroh sidecar, and Ollama start on login and restart on crash.
 # Idempotent: re-run after editing sotto-mini.env or a plist template to reload.
 # See README.md. Run as the SOTTO_USER (not root): these are LaunchAgents in the

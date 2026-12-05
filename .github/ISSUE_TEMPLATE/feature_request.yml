@@ -6,7 +6,7 @@ body:
     id: component
     attributes:
       label: Component
-      description: Which part of SOTTO would this affect?
+      description: Which part of sotto would this affect?
       options:
         - Orchestrator (server/orchestrator)
         - STT / TTS service (server)

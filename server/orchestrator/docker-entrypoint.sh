@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-# SOTTO orchestrator container entrypoint.
+# sotto orchestrator container entrypoint.
 #
 # Bring the database schema to head before the API serves any traffic, so the
 # service never answers against an unmigrated store (config-and-secrets.md

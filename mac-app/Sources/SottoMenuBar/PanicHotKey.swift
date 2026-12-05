@@ -10,7 +10,7 @@ import Foundation
 private let panicKeyCode = UInt32(kVK_ANSI_L)
 private let panicModifiers = UInt32(controlKey | optionKey | cmdKey)
 
-/// A system-wide hotkey that triggers the panic lock even when Sotto is not frontmost.
+/// A system-wide hotkey that triggers the panic lock even when sotto is not frontmost.
 ///
 /// The lock is only useful under duress if it does not require finding a menu-bar item
 /// first, so it is registered as a Carbon global hotkey (the one API that still fires when

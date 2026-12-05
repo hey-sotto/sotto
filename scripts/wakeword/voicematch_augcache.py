@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Real-world augmentation cache for the voice-match d-vector (issue #390).
 
-Turns the clean synthetic "Hey Sotto" corpus into a mel-feature cache with real channel
+Turns the clean synthetic "Hey sotto" corpus into a mel-feature cache with real channel
 variation baked in, so a TTS-trained speaker model generalizes to a phone mic in a real room:
 each utterance becomes several variants (clean, reverberated, noise-mixed, device-simulated) and
 each is run through the device's own melspectrogram front-end and cached for the trainer.

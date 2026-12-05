@@ -9,7 +9,7 @@ import kotlin.math.sqrt
 
 /**
  * Cheap, self-contained audio augmentation for enrollment (issue #390): given a captured "Hey
- * Sotto" it produces a realistically degraded variant, a short synthetic-reverb room impulse plus
+ * sotto" it produces a realistically degraded variant, a short synthetic-reverb room impulse plus
  * mild broadband noise plus a gentle low-pass (a phone-in-a-room capture). No datasets are bundled;
  * the impulse response is generated, and the noise is drawn from the injected [random].
  *

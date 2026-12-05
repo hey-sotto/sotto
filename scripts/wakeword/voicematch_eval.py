@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Pick the voice-match threshold from real data (issue #390).
 
-Given a directory of the owner's "Hey Sotto" recordings and the impostor embedding bank
+Given a directory of the owner's "Hey sotto" recordings and the impostor embedding bank
 (built by ``voicematch_build_refs.py``), this embeds the genuine clips with the app's
 sherpa speaker model, builds the enrolled voiceprint the same way ``Voiceprint.kt`` does,
 and sweeps the acceptance threshold to report FRR/FAR, the EER, and a recommended
@@ -41,7 +41,7 @@ def sweep(genuine: np.ndarray, impostor: np.ndarray) -> tuple[np.ndarray, np.nda
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
-    ap.add_argument("--genuine", required=True, help="Directory of the owner's Hey Sotto .wav clips")
+    ap.add_argument("--genuine", required=True, help="Directory of the owner's Hey sotto .wav clips")
     ap.add_argument("--impostors", required=True, help=".npz from voicematch_build_refs.py")
     ap.add_argument("--enroll", type=int, default=5, help="How many clips form the voiceprint")
     ap.add_argument("--target-frr", type=float, default=0.05, help="Max owner-reject rate to allow")

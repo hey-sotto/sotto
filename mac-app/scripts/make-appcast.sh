@@ -6,7 +6,7 @@
 # Run it on the owner's laptop after the release workflow has filled a draft release, then
 # commit the feed. The private key is read from a file and never leaves this machine.
 #
-# Usage: mac-app/scripts/make-appcast.sh --dmg <Sotto-X.Y.Z.dmg> --key <private-key-file>
+# Usage: mac-app/scripts/make-appcast.sh --dmg <sotto-X.Y.Z.dmg> --key <private-key-file>
 #                                        --public-key <b64> [--out <feed>] [--version <X.Y.Z>]
 #                                        [--url <https url>] [--summary <text>]
 #
@@ -18,7 +18,7 @@
 #              the signature against it before writing, so a wrong key file fails here and
 #              not on every installed app. SOTTO_UPDATE_PUBLIC_KEY is the fallback.
 #   --out      the feed to write (default: docs/appcast.xml, which Pages serves).
-#   --version  the release version (default: read from the Sotto-X.Y.Z.dmg file name).
+#   --version  the release version (default: read from the sotto-X.Y.Z.dmg file name).
 #   --url      the HTTPS download URL of the .dmg (default: the GitHub release asset for the tag).
 #   --summary  one short line of what changed.
 #
@@ -79,14 +79,14 @@ fi
 
 if [[ -z "$version" ]]; then
     base="$(basename "$dmg")"
-    [[ "$base" =~ ^Sotto-([0-9]+\.[0-9]+\.[0-9]+)\.dmg$ ]] \
+    [[ "$base" =~ ^sotto-([0-9]+\.[0-9]+\.[0-9]+)\.dmg$ ]] \
         || fail "cannot read the version from '$base'; pass --version"
     version="${BASH_REMATCH[1]}"
 fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version '$version' is not X.Y.Z"
 
 if [[ -z "$url" ]]; then
-    url="https://github.com/hey-sotto/sotto/releases/download/v$version/Sotto-$version.dmg"
+    url="https://github.com/hey-sotto/sotto/releases/download/v$version/sotto-$version.dmg"
 fi
 [[ "$url" == https://* ]] || fail "the download URL must be https: $url"
 
@@ -119,4 +119,4 @@ trap 'rm -f "$tmp"' EXIT
 "${packager[@]}" "${args[@]}" > "$tmp"
 mv "$tmp" "$out"
 trap - EXIT
-echo "wrote $out for Sotto $version ($length bytes)"
+echo "wrote $out for sotto $version ($length bytes)"

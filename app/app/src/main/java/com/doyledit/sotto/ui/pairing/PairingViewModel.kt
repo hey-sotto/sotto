@@ -114,7 +114,7 @@ class PairingViewModel(
         // the handshake has already committed trust on both sides.
         val peer = runCatching { PairingTicket.decode(ticket) }.getOrNull()
         if (peer == null) {
-            _state.update { it.copy(error = "That code is not a Sotto pairing code.") }
+            _state.update { it.copy(error = "That code is not a sotto pairing code.") }
             return
         }
         pendingPeer = peer

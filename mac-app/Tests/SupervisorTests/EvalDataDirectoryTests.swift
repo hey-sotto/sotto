@@ -26,13 +26,13 @@ final class EvalDataDirectoryTests: XCTestCase {
 
     /// Builds a minimal `.app` bundle, optionally with staged evaluation data.
     private func makeBundle(withEvalData: Bool) throws -> Bundle {
-        let app = root.appendingPathComponent("Sotto.app", isDirectory: true)
+        let app = root.appendingPathComponent("sotto.app", isDirectory: true)
         let contents = app.appendingPathComponent("Contents", isDirectory: true)
         let resources = contents.appendingPathComponent("Resources", isDirectory: true)
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         let plist: [String: Any] = [
             "CFBundleIdentifier": "com.doyled-it.sotto.tests",
-            "CFBundleExecutable": "Sotto",
+            "CFBundleExecutable": "sotto",
             "CFBundlePackageType": "APPL",
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
@@ -51,7 +51,7 @@ final class EvalDataDirectoryTests: XCTestCase {
         let bundle = try makeBundle(withEvalData: true)
         let spec = ServiceSpec.default(for: .orchestrator, configuration: .defaults, bundle: bundle)
         let configured = try XCTUnwrap(spec.environment["SOTTO_EVAL_DATA_DIR"])
-        let expected = root.appendingPathComponent("Sotto.app/Contents/Resources/EvalData")
+        let expected = root.appendingPathComponent("sotto.app/Contents/Resources/EvalData")
         XCTAssertEqual(
             URL(fileURLWithPath: configured).resolvingSymlinksInPath().path,
             expected.resolvingSymlinksInPath().path

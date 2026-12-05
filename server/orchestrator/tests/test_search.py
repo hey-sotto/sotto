@@ -61,7 +61,7 @@ async def test_web_search_returns_results() -> None:
     backend = _FakeBackend(
         [
             SearchResult(
-                title="SOTTO", url="https://sotto.doyled-it.com", snippet="private assistant"
+                title="sotto", url="https://sotto.doyled-it.com", snippet="private assistant"
             )
         ]
     )
@@ -107,7 +107,7 @@ async def test_searxng_backend_maps_json_results() -> None:
             200,
             json={
                 "results": [
-                    {"title": "SOTTO", "url": "https://sotto.doyled-it.com", "content": "private"},
+                    {"title": "sotto", "url": "https://sotto.doyled-it.com", "content": "private"},
                     {"title": "iroh", "url": "https://iroh.computer", "content": "p2p"},
                 ]
             },
@@ -124,7 +124,7 @@ async def test_searxng_backend_maps_json_results() -> None:
     # max_results clamps the mapped hits.
     assert len(results) == 1
     assert results[0] == SearchResult(
-        title="SOTTO", url="https://sotto.doyled-it.com", snippet="private"
+        title="sotto", url="https://sotto.doyled-it.com", snippet="private"
     )
 
 

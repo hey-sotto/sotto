@@ -18,7 +18,7 @@ struct ChatComposer: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField("Message Sotto", text: $draft, axis: .vertical)
+            TextField("Message sotto", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(SottoFont.body(size: 13))
                 .foregroundStyle(SottoColor.mint)
@@ -34,7 +34,7 @@ struct ChatComposer: View {
                         .stroke(SottoColor.slateDim, lineWidth: 1)
                 )
                 .onSubmit(onSend)
-                .accessibilityLabel("Message Sotto")
+                .accessibilityLabel("Message sotto")
             button
         }
         .padding(.horizontal, 24)

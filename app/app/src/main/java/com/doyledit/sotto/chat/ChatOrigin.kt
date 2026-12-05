@@ -17,6 +17,6 @@ enum class ChatOrigin(val header: String?) {
     /** The app: a typed turn or in-app voice mode. */
     APP(null),
 
-    /** The "Hey Sotto" overlay (which the assist gesture also lands in). */
+    /** The "Hey sotto" overlay (which the assist gesture also lands in). */
     WAKE("wake"),
 }

@@ -38,7 +38,7 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
     /// (`SOTTO_OLLAMA_API_KEY`). Empty when the front needs none. Stored with the
     /// local configuration; it is the operator's own key for a proxy they run.
     public var ollamaApiKey: String
-    /// Whether Sotto runs the model engine itself rather than adopting an already-running
+    /// Whether sotto runs the model engine itself rather than adopting an already-running
     /// external Ollama. Off by default (adopt a healthy external instance, avoiding a port
     /// clash, #380). On makes the supervisor own the `ollama serve` agent, which is the way
     /// to guarantee its version and env (keep-alive, MLX-capable binary); it requires no
@@ -64,7 +64,7 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
     ///   - ollamaHostOverride: An explicit `OLLAMA_HOST` for the orchestrator, empty
     ///     to talk to native Ollama directly.
     ///   - ollamaApiKey: The API key for the override front, empty when none.
-    ///   - manageModelEngine: Whether Sotto owns the Ollama agent rather than adopting
+    ///   - manageModelEngine: Whether sotto owns the Ollama agent rather than adopting
     ///     an external one. Off by default.
     ///   - toolsEnabled: Whether the orchestrator dispatches tools. On by default.
     ///   - searxngURL: The SearXNG URL for `web_search`, empty for none.

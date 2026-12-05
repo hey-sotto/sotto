@@ -188,7 +188,7 @@ dependencies {
     // dir (see EdgeModel), so this dependency only adds the runtime and its arm64 natives.
     implementation(libs.mediapipe.tasks.genai)
     // TensorFlow Lite runs the openWakeWord wake-word graph (melspectrogram -> speech
-    // embedding -> the trained "Hey Sotto" classifier), produced by the livekit-wakeword
+    // embedding -> the trained "Hey sotto" classifier), produced by the livekit-wakeword
     // pipeline (scripts/wakeword) and staged into assets/oww. A separate runtime from
     // sherpa's bundled onnxruntime, so the two coexist with no duplicate libonnxruntime.so
     // (issue #288).

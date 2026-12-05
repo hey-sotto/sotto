@@ -14,7 +14,7 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 
 ## Models and the model client
 
-- Sotto runs one server model. `main.selected_model()` resolves it every turn: the prefs-file pick
+- sotto runs one server model. `main.selected_model()` resolves it every turn: the prefs-file pick
   (`SOTTO_MODEL_PREFS_FILE`), else `SOTTO_MODEL`, else the recommended model in the packaged
   `eval/comparison/v1/comparison.json`. Never hardcode a tag in the loop or name the recommended
   model in code except `verdict.DEFAULT_RECOMMENDED`. A completion must send `"model": "sotto"`.
@@ -155,7 +155,7 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 - Chat API is data-and-rest.md 4.8 to 4.16 (delete cascades to messages and chat-scoped
   `tool_policy` rows, Python-driven so SQLite and Postgres match). A turn with no `chat_id` creates
   a chat and echoes its id (api.md 7.3); `store: false` (api.md 7.5) creates nothing, reports
-  `"chat_id": null`, and is never sent by Sotto's own clients.
+  `"chat_id": null`, and is never sent by sotto's own clients.
 - A turn naming an existing chat runs in the chat's current project and echoes that id whatever
   project it named (`main._named_chat_project`, api.md 7.3 rule 4). An unknown chat is `404
   chat_not_found`; a project deleted mid-turn is `404 project_not_found`.
@@ -237,7 +237,7 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 - **`parse_extraction` is a defense in depth, not a guarantee.** `clean_note` keeps only short
   third-person facts (one line, 2 to 280 characters; a long note is dropped, not truncated) and
   rejects questions, headings, "you", injection phrases, rule or assistant-behavior words, directives
-  aimed at Sotto or the model, links, emails and paths, after NFKC normalization and a Latin or CJK
+  aimed at sotto or the model, links, emails and paths, after NFKC normalization and a Latin or CJK
   allowlist. Retires are limited to unedited notes from that chat and `min(adds, 3)` per pass.
   `NotesWriteRefused` or `KeyError` mid-call is a debug log and no write. `enforce_cap` never touches owner-edited notes.
 - A job that sent the model any prompt queues the low-priority `reanchor` job (`main._run_reanchor`)

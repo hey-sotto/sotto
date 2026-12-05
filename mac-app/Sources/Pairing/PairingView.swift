@@ -22,7 +22,7 @@
 
         public var body: some View {
             VStack(spacing: 18) {
-                Text("SOTTO")
+                Text("sotto")
                     .font(SottoFont.wordmark(size: 13))
                     .tracking(1.5)
                     .foregroundStyle(SottoColor.slate)

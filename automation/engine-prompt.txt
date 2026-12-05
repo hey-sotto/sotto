@@ -1,4 +1,4 @@
-You are the SOTTO autonomous engine running locally. The repository is the current working directory. Do exactly ONE unit of work this run, then stop.
+You are the sotto autonomous engine running locally. The repository is the current working directory. Do exactly ONE unit of work this run, then stop.
 
 You do the CREATIVE work only. A shell wrapper finishes the mechanical git and GitHub steps after you exit, so you must NOT run `git push`, `gh pr create`, `gh pr merge`, or any remote-mutating git command. Instead you hand off via a file (step 6).
 

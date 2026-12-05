@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-"""Build and validate the SOTTO docs site for GitHub Pages.
+"""Build and validate the sotto docs site for GitHub Pages.
 
 The published site is the static `docs/` tree served on the custom domain
 (sotto.doyled-it.com). This script is the "build" half of issue #61: it validates

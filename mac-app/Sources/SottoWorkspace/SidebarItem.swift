@@ -71,7 +71,7 @@ public enum SidebarGroup: String, CaseIterable, Identifiable {
     /// The (uppercase, editorial) section header.
     public var title: String {
         switch self {
-        case .sotto: "SOTTO"
+        case .sotto: "sotto"
         case .system: "SYSTEM"
         }
     }

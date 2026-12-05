@@ -5,7 +5,7 @@ Copyright (C) 2026 SOTTO contributors
 
 # Prompt-notes tuning loop
 
-Tunes the short "Notes for this model" block Sotto adds to one model's system prompt
+Tunes the short "Notes for this model" block sotto adds to one model's system prompt
 (#419). The loop runs a model on the `tuning-v1` taskset, has a grader subagent grade
 the judged fixtures, has a reviewer subagent revise the notes from the failures, and
 repeats. Every round is kept on disk in a run directory, so the choice of the final

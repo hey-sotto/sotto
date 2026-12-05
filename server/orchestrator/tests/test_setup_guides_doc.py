@@ -4,7 +4,7 @@
 """Contract test: the phase-by-phase setup guide stays true to the roadmap.
 
 `docs/setup.md` is the operator's build-order map for issue #59: it walks a
-self-hoster through standing SOTTO up one roadmap phase at a time, so the setup
+self-hoster through standing sotto up one roadmap phase at a time, so the setup
 order mirrors the build order and each phase leaves something working. A guide
 that names a phase the published roadmap has renamed, points at a moved setup
 doc, or links a spec that no longer exists sends a self-hoster down a dead path,

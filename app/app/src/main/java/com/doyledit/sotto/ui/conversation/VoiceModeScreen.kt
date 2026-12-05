@@ -93,7 +93,7 @@ internal data class VoiceModeActions(
 
 /**
  * The on-device voice loop, shared by the full-screen in-app [VoiceModeScreen] and the
- * background wake overlay ([VoiceOverlay], issue #388). It is the design's "Hey SOTTO" loop
+ * background wake overlay ([VoiceOverlay], issue #388). It is the design's "Hey sotto" loop
  * (modelled on the Claude app's voice mode): it listens on-device, sends a finished utterance
  * to the Mac as a normal chat turn, then speaks the reply with the chosen Kokoro voice and
  * listens again, all without touching the network for speech.
@@ -105,7 +105,7 @@ internal data class VoiceModeActions(
  * Two modes (from the settings gear): hands-free finalizes on a pause and loops; push-to-
  * talk listens only while a button is held, except that a reply ending in a question ("Mobile or
  * home?") reopens the mic once so it can be answered without a tap. The loop is half-duplex: the
- * mic is closed while a reply plays so the recognizer never transcribes Sotto's own voice (which
+ * mic is closed while a reply plays so the recognizer never transcribes sotto's own voice (which
  * tripped a false barge-in), then reopens for the next turn. In push-to-talk, holding the button
  * during a reply still interrupts it.
  *
@@ -195,7 +195,7 @@ internal fun rememberVoiceLoop(
     val chatLoading = chatState.loadingChatId != null
     // Say a short line in place of a reply (a refused turn, a chat gone from the Mac). The
     // loop shows Speaking while it plays, and returns to rest when it ends, exactly as after a
-    // reply, so hands-free does not reopen the mic over Sotto's own voice.
+    // reply, so hands-free does not reopen the mic over sotto's own voice.
     // Whether the speech now playing is the conversation's reply, as opposed to a line said
     // in place of one. Only a reply can reopen the mic for a push-to-talk follow-up.
     var speakingReply by remember { mutableStateOf(false) }
@@ -215,7 +215,7 @@ internal fun rememberVoiceLoop(
         phase = restPhase
     }
 
-    // Keep the mic live only while it is the user's turn to speak (Listening). Sotto is
+    // Keep the mic live only while it is the user's turn to speak (Listening). sotto is
     // half-duplex on purpose: leaving the mic open through its own reply let the recognizer
     // transcribe the TTS (platform echo cancellation is best-effort and does not fully remove
     // the assistant's own loud voice), which tripped barge-in and cut the reply off as it started
@@ -260,7 +260,7 @@ internal fun rememberVoiceLoop(
     }
 
     // A soft chime the instant the mic actually goes hot (capture began, past the model-load and
-    // mic hand-off delay a wake incurs), so the user knows when Sotto can hear them. Only on the
+    // mic hand-off delay a wake incurs), so the user knows when sotto can hear them. Only on the
     // wake overlay: in-app voice mode was opened by a deliberate tap, so its onset is not in doubt
     // and a chime every hands-free turn would just be noise.
     LaunchedEffect(chimeOnListen, dictationState.capturing) {
@@ -444,7 +444,7 @@ internal fun rememberVoiceLoop(
         }
     }
 
-    // A confirmation question shows as Sotto speaking, then as listening for the answer.
+    // A confirmation question shows as sotto speaking, then as listening for the answer.
     val shownPhase =
         when (confirmState) {
             ConfirmationVoiceState.SPEAKING -> VoicePhase.Speaking
@@ -515,7 +515,7 @@ internal data class VoiceLoopState(
 )
 
 /**
- * Full-screen voice conversation (the design's "Hey SOTTO" loop). Runs the shared
+ * Full-screen voice conversation (the design's "Hey sotto" loop). Runs the shared
  * [rememberVoiceLoop] and draws it edge to edge. Voice and text share the same
  * [ConversationViewModel].
  *
@@ -745,7 +745,7 @@ internal fun spokenCaption(ui: VoiceModeUi): String =
         ui.phase == VoicePhase.Idle -> "Hold to talk"
         ui.phase == VoicePhase.Listening -> SpokenText.transcript(ui.partial, error = null)
         ui.phase == VoicePhase.Thinking -> SpokenText.THINKING
-        else -> "Sotto is speaking"
+        else -> "sotto is speaking"
     }
 
 private const val VOICE_TAG = "SottoVoice"
@@ -759,14 +759,14 @@ private const val FOLLOW_UP_SILENCE_MS = 8_000L
 /** Short phrases played at random when previewing a voice in settings. */
 private val VOICE_SAMPLES =
     listOf(
-        "Hi, I'm SOTTO. This is how I sound.",
+        "Hi, I'm sotto. This is how I sound.",
         "Hey there. Ready when you are.",
         "The quick brown fox jumps over the lazy dog.",
         "Your Mac is connected. What can I help with?",
         "It's a bright and clear afternoon.",
         "Testing, one, two, three. How does this sound?",
         "I can read your messages and speak the replies.",
-        "SOTTO here, listening on-device and fully private.",
+        "sotto here, listening on-device and fully private.",
         "Sure thing. I'll take care of that for you.",
         "Good morning. Here's the first thing on your list.",
         "Pick whichever voice you like best.",

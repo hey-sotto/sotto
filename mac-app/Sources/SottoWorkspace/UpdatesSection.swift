@@ -5,11 +5,11 @@ import SottoDesign
 import SwiftUI
 import Updater
 
-/// The Updates group inside Settings: which version is running, whether Sotto watches
+/// The Updates group inside Settings: which version is running, whether sotto watches
 /// for new ones, and the download and install when there is one.
 ///
 /// One release at a time and one button per step. Nothing installs itself: the switch
-/// only governs the check, so the most Sotto ever does unattended is read a static file
+/// only governs the check, so the most sotto ever does unattended is read a static file
 /// once a day and put a line in this pane.
 struct UpdatesSection: View {
     @ObservedObject var model: UpdatesModel
@@ -35,7 +35,7 @@ struct UpdatesSection: View {
     private var versionRow: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("This Mac runs Sotto \(model.currentVersion)")
+                Text("This Mac runs sotto \(model.currentVersion)")
                     .font(SottoFont.body(size: 13))
                     .foregroundStyle(SottoColor.mint)
                 if model.isConfigured {
@@ -63,7 +63,7 @@ struct UpdatesSection: View {
                 Text("Check for updates automatically")
                     .font(SottoFont.body(size: 13))
                     .foregroundStyle(SottoColor.mint)
-                Text("Once a day, Sotto reads the release list over HTTPS. It sends nothing about "
+                Text("Once a day, sotto reads the release list over HTTPS. It sends nothing about "
                     + "you or this Mac, and it never installs anything on its own.")
                     .font(SottoFont.body(size: 11))
                     .foregroundStyle(SottoColor.slate)
@@ -88,7 +88,7 @@ struct UpdatesSection: View {
         case .checking:
             note("Checking for a newer release...")
         case .upToDate:
-            note("Sotto is up to date.", tint: SottoColor.teal)
+            note("sotto is up to date.", tint: SottoColor.teal)
         case let .available(item):
             offer(item, action: "Download", busy: false) {
                 Task { await model.download() }
@@ -132,7 +132,7 @@ struct UpdatesSection: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Sotto \(item.version.description) is available")
+                    Text("sotto \(item.version.description) is available")
                         .font(SottoFont.body(size: 13))
                         .foregroundStyle(SottoColor.amber)
                     if let summary = item.summary {

@@ -1,6 +1,6 @@
 # Sitrep Worker
 
-The live Sotto situation report at **https://sitrep.doyled-it.com**, rendered per
+The live sotto situation report at **https://sitrep.doyled-it.com**, rendered per
 request from the GitHub API. It is the hosted twin of the local generator in
 `.claude/sitrep/sitrep.sh`: same data, same classification rules, same dashboard,
 but it updates on refresh instead of when someone runs the script.

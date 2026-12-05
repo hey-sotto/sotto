@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Build the voice-match impostor/reference embedding bank (issue #390).
 
-Synthesizes "Hey Sotto" across many distinct Piper speakers (the same multi-speaker
+Synthesizes "Hey sotto" across many distinct Piper speakers (the same multi-speaker
 Piper family the wake-word training uses), embeds each with the app's sherpa speaker
 model, and writes:
 
@@ -36,7 +36,7 @@ def main() -> None:
     ap.add_argument("--piper-model", required=True, help="Multi-speaker Piper .onnx (its .json sits beside it)")
     ap.add_argument("--model", required=True, help="The app's sherpa speaker_embedding.onnx")
     ap.add_argument("--num", type=int, default=200, help="How many distinct speakers to sample")
-    ap.add_argument("--phrase", default="Hey Sotto")
+    ap.add_argument("--phrase", default="Hey sotto")
     ap.add_argument("--npz", required=True, help="Output .npz of per-speaker embeddings")
     ap.add_argument("--asset", help="Optional: write the app SVR1 reference bank here too")
     args = ap.parse_args()

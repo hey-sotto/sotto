@@ -4,7 +4,7 @@
 
 ## Component
 
-<!-- Which part of SOTTO does this touch? orchestrator / app / mac-app / transport / deploy / docs -->
+<!-- Which part of sotto does this touch? orchestrator / app / mac-app / transport / deploy / docs -->
 
 ## Testing
 

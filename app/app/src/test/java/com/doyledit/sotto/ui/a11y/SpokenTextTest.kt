@@ -24,7 +24,7 @@ class SpokenTextTest {
     fun theThinkingPlaceholderSpeaksOneStablePhrase() {
         // The visible word is picked at random per turn for whimsy; the spoken one must not be,
         // or the same state reads as a different thing every turn.
-        assertEquals("Sotto is thinking", SpokenText.THINKING)
+        assertEquals("sotto is thinking", SpokenText.THINKING)
     }
 
     @Test

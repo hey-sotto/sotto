@@ -5,7 +5,7 @@ target_phrases:
   - "hey soto"
   - "hey soh toh"
   - "hey so toe"
-# "Sotto" is phonetically close to common words, which drives false accepts. Mine these
+# "sotto" is phonetically close to common words, which drives false accepts. Mine these
 # as adversarial negatives so the classifier learns the boundary (research finding).
 custom_negative_phrases:
   - "auto"

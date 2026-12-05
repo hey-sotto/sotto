@@ -7,7 +7,7 @@
 no phone: the model asks, the orchestrator queries a :class:`SearchBackend`, and the
 hits go straight back into the model. The executor is decoupled from any provider
 through the port so the default adapter can be a self-hosted SearXNG (matching
-SOTTO's no-third-party posture: point it at a SearXNG instance you run) while tests
+sotto's no-third-party posture: point it at a SearXNG instance you run) while tests
 use an in-process fake.
 
 Every failure resolves to a terminal :class:`ToolResult` rather than raising: a
@@ -354,7 +354,7 @@ class SearxngBackend:
     """A :class:`SearchBackend` backed by a self-hosted SearXNG JSON endpoint.
 
     SearXNG is a self-hostable metasearch engine, so pointing web_search at your own
-    instance keeps searches off any third party's logs, consistent with SOTTO's
+    instance keeps searches off any third party's logs, consistent with sotto's
     posture. It queries ``GET {base_url}/search?q=...&format=json`` and maps the JSON
     onto :class:`SearchResult`, in this order: ``answers`` and ``infoboxes`` first
     (the instant answer a question deserves), then the ordinary ``results``.

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The recognition-service descriptor Android expects alongside a RecognitionService. Sotto
+  The recognition-service descriptor Android expects alongside a RecognitionService. sotto
   recognizes speech in-app (OnDeviceDictation) and declines system recognition requests, so
   there is no settings activity to point at.
 -->

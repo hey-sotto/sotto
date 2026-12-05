@@ -50,7 +50,7 @@ const val PROJECT_UNREACHABLE: String = "Could not reach your Mac. Check the con
 
 /** What the notes section says when the Mac predates project notes (a bare 404 on the route). */
 const val OLDER_MAC_NOTICE: String =
-    "Your Mac is older than this app and keeps no project notes. Update Sotto on your Mac."
+    "Your Mac is older than this app and keeps no project notes. Update sotto on your Mac."
 
 /**
  * The note being edited: the owner's text is held here, not in the dialog, so a failed save

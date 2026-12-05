@@ -1,4 +1,4 @@
-# SwiftLint configuration for the SOTTO mac-app.
+# SwiftLint configuration for the sotto mac-app.
 excluded:
   - .build
 

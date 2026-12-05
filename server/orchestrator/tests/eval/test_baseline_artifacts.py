@@ -4,7 +4,7 @@
 """Guard for the committed packaged baselines under eval/baselines/<SUITE_VERSION>/.
 
 These JSON files are generated on the reference host (docs/benchmarks/model-tiers.md,
-"Sotto Evaluation baselines") and committed, not gitignored. This test loads
+"sotto Evaluation baselines") and committed, not gitignored. This test loads
 whatever is committed and checks it is self-consistent: every file parses in the
 current report shape, every comparison row has a packaged baseline, and each
 baseline carries the verdict its comparison row gives it.

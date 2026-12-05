@@ -5,7 +5,7 @@ import Foundation
 
 /// One published release, as the update feed describes it.
 ///
-/// The feed is untrusted input: it is fetched over the network from a host Sotto does
+/// The feed is untrusted input: it is fetched over the network from a host sotto does
 /// not control, so nothing here is believed until `signature` checks out against the
 /// key compiled into the running bundle (see `UpdateSignature`). An item that cannot
 /// carry that proof (no signature, no enclosure, a plaintext URL) never becomes an
@@ -62,7 +62,7 @@ public struct AppcastItem: Sendable, Equatable {
     /// The largest release an item may claim, 4 GiB.
     ///
     /// A feed's `length` is untrusted and the downloader sizes its buffer from it, so
-    /// there has to be a ceiling somewhere; 4 GiB is far above any Sotto disk image and
+    /// there has to be a ceiling somewhere; 4 GiB is far above any sotto disk image and
     /// far below a number that could hurt.
     public static let maximumLength: Int64 = 4 << 30
 

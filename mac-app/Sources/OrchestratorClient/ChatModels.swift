@@ -19,7 +19,7 @@ public struct Chat: Sendable, Decodable, Identifiable, Equatable {
     public let title: String?
     /// Unix timestamp (seconds) when the chat was created.
     public let createdAt: Double
-    /// Where the chat started: `app`, or `wake` for a "Hey Sotto" chat.
+    /// Where the chat started: `app`, or `wake` for a "Hey sotto" chat.
     public let origin: String
     /// Whether this is a voice chat kept out of the chat list (the "Voice commands").
     public let hidden: Bool

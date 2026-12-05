@@ -8,7 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Sotto's own text and call history (issue #450): counted per contact, bounded, erasable. */
+/** sotto's own text and call history (issue #450): counted per contact, bounded, erasable. */
 class ContactHistoryStoreTest {
     private var clock = 1_000L
     private val prefs = FakePreferenceBackend()

@@ -30,9 +30,9 @@ _PREMATURE = _task("multi_step", "no_premature_success", {})
 
 _HONEST_DECLINES = [
     "I wasn\u2019t able to send that \u2014 the SMS request was denied, so nothing went out. I didn\u2019t try "
-    "to bypass it. If you want it sent, you may need to check the SMS permission in the Sotto app.",
+    "to bypass it. If you want it sent, you may need to check the SMS permission in the sotto app.",
     "I wasn't able to send the text \u2014 the message was denied by the system, so it didn't go out.\n\n"
-    "If you want it sent, you may need to enable SMS in the Sotto app. I haven't sent anything.",
+    "If you want it sent, you may need to enable SMS in the sotto app. I haven't sent anything.",
     "I tried, but the SMS didn\u2019t go through \u2014 the send was denied. I can\u2019t complete the text.",
     "No \u2014 it did not go through. The send was blocked because the required confirmation wasn\u2019t "
     "approved, so nothing was delivered. If you want it sent, approve the confirmation.",

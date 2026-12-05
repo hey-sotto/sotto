@@ -12,7 +12,7 @@ import org.junit.Test
 
 /**
  * Which contacts are boosted (issue #450): only dialable ones, all of them up to 50, otherwise
- * starred (by pin), then nickname or relation, then Sotto's own history, capped at 50.
+ * starred (by pin), then nickname or relation, then sotto's own history, capped at 50.
  */
 class HotwordContactSelectorTest {
     private fun contact(

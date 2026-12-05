@@ -10,7 +10,7 @@ import androidx.core.app.NotificationManagerCompat
 
 /**
  * The `NotificationListenerService` backing `read_notifications` (docs/specs/tools.md section 6).
- * Android binds one instance once the user enables the SOTTO listener in system settings; that
+ * Android binds one instance once the user enables the sotto listener in system settings; that
  * connected instance is the only handle to the live notification set, so it is held here for the
  * [NotificationAccess] seam to read. Audio and message content is never persisted: the read is a
  * live snapshot, matching the design's ephemeral posture.

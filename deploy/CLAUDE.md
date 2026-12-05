@@ -1,6 +1,6 @@
 # Deploy guide
 
-`deploy/` holds the operational kit around Sotto: the Mac mini durability scripts, the SearXNG
+`deploy/` holds the operational kit around sotto: the Mac mini durability scripts, the SearXNG
 stack, the self-hosted CI runner image, the sitrep dashboard Worker, and the GPU and relay compose
 overlays. The root `CLAUDE.md` still applies, including its rule that CI compose stacks publish no
 host ports (read that gotcha before touching any compose file that CI uses).

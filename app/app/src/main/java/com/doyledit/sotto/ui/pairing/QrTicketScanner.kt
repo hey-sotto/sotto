@@ -91,7 +91,7 @@ private fun CameraRationale(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            "Sotto needs the camera to read the code on your Mac. " +
+            "sotto needs the camera to read the code on your Mac. " +
                 "Nothing is recorded; the frame is decoded on the phone.",
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,

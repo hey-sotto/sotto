@@ -3,7 +3,7 @@
 
 """STT-noise robustness: tool selection and args on messy transcribed input (#379).
 
-Sotto's voice turns never see clean typed text. The input is on-device STT output:
+sotto's voice turns never see clean typed text. The input is on-device STT output:
 lowercased, no terminal punctuation, run together, with disfluencies ("um", "uh")
 and the occasional homophone slip ("text my wife" heard as "text my life", "timer"
 as "time her"). A model that selects the right tool and emits valid arguments on a

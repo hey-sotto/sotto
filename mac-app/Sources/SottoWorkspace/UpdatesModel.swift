@@ -9,7 +9,7 @@ import Updater
 /// releases, what the last check found, and the download and swap when the user takes one.
 ///
 /// Nothing here is automatic beyond a once-a-day check the user can turn off, and no
-/// step past the check happens without a click: Sotto downloads a release when asked
+/// step past the check happens without a click: sotto downloads a release when asked
 /// and installs it when asked. That is deliberate for an appliance whose whole promise
 /// is that it does not act on its own, and it is also why the model, not the service,
 /// owns the "skip this version" memory and the launch-check interval.
@@ -25,7 +25,7 @@ public final class UpdatesModel: ObservableObject {
     @Published public private(set) var downloadProgress: Double = 0
     /// When the feed was last read successfully, or nil.
     @Published public private(set) var lastCheck: Date?
-    /// Whether Sotto checks the feed on its own.
+    /// Whether sotto checks the feed on its own.
     @Published public private(set) var checksAutomatically: Bool
 
     /// The running app's version, as text, for the surface to show.
@@ -111,7 +111,7 @@ public final class UpdatesModel: ObservableObject {
     /// passed, so an appliance nobody opens the window on still hears about a release.
     ///
     /// The window's own lifetime is the wrong clock here: the workspace can be closed for
-    /// days while Sotto keeps supervising services. Time and sleeping are injected so the
+    /// days while sotto keeps supervising services. Time and sleeping are injected so the
     /// cadence is asserted in the unit gate rather than waited out.
     ///
     /// Arguments:
@@ -216,7 +216,7 @@ public final class UpdatesModel: ObservableObject {
     /// Turns automatic checks on or off, writing the choice through.
     ///
     /// Arguments:
-    ///     enabled: Whether Sotto checks the feed on its own.
+    ///     enabled: Whether sotto checks the feed on its own.
     public func setChecksAutomatically(_ enabled: Bool) {
         checksAutomatically = enabled
         preferences.checksAutomatically = enabled
@@ -234,13 +234,13 @@ public final class UpdatesModel: ObservableObject {
         case UpdateError.cannotStage:
             "The download could not be saved to this Mac."
         case InstallError.identityMismatch, InstallError.noApplicationInImage:
-            "The downloaded image does not contain Sotto."
+            "The downloaded image does not contain sotto."
         case InstallError.notSigned:
             "The downloaded app is not correctly signed."
         case InstallError.attachFailed:
             "The downloaded image could not be opened."
         case InstallError.copyFailed, InstallError.launchFailed:
-            "Sotto could not replace itself. Install the download by hand."
+            "sotto could not replace itself. Install the download by hand."
         case AppcastError.malformedXML:
             "The update feed could not be read."
         default:

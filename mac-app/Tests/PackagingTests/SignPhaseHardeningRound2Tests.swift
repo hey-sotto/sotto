@@ -27,7 +27,7 @@ extension SignPhaseHardeningTests {
     }
 
     func testAnEntryNameWithANewlineIsRefused() throws {
-        let result = try signHostile([["name": "Sotto.app/Contents/Resources/m\n-x", "content": "x"]])
+        let result = try signHostile([["name": "sotto.app/Contents/Resources/m\n-x", "content": "x"]])
         assertRefusedBeforeSigning(result, message: "control character")
     }
 
@@ -48,14 +48,14 @@ extension SignPhaseHardeningTests {
 
     func testTheBackstopCatchesASymlinkTheListingHid() throws {
         let result = try signWithHiddenEntry([
-            "name": "Sotto.app/Contents/hidden-entry", "kind": "symlink", "target": "/etc/hosts",
+            "name": "sotto.app/Contents/hidden-entry", "kind": "symlink", "target": "/etc/hosts",
         ])
         assertRefusedBeforeSigning(result, message: "unpacked as a link or special file")
     }
 
     func testTheBackstopCatchesAHardLinkTheListingHid() throws {
         let result = try signWithHiddenEntry([
-            "name": "Sotto.app/Contents/hidden-entry", "kind": "hardlink", "target": "Sotto.app/Contents/Info.plist",
+            "name": "sotto.app/Contents/hidden-entry", "kind": "hardlink", "target": "sotto.app/Contents/Info.plist",
         ])
         assertRefusedBeforeSigning(result, message: "hard link")
     }
@@ -122,7 +122,7 @@ extension SignPhaseHardeningTests {
 
     func testAVersionThatIsNotPlainDigitsIsRefused() throws {
         let hostile = plist.replacingOccurrences(of: "9.9.9", with: "1.0.0/../evil")
-        let result = try signHostile([["name": "Sotto.app/Contents/Info.plist", "content": hostile]])
+        let result = try signHostile([["name": "sotto.app/Contents/Info.plist", "content": hostile]])
         assertRefusedBeforeSigning(result, message: "version")
     }
 }

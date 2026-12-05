@@ -3,7 +3,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Sotto mark: the shush-in-a-speech-bubble silhouette. Geometry is the designer's
+    <!-- sotto mark: the shush-in-a-speech-bubble silhouette. Geometry is the designer's
          vector (brand/sotto-mark.svg) mapped into the 108dp adaptive-icon safe zone by a
          group transform, so the source path keeps its original coordinates. -->
     <group

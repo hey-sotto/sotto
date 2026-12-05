@@ -1,7 +1,7 @@
-# Operating the Mac mini as a durable Sotto server
+# Operating the Mac mini as a durable sotto server
 
 The Mac mini is the brain. This kit makes it stay up, survive reboots and crashes,
-and be restorable (issue #148). It is **not** a web reverse proxy or ingress: Sotto
+and be restorable (issue #148). It is **not** a web reverse proxy or ingress: sotto
 uses iroh, so the mini exposes no inbound HTTP, only (optionally) one UDP port.
 
 Two halves, as the issue frames it. The **plists, firewall, and backup scripts are

@@ -127,7 +127,7 @@ extension OnboardingView {
     var launchStep: some View {
         VStack(alignment: .leading, spacing: 14) {
             settingToggle(
-                "Start Sotto when I log in",
+                "Start sotto when I log in",
                 isOn: settings.draft.startAtLogin,
                 set: settings.setStartAtLogin
             )
@@ -136,7 +136,7 @@ extension OnboardingView {
                 isOn: settings.draft.openWindowAtLaunch,
                 set: settings.setOpenWindowAtLaunch
             )
-            Text("Both are in Settings later, and neither affects what Sotto records: it records nothing.")
+            Text("Both are in Settings later, and neither affects what sotto records: it records nothing.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)
                 .fixedSize(horizontal: false, vertical: true)

@@ -4,7 +4,7 @@
 #
 # Default-deny inbound on the mini, allowing only loopback and (when the
 # directly-reachable posture is used, transport.md 6.4) the single iroh UDP port.
-# SOTTO needs no inbound HTTP: the phone dials the Mac over iroh, which is
+# sotto needs no inbound HTTP: the phone dials the Mac over iroh, which is
 # outbound-initiated, and the only optional listener is that one UDP port.
 #
 # Uses pf (the packet filter), because the macOS Application Firewall is
@@ -29,7 +29,7 @@ rules="$(mktemp -t sotto-pf)"
 trap 'rm -f "$rules"' EXIT
 
 {
-    echo "# SOTTO inbound policy (loaded into pf anchor $anchor)."
+    echo "# sotto inbound policy (loaded into pf anchor $anchor)."
     echo "set block-policy drop"
     echo "# Loopback is always allowed; local services talk over 127.0.0.1 and the socket."
     echo "pass quick on lo0 all"

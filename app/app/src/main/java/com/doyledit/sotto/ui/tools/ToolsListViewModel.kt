@@ -40,7 +40,7 @@ data class ToolRiskGroup(
  *     granted: The capability keys the phone holds right now.
  *     blocked: Capability keys whose runtime permission was denied with no dialog left to show,
  *         so only the system settings page can grant them.
- *     assistantHeld: Whether Sotto is the phone's default assistant. Texting is offered only then.
+ *     assistantHeld: Whether sotto is the phone's default assistant. Texting is offered only then.
  */
 data class ToolsListState(
     val loading: Boolean = true,
@@ -71,7 +71,7 @@ data class ToolsListState(
 }
 
 private const val ASSISTANT_NOTE =
-    "Texting needs Sotto set as your default assistant. Tap to open assistant settings."
+    "Texting needs sotto set as your default assistant. Tap to open assistant settings."
 
 /** Whether [this] sends texts, which Google Play allows only for the default assistant. */
 internal fun CatalogTool.needsAssistantRole(): Boolean = runsOnPhone && capability == Capability.SMS
@@ -98,7 +98,7 @@ sealed interface AllowAction {
  *     grantedCapabilities: The capability keys the phone holds right now, read fresh.
  *     onCapabilitiesChanged: Tells the tool loop a grant may have moved, so it re-reports.
  *     blockedStore: Remembers the permissions the system will no longer ask for, across restarts.
- *     holdsAssistantRole: Whether Sotto is the default assistant right now, read fresh. The SMS
+ *     holdsAssistantRole: Whether sotto is the default assistant right now, read fresh. The SMS
  *         tool is neither enabled nor granted while it is false.
  */
 @Suppress("LongParameterList")
@@ -175,7 +175,7 @@ class ToolsListViewModel(
     fun permissionsFor(tool: CatalogTool) = runtimePermissions(tool.capability.takeIf { canEnable(tool) })
 
     /**
-     * Whether the user may switch [tool] on. Texting needs Sotto to be the default assistant
+     * Whether the user may switch [tool] on. Texting needs sotto to be the default assistant
      * (Google Play allows `SEND_SMS` only then), so it cannot be enabled, and its permission is
      * never requested, until that role is held.
      */

@@ -120,7 +120,7 @@ internal fun ConfirmDialog(
         when (action) {
             DestructiveAction.UNPAIR ->
                 "Unpair this Mac?" to
-                    "Sotto will stop dialing it and answer on device only until you pair again. " +
+                    "sotto will stop dialing it and answer on device only until you pair again. " +
                     "Your toggles and preferences are kept."
 
             DestructiveAction.ERASE -> "Erase local data?" to eraseConfirmBody(pendingKey)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Feasibility spike: a text-dependent GE2E d-vector for "Hey Sotto" (issue #390).
+"""Feasibility spike: a text-dependent GE2E d-vector for "Hey sotto" (issue #390).
 
 Trains a small speaker encoder on the synthetic multi-speaker corpus with generalized
 end-to-end loss (Wan et al. 2018), then reports held-out-speaker EER. The point is to see

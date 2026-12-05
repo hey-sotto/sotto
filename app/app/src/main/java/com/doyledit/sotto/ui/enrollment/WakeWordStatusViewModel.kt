@@ -33,7 +33,7 @@ import kotlinx.coroutines.withContext
  *
  * Arguments:
  *     loading: True until the stored voiceprint and preferences have been read.
- *     wakeWordOn: Whether the "Hey Sotto" wake word is currently on.
+ *     wakeWordOn: Whether the "Hey sotto" wake word is currently on.
  *     wakeThreshold: The per-user detection threshold in effect.
  *     enrolled: Whether a voiceprint has been captured (voice match can be turned on).
  *     voiceMatchAvailable: Whether the speaker model and reference bank are present at all.

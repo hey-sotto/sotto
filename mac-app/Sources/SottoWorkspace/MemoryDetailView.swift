@@ -32,7 +32,7 @@ struct MemoryDetailView: View {
                 SectionPlaceholder(
                     systemImage: "brain",
                     title: "Nothing open",
-                    blurb: "Pick a memory to see what Sotto remembers, and change or forget it."
+                    blurb: "Pick a memory to see what sotto remembers, and change or forget it."
                 )
             }
             if let message = model.errorMessage {
@@ -64,7 +64,7 @@ struct MemoryDetailView: View {
 
     private var contentSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("What Sotto remembers")
+            sectionTitle("What sotto remembers")
             Text("Injected verbatim into any turn it is recalled in. Plain prose, no markdown.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)
@@ -198,7 +198,7 @@ struct MemoryDetailView: View {
     static func sourceLabel(_ source: MemorySource) -> String {
         switch source {
         case .user: "You added this"
-        case .assistant: "Sotto suggested it, you confirmed"
+        case .assistant: "sotto suggested it, you confirmed"
         case .import: "Imported"
         case .unknown: "Added some other way"
         }

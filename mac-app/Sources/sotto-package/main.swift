@@ -97,7 +97,7 @@ case "appcast":
     }
     let item = AppcastItem(
         version: version,
-        title: "Sotto \(version)",
+        title: "sotto \(version)",
         enclosureURL: url,
         length: length,
         signature: signature,

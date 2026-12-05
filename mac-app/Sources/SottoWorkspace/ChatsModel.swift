@@ -33,7 +33,7 @@ import OrchestratorClient
 @MainActor
 public final class ChatsModel: ObservableObject {
     /// The model every turn from this surface requests (`docs/specs/api.md` section 6).
-    /// Sotto runs one model, so a turn always names `sotto`; the server picks the
+    /// sotto runs one model, so a turn always names `sotto`; the server picks the
     /// backend tag and reports it in the response.
     public nonisolated static let requestModel = "sotto"
 

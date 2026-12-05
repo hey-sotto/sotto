@@ -11,7 +11,7 @@ body:
     id: component
     attributes:
       label: Component
-      description: Which part of SOTTO is affected?
+      description: Which part of sotto is affected?
       options:
         - Orchestrator (server/orchestrator)
         - STT / TTS service (server)

@@ -22,7 +22,7 @@ interface LocalCompletions : ChatCompletionsClient {
 }
 
 /**
- * Serves a chat turn from the phone's own model, so Sotto still answers with the link down
+ * Serves a chat turn from the phone's own model, so sotto still answers with the link down
  * (the design's "off-network, a small on-device model still answers").
  *
  * The emitted sequence is the ordinary one the ViewModel already folds, with one addition:

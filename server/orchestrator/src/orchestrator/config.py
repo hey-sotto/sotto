@@ -5,7 +5,7 @@
 
 The orchestrator reads the backend host and the model tag from the environment
 so that verifying or swapping a real Gemma tag is a config change with no code
-edit, per docs/specs/agent-loop.md section 12. Sotto runs one model: the app pick,
+edit, per docs/specs/agent-loop.md section 12. sotto runs one model: the app pick,
 else ``SOTTO_MODEL``, else the recommended model in the packaged evaluation data.
 Nothing in the agent loop hardcodes a tag.
 """
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 # http://host.docker.internal:11434. See the deploy section of the design.
 DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
 
-# Model settings that no longer do anything. Sotto runs one model, so the per-tier
+# Model settings that no longer do anything. sotto runs one model, so the per-tier
 # tags and the tier router's knobs are gone. A deployment that still sets one gets a
 # startup warning naming it (see ``warn_removed_model_env_vars``), in this order.
 REMOVED_MODEL_ENV_VARS: tuple[str, ...] = (
@@ -185,7 +185,7 @@ def warn_removed_model_env_vars(environ: Mapping[str, str] = os.environ) -> None
     names = removed_model_env_vars(environ)
     if names:
         logger.warning(
-            "ignoring removed model settings %s: Sotto runs one model; "
+            "ignoring removed model settings %s: sotto runs one model; "
             "pick it in the app or set SOTTO_MODEL",
             ", ".join(names),
         )

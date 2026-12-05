@@ -44,7 +44,7 @@ def render_scorecard(report: EvalReport) -> str:
         authoritative, a banner noting they are a reference-host figure.
     """
     lines: list[str] = []
-    lines.append(f"Sotto eval scorecard - suite {report.suite_version}")
+    lines.append(f"sotto eval scorecard - suite {report.suite_version}")
     lines.append(
         f"Model: {report.model_tag}  Host: {report.host_label}  "
         f"Think modes: {', '.join(report.think_modes)}"
@@ -120,7 +120,7 @@ def render_sweep(reports: list[tuple[float, EvalReport]]) -> str:
     temperatures = [t for t, _ in reports]
 
     lines: list[str] = []
-    lines.append(f"Sotto eval temperature sweep - suite {first.suite_version}")
+    lines.append(f"sotto eval temperature sweep - suite {first.suite_version}")
     lines.append(f"Model: {first.model_tag}  Host: {first.host_label}")
     lines.append("Higher pass rate is better; watch for where a row falls as temperature rises.")
     lines.append("")
@@ -209,7 +209,7 @@ def render_think_sweep(reports: list[tuple[str, EvalReport]]) -> str:
     levels = [level for level, _ in reports]
 
     lines: list[str] = []
-    lines.append(f"Sotto eval thinking sweep - suite {first.suite_version}")
+    lines.append(f"sotto eval thinking sweep - suite {first.suite_version}")
     lines.append(f"Model: {first.model_tag}  Host: {first.host_label}")
     lines.append(
         "Each cell is pass-rate / content-TTFT. Read the quality gain against the latency cost;"

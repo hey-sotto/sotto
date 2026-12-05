@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-# Doc-lint gate for Sotto's prose docs.
+# Doc-lint gate for sotto's prose docs.
 #
 # This is the CI checker for issue #17: it asserts that the networking guidance
 # in docs/networking.md exists, carries the required headings and phrasing, uses
@@ -36,8 +36,8 @@ fi
 # 2. Required section headings (exact heading text, any markdown heading level).
 required_headings=(
   "Do I need a VPN?"
-  "Running a commercial VPN alongside Sotto"
-  "Split-tunnel the Sotto app on Android"
+  "Running a commercial VPN alongside sotto"
+  "Split-tunnel the sotto app on Android"
 )
 for heading in "${required_headings[@]}"; do
   if ! grep -qE "^#+[[:space:]]+${heading//\?/\\?}[[:space:]]*$" "$networking"; then

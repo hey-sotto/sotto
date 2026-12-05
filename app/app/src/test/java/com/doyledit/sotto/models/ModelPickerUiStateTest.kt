@@ -11,7 +11,7 @@ import org.junit.Test
 
 /**
  * The derived state the picker sheet and the composer badge render: the chip label (the
- * model Sotto is using, never a routing placeholder), the rows (recommended first, then a
+ * model sotto is using, never a routing placeholder), the rows (recommended first, then a
  * model in use that is not installed, then the installed others), each row's verdict line,
  * and a download's completed fraction. The sheet is a pure function of these, so they carry
  * the display logic and the assertions.

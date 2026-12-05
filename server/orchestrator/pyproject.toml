@@ -5,11 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "sotto-orchestrator"
 version = "0.1.0"
-description = "SOTTO Python orchestrator: a FastAPI service exposing an OpenAI-compatible surface."
+description = "sotto Python orchestrator: a FastAPI service exposing an OpenAI-compatible surface."
 readme = "README.md"
 requires-python = ">=3.13"
 license = { text = "AGPL-3.0-only" }
-authors = [{ name = "SOTTO" }]
+authors = [{ name = "sotto" }]
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",

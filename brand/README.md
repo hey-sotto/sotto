@@ -1,15 +1,15 @@
-# Sotto brand assets
+# sotto brand assets
 
 The canonical logo, delivered by the designer and cleaned for the repo. The mark is a
 "shush in a speech bubble": a finger-to-lips profile read as negative space inside a
-chat bubble whose three dots are amber. It fuses the two things that define Sotto, a
+chat bubble whose three dots are amber. It fuses the two things that define sotto, a
 voice product (bubble, dots) that keeps what you say private (the shush).
 
 ## Vector sources (the source of truth)
 
 | File | What it is |
 |------|------------|
-| `sotto-lockup.svg` | Full horizontal lockup: mark + "Sotto" wordmark + "Private. Self-hosted." Near-black background baked in. |
+| `sotto-lockup.svg` | Full horizontal lockup: mark + "sotto" wordmark + "Private. Self-hosted." Near-black background baked in. |
 | `sotto-mark.svg` | The mark alone, transparent, tight viewBox. Full colour (cream silhouette + amber dots). |
 | `sotto-mark-mono.svg` | The mark as a single colour via `currentColor`, for template / tinted contexts. |
 | `sotto-icon.svg` | App-icon tile: the mark centred on a near-black rounded square (macOS squircle radius). |

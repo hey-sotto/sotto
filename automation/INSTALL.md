@@ -1,4 +1,4 @@
-# Running the SOTTO engine locally (unattended)
+# Running the sotto engine locally (unattended)
 
 This drives the autonomous engine from your own machine instead of a cloud
 routine. Your local `gh` does all the GitHub writes, so there is no cloud-auth

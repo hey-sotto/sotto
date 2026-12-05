@@ -25,7 +25,7 @@ import com.doyledit.sotto.voice.VoiceEngines
 import com.doyledit.sotto.voice.WakeWord
 
 /**
- * The interaction service that makes Sotto eligible to be the phone's assistant (issue #289,
+ * The interaction service that makes sotto eligible to be the phone's assistant (issue #289,
  * part of the voice-invocation epic #282). Android requires an app claiming
  * [android.app.role.RoleManager.ROLE_ASSISTANT] to publish one of these, guarded by
  * `BIND_VOICE_INTERACTION` so only the system may bind it, with an XML descriptor naming the
@@ -50,14 +50,14 @@ class SottoVoiceInteractionService : VoiceInteractionService() {
     }
 
     companion object {
-        // The system binds exactly one interaction service while Sotto holds the assistant role,
-        // so a bound instance means "Sotto is the active assistant" and showSession is available.
+        // The system binds exactly one interaction service while sotto holds the assistant role,
+        // so a bound instance means "sotto is the active assistant" and showSession is available.
         @Volatile
         private var instance: SottoVoiceInteractionService? = null
 
         /**
          * Ask the bound assistant to draw the voice overlay over the current app. Returns false
-         * when Sotto is not the active assistant (no service is bound), so the caller can fall
+         * when sotto is not the active assistant (no service is bound), so the caller can fall
          * back to the in-app path. Safe to call from any process context: it forwards to the
          * assistant service instance, which is the one the background-activity-start rules exempt.
          */
@@ -88,7 +88,7 @@ class SottoVoiceInteractionSessionService : VoiceInteractionSessionService() {
  * on-device voice loop the in-app voice mode uses ([VoiceOverlay]); [VoiceOverlaySessionHost]
  * supplies the view-tree owners a `ComposeView` needs outside an activity.
  *
- * Both a background "Hey Sotto" (through [SottoVoiceInteractionService.showSession]) and an assist
+ * Both a background "Hey sotto" (through [SottoVoiceInteractionService.showSession]) and an assist
  * gesture land here, so the two invocation paths share one overlay UI.
  *
  * The session owns its own [OnDeviceDictation] and [OnDeviceTts] because it is a separate window

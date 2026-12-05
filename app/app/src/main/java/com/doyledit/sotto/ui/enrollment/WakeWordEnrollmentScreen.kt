@@ -53,7 +53,7 @@ import com.doyledit.sotto.voice.enroll.VoiceDistinctiveness
 import com.doyledit.sotto.voice.enroll.VoiceMatchStrength
 
 /**
- * Wake-word enrollment (issue #390): the owner says "Hey Sotto" a few times, and the app both
+ * Wake-word enrollment (issue #390): the owner says "Hey sotto" a few times, and the app both
  * tunes the detection threshold to their voice and (optionally) registers a voiceprint for the
  * voice-match gate. Reachable from first-run onboarding and from the wake-word status screen.
  *
@@ -142,9 +142,9 @@ private fun IntroBody(
 ) {
     Spacer(Modifier.height(8.dp))
     PhaseBadge(Icons.Filled.GraphicEq, MaterialTheme.colorScheme.primary)
-    Heading("Teach Sotto your voice")
+    Heading("Teach sotto your voice")
     Body(
-        "Say \"Hey Sotto\" a few times. Sotto learns how sensitively to listen for your voice, " +
+        "Say \"Hey sotto\" a few times. sotto learns how sensitively to listen for your voice, " +
             "your microphone, and this room, so the wake word fires for you and not for the TV.",
     )
     if (!state.micGranted) {
@@ -164,7 +164,7 @@ private fun ListeningBody(
 ) {
     Spacer(Modifier.height(8.dp))
     PhaseBadge(Icons.Filled.Mic, MaterialTheme.colorScheme.primary)
-    Heading(if (state.advanced) "Adjust the threshold" else "Say “Hey Sotto”")
+    Heading(if (state.advanced) "Adjust the threshold" else "Say “Hey sotto”")
     if (!state.advanced) {
         Note("Pronounced “SOH-toe” (like “so” + “toe”).")
         CaptureProgress(state.captured, state.target)
@@ -242,7 +242,7 @@ private fun VoiceMatchStrengthCard(distinctiveness: VoiceDistinctiveness) {
             }
             VoiceDistinctivenessChart(distinctiveness)
             Text(
-                "Your \"Hey Sotto\" stood apart from $rejected% of a reference set of other voices. " +
+                "Your \"Hey sotto\" stood apart from $rejected% of a reference set of other voices. " +
                     "This is a personalization aid, not a lock: a similar voice or a recording can " +
                     "still get through, so sensitive actions always ask you to confirm.",
                 style = MaterialTheme.typography.bodySmall,

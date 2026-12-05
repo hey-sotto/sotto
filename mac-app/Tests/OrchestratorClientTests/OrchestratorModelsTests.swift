@@ -6,7 +6,7 @@ import Foundation
 import XCTest
 
 /// The model-management half of the data-plane client (`docs/specs/api.md` section
-/// 6.1): the Sotto `{models, active, recommended, evaluations_url, loaded}` listing,
+/// 6.1): the sotto `{models, active, recommended, evaluations_url, loaded}` listing,
 /// the model in use, and the newline-delimited download stream.
 final class OrchestratorModelsTests: XCTestCase {
     private func makeClient(_ transport: FakeHTTPTransport) -> OrchestratorClient {

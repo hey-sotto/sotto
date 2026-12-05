@@ -1,6 +1,6 @@
 # sotto-sidecar
 
-The SOTTO iroh transport daemon. One Rust binary owns the iroh endpoint and the
+The sotto iroh transport daemon. One Rust binary owns the iroh endpoint and the
 node identity, and exposes a local control socket so the Python orchestrator, the
 Kotlin app, and the Swift mac-app all speak one transport implementation rather
 than per-language FFI.

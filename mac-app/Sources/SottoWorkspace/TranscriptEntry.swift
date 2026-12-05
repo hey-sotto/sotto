@@ -12,7 +12,7 @@ import OrchestratorClient
 public enum TranscriptAuthor: Sendable, Equatable, Hashable {
     /// The human.
     case user
-    /// Sotto.
+    /// sotto.
     case assistant
     /// A stored system instruction.
     case system
@@ -47,7 +47,7 @@ public enum TranscriptAuthor: Sendable, Equatable, Hashable {
     public var label: String {
         switch self {
         case .user: "You"
-        case .assistant: "Sotto"
+        case .assistant: "sotto"
         case .system: "System"
         case .tool: "Tool"
         case let .other(role): role.capitalized

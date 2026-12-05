@@ -104,7 +104,7 @@ private data class StepCopy(
  * Arguments:
  *     onFinished: Leave onboarding for the conversation.
  *     onPair: Open the pairing screen (the QR + SAS ceremony).
- *     onEnroll: Open wake-word enrollment for the optional "Hey Sotto" step.
+ *     onEnroll: Open wake-word enrollment for the optional "Hey sotto" step.
  */
 @Composable
 fun OnboardingScreen(
@@ -329,7 +329,7 @@ private val STEP_COPY: Map<OnboardingStep, StepCopy> =
         OnboardingStep.Welcome to
             StepCopy(
                 icon = Icons.Filled.GraphicEq,
-                title = "Welcome to Sotto",
+                title = "Welcome to sotto",
                 body =
                     "A voice assistant that runs on hardware you own. Your phone listens, your " +
                         "Mac thinks, and the link between them is encrypted end to end. No third " +
@@ -351,9 +351,9 @@ private val STEP_COPY: Map<OnboardingStep, StepCopy> =
         OnboardingStep.WakeWord to
             StepCopy(
                 icon = Icons.Filled.RecordVoiceOver,
-                title = "\"Hey Sotto\"",
+                title = "\"Hey sotto\"",
                 body =
-                    "Optional. Say \"Hey Sotto\" a few times so Sotto can tune the wake word to " +
+                    "Optional. Say \"Hey sotto\" a few times so sotto can tune the wake word to " +
                         "your voice and this room, and (if you like) only wake for you. You can " +
                         "always set this up later from Settings.",
                 primary = "Set up the wake word",
@@ -365,13 +365,13 @@ private val STEP_COPY: Map<OnboardingStep, StepCopy> =
                 icon = Icons.Filled.Notifications,
                 title = "Notifications",
                 body =
-                    "Sotto posts one quiet ongoing notification while the link to your Mac is " +
+                    "sotto posts one quiet ongoing notification while the link to your Mac is " +
                         "up, so you can always see when it is connected. It also tells you when " +
                         "a reply lands, when an action needs your OK, and when something went " +
                         "wrong, all only while you are elsewhere.",
                 primary = "Allow notifications",
                 secondary = "Not now",
-                declined = "Not granted. Sotto will run silently, with nothing in your shade.",
+                declined = "Not granted. sotto will run silently, with nothing in your shade.",
             ),
         OnboardingStep.NotificationListener to
             StepCopy(
@@ -391,7 +391,7 @@ private val STEP_COPY: Map<OnboardingStep, StepCopy> =
                 body =
                     "If your Mac's store is encrypted, its key lives on your phone. Restore it " +
                         "from the backup file you saved, before pairing, so this phone unlocks " +
-                        "your Mac with the right key. New to Sotto? Skip this.",
+                        "your Mac with the right key. New to sotto? Skip this.",
                 primary = "Restore from a backup",
                 secondary = "Skip",
                 satisfiedNote = "This phone has a store key",
@@ -401,7 +401,7 @@ private val STEP_COPY: Map<OnboardingStep, StepCopy> =
                 icon = Icons.Filled.Link,
                 title = "Pair with your Mac",
                 body =
-                    "Scan the code shown by Sotto on your Mac, then check that both screens show " +
+                    "Scan the code shown by sotto on your Mac, then check that both screens show " +
                         "the same six digits. That is what gives this phone a Mac to dial, by its " +
                         "public key and nothing else.",
                 primary = "Scan the code",
@@ -414,7 +414,7 @@ private val STEP_COPY: Map<OnboardingStep, StepCopy> =
                 title = "You are set up",
                 body =
                     "Every tool is off until you switch it on. Open Tools & permissions whenever " +
-                        "you want to give Sotto something new to do, and Settings to pair or " +
+                        "you want to give sotto something new to do, and Settings to pair or " +
                         "re-pair a Mac.",
                 primary = "Start talking",
                 secondary = null,
@@ -432,7 +432,7 @@ private fun shizukuCopy(grant: ShizukuGrantState): StepCopy {
         body =
             if (unavailable) {
                 "Optional, and only for the ADB-level tools such as toggling system settings. " +
-                    "They need the separate Shizuku app, started by you. Nothing else in Sotto " +
+                    "They need the separate Shizuku app, started by you. Nothing else in sotto " +
                     "depends on it, so you can set it up another day."
             } else {
                 "Optional, and only for the ADB-level tools such as toggling system settings. " +

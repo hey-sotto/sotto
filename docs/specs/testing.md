@@ -1,10 +1,10 @@
-# Sotto testing and verification contract
+# sotto testing and verification contract
 
-> Status: living contract. This document is authoritative for how Sotto work is tested, tiered, and accepted. When it disagrees with `docs/index.html`, the design page is the intent and this file should be corrected. Update this file in the same PR that changes the behavior it describes.
+> Status: living contract. This document is authoritative for how sotto work is tested, tiered, and accepted. When it disagrees with `docs/index.html`, the design page is the intent and this file should be corrected. Update this file in the same PR that changes the behavior it describes.
 
 ## 0. Why this document exists
 
-Sotto is built by autonomous agents and humans working from the same GitHub issue queue (see `docs/plans/autonomous-execution.md`). An agent can write and run code, but it cannot speak into a phone, hold a Mac mini, judge whether a reply "sounds right," or decide that recall quality is good enough to ship. This contract draws the line between what a machine may close on its own and what it must hand to a person, and it pins the golden-path tests that prove each milestone actually works.
+sotto is built by autonomous agents and humans working from the same GitHub issue queue (see `docs/plans/autonomous-execution.md`). An agent can write and run code, but it cannot speak into a phone, hold a Mac mini, judge whether a reply "sounds right," or decide that recall quality is good enough to ship. This contract draws the line between what a machine may close on its own and what it must hand to a person, and it pins the golden-path tests that prove each milestone actually works.
 
 The contract is written so that two independent agents, one implementing the client side and one implementing the server side, can build against it and produce compatible code without further coordination. Where a wire format or payload shape matters, it is given concretely with an example.
 
@@ -29,7 +29,7 @@ A test is only `test:ci` if a fresh CI runner with no secrets and no hardware ca
 
 ### `test:hardware`: needs the real machine
 
-Runs to an objective pass/fail, but only on real Sotto hardware: a Mac mini (Apple Silicon) for Metal and the Neural Engine, or a Linux + NVIDIA box for the in-container GPU path. No human judgment is required to read the result, but a human (or a self-hosted hardware runner) must execute it.
+Runs to an objective pass/fail, but only on real sotto hardware: a Mac mini (Apple Silicon) for Metal and the Neural Engine, or a Linux + NVIDIA box for the in-container GPU path. No human judgment is required to read the result, but a human (or a self-hosted hardware runner) must execute it.
 
 Belongs here:
 
@@ -250,12 +250,12 @@ FastAPI serves this with a `StreamingResponse` over an async generator; the test
 
 ## 7. The iroh sidecar contract (transport)
 
-Transport is iroh: peer-to-peer QUIC, dialed by the Mac's 32-byte Ed25519 public key (the iroh `NodeId`/`EndpointId`), with a self-hostable relay used only as a fallback when direct hole-punching fails. This is not Tailscale, not Mullvad, and not a system VPN. iroh 1.0 ships official Swift, Kotlin, and Python bindings, but Sotto deliberately does **not** use per-language FFI. Instead there is **one small Rust sidecar daemon** that owns the iroh endpoint and exposes a local IPC socket. The Python orchestrator, the Kotlin app, and the Swift supervisor are all clients of that one sidecar. One Rust implementation, tested once.
+Transport is iroh: peer-to-peer QUIC, dialed by the Mac's 32-byte Ed25519 public key (the iroh `NodeId`/`EndpointId`), with a self-hostable relay used only as a fallback when direct hole-punching fails. This is not Tailscale, not Mullvad, and not a system VPN. iroh 1.0 ships official Swift, Kotlin, and Python bindings, but sotto deliberately does **not** use per-language FFI. Instead there is **one small Rust sidecar daemon** that owns the iroh endpoint and exposes a local IPC socket. The Python orchestrator, the Kotlin app, and the Swift supervisor are all clients of that one sidecar. One Rust implementation, tested once.
 
 ### Local socket
 
 - The sidecar listens on a local socket: a Unix domain socket on macOS/Linux (`$SOTTO_SIDECAR_SOCK`, default `~/.sotto/sidecar.sock`), and the platform-appropriate local channel on Android. It never binds a public network interface.
-- The orchestrator and apps connect to this socket. The socket is the only Sotto-internal API boundary that crosses the iroh transport.
+- The orchestrator and apps connect to this socket. The socket is the only sotto-internal API boundary that crosses the iroh transport.
 
 ### Auth: peer public-key allowlist
 
@@ -342,7 +342,7 @@ Realized as `test:ci` in `app/app/src/test/java/com/doyledit/sotto/chat/`. `Gold
 
 `test:manual` (milestone acceptance): a person runs the real app against a real Mac over iroh, selects a project, types a message, and watches the reply render token-by-token in the Compose UI. A clean chatbot before it ever hears you.
 
-`test:manual` (chat organization, phone): on the project screen, each note's teal dot sits on the middle of the note's first line at the smallest and the largest system font scale, and on a note that wraps to several lines; saying "Hey Sotto" twice makes two separate hidden chats under the drawer's Voice commands row, neither in Recents; "New chat in this project" files its first turn's chat under that project. Make private or Move on a shared chat that wrote notes asks first, naming how many notes leave the project, and Cancel changes nothing; a project group stays expanded or collapsed across a rotation; a duplicate project named "default" left by an old restart shows nowhere as a project, its chats under Recents.
+`test:manual` (chat organization, phone): on the project screen, each note's teal dot sits on the middle of the note's first line at the smallest and the largest system font scale, and on a note that wraps to several lines; saying "Hey sotto" twice makes two separate hidden chats under the drawer's Voice commands row, neither in Recents; "New chat in this project" files its first turn's chat under that project. Make private or Move on a shared chat that wrote notes asks first, naming how many notes leave the project, and Cancel changes nothing; a project group stays expanded or collapsed across a rotation; a duplicate project named "default" left by an old restart shows nowhere as a project, its chats under Recents.
 
 ### Phase 3: voice loop: spoken-in to spoken-out
 
@@ -352,7 +352,7 @@ Realized as `test:ci` on both sides of the tunnel. The server slice is the singl
 
 `test:hardware` + `test:manual` (milestone acceptance): a person speaks into a real phone; Parakeet V3 on the Neural Engine transcribes; a real Gemma reasons; Kokoro streams audio home; the person hears a natural spoken reply that starts within the latency budget and contains no markdown artifacts. Barge-in is judged by feel. This is the canonical spoken-in to spoken-out acceptance and it is irreducibly human.
 
-Audio-format note for cross-agent compatibility: captured audio is shipped compressed over the tunnel and is ephemeral (transcribe, act, discard). Kokoro is served via Kokoro-FastAPI's OpenAI-compatible `POST /v1/audio/speech`, which can stream PCM/Opus/mp3/wav; Sotto streams so playback starts on the first sentence. The exact on-the-wire codec (Opus is the default candidate for the compressed uplink) is pinned in the audio spec, not here; this contract only asserts that the `test:ci` slice round-trips fixtures and the `test:manual` slice is judged by ear.
+Audio-format note for cross-agent compatibility: captured audio is shipped compressed over the tunnel and is ephemeral (transcribe, act, discard). Kokoro is served via Kokoro-FastAPI's OpenAI-compatible `POST /v1/audio/speech`, which can stream PCM/Opus/mp3/wav; sotto streams so playback starts on the first sentence. The exact on-the-wire codec (Opus is the default candidate for the compressed uplink) is pinned in the audio spec, not here; this contract only asserts that the `test:ci` slice round-trips fixtures and the `test:manual` slice is judged by ear.
 
 ### Phase 4: assistant role and tools: permitted low-risk call, high-risk consent gate, audit trail
 

@@ -139,7 +139,7 @@ struct ModelRowsTests {
 
         await model.load()
 
-        #expect(model.headerText == "Sotto is using gemma4:26b-mlx")
+        #expect(model.headerText == "sotto is using gemma4:26b-mlx")
     }
 }
 

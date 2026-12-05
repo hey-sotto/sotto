@@ -7,7 +7,7 @@ import com.doyledit.sotto.voice.WakeWordEngine
 
 /**
  * A [WakeWordEngine] built on the openWakeWord front-end plus a phrase-trained classifier,
- * replacing the sherpa open-vocabulary keyword spotter that under-triggered on "Hey Sotto"
+ * replacing the sherpa open-vocabulary keyword spotter that under-triggered on "Hey sotto"
  * (its own maintainers rate the English model under 10% recognition). The tensor calls live
  * behind [OwwTensorRuntime]; this class owns the streaming buffer/window math, which is the
  * bug-prone part and is unit-tested with a fake runtime.
@@ -120,7 +120,7 @@ class OpenWakeWordEngine(
 
     companion object {
         /** The label a detection reports (the WakeWordEngine "spotted phrase"). */
-        const val DEFAULT_PHRASE: String = "Hey Sotto"
+        const val DEFAULT_PHRASE: String = "Hey sotto"
 
         /** Samples per streaming hop: 80 ms at 16 kHz. */
         const val HOP: Int = 1280

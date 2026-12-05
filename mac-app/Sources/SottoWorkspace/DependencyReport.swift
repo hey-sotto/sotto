@@ -45,7 +45,7 @@ public enum DependencyID: String, Sendable, CaseIterable, Identifiable {
         case .ollama:
             "Install Ollama from ollama.com, or with `brew install ollama`."
         case .orchestrator, .sidecar:
-            "Reinstall Sotto: this helper ships inside the app bundle."
+            "Reinstall sotto: this helper ships inside the app bundle."
         case .model:
             "Choose and download one in the next step."
         }
@@ -80,7 +80,7 @@ public struct DependencyCheck: Sendable, Equatable, Identifiable {
     public let status: DependencyStatus
     /// Where it was found, or why the answer is what it is.
     public let detail: String
-    /// For the model engine only: how its version compares with the one Sotto is tested
+    /// For the model engine only: how its version compares with the one sotto is tested
     /// with. Never affects `status`, so a mismatch cannot block first run.
     public let engine: EngineStatus?
 

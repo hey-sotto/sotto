@@ -107,7 +107,7 @@ def to_sync_url(db_url: str) -> str:
     The store is synchronous, so an async driver name in the URL (for example
     ``sqlite+aiosqlite`` or ``postgresql+asyncpg``) is rewritten to its sync
     counterpart. A driver-less ``postgresql://`` URL is pinned to ``psycopg``, the
-    driver SOTTO ships, since SQLAlchemy would otherwise default it to the absent
+    driver sotto ships, since SQLAlchemy would otherwise default it to the absent
     psycopg2 and fail late. URLs already naming a sync driver pass through
     unchanged.
 

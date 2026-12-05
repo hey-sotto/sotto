@@ -31,7 +31,7 @@ import com.doyledit.sotto.assist.AssistantRoleStatus
 /**
  * The assistant-role section of settings (issue #289): where the role stands, and the one
  * button that asks for it. Holding the role is what makes the assist gesture (a long-press of
- * home, the power-button gesture) open Sotto from anywhere, lets the wake-word service bring
+ * home, the power-button gesture) open sotto from anywhere, lets the wake-word service bring
  * the app up from the background, and lets spoken replies route as assistant audio.
  *
  * The role is granted outside the app (the assistant is picked in system settings, since the
@@ -81,7 +81,7 @@ internal fun AssistantRoleCard(modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.Filled.RecordVoiceOver, contentDescription = null)
-                Text("  Choose Sotto in system settings")
+                Text("  Choose sotto in system settings")
             }
         }
     }
@@ -89,7 +89,7 @@ internal fun AssistantRoleCard(modifier: Modifier = Modifier) {
 
 private fun statusLabel(status: AssistantRoleStatus): String =
     when (status) {
-        AssistantRoleStatus.HELD -> "Sotto is your assistant"
+        AssistantRoleStatus.HELD -> "sotto is your assistant"
         AssistantRoleStatus.AVAILABLE -> "Another app is your assistant"
         AssistantRoleStatus.UNSUPPORTED -> "Unavailable on this device"
     }
@@ -97,10 +97,10 @@ private fun statusLabel(status: AssistantRoleStatus): String =
 private fun statusDetail(status: AssistantRoleStatus): String =
     when (status) {
         AssistantRoleStatus.HELD ->
-            "The assist gesture opens Sotto, and spoken replies play as assistant audio."
+            "The assist gesture opens sotto, and spoken replies play as assistant audio."
         AssistantRoleStatus.AVAILABLE ->
-            "Pick Sotto as the digital assistant in system settings. Until then, reach it from " +
-                "this app, and expect “Hey Sotto” to work only while Sotto is already on screen."
+            "Pick sotto as the digital assistant in system settings. Until then, reach it from " +
+                "this app, and expect “Hey sotto” to work only while sotto is already on screen."
         AssistantRoleStatus.UNSUPPORTED ->
-            "This device offers no assistant role, so Sotto opens from the app itself."
+            "This device offers no assistant role, so sotto opens from the app itself."
     }

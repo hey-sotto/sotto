@@ -1,6 +1,6 @@
 # Google Play closed test
 
-Everything needed to put Sotto in front of Play's closed testers. The application id is
+Everything needed to put sotto in front of Play's closed testers. The application id is
 `com.doyledit.sotto` and becomes permanent on the first upload.
 
 | File | What it is |
@@ -42,7 +42,7 @@ jarsigner -keystore <KEYSTORE> -sigalg SHA256withRSA -digestalg SHA-256 \
 
 ## Console steps, in order
 
-1. Create the app: name `Sotto`, default language English, App, Free. Accept the declarations.
+1. Create the app: name `sotto`, default language English, App, Free. Accept the declarations.
 2. Set up your app > App access: choose "All or some functionality is restricted" and paste the App access
    text from `policy-audit.md`. Record the review video first.
 3. Ads: No ads.
@@ -52,7 +52,7 @@ jarsigner -keystore <KEYSTORE> -sigalg SHA256withRSA -digestalg SHA-256 \
    Publish the docs first, so the URL resolves.
 7. Foreground services: declare `specialUse` and `microphone` with the text and videos from `policy-audit.md`.
 8. Sensitive app permissions: SMS and Call Log declaration for `SEND_SMS`. Choose "Default Assistant handler".
-   The app offers and sends texts only while Sotto holds the Assistant role (audit risk 2).
+   The app offers and sends texts only while sotto holds the Assistant role (audit risk 2).
 9. Other declarations the Console lists (government app, financial features, health): No.
 10. Store listing: text from `listing.md`, icon, feature graphic, screenshots.
 11. Testing > Closed testing > Create track. Add testers (email list or Google Group). Create release,

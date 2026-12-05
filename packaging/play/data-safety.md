@@ -8,7 +8,7 @@ that is end-to-end encrypted so that nobody but sender and recipient can read it
 
 ## The position, and why
 
-Sotto's authors operate no server. Everything the phone sends goes to the user's own Mac over an
+sotto's authors operate no server. Everything the phone sends goes to the user's own Mac over an
 end-to-end-encrypted QUIC connection, directly or through a relay that only sees ciphertext. Audio and
 contacts are processed on the phone. Chat text and tool results go only to the user's own Mac, which the
 on-device and end-to-end-encrypted exemptions can cover. The one exception is Device or other IDs: the

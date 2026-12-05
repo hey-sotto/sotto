@@ -371,7 +371,7 @@ def test_tuning_note_names_tuned_models_and_the_rule(make_row, make_comparison):
     note = render_tuning_note(c)
     assert "<code>a:1b</code>" in note and "<code>b:1b</code>" not in note
     assert (
-        "Some models ship with a short block of notes that Sotto adds to their prompt, after "
+        "Some models ship with a short block of notes that sotto adds to their prompt, after "
         "the persona and before the current context. The notes are written against a separate "
         "tuning set that shares no task with the scored suite, so a model is never tuned on the "
         "tasks it is scored on. Notes ship only if, on paired untuned and tuned runs of the same "

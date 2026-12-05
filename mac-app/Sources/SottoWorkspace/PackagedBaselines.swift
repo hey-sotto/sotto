@@ -7,7 +7,7 @@ import OrchestratorClient
 /// The reference eval reports staged into the app bundle at build time
 /// (`docs/plans/2026-08-13-sotto-eval.md` Phase F, `scripts/package.sh`).
 ///
-/// Every model measured on Sotto's own reference host ships with its report, so a
+/// Every model measured on sotto's own reference host ships with its report, so a
 /// fresh install can show its quality numbers with no orchestrator, no live model,
 /// and no wait. Having a baseline says nothing about which model is recommended: that
 /// comes only from the server's `recommended` (`ModelRow.isRecommended`). Every packaged report carries

@@ -175,7 +175,7 @@ class Chat:
         project_id: Identifier of the owning project, or None for a loose chat.
         title: Human-readable chat title, or None.
         created_at: Unix timestamp (seconds) when the chat was created.
-        origin: Where the chat started: ``app`` or ``wake`` (the "Hey Sotto"
+        origin: Where the chat started: ``app`` or ``wake`` (the "Hey sotto"
             overlay).
         hidden: Whether the chat is kept out of the chat list (a wake chat that
             has not become a conversation yet).

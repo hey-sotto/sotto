@@ -1,4 +1,4 @@
-# SearXNG settings for Sotto's web_search tool.
+# SearXNG settings for sotto's web_search tool.
 #
 # Layered over SearXNG's defaults. Only five engines run: three private web
 # engines, Wikipedia for infobox summaries, and the Open-Meteo weather engine.

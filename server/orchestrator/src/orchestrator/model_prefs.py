@@ -28,7 +28,7 @@ _ACTIVE_KEY = "active"
 def resolve_selected_model(
     *, persisted: str | None, configured: str | None, recommended: str
 ) -> str:
-    """Choose the model Sotto runs, from its three possible sources.
+    """Choose the model sotto runs, from its three possible sources.
 
     Arguments:
         persisted: The model picked in an app, saved in the preferences file.

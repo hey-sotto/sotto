@@ -118,7 +118,7 @@ struct EngineCheckerTests {
         }
     }
 
-    @Test("an engine Sotto launches is read from the binary's own --version")
+    @Test("an engine sotto launches is read from the binary's own --version")
     func managedUsesBinary() async throws {
         let transport = VersionTransport(.version("1.1.1"))
         let process = FakeProcess(output: "ollama version is 9.9.9\n")
@@ -131,7 +131,7 @@ struct EngineCheckerTests {
         #expect(transport.urls.isEmpty)
     }
 
-    @Test("the binary is asked at Sotto's own address, so a foreign server cannot answer for it")
+    @Test("the binary is asked at sotto's own address, so a foreign server cannot answer for it")
     func childGetsOllamaHost() async throws {
         let process = FakeProcess(output: "ollama version is 9.9.9\n")
         let (checker, dir) = try makeChecker(process: process)

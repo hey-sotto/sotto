@@ -45,7 +45,7 @@ def test_privacy_page_passes_the_docs_build() -> None:
 
 
 def test_title_names_the_privacy_policy(html: str) -> None:
-    assert "<title>Sotto Privacy Policy</title>" in html
+    assert "<title>sotto Privacy Policy</title>" in html
 
 
 def test_home_page_footer_links_to_the_policy() -> None:

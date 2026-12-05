@@ -10,7 +10,7 @@ import org.junit.Test
 import java.util.Random
 
 /**
- * The on-device enrollment audio augmenter (issue #390): it degrades a captured "Hey Sotto" into a
+ * The on-device enrollment audio augmenter (issue #390): it degrades a captured "Hey sotto" into a
  * noisy, reverberant variant so the enrolled set matches the owner in more conditions. Pinned:
  * it preserves length, actually changes the signal, keeps the output bounded, is deterministic for
  * a fixed seed (so it is testable), and does not choke on empty input.

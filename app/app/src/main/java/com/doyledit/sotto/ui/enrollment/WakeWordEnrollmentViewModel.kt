@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Drives wake-word enrollment (issue #390): the owner says "Hey Sotto" a few times, and from that
+ * Drives wake-word enrollment (issue #390): the owner says "Hey sotto" a few times, and from that
  * one pass the app both calibrates the detection threshold to their voice, mic, and room, and
  * (optionally, if a speaker model is staged) registers a voiceprint for the voice-match gate.
  *

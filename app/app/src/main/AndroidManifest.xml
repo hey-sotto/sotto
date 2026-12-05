@@ -17,7 +17,7 @@
          hours per 24 on Android 15, and this link is meant to stay up. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <!-- The wake-word foreground service listens for "Hey Sotto" on-device, so it holds the
+    <!-- The wake-word foreground service listens for "Hey sotto" on-device, so it holds the
          microphone while it runs and declares the microphone service type (the system then
          shows the microphone indicator the whole time). Off by default; started only when the
          user turns the wake word on. -->
@@ -56,7 +56,7 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Sotto">
-        <!-- singleTop so a second assist gesture (or a wake) on an already-visible Sotto is
+        <!-- singleTop so a second assist gesture (or a wake) on an already-visible sotto is
              delivered to onNewIntent instead of stacking another copy of the conversation. -->
         <activity
             android:name=".MainActivity"
@@ -68,7 +68,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- The assist gesture (issue #289). The system routes it through the voice
-                 interaction session when Sotto holds the role; this filter also catches the
+                 interaction session when sotto holds the role; this filter also catches the
                  direct ACTION_ASSIST launches (a launcher affordance, an OEM gesture). -->
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
@@ -89,7 +89,7 @@
                 android:value="Standing encrypted link to the user's own paired Mac for phone-side tool calls and sync" />
         </service>
 
-        <!-- Listens on-device for "Hey Sotto" so a turn can start hands-free (issue #288).
+        <!-- Listens on-device for "Hey sotto" so a turn can start hands-free (issue #288).
              Started only when the user turns the wake word on and the microphone permission is
              granted; the microphone service type keeps the system indicator lit while it runs. -->
         <service
@@ -110,7 +110,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- The assistant role (issue #289). The system binds this to make Sotto the phone's
+        <!-- The assistant role (issue #289). The system binds this to make sotto the phone's
              assistant, so the assist gesture reaches it from anywhere and spoken replies may
              route as assistant audio. exported=true so the system server can bind it; the
              signature-level BIND_VOICE_INTERACTION permission is the real gate. -->
@@ -134,7 +134,7 @@
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
         <!-- Named by the assistant descriptor because Android requires an interaction service to
-             publish a recognizer in its own package. Sotto recognizes speech in-app and declines
+             publish a recognizer in its own package. sotto recognizes speech in-app and declines
              system recognition requests (see SottoRecognitionService). -->
         <service
             android:name=".assist.SottoRecognitionService"

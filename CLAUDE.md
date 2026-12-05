@@ -3,7 +3,7 @@
 Guidance for Claude Code and other agents working in this repository. This is the
 canonical project guide. `AGENTS.md` points here.
 
-## What Sotto is
+## What sotto is
 
 A fully private, self-hosted voice assistant and chatbot. A GrapheneOS Android phone
 is the microphone and the hands; a Mac mini at home is the brain; a direct,
@@ -181,7 +181,7 @@ second model resident beside the served one); do not put one back.
 - **Naming**: name a component by its local role. The orchestrator package is `orchestrator`, not `sotto_orchestrator`. Do not prefix package, module, or directory names with the project name. A distribution name may keep the prefix (PyPI dist `sotto-orchestrator`).
 - **Kotlin** (`app/`): Jetpack Compose + Material 3, unidirectional state (MVI). See `app/CLAUDE.md`.
 - **Prose**: no em dashes anywhere (comments, docs, commit messages, issue and PR text). Use a period, comma, or parentheses instead. This applies to text drafted by subagents too.
-- **Branding**: the product name is **Sotto** in prose (the CLI, binary, package, and repo stay lowercase `sotto`; the `SOTTO_*` env-var prefix is unchanged). The wordmark may be stylized all-caps `SOTTO` in logotype positions only, with no trailing period. Palette: amber `#FFB454` primary on near-black `#0B0D10`, teal `#5FD3C4` for connected/safe, coral `#FF8C6B` for sensitive/error (system UI only, never in the logo). The Android theme (`SottoTheme`/`Color.kt`) and `docs/index.html` must stay in sync.
+- **Branding**: the product name is always lowercase, **sotto**, wherever a person sees it: the logo wordmark, app labels, UI copy, notifications, errors, docs and prose, including at the start of a sentence ("sotto runs on your Mac."). There is no capitalized or all-caps form. Identifiers keep their casing (`SottoTheme`, `SOTTO_*`, `X-Sotto-*` headers, the `SOTTO` data directory, license headers). Text the model reads (persona and system prompts, the `[Sotto: ...]` turn note) is a separate surface and keeps `Sotto` until a prompt change is evaluated. Palette: amber `#FFB454` primary on near-black `#0B0D10`, teal `#5FD3C4` for connected/safe, coral `#FF8C6B` for sensitive/error (system UI only, never in the logo). The Android theme (`SottoTheme`/`Color.kt`) and `docs/index.html` must stay in sync.
 - **Logo**: the source of truth is [`brand/`](brand/) (`brand/README.md` is the guide, `brand/*.svg` the sources, `brand/build-icons.sh` regenerates the rasters). It is wired into the macOS app icon, the Android launcher, the docs site, and both sitrep dashboards. The macOS menu-bar item stays the live `WaveformGlyph`, not the static mark.
 
 ## Commits, branches, versioning
@@ -212,6 +212,6 @@ These apply across the repo. Component-specific traps are in the component guide
 - **No public attack surface.** Peers authenticate each other by public key with no hosted control plane. The only optional infrastructure is a relay that forwards ciphertext. The Mac exposes no internet-facing endpoint. Do not add one.
 - **Audio is ephemeral.** Transcribe, act, discard. Only the rolling text context is kept. Do not add audio persistence.
 - **No phone number reaches the Mac from the phone.** Contacts resolve on the phone; the resolved number lives only in what the phone executes and shows. See `app/CLAUDE.md`.
-- **Models are Gemma 4** (real, released April 2026; verify tags before changing them). Sotto runs one server model, by default `gemma4:31b-mlx` at Q4, and the phone keeps `gemma4:e4b` on-device. Never hardcode the server tag in the loop, and never name the recommended model in code anywhere but `eval/comparison/v1/comparison.json` (with `verdict.DEFAULT_RECOMMENDED` as its fallback; `docs/quickstart.md` carries a test-guarded copy). The mini's model must be an `*-mlx` tag on an MLX-capable Ollama, and the mini is pinned to Ollama 0.40.19 (`pinned_engine` in `comparison.json`). Details in `server/orchestrator/CLAUDE.md`.
+- **Models are Gemma 4** (real, released April 2026; verify tags before changing them). sotto runs one server model, by default `gemma4:31b-mlx` at Q4, and the phone keeps `gemma4:e4b` on-device. Never hardcode the server tag in the loop, and never name the recommended model in code anywhere but `eval/comparison/v1/comparison.json` (with `verdict.DEFAULT_RECOMMENDED` as its fallback; `docs/quickstart.md` carries a test-guarded copy). The mini's model must be an `*-mlx` tag on an MLX-capable Ollama, and the mini is pinned to Ollama 0.40.19 (`pinned_engine` in `comparison.json`). Details in `server/orchestrator/CLAUDE.md`.
 - **Everything is public.** The repo and the Pages site are world-readable, and so are issues, PRs and Actions logs. Do not put anything sensitive in `docs/`, a commit, a workflow log or an issue.
 - **The `CLAUDE.md` files are tracked** via a `!CLAUDE.md` negation in `.gitignore` that overrides the global ignore. Keep it that way.

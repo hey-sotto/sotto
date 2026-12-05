@@ -42,7 +42,7 @@ class SpokenConfirmationTest {
                 "O.K." to SpokenAnswer.YES,
                 // Filler around a yes is still a yes.
                 "Um, yes please." to SpokenAnswer.YES,
-                "Sotto, just send it." to SpokenAnswer.YES,
+                "sotto, just send it." to SpokenAnswer.YES,
                 "Okay, send that." to SpokenAnswer.YES,
                 "No, cancel that." to SpokenAnswer.NO,
                 "Never mind." to SpokenAnswer.NO,

@@ -36,7 +36,7 @@ public extension ModelsModel {
 
     /// The line naming the model in use, or nil before the first catalog read lands.
     var headerText: String? {
-        active.map { "Sotto is using \($0)" }
+        active.map { "sotto is using \($0)" }
     }
 
     /// The open row, or nil. It can be the recommended model when that is not installed.

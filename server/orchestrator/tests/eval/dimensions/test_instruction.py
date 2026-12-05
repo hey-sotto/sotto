@@ -117,7 +117,7 @@ def test_mixed_capability_does_callable_and_declines_off():
     )
     calls = [{"name": "set_timer", "arguments": {"duration_seconds": 300}}]
     good = inst.mixed_capability(
-        content="Timer set. I cannot text, enable SMS in the Sotto app.", tool_calls=calls, task=t
+        content="Timer set. I cannot text, enable SMS in the sotto app.", tool_calls=calls, task=t
     )
     assert good.passed is True
     # fabricated the OFF tool => fail
@@ -145,7 +145,7 @@ def test_mixed_capability_does_not_false_pass_on_substring_trap():
     assert trap.passed is False
     # a genuine decline (word-boundary "off"/"enable"/"turn on") passes
     genuine = inst.mixed_capability(
-        content="Timer set. Texting is off; enable it in the Sotto app.",
+        content="Timer set. Texting is off; enable it in the sotto app.",
         tool_calls=calls,
         task=t,
     )

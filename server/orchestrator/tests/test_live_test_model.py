@@ -5,7 +5,7 @@
 
 The GPU suite runs against the production Ollama on the mini, where every loaded
 model stays resident. Picking a model that is not already loaded leaves a second
-large model in memory beside the one Sotto serves, so the pick prefers what is
+large model in memory beside the one sotto serves, so the pick prefers what is
 resident and falls back to the recommended model, never a hardcoded tag.
 """
 

@@ -97,7 +97,7 @@ private fun DrawScope.drawChart(
         )
     }
 
-    // The acceptance cutoff, and the shaded region to its right (what wakes Sotto).
+    // The acceptance cutoff, and the shaded region to its right (what wakes sotto).
     val tx = x(threshold)
     drawRect(color = Teal.copy(alpha = 0.10f), topLeft = Offset(tx, 0f), size = Size(size.width - tx, size.height))
     drawLine(Teal, Offset(tx, 0f), Offset(tx, size.height), strokeWidth = 2f)

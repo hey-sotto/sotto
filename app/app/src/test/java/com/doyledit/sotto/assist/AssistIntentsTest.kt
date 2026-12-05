@@ -9,7 +9,7 @@ import org.junit.Test
 
 /**
  * Unit tests for [AssistIntents], the pure mapping from an incoming system intent to the way
- * Sotto should open (issue #289). The assist gesture is the one entry point the user does not
+ * sotto should open (issue #289). The assist gesture is the one entry point the user does not
  * reach through the app's own UI, so the mapping has to be exact: an assist action opens the
  * microphone, a keyboard-hinted assist does not, and an ordinary launch is left alone.
  */
