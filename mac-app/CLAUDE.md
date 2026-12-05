@@ -344,17 +344,13 @@ native macOS runner (no Xcode on Linux).
   the README). It then requires a `vX.Y.Z` tag, `VERSION` equal to it, and its commit an ancestor
   of `origin/main`, and outputs one SHA that `dmg` and `apk` check out.
 - The in-file `if`, tag checks and preflight are consistency guards, not a boundary against
-  someone who can push a branch (`--ref <branch>` runs that branch's copy). The real boundary is
-  owner setup (the `sotto-ops` README): a single-writer private repo, the signing runner
-  registered to it alone (a runner group limited to
-  `hey-sotto/sotto-ops/.github/workflows/release.yml@refs/heads/main` where groups exist), the
-  dedicated runner user, and two repository secrets that expire within 30 days.
-- Release privilege: no job holds a write permission on `sotto-ops`, and every checkout of this
-  repo uses `persist-credentials: false`. `resolve` and `publish` run on hosted runners, so no
-  token ever sits on the signing machine. Only `publish` (`needs: [resolve, dmg, apk]`, no
-  repository code) writes, through `SOTTO_RELEASES_TOKEN` (contents: write on this repo only).
-  It fills a draft and creates one only when no release exists; it fails on a published release
-  and never overwrites its assets. A 401 from either token means it has expired.
+  someone who can push a branch. The real boundary is owner setup (the `sotto-ops` README):
+  single-writer private repo, signing runner registered to it alone, dedicated runner user, two
+  repository secrets that expire within 30 days.
+- Release privilege: no job can write to `sotto-ops`; checkouts of this repo use
+  `persist-credentials: false`; no token sits on the signing machine. Only the hosted `publish`
+  job writes, through `SOTTO_RELEASES_TOKEN`: it fills or creates a draft, fails on a published
+  release, never overwrites assets. A 401 from either token means it has expired.
 - The release pipeline's tests live in `sotto-ops`. Canaries here: the Gradle wrapper jar's pin
   (`test_the_gradle_wrapper_jar_matches_the_pin_in_sotto_ops`) and the Python the ops dmg job
   installs (`test_packaging.py`).
@@ -373,9 +369,8 @@ native macOS runner (no Xcode on Linux).
 
 ## Updater
 
-- The `Updater` library is sotto's own. It keeps Sparkle's appcast format and Ed25519 scheme (an
-  existing Sparkle feed works) but not the framework: `mac-app` has no Xcode project, and
-  Sparkle's embedded, signed XPC services could not be verified by any CI job here.
+- The `Updater` library is sotto's own: Sparkle's appcast format and Ed25519 scheme, not the
+  framework, whose signed XPC services no CI job here (no Xcode project) could verify.
 - The trust anchor is the signature, never the feed or download host. An item with no
   `sparkle:edSignature`, a non-HTTPS enclosure, or bytes the bundle key did not sign is refused
   before anything touches disk. **Do not add an install path that skips that check.**
@@ -395,5 +390,5 @@ native macOS runner (no Xcode on Linux).
 
 ## Keeping this file current
 
-Edit this file in the same PR as the code it describes. Replace stale lines instead of appending
-new ones. Record current behavior and traps, not history. Keep it under 400 lines.
+Edit it in the same PR as the code it describes. Replace stale lines, record current behavior and
+traps (not history), and keep it under 400 lines.

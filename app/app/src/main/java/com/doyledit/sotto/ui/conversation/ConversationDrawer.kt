@@ -110,7 +110,7 @@ fun ConversationDrawer(
 
 @Composable
 private fun DrawerHeader() {
-    // The wordmark is styled all-caps; spoken it has to be the name, not six letters.
+    // Spoken as the name, so TalkBack says the word rather than spelling it out.
     Text(
         "sotto",
         style = MaterialTheme.typography.headlineSmall,
