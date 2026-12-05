@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.42.0] - 2026-12-05
+
+### Changed
+
+- feat: prepare the Google Play listing and app bundle (#55) (@doyled-it)
+
 ## [0.41.2] - 2026-12-05
 
 ### Changed
