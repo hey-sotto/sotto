@@ -25,8 +25,12 @@ data class AboutInfo(
     /** The project's license, which the AGPL requires this build to state. */
     val license: String get() = LICENSE
 
+    /** The published privacy policy, which Google Play requires to be reachable from inside the app. */
+    val privacyPolicyUrl: String get() = PRIVACY_POLICY_URL
+
     private companion object {
         const val LICENSE = "AGPL-3.0-only"
+        const val PRIVACY_POLICY_URL = "https://sotto.doyled-it.com/privacy.html"
     }
 }
 

@@ -25,11 +25,26 @@ class CapabilityProbeTest {
         permissions: Set<String> = emptySet(),
         notifications: Boolean = false,
         shizuku: Boolean = false,
+        assistant: Boolean = true,
     ) = CapabilityProbe(
         permissions = { it in permissions },
         notifications = FakeNotifications(notifications),
         shizuku = { shizuku },
+        holdsAssistant = { assistant },
     )
+
+    @Test
+    fun smsIsReportedOnlyWhileSottoHoldsTheAssistantRole() {
+        val permission = setOf(SmsToolExecutor.SEND_SMS_PERMISSION, RecipientResolver.READ_CONTACTS_PERMISSION)
+
+        val held = probe(permissions = permission, assistant = true).snapshot()
+        val lost = probe(permissions = permission, assistant = false).snapshot()
+
+        assertTrue(Capability.SMS in held.granted)
+        assertFalse("the Mac must stop offering send_sms", Capability.SMS in lost.granted)
+        // The role gates texting only.
+        assertTrue(Capability.CONTACTS in lost.granted)
+    }
 
     @Test
     fun freshInstallReportsOnlyTheCapabilitiesNoGrantGates() {

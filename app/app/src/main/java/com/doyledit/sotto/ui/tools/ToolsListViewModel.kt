@@ -9,6 +9,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.doyledit.sotto.assist.AssistantRoleController
+import com.doyledit.sotto.tools.Capability
 import com.doyledit.sotto.tools.CapabilityProbe
 import com.doyledit.sotto.tools.CatalogTool
 import com.doyledit.sotto.tools.ToolCatalogSource
@@ -38,6 +40,7 @@ data class ToolRiskGroup(
  *     granted: The capability keys the phone holds right now.
  *     blocked: Capability keys whose runtime permission was denied with no dialog left to show,
  *         so only the system settings page can grant them.
+ *     assistantHeld: Whether Sotto is the phone's default assistant. Texting is offered only then.
  */
 data class ToolsListState(
     val loading: Boolean = true,
@@ -46,6 +49,7 @@ data class ToolsListState(
     val error: String? = null,
     val granted: Set<String> = emptySet(),
     val blocked: Set<String> = emptySet(),
+    val assistantHeld: Boolean = true,
 ) {
     /** [tools] grouped by risk, lowest tier first, skipping tiers with no tool. */
     val groups: List<ToolRiskGroup>
@@ -58,8 +62,19 @@ data class ToolsListState(
     fun statusOf(tool: CatalogTool): String = toolStatusLabel(tool, granted)
 
     /** The row prompt for a grant [tool] is missing, or null (see [companionAccessNote]). */
-    fun accessNoteOf(tool: CatalogTool): String? = companionAccessNote(tool, granted, blocked)
+    fun accessNoteOf(tool: CatalogTool) = companionAccessNote(tool, granted, blocked).takeUnless { needsRole(tool) }
+
+    /** The row note explaining that [tool] needs the assistant role, or null when it does not. */
+    fun assistantNoteOf(tool: CatalogTool): String? = ASSISTANT_NOTE.takeIf { needsRole(tool) }
+
+    private fun needsRole(tool: CatalogTool) = !assistantHeld && tool.needsAssistantRole()
 }
+
+private const val ASSISTANT_NOTE =
+    "Texting needs Sotto set as your default assistant. Tap to open assistant settings."
+
+/** Whether [this] sends texts, which Google Play allows only for the default assistant. */
+internal fun CatalogTool.needsAssistantRole(): Boolean = runsOnPhone && capability == Capability.SMS
 
 /** What tapping a row's "Contacts access off" line does. */
 sealed interface AllowAction {
@@ -83,7 +98,10 @@ sealed interface AllowAction {
  *     grantedCapabilities: The capability keys the phone holds right now, read fresh.
  *     onCapabilitiesChanged: Tells the tool loop a grant may have moved, so it re-reports.
  *     blockedStore: Remembers the permissions the system will no longer ask for, across restarts.
+ *     holdsAssistantRole: Whether Sotto is the default assistant right now, read fresh. The SMS
+ *         tool is neither enabled nor granted while it is false.
  */
+@Suppress("LongParameterList")
 class ToolsListViewModel(
     private val source: ToolCatalogSource,
     val enabledTools: StateFlow<Set<String>>,
@@ -91,11 +109,16 @@ class ToolsListViewModel(
     private val grantedCapabilities: () -> Set<String>,
     private val onCapabilitiesChanged: () -> Unit,
     private val blockedStore: BlockedGrantStore,
+    private val holdsAssistantRole: () -> Boolean,
 ) : ViewModel() {
     private val mutableState =
         MutableStateFlow(
             grantedCapabilities().let { granted ->
-                ToolsListState(granted = granted, blocked = blockedStore.load() - granted)
+                ToolsListState(
+                    granted = granted,
+                    blocked = blockedStore.load() - granted,
+                    assistantHeld = holdsAssistantRole(),
+                )
             },
         )
 
@@ -109,7 +132,9 @@ class ToolsListViewModel(
     /** Read the catalog again, keeping what is listed until the new answer lands. */
     fun refresh() {
         viewModelScope.launch {
-            mutableState.update { it.copy(loading = true, granted = grantedCapabilities()) }
+            mutableState.update {
+                it.copy(loading = true, granted = grantedCapabilities(), assistantHeld = holdsAssistantRole())
+            }
             try {
                 val loaded = source.load()
                 mutableState.update {
@@ -147,7 +172,14 @@ class ToolsListViewModel(
      * annotated `(permission needed)` (section 2.2). The catalog's own `capability` key names
      * the grant, so this covers every tool the Mac lists, not a fixed set.
      */
-    fun permissionsFor(tool: CatalogTool): List<String> = runtimePermissions(tool.capability)
+    fun permissionsFor(tool: CatalogTool) = runtimePermissions(tool.capability.takeIf { canEnable(tool) })
+
+    /**
+     * Whether the user may switch [tool] on. Texting needs Sotto to be the default assistant
+     * (Google Play allows `SEND_SMS` only then), so it cannot be enabled, and its permission is
+     * never requested, until that role is held.
+     */
+    fun canEnable(tool: CatalogTool): Boolean = !tool.needsAssistantRole() || mutableState.value.assistantHeld
 
     /**
      * The runtime permissions [tool] is missing among its companions, for the row's "tap to
@@ -176,7 +208,7 @@ class ToolsListViewModel(
      * through its own signals, so it is not poked here.
      */
     fun onResume() {
-        mutableState.update { it.withGrants(grantedCapabilities()) }
+        mutableState.update { it.withGrants(grantedCapabilities()).copy(assistantHeld = holdsAssistantRole()) }
         blockedStore.save(mutableState.value.blocked)
     }
 
@@ -185,6 +217,7 @@ class ToolsListViewModel(
      * The settings page when the system has stopped asking, otherwise the request itself.
      */
     fun allowActionFor(tool: CatalogTool): AllowAction? {
+        if (!canEnable(tool)) return null
         val state = mutableState.value
         val missing = CapabilityProbe.companionCapabilities(tool.capability).filter { it !in state.granted }
         return when {
@@ -217,6 +250,7 @@ class ToolsListViewModel(
                         grantedCapabilities = toolLoop::grantedCapabilities,
                         onCapabilitiesChanged = toolLoop::notifyCapabilitiesChanged,
                         blockedStore = BlockedGrantStore.forContext(context.applicationContext),
+                        holdsAssistantRole = { AssistantRoleController.forContext(context).holdsRole },
                     )
                 }
             }

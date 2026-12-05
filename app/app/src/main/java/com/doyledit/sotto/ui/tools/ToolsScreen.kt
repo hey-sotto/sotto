@@ -10,6 +10,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.doyledit.sotto.assist.AssistantRoleSettings
 import com.doyledit.sotto.tools.CatalogTool
 import com.doyledit.sotto.tools.ShizukuGrantState
 import com.doyledit.sotto.ui.a11y.SpokenText
@@ -82,20 +84,20 @@ fun ToolsScreen(
     // The result only re-probes; a denial leaves the tool enabled but not callable, by design.
     val context = LocalContext.current
     val permissionLauncher = rememberPermissionLauncher(listViewModel)
+    val openAssistantSettings: () -> Unit = { context.openAssistantSettings() }
     val onToggle: (CatalogTool, Boolean) -> Unit = { tool, on ->
-        listViewModel.setEnabled(tool.name, on)
-        val permissions = if (on) listViewModel.permissionsFor(tool) else emptyList()
-        if (permissions.isNotEmpty()) permissionLauncher.launch(permissions.toTypedArray())
+        if (on && !listViewModel.canEnable(tool)) {
+            // Texting is offered only to the default assistant: send the user to set it instead.
+            openAssistantSettings()
+        } else {
+            listViewModel.setEnabled(tool.name, on)
+            val permissions = if (on) listViewModel.permissionsFor(tool) else emptyList()
+            if (permissions.isNotEmpty()) permissionLauncher.launch(permissions.toTypedArray())
+        }
     }
     // A tool enabled before the app asked for its companion grant (contacts, for texting and
     // calling) never sees the enable-time dialog, so its row offers the grant itself.
-    val onAllow: (CatalogTool) -> Unit = { tool ->
-        when (val action = listViewModel.allowActionFor(tool)) {
-            is AllowAction.Request -> permissionLauncher.launch(action.permissions.toTypedArray())
-            AllowAction.OpenSettings -> context.openAppSettings()
-            null -> Unit
-        }
-    }
+    val onAllow: (CatalogTool) -> Unit = { allow(listViewModel.allowActionFor(it), permissionLauncher, context) }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -130,6 +132,7 @@ fun ToolsScreen(
                     isEnabled = { it in enabled },
                     list = list,
                     onAllow = onAllow,
+                    onOpenAssistantSettings = openAssistantSettings,
                     onToggle = onToggle,
                 )
             }
@@ -216,12 +219,14 @@ private fun CatalogNotice(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun ToolGroup(
     group: ToolRiskGroup,
     isEnabled: (String) -> Boolean,
     list: ToolsListState,
     onAllow: (CatalogTool) -> Unit,
+    onOpenAssistantSettings: () -> Unit,
     onToggle: (CatalogTool, Boolean) -> Unit,
 ) {
     val title = riskTitle(group.risk)
@@ -236,6 +241,12 @@ private fun ToolGroup(
             group.tools.forEach { tool ->
                 val enabled = isEnabled(tool.name)
                 ToolRow(tool, enabled, list.statusOf(tool)) { onToggle(tool, it) }
+                list.assistantNoteOf(tool)?.let { note ->
+                    TextButton(
+                        onClick = onOpenAssistantSettings,
+                        modifier = Modifier.padding(start = 28.dp),
+                    ) { Text(note) }
+                }
                 list.accessNoteOf(tool)?.takeIf { enabled }?.let { note ->
                     TextButton(
                         onClick = { onAllow(tool) },
@@ -303,6 +314,23 @@ private tailrec fun Context.findActivity(): Activity? =
         is ContextWrapper -> baseContext.findActivity()
         else -> null
     }
+
+private fun allow(
+    action: AllowAction?,
+    launcher: ActivityResultLauncher<Array<String>>,
+    context: Context,
+) {
+    when (action) {
+        is AllowAction.Request -> launcher.launch(action.permissions.toTypedArray())
+        AllowAction.OpenSettings -> context.openAppSettings()
+        null -> Unit
+    }
+}
+
+private fun Context.openAssistantSettings() {
+    val intent = AssistantRoleSettings.requestIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { startActivity(intent) }
+}
 
 private fun Context.openAppSettings() {
     val intent =

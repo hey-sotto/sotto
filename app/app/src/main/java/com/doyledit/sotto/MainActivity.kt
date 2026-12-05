@@ -17,6 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.doyledit.sotto.assist.AssistIntents
 import com.doyledit.sotto.assist.AssistInvocations
 import com.doyledit.sotto.settings.AppPreferencesStore
+import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.ui.SottoNavHost
 import com.doyledit.sotto.ui.theme.SottoTheme
 
@@ -59,6 +60,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ToolLoopService.start(this)
+        // The Assistant role moves in system settings; re-report if it did while we were away.
+        ToolLoop.getInstance(applicationContext).onAppForeground()
     }
 
     // A gesture on an already-running Sotto arrives here (the activity is singleTop), so the

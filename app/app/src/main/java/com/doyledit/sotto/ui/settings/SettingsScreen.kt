@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.ui.settings
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -210,6 +212,14 @@ private fun AboutSection(state: SettingsUiState) {
         LabeledValue("Package", state.about.packageName)
         LabeledValue("License", state.about.license)
         LabeledValue("Project", "sotto.doyled-it.com")
+        val context = LocalContext.current
+        OutlinedButton(
+            onClick = {
+                val view = Intent(Intent.ACTION_VIEW, Uri.parse(state.about.privacyPolicyUrl))
+                runCatching { context.startActivity(view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Privacy policy") }
         Text(
             "Sotto runs on hardware you own. No third-party service sees your audio, your text, " +
                 "or your intent.",

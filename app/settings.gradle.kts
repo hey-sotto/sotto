@@ -30,3 +30,16 @@ dependencyResolutionManagement {
 
 rootProject.name = "SOTTO"
 include(":app")
+
+// The on-device speech models (about 590 MB) exceed the Play base module limit, so a bundle
+// build moves them into the install-time asset pack :modelpack (app/CLAUDE.md, "Play bundle").
+// An APK build keeps them in the base assets, because an APK has no asset packs. A bundle task
+// on the command line turns the pack on; -Psotto.modelAssetPack=true or =false overrides it.
+val wantsModelPack =
+    providers.gradleProperty("sotto.modelAssetPack").map { it.toBoolean() }.getOrElse(
+        gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") },
+    )
+gradle.extra["sotto.modelAssetPack"] = wantsModelPack
+if (wantsModelPack) {
+    include(":modelpack")
+}

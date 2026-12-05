@@ -60,6 +60,7 @@ class ToolsListViewModelTest {
     private val persisted = mutableListOf<Pair<String, Boolean>>()
     private var granted = emptySet<String>()
     private var capabilityPokes = 0
+    private var assistantHeld = true
 
     private fun viewModel(
         client: ToolCatalogClient,
@@ -72,6 +73,7 @@ class ToolsListViewModelTest {
         grantedCapabilities = { granted },
         onCapabilitiesChanged = { capabilityPokes += 1 },
         blockedStore = blockedStore,
+        holdsAssistantRole = { assistantHeld },
     )
 
     @Test
@@ -153,6 +155,45 @@ class ToolsListViewModelTest {
             assertEquals(SmsToolExecutor.SEND_SMS_PERMISSION, vm.permissionsFor(sms).first())
             // Ungated and special-access capabilities have no runtime permission to request.
             assertEquals(emptyList<String>(), vm.permissionsFor(battery))
+        }
+
+    @Test
+    fun smsIsOfferedOnlyWhileSottoIsTheAssistant() =
+        runTest {
+            assistantHeld = false
+            val vm = viewModel(FakeClient(everything))
+
+            assertFalse(vm.canEnable(sms))
+            assertEquals(emptyList<String>(), vm.permissionsFor(sms))
+            assertNull(vm.allowActionFor(sms))
+            assertNotNull(vm.state.value.assistantNoteOf(sms))
+            // Tools that do not text are untouched.
+            assertTrue(vm.canEnable(battery))
+            assertNull(vm.state.value.assistantNoteOf(battery))
+
+            assistantHeld = true
+            vm.onResume()
+
+            assertTrue(vm.canEnable(sms))
+            assertEquals(SmsToolExecutor.SEND_SMS_PERMISSION, vm.permissionsFor(sms).first())
+            assertNull(vm.state.value.assistantNoteOf(sms))
+        }
+
+    @Test
+    fun aLostAssistantRoleHidesTheContactsNoteOfAnEnabledSmsTool() =
+        runTest {
+            val vm = viewModel(FakeClient(everything))
+            enabled.value = setOf("send_sms")
+            granted = setOf("sms")
+            vm.onResume()
+            // Role held, contacts missing: the note is offered.
+            assertNotNull(vm.state.value.accessNoteOf(sms))
+
+            assistantHeld = false
+            vm.onResume()
+
+            assertNull("a tap on it would do nothing", vm.state.value.accessNoteOf(sms))
+            assertNotNull(vm.state.value.assistantNoteOf(sms))
         }
 
     @Test

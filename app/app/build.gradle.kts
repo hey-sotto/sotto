@@ -61,6 +61,15 @@ android {
         compose = true
     }
 
+    // A bundle build ships the big speech models as the install-time asset pack :modelpack
+    // (settings.gradle.kts) and leaves them out of the base module, which Play caps at 500 MB.
+    if (gradle.extra["sotto.modelAssetPack"] == true) {
+        assetPacks += ":modelpack"
+        androidResources {
+            ignoreAssetsPatterns += listOf("stt-en", "tts-en", "punct-en", "case-en")
+        }
+    }
+
     testOptions {
         // Let unmocked android.* calls (e.g. android.util.Log) return defaults in JVM unit
         // tests instead of throwing, so ViewModels can log without a Robolectric shadow.
@@ -86,6 +95,41 @@ val fastPathTestResources =
 android.sourceSets {
     getByName("main").assets.srcDir(fastPathAssets.map { it.destinationDir })
     getByName("test").resources.srcDir(fastPathTestResources.map { it.destinationDir })
+}
+if (gradle.extra["sotto.modelAssetPack"] == true) {
+    // Stage the pack's files before any bundle task reads them.
+    tasks.matching { it.name.startsWith("bundle") || it.name.startsWith("assetPack") }.configureEach {
+        dependsOn(":modelpack:stageModelPack")
+    }
+}
+// The pack decision is made from the command line before the task graph exists (settings.gradle.kts),
+// so it can disagree with the tasks that actually run: `assembleRelease bundleRelease` together, an
+// abbreviated `bR`, or -Psotto.modelAssetPack set the wrong way. Either mix ships a broken build (an
+// APK without the speech models, or an over-limit base module), so refuse it on the real graph.
+// Only the tasks AGP creates per variant count, so a custom task with a similar name cannot trip it.
+val variantNames = mutableSetOf<String>()
+androidComponents {
+    onVariants { variant -> variantNames += variant.name.replaceFirstChar { it.uppercase() } }
+}
+gradle.taskGraph.whenReady {
+    val appTasks = allTasks.filter { it.project.path == ":app" }.map { it.name }.toSet()
+    val apkTasks = variantNames.flatMap { listOf("assemble$it", "package$it") }.filter { it in appTasks }
+    val bundleTasks = variantNames.map { "bundle$it" }.filter { it in appTasks }
+    val packOn = gradle.extra["sotto.modelAssetPack"] == true
+    if (packOn && apkTasks.isNotEmpty()) {
+        throw GradleException(
+            "The model asset pack is on (a bundle task or -Psotto.modelAssetPack=true), but this build " +
+                "also runs APK tasks ($apkTasks). An APK has no asset packs, so it would ship without the " +
+                "speech models. Run bundleRelease and assembleRelease as separate Gradle invocations.",
+        )
+    }
+    if (!packOn && bundleTasks.isNotEmpty()) {
+        throw GradleException(
+            "The model asset pack is off but this build runs bundle tasks ($bundleTasks). The ~620 MB of " +
+                "speech models would stay in the base module, over Play's 500 MB limit. Spell the task " +
+                "out (bundleRelease) or pass -Psotto.modelAssetPack=true.",
+        )
+    }
 }
 tasks.named("preBuild") {
     dependsOn(fastPathAssets, fastPathTestResources)

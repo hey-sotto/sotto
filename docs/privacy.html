@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sotto Privacy Policy</title>
+<meta name="description" content="The Sotto privacy policy: what the phone app and the Mac handle, where data goes, and every network destination.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="favicon-16.png" sizes="16x16" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,900;1,9..144,500&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#0b0d10; --ink2:#11151b; --ink3:#161c25; --ink4:#1d2531;
+    --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.16);
+    --text:#e9e5d9; --muted:#97a0ab; --faint:#6c7682;
+    --amber:#ffb454; --amber2:#ffd9a0; --amberdim:rgba(255,180,84,.14);
+    --teal:#5fd3c4; --tealdim:rgba(95,211,196,.13);
+    --coral:#ff8c6b; --coraldim:rgba(255,140,107,.13);
+    --violet:#b69cff; --violetdim:rgba(182,156,255,.13);
+    --maxw:1080px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0; background:var(--ink); color:var(--text); font-family:"Hanken Grotesk",sans-serif; font-size:17px; line-height:1.65; -webkit-font-smoothing:antialiased;
+    background-image:linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px); background-size:34px 34px; background-position:center top;}
+  .wrap{max-width:var(--maxw); margin:0 auto; padding:0 26px}
+  a{color:var(--amber); text-decoration:none; border-bottom:1px solid rgba(255,180,84,.32); transition:.18s}
+  a:hover{color:var(--amber2); border-color:var(--amber2)}
+  code,.mono{font-family:"JetBrains Mono",monospace}
+  code{background:var(--ink3); border:1px solid var(--line); padding:.08em .42em; border-radius:5px; font-size:.84em; color:var(--amber2)}
+
+  .topnav{position:sticky; top:0; z-index:60; backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); background:rgba(11,13,16,.8); border-bottom:1px solid var(--line)}
+  .topnav .inner{max-width:var(--maxw); margin:0 auto; padding:12px 26px; display:flex; align-items:center; gap:14px}
+  .brand{font-family:"Fraunces",serif; font-weight:900; font-size:19px; letter-spacing:-.01em; color:var(--text); border:none; display:inline-flex; align-items:center; gap:9px}
+  .brandmark{width:24px; height:23px; display:block}
+  .heromark{width:clamp(84px,17vw,150px); height:auto; aspect-ratio:396/372; display:block; margin:0 0 18px}
+  .brand em{color:var(--amber); font-style:normal}
+  .tag{font-family:"JetBrains Mono",monospace; font-size:9.5px; letter-spacing:.2em; text-transform:uppercase; color:var(--faint); border:1px solid var(--line); padding:2px 8px; border-radius:20px}
+  .navlinks{margin-left:auto; display:flex; gap:16px; font-family:"JetBrains Mono",monospace; font-size:12px; overflow-x:auto; white-space:nowrap}
+  .navlinks a{color:var(--muted); border:none}
+  .navlinks a:hover{color:var(--amber)}
+  .navlinks .site{color:var(--faint)}
+  .navlinks a[aria-current]{color:var(--amber)}
+  @media(max-width:680px){ .navlinks{gap:13px; font-size:11px} .tag{display:none} }
+
+  header.mast{padding:64px 0 40px; border-bottom:1px solid var(--line); position:relative; overflow:hidden}
+  .mast .glow{position:absolute; inset:-40% 25% auto -10%; height:420px; background:radial-gradient(closest-side,rgba(255,180,84,.16),transparent 70%); filter:blur(8px); pointer-events:none}
+  h1.title{font-family:"Fraunces",serif; font-weight:900; font-size:clamp(42px,8vw,88px); line-height:.95; letter-spacing:-.025em; margin:0}
+  h1.title em{font-style:italic; font-weight:500; color:var(--amber)}
+  .sub{font-size:clamp(18px,2.4vw,24px); color:var(--muted); max-width:800px; margin:26px 0 0; line-height:1.5}
+  .sub b{color:var(--text); font-weight:600}
+  .ver{font-family:"JetBrains Mono",monospace; font-size:13px; color:var(--teal); margin:22px 0 0}
+
+  .rv{opacity:0; transform:translateY(14px); animation:rise .8s cubic-bezier(.2,.7,.2,1) forwards}
+  @keyframes rise{to{opacity:1; transform:none}}
+  .d1{animation-delay:.05s}.d2{animation-delay:.16s}.d3{animation-delay:.28s}.d4{animation-delay:.4s}
+  section{padding:46px 0; border-bottom:1px solid var(--line); scroll-margin-top:62px}
+  section:last-of-type{border-bottom:none}
+  h2{font-family:"Fraunces",serif; font-weight:700; font-size:clamp(25px,3.6vw,38px); line-height:1.1; letter-spacing:-.015em; margin:0 0 18px}
+  h3{font-family:"Fraunces",serif; font-weight:600; font-size:21px; margin:28px 0 8px; letter-spacing:-.01em}
+  p{margin:0 0 16px; max-width:76ch}
+  ul{margin:0 0 16px; padding-left:22px; max-width:76ch}
+  li{margin:0 0 8px}
+  .muted{color:var(--muted)}
+  .callout{border-left:2px solid var(--amber); background:var(--amberdim); border-radius:0 12px 12px 0; padding:16px 20px; margin:22px 0; font-size:15.5px; max-width:80ch}
+  .callout.teal{border-color:var(--teal); background:var(--tealdim)} .callout.coral{border-color:var(--coral); background:var(--coraldim)}
+  .callout .ct{font-family:"JetBrains Mono",monospace; font-size:11px; letter-spacing:.18em; text-transform:uppercase; display:block; margin-bottom:6px; color:var(--amber2)}
+  .callout.teal .ct{color:var(--teal)} .callout.coral .ct{color:var(--coral)}
+  .tablewrap{overflow-x:auto; margin:18px 0 20px; border:1px solid var(--line); border-radius:13px}
+  table{border-collapse:collapse; width:100%; font-size:14.5px; min-width:640px}
+  th,td{text-align:left; padding:13px 16px; border-bottom:1px solid var(--line); vertical-align:top}
+  thead th{font-family:"JetBrains Mono",monospace; font-size:11px; letter-spacing:.16em; text-transform:uppercase; color:var(--faint); background:var(--ink2)}
+  tbody tr:last-child td{border-bottom:none}
+  td b{color:var(--text)}
+  footer{padding:46px 0 80px; color:var(--faint); font-family:"JetBrains Mono",monospace; font-size:12.5px}
+  footer b{color:var(--muted); font-weight:500}
+  @media(prefers-reduced-motion:reduce){ .rv{animation:none; opacity:1; transform:none} *{transition:none !important} }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="sotto-mark" viewBox="442 199 396 372"><path fill="#e8ddca" d="M777.28,490.12c31.3-30.68,48.46-70.21,48.46-111.99c0-91.65-83.32-166.21-185.74-166.21 c-102.42,0-185.74,74.56-185.74,166.21c0,91.65,83.32,166.21,185.74,166.21c22.27,0,43.99-3.48,64.65-10.34l65.22,23.27 c1.52,0.54,3.1,0.81,4.66,0.81c3.32,0,6.59-1.19,9.16-3.44c3.79-3.31,5.49-8.43,4.45-13.35L777.28,490.12z M757.78,478.22 l-4.66,4.25l10.43,49.14l-58.81-20.99l-3.69,1.31c-9.33,3.31-18.92,5.82-28.71,7.55c0.24-6.41,0.76-17.22,1.73-26.12 c1.49-13.6-1.49-25.4-7.86-28.35c-6.38-2.95-13.31,4.3-13.31,4.3s0.24-18.97-7.65-22.48c-7.89-3.51-15.94,6.54-15.94,6.54 c1.2-9.33-0.72-16.74-9.48-19.77c-8.77-3.03-17.85,14.27-17.85,14.27s0.32-62.97,0-77.47c-0.32-14.51-14.98-11-17.69-7.65 c-2.71,3.35-7.49,88.95-8.13,98.52c-0.06,0.96-0.32,2.04-0.73,3.22c-6.61,19.1-33.23,20.27-42.25,2.18 c-4.3-8.62-5.25-15.74-5.25-19.91c0-8.05,3.91-7.81,15.14-8.61c11.24-0.8,16.18-3.51,19.61-10.84s-1.91-15.14-0.4-23.27 c1.51-8.13,9.01-11,8.69-14.67c-0.21-2.47-6.16-4.6-10.01-5.73c-0.98-0.29-1.06-1.64-0.12-2.04c2.1-0.88,5.19-2.32,9.09-4.51 c6.5-3.65,3.59-11.24,0.64-16.42c-2.95-5.18-2.87-9.09-2.87-9.09c1.12-7.01,20.72-4.78,22.96-21.68 c2.23-16.9-29.75-46.84-29.33-60.9c0.52-17.49,18.59-24.89,21.13-25.84c17.92-5.95,37.32-9.21,57.57-9.21 c90.26,0,163.69,64.67,163.69,144.17C803.69,415.66,787.39,451.2,757.78,478.22z"/><circle cx="641.12" cy="374.97" r="16.34" fill="#ffb454"/><circle cx="690.29" cy="374.97" r="16.34" fill="#ffb454"/><circle cx="739.45" cy="374.97" r="16.34" fill="#ffb454"/></symbol></svg>
+
+<nav class="topnav">
+  <div class="inner">
+    <a href="index.html#top" class="brand"><svg class="brandmark" aria-hidden="true"><use href="#sotto-mark"/></svg>SOTTO</a>
+    <span class="tag">Design</span>
+    <div class="navlinks">
+      <a href="index.html#overview">Overview</a>
+      <a href="index.html#architecture">Architecture</a>
+      <a href="index.html#networking">Network</a>
+      <a href="index.html#hardware">Hardware</a>
+      <a href="index.html#app">App</a>
+      <a href="index.html#wireframes">Wireframes</a>
+      <a href="index.html#deploy">Deploy</a>
+      <a href="index.html#roadmap" class="site">Roadmap</a>
+      <a href="evaluations.html">Evals</a>
+      <a href="privacy.html" aria-current="page">Privacy</a>
+      <a href="https://github.com/hey-sotto/sotto" class="site">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="mast" id="top">
+  <div class="glow"></div>
+  <div class="wrap">
+    <svg class="heromark rv d1" aria-hidden="true"><use href="#sotto-mark"/></svg>
+    <h1 class="title rv d2">Privacy <em>policy</em></h1>
+    <p class="sub rv d3">Sotto runs on two devices you own. <b>The people who make Sotto receive none of your data.</b> This page says what each device handles and every network address the software contacts.</p>
+    <p class="ver rv d4">Last updated December 4, 2026</p>
+  </div>
+</header>
+
+<section id="summary">
+  <div class="wrap">
+    <h2>The short version</h2>
+    <ul>
+      <li>Sotto has no accounts, no analytics, no advertising, and no crash reporting. The software contains no code that sends usage data to its authors.</li>
+      <li>Your voice is turned into text on your phone with models that ship inside the app. The audio is discarded once it is transcribed.</li>
+      <li>The text of your conversation goes from your phone to your own Mac over an end-to-end-encrypted connection. The Mac runs the language model and keeps your chats.</li>
+      <li>The one third party on the path is an optional relay that forwards encrypted bytes when your phone and Mac cannot reach each other directly. By default that relay is run by number0, the makers of iroh. It cannot read what it forwards.</li>
+    </ul>
+    <div class="callout teal">
+      <span class="ct">Who is responsible</span>
+      Sotto is open-source software (AGPL-3.0) published by the Sotto project. Because the authors never receive your data, there is nothing for the authors to delete on request. Your data sits on your phone and on your Mac, and you control both. Questions go to <code>privacy@sotto.doyled-it.com</code> or to the <a href="https://github.com/hey-sotto/sotto/issues">issue tracker</a>.
+    </div>
+  </div>
+</section>
+
+<section id="phone">
+  <div class="wrap">
+    <h2>What the phone app handles</h2>
+    <p>The phone is the microphone and the hands. These are the kinds of data it touches and what happens to each.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Data</th><th>Why</th><th>Where it goes</th></tr></thead>
+      <tbody>
+        <tr><td><b>Microphone audio</b></td><td>Push to talk, the "Hey Sotto" wake word, and the assistant gesture.</td><td>Recognized on the phone by bundled speech models. The audio is not stored and is not sent to the Mac in normal use. The wake word runs on the phone and listens only while you have switched it on.</td></tr>
+        <tr><td><b>Text of your conversation</b></td><td>The model needs it to answer.</td><td>Sent to your paired Mac over the encrypted link. Replies stream back and are spoken on the phone by a bundled voice.</td></tr>
+        <tr><td><b>Camera</b></td><td>Scanning the pairing QR code the Mac shows.</td><td>Each frame is decoded on the phone and not recorded or sent anywhere.</td></tr>
+        <tr><td><b>Contacts</b></td><td>Turning "text Mom" into a phone number, when you enable the text or call tools.</td><td>Names are matched on the phone. The Mac never receives a phone number from the contact book. The Mac sees the name you spoke and the tool result.</td></tr>
+        <tr><td><b>Calendar</b></td><td>Reading and adding events, when you enable the calendar tools.</td><td>Results the tool returns (event titles and times) go to your Mac so the model can answer. Nothing else leaves the phone.</td></tr>
+        <tr><td><b>Notifications</b></td><td>Reading your active notifications when you ask, if you grant notification access in Android settings.</td><td>A snapshot is read on demand and returned to your Mac as a tool result. The app does not keep a copy.</td></tr>
+        <tr><td><b>Clipboard</b></td><td>Reading or setting what you copied, when you enable the clipboard tools and ask for it.</td><td>The read tool returns the full clipboard text to your Mac as a tool result, and it is then stored in your chat history on the Mac. The write tool replaces the clipboard with the text you asked for. Nothing is read in the background.</td></tr>
+        <tr><td><b>Text messages and calls</b></td><td>Sending a text or placing a call after you confirm it, when you enable those tools.</td><td>The phone sends the message or starts the call. Sotto does not read your existing messages or your call log.</td></tr>
+        <tr><td><b>Voice match</b></td><td>Optional. Recognizing that it is you who said the wake word.</td><td>A voiceprint is kept in an encrypted file on the phone. It never leaves the phone.</td></tr>
+        <tr><td><b>Diagnostics log</b></td><td>A short local log of link events and timings so you can see why a turn was slow.</td><td>Stays on the phone for at most 7 days. It holds numbers and codes only, never words, names, or numbers you dialed. You can export or clear it.</td></tr>
+      </tbody>
+    </table></div>
+    <p>Every tool that acts on your phone is off until you turn it on, and the high-risk ones (texts, calls) ask for your confirmation each time. The settings screen has an Erase action that removes Sotto's local data from the phone and unpairs it.</p>
+    <p>The phone also stores, in app-private storage, the pairing record for your Mac, the key that unlocks your Mac's encrypted store (sealed by the Android Keystore), your tool settings, a count of how often you texted or called each contact (it only ranks contact names for speech recognition and never leaves the phone), and a short queue of exchanges the phone handled offline until they can be reported to your Mac.</p>
+  </div>
+</section>
+
+<section id="mac">
+  <div class="wrap">
+    <h2>What the Mac handles</h2>
+    <p>The Mac runs the language model and keeps your chats, projects, tool history, and (if you turn it on) memories in a database on its own disk. Nothing in that database is sent to the Sotto authors. By default the database is not encrypted by Sotto, so it is protected by your Mac's own disk security. You can switch on Sotto's at-rest encryption. The key then lives on your phone and the Mac holds it only in memory.</p>
+    <p>Memory recall is off by default. The language model runs on the Mac through Ollama, and by default prompts do not leave the machine.</p>
+  </div>
+</section>
+
+<section id="network">
+  <div class="wrap">
+    <h2>Every network destination</h2>
+    <p>This is the full list of places the software contacts. It was checked against the source code for the phone app, the Mac app, the orchestrator, and the transport sidecar. Anything not listed here is not contacted by Sotto itself.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Destination</th><th>From</th><th>What is sent</th><th>When</th></tr></thead>
+      <tbody>
+        <tr><td><b>Your Mac</b></td><td>Phone</td><td>Your conversation text, tool calls and results, sync records. End-to-end encrypted (QUIC with TLS 1.3), addressed by the Mac's public key and admitted only if the key is paired.</td><td>Whenever you use the assistant or the phone is paired.</td></tr>
+        <tr><td><b>iroh relay</b><br><span class="muted">default: <code>*.relay.n0.iroh.link</code> (number0)</span></td><td>Phone and Mac</td><td>Only encrypted packets that the relay forwards. The relay can see both devices' IP addresses, their public keys (including the phone's stable device public key), and the timing and size of traffic. It cannot read content. A relay you run yourself avoids number0 entirely.</td><td>When a direct connection is not possible. The Mac keeps a connection to its relay so the phone can find it. You can point both devices at a relay you run (the Mac's config and the phone's Settings), or turn relays off on the Mac so only direct connections work.</td></tr>
+        <tr><td><b>Ollama model registry</b></td><td>Mac</td><td>A request to download a model you chose. Ollama performs the download.</td><td>Only when you pull or switch to a model that is not yet on the Mac.</td></tr>
+        <tr><td><b>Search engines through a SearXNG you run</b><br><span class="muted">DuckDuckGo, Brave, Mojeek, Wikipedia, Open-Meteo</span></td><td>Mac</td><td>The search words, or the place name for a weather question, when the model decides to search.</td><td>Only if you set up web search (it needs <code>SOTTO_SEARXNG_URL</code>). It is off otherwise, and the supplied configuration avoids Google and Bing. Your Mac's IP address is visible to those sites.</td></tr>
+        <tr><td><b>Mac app update feed</b><br><span class="muted"><code>sotto.doyled-it.com/appcast.xml</code></span></td><td>Mac app</td><td>A request for the feed file, which reveals your IP address to the host (GitHub Pages) and the app version in the request. When an update is available, the download comes from GitHub Releases (<code>github.com/hey-sotto/sotto/releases</code>), which sees your IP address too. Downloads are checked against a signature before install.</td><td>Only in release builds that carry a feed address. A locally built app does not check.</td></tr>
+        <tr><td><b>Google Play</b></td><td>Phone</td><td>Handled by Google Play, not by Sotto, under Google's terms. This covers installing and updating the Android app.</td><td>When you install or update from Google Play.</td></tr>
+      </tbody>
+    </table></div>
+    <p>The phone app makes no network request other than the link to your Mac and the relay. It has no update checker, no model downloader, no analytics, and no advertising code. The speech models and the wake-word models are packaged inside the app, so nothing is fetched on first launch. The optional on-device chat model for use without your Mac is copied onto the phone by you and is not downloaded by the app.</p>
+    <p>The optional speech services on the Mac (Kokoro for text to speech and Parakeet or whisper.cpp for speech to text) are separate components. When you install one, it may fetch its own model files from its upstream source. Sotto does not send your audio or text to any of them beyond your Mac.</p>
+  </div>
+</section>
+
+<section id="website">
+  <div class="wrap">
+    <h2>This website</h2>
+    <p>These pages are served by GitHub Pages. They load three fonts (Fraunces, Hanken Grotesk, JetBrains Mono) from Google Fonts, so Google and GitHub see the IP address of anyone who opens a page. The pages have no analytics and no trackers, and Sotto sets no cookies. The download page asks the GitHub API for the newest release when it opens.</p>
+  </div>
+</section>
+
+<section id="permissions">
+  <div class="wrap">
+    <h2>Android permissions</h2>
+    <p>The Android app asks for these permissions. It requests each one in context, the first time a feature needs it, and keeps working without the ones you decline.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Permission</th><th>Used for</th></tr></thead>
+      <tbody>
+        <tr><td><b>Microphone</b></td><td>Speaking to Sotto, and the wake word if you turn it on.</td></tr>
+        <tr><td><b>Camera</b></td><td>Scanning the pairing code. Optional, because the pairing ticket can be pasted instead.</td></tr>
+        <tr><td><b>Network access</b></td><td>The encrypted link to your Mac and the relay.</td></tr>
+        <tr><td><b>Notifications</b></td><td>The persistent link notification and alerts such as a lost connection.</td></tr>
+        <tr><td><b>Foreground service (special use, microphone)</b></td><td>Keeping the link to your Mac attached while the app is in the background, and holding the microphone while the wake word is on.</td></tr>
+        <tr><td><b>Run at start</b></td><td>Prompting you to re-arm the wake word after a reboot or an update.</td></tr>
+        <tr><td><b>Contacts, Calendar, Send SMS, Phone call</b></td><td>The matching tools, only if you enable them, as described above.</td></tr>
+        <tr><td><b>Set alarm</b></td><td>The timer and alarm tools, handled by your clock app.</td></tr>
+        <tr><td><b>Notification access</b> (granted in Android settings)</td><td>The tool that reads your notifications when you ask.</td></tr>
+        <tr><td><b>Shizuku</b> (optional)</td><td>An advanced bridge that lets you grant extra phone controls to Sotto. It is off unless you set it up yourself.</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<section id="security">
+  <div class="wrap">
+    <h2>Security, retention, and your choices</h2>
+    <ul>
+      <li>The phone and Mac authenticate each other by public key. The Mac accepts only paired phones, and it opens no port to the internet.</li>
+      <li>Your data stays until you remove it. Delete chats from the app or the Mac, unpair a device from Settings, or use Erase on the phone. Removing the Mac's database removes the rest. Uninstalling the Android app removes everything the app stored.</li>
+      <li>If you turn on the Mac's at-rest encryption, keep a backup of the key from the phone's Settings. Without it the encrypted data cannot be recovered, by you or by anyone.</li>
+      <li>Sotto is not directed at children and has no age-specific features.</li>
+    </ul>
+    <h3>Changes to this policy</h3>
+    <p>If the software starts contacting a new destination or handling a new kind of data, this page changes in the same release, and the date at the top changes with it. The history is public in the project's repository.</p>
+    <h3>Contact</h3>
+    <p>Write to <code>privacy@sotto.doyled-it.com</code>, or open an issue at <a href="https://github.com/hey-sotto/sotto/issues">github.com/hey-sotto/sotto/issues</a>.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <p><b>Sotto</b> · open source under AGPL-3.0. <a href="index.html">Design</a> · <a href="privacy.html">Privacy policy</a> · <a href="https://github.com/hey-sotto/sotto">GitHub</a></p>
+  </div>
+</footer>
+
+</body>
+</html>

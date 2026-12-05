@@ -54,12 +54,14 @@ class SmsToolExecutorTest {
             listOf(ContactNumber("415-555-0123", "mobile"), ContactNumber("415-555-0124", "home")),
         )
 
+    @Suppress("LongParameterList")
     private fun executor(
         granted: Boolean = true,
         sender: SmsSender = RecordingSender(),
         contacts: List<ContactEntry> = emptyList(),
         contactsGranted: Boolean = true,
         history: ContactHistory = ContactHistory.NONE,
+        assistantHeld: Boolean = true,
     ): SmsToolExecutor =
         SmsToolExecutor(
             permissions = { permission ->
@@ -67,6 +69,7 @@ class SmsToolExecutorTest {
                     (contactsGranted && permission == RecipientResolver.READ_CONTACTS_PERMISSION)
             },
             sender = sender,
+            holdsAssistant = { assistantHeld },
             contacts = ContactResolver { contacts },
             history = history,
         )
@@ -163,6 +166,25 @@ class SmsToolExecutorTest {
             assertTrue(outcome is ToolOutcome.Unavailable)
             assertEquals("permission_missing", (outcome as ToolOutcome.Unavailable).code)
             assertTrue("a missing permission never sends", sender.sent.isEmpty())
+        }
+
+    @Test
+    fun withoutTheAssistantRoleExecuteNeverSends() =
+        runBlocking {
+            val sender = RecordingSender()
+            val outcome = executor(sender = sender, assistantHeld = false).execute("send_sms", textTo("+14155550123"))
+
+            assertEquals(ToolOutcome.Unavailable("assistant_role_required"), outcome)
+            assertTrue("a lost assistant role never sends", sender.sent.isEmpty())
+        }
+
+    @Test
+    fun withoutTheAssistantRolePrepareRefusesSoNoCardIsShown() =
+        runBlocking {
+            assertEquals(
+                ToolPreparation.Unavailable("assistant_role_required"),
+                executor(assistantHeld = false, contacts = listOf(mom)).prepare("send_sms", textTo("mom")),
+            )
         }
 
     @Test
@@ -306,7 +328,8 @@ class SmsToolExecutorTest {
     fun prepareLeavesAMissingRecipientForExecuteToReportWithoutReadingContacts() =
         runBlocking {
             val args = buildJsonObject { put("body", "hi") }
-            val neverRead = SmsToolExecutor({ true }, RecordingSender(), ContactResolver { error("book read") })
+            val neverRead =
+                SmsToolExecutor({ true }, RecordingSender(), { true }, ContactResolver { error("book read") })
 
             assertEquals(ToolPreparation.Ready(args), neverRead.prepare("send_sms", args))
         }

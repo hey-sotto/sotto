@@ -27,3 +27,6 @@ app/src/main/assets/kws-en/
 # pipeline (see scripts/wakeword). Not committed.
 app/src/main/assets/oww/
 /dist/
+
+# The model asset pack is staged from app/src/main/assets by :modelpack:stageModelPack.
+/modelpack/src/main/assets/

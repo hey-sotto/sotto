@@ -5,6 +5,7 @@ package com.doyledit.sotto.tools
 
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.doyledit.sotto.assist.AssistantRoleController
 import com.doyledit.sotto.diagnostics.AndroidDeviceContextSource
 import com.doyledit.sotto.diagnostics.DiagnosticsLog
 import com.doyledit.sotto.notify.Alerts
@@ -184,6 +185,18 @@ class ToolLoop private constructor(context: Context) {
      */
     fun notifyCapabilitiesChanged() {
         capabilitySignal.poke()
+    }
+
+    private val assistantRoleWatcher =
+        AssistantRoleWatcher(AssistantRoleController.forContext(appContext)::refreshHeld, ::notifyCapabilitiesChanged)
+
+    /**
+     * Called whenever the app comes to the foreground: re-reads the Assistant role (which moves in
+     * system settings, unobserved) and re-reports capabilities if it changed, so the Mac stops
+     * offering `send_sms` once the role is lost.
+     */
+    fun onAppForeground() {
+        assistantRoleWatcher.check()
     }
 
     private val opener =
