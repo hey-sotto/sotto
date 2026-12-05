@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.43.2] - 2026-12-05
+
+### Changed
+
+- fix(orchestrator): stop Lazy.get shadowing the wrapped store's get (#58) (@doyled-it)
+
 ## [0.43.1] - 2026-12-05
 
 ### Changed
