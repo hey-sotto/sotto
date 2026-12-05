@@ -84,10 +84,10 @@ def test_lazy_builds_once_on_first_use_and_close_before_build_opens_nothing() ->
     lazy.close()
     assert calls == []
     assert lazy.value == 7
-    assert lazy.get() is lazy.get()
+    assert lazy.resolve() is lazy.resolve()
     assert calls == [1]
     lazy.close()
-    assert lazy.get().closed
+    assert lazy.resolve().closed
 
 
 def test_panic_closes_a_built_memory_engine_without_the_derived_holder(
@@ -106,14 +106,14 @@ def test_panic_closes_a_built_memory_engine_without_the_derived_holder(
     url = f"sqlite+pysqlite:///{tmp_path / 'mem.db'}"
     stack: Lazy[tuple[object, None]] = Lazy(lambda: (build_memory_store(url), None))
     monkeypatch.setattr(main, "_memory_stack", stack)
-    monkeypatch.setattr(main, "memory_store", Lazy(lambda: stack.get()[0]))
+    monkeypatch.setattr(main, "memory_store", Lazy(lambda: stack.resolve()[0]))
 
     closers: list[object] = []
     monkeypatch.setattr(panic, "register_closer", closers.append)
     monkeypatch.setattr(panic, "register_epoch_bumper", lambda _bump: None)
     main._register_panic_teardown()
 
-    real = stack.get()[0]
+    real = stack.resolve()[0]
     assert isinstance(real, SqlMemoryStore)
     real.list_memories()  # checks a connection into the pool
     assert real._engine.pool.checkedin() == 1

@@ -15,10 +15,12 @@ import asyncio
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import cast
 
 import pytest
 
 from orchestrator import tool_projection
+from orchestrator.lazy import Lazy
 from orchestrator.sql_store import build_store
 from orchestrator.store import ChatStore, InMemoryChatStore
 from orchestrator.sync import Change, new_uuid7, tool_toggle_id
@@ -604,3 +606,14 @@ async def test_publish_tool_toggle_refuses_from_an_on_applied_hook() -> None:
     assert len(raised) == 1
     assert isinstance(raised[0], RuntimeError)
     assert "already holds the SyncHub ordering lock" in str(raised[0])
+
+
+async def test_backfill_works_over_a_lazy_wrapped_change_log(stores: Stores) -> None:
+    """The hub's store is a ``Lazy`` holder in the service; ``get(id)`` must reach it."""
+    lazy_log = cast("SyncStore", Lazy(lambda: stores.log))
+    stores.chat.set_tool_policy("web_search", "global", None, True, "always", updated_at=12.5)
+
+    published = await backfill_tool_policy(SyncHub(lazy_log), stores.chat, mac_device_id=MAC)
+
+    assert published == 1
+    assert await backfill_tool_policy(SyncHub(lazy_log), stores.chat, mac_device_id=MAC) == 0
