@@ -272,6 +272,13 @@ Voice, wake word, overlay and spoken confirmation: read
   `diagnostics_prefs` in `PREFERENCE_FILES` and the log in the eraser's live stores. The eraser calls
   `clear` from the main thread; a test pins the hop.
 
+## Play bundle
+
+- A bundle task (`:app:bundleRelease`) moves `stt-en`, `tts-en`, `punct-en`, `case-en` into the
+  install-time asset pack `:modelpack` (Play caps the base module at 500 MB; the models are 620 MB).
+  An APK build keeps them in base assets. `-Psotto.modelAssetPack=false` opts out. Not yet device-tested.
+  Signing stays outside Gradle. Listing, audit, Console steps: `packaging/play/`.
+
 ## Accessibility
 
 - TalkBack wording is pinned in `ui/a11y/SpokenText.kt` (pure, unit-tested), attached through

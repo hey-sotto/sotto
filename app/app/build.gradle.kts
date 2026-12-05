@@ -61,6 +61,15 @@ android {
         compose = true
     }
 
+    // A bundle build ships the big speech models as the install-time asset pack :modelpack
+    // (settings.gradle.kts) and leaves them out of the base module, which Play caps at 500 MB.
+    if (gradle.extra["sotto.modelAssetPack"] == true) {
+        assetPacks += ":modelpack"
+        androidResources {
+            ignoreAssetsPatterns += listOf("stt-en", "tts-en", "punct-en", "case-en")
+        }
+    }
+
     testOptions {
         // Let unmocked android.* calls (e.g. android.util.Log) return defaults in JVM unit
         // tests instead of throwing, so ViewModels can log without a Robolectric shadow.
@@ -86,6 +95,12 @@ val fastPathTestResources =
 android.sourceSets {
     getByName("main").assets.srcDir(fastPathAssets.map { it.destinationDir })
     getByName("test").resources.srcDir(fastPathTestResources.map { it.destinationDir })
+}
+if (gradle.extra["sotto.modelAssetPack"] == true) {
+    // Stage the pack's files before any bundle task reads them.
+    tasks.matching { it.name.startsWith("bundle") || it.name.startsWith("assetPack") }.configureEach {
+        dependsOn(":modelpack:stageModelPack")
+    }
 }
 tasks.named("preBuild") {
     dependsOn(fastPathAssets, fastPathTestResources)
