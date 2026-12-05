@@ -3,7 +3,7 @@
 Audited against the merged release manifest of version 0.41.1 (`./gradlew :app:processReleaseMainManifest`,
 file `app/app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml`)
 and the policy pages as fetched on 2026-12-04. Policy pages change; re-read the linked page before you
-submit a declaration. Nothing here changes app behavior. Every fix is a proposal.
+submit a declaration. Items marked fixed are already in the code; every other fix is a proposal.
 
 The manifest has no `<queries>` block, no `QUERY_ALL_PACKAGES`, no accessibility service, no location
 permission, no exact-alarm permission, and no `READ_SMS`, `RECEIVE_SMS`, `READ_CALL_LOG` or
@@ -24,7 +24,7 @@ wake-word models) and the pack about 620 MB. The pack is read through the normal
 The direct APK build is unaffected. Not verified on a device (bundletool is not installed here): install
 the closed-test build once and confirm the speech models load before you invite testers.
 
-### 2. `SEND_SMS` is allowed only while Sotto is the default Assistant, and the code does not check
+### 2. `SEND_SMS` is allowed only while Sotto is the default Assistant (fixed in this PR)
 
 Policy: [Use of SMS or Call Log permission groups](https://support.google.com/googleplay/android-developer/answer/10208820).
 Confirmed from the page: the SMS and Call Log permissions are restricted, and an app must remove them
@@ -33,18 +33,15 @@ them. The default Assistant counts as a permitted use, not an exception, when th
 the app stops being the default it must stop using the permission. The page also recommends the SMS
 intent, which needs no permission, for apps that only start a text.
 
-Gap: `SmsToolExecutor` calls `SmsManager.sendTextMessage` and the Tools screen requests `SEND_SMS` when
-the user enables the tool. Nothing in `tools/` reads `RoleManager.ROLE_ASSISTANT` first, so a user who has
-not made Sotto the Assistant can still be prompted. That is the likeliest declaration rejection.
+Gate in place, in every build: the Tools screen offers the SMS tool and requests `SEND_SMS` only while
+`AssistantRole` reports the role held. Otherwise the row says texting needs Sotto set as the default
+assistant and opens that setting. `SmsToolExecutor` re-checks the role in `prepare` and `execute`, and
+returns `unavailable` (`assistant_role_required`) without sending when it is lost, so a user who stops
+using Sotto as Assistant is never prompted and never texted through.
 
 Console form: App content > Sensitive app permissions > SMS and Call Log. Pick "Default Assistant handler"
-and `SEND_SMS`.
-
-Proposed fix, either one:
-- Offer and request `SEND_SMS` only while `AssistantRole` reports the role held, and stop sending
-  (back to the Tools screen with a clear message) when it is lost.
-- Or drop the permission from the Play build and hand the text to the messaging app with `ACTION_SENDTO`
-  and `smsto:`, so the user taps send. This loses hands-free texting but removes the declaration.
+and `SEND_SMS`. The fallback if Play still refuses is to drop the permission from the Play build and hand
+the text to the messaging app with `ACTION_SENDTO` and `smsto:`, so the user taps send.
 
 ### 3. `READ_CONTACTS` and the January 27, 2027 contacts restriction
 
@@ -58,15 +55,12 @@ Keep the justification below, make sure the permission is requested only when th
 enabled (it is), and be ready to show the flow on video. If it is refused, the fallback is a
 picker-based confirmation step, which is a behavior change.
 
-### 4. No privacy policy link inside the app
+### 4. Privacy policy link inside the app (fixed in this PR)
 
 Policy: [User Data](https://support.google.com/googleplay/android-developer/answer/10144311) requires
 the policy link in the Console field and also "accessible from inside the app".
-The policy page now exists (`docs/privacy.html`, `https://sotto.doyled-it.com/privacy.html`), but no
-screen links to it. Settings > About shows only the version.
-
-Proposed fix: one row in `AboutSection` that opens the URL. Small, no permission needed. Do this before
-the production application. The closed test does not require it, but a reviewer can ask.
+The policy page is `docs/privacy.html`, published at `https://sotto.doyled-it.com/privacy.html`.
+Settings > About now has a "Privacy policy" button that opens it in the browser.
 
 ### 5. Foreground service declarations (`specialUse` and `microphone`)
 
@@ -124,7 +118,7 @@ the dependency from the Play build until the tools exist.
 | `FOREGROUND_SERVICE_MICROPHONE` | Wake-word listening. | Same; voice assistant commands are a listed use. | Yes | App content > Foreground services. |
 | `POST_NOTIFICATIONS` | Link notification and alerts. | Runtime request on Android 13+. | Yes | None. |
 | `RECEIVE_BOOT_COMPLETED` | Prompt to re-arm the wake word after reboot or update. | Normal permission; the microphone service is not started from it on Android 14+. | Yes | None. |
-| `SEND_SMS` | `send_sms` tool, after per-use confirmation. | [SMS and Call Log](https://support.google.com/googleplay/android-developer/answer/10208820). | Only as default Assistant. See risk 2. | App content > Sensitive app permissions > SMS and Call Log. |
+| `SEND_SMS` | `send_sms` tool, after per-use confirmation. | [SMS and Call Log](https://support.google.com/googleplay/android-developer/answer/10208820). | Only as default Assistant, which the app now enforces. See risk 2. | App content > Sensitive app permissions > SMS and Call Log. |
 | `CALL_PHONE` | `place_call` tool through `ACTION_CALL`, after confirmation. | The SMS and Call Log page does not list `CALL_PHONE`, and says the dial intent needs no permission. Runtime request rules apply. | Yes, low risk. Using `ACTION_DIAL` would drop the permission. | Data safety only. |
 | `READ_CALENDAR`, `WRITE_CALENDAR` | Calendar tools, off by default. | [Sensitive information](https://support.google.com/googleplay/android-developer/answer/9888170): runtime request (the page uses `READ_CALENDAR` as its example). | Yes | Data safety. |
 | `READ_CONTACTS` | Resolve a spoken name to a number on the phone. | Same page, contacts section. See risk 3. | Yes, with a justification. | Data safety; a permissions declaration may appear in the Console. |

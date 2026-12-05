@@ -66,7 +66,8 @@ def test_required_section_is_present(html: str, section: str) -> None:
 
 
 def test_contact_and_date_are_stated(html: str) -> None:
-    assert "CONTACT_EMAIL" in html
+    assert "CONTACT_EMAIL" not in html
+    assert "privacy@sotto.doyled-it.com" in html
     assert "https://github.com/hey-sotto/sotto/issues" in html
     assert re.search(r"Last updated [A-Z][a-z]+ \d{1,2}, \d{4}", html)
 

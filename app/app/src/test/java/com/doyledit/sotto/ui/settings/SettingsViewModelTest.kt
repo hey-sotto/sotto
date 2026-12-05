@@ -556,6 +556,14 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun aboutLinksThePrivacyPolicyOnTheProjectSite() =
+        runTest(dispatcher) {
+            val state = viewModel().state.value
+
+            assertEquals("https://sotto.doyled-it.com/privacy.html", state.about.privacyPolicyUrl)
+        }
+
+    @Test
     fun anUnpairedPhoneSaysSoRatherThanNamingAMac() =
         runTest(dispatcher) {
             paired = false

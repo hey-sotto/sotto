@@ -64,7 +64,7 @@ Help and source: https://github.com/hey-sotto/sotto
 
 ## Contact details
 
-- Email: `<CONTACT_EMAIL>`
+- Email: `support@sotto.doyled-it.com`
 - Website: `https://sotto.doyled-it.com`
 - Privacy policy: `https://sotto.doyled-it.com/privacy.html`
 

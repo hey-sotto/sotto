@@ -23,6 +23,9 @@ Report privately through GitHub's
 [Security Advisories](https://github.com/hey-sotto/sotto/security/advisories/new)
 flow. This creates a report visible only to the maintainers.
 
+If you cannot use GitHub, email `security@sotto.doyled-it.com` instead. The advisory flow is
+preferred because it keeps the report, the discussion and the fix in one private place.
+
 When reporting, please include as much of the following as you can:
 
 - A description of the issue and its potential impact

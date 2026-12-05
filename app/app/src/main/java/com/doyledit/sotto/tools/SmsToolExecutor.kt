@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
+import com.doyledit.sotto.assist.AssistantRoleController
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -66,6 +67,9 @@ fun interface SmsSender {
  * Arguments:
  *     permissions: The runtime-permission source gated on `SEND_SMS`.
  *     sender: The SMS submission seam.
+ *     holdsAssistant: Whether Sotto holds the Assistant role right now. Google Play allows
+ *         `SEND_SMS` only for the default Assistant handler, so a send is refused (and no card
+ *         shown) while it is false, whatever the permission says.
  *     contacts: Resolves a contact name in `to` to a number. The default knows no contacts, so a
  *         name is refused; a number never needs it.
  *     history: Counts each message that was actually sent to a contact, which ranks the names
@@ -74,6 +78,7 @@ fun interface SmsSender {
 class SmsToolExecutor(
     private val permissions: RuntimePermissionState,
     private val sender: SmsSender,
+    private val holdsAssistant: () -> Boolean,
     contacts: ContactResolver = ContactResolver { emptyList() },
     private val history: ContactHistory = ContactHistory.NONE,
 ) : DeviceToolExecutor {
@@ -84,7 +89,9 @@ class SmsToolExecutor(
         arguments: JsonElement,
     ): ToolPreparation =
         // A grant revoked since the last caps.report is refused here, before any card is shown.
-        if (permissions.isGranted(SEND_SMS_PERMISSION)) {
+        if (!holdsAssistant()) {
+            ToolPreparation.Unavailable(ASSISTANT_ROLE_REQUIRED)
+        } else if (permissions.isGranted(SEND_SMS_PERMISSION)) {
             recipients.prepare(arguments)
         } else {
             ToolPreparation.Unavailable("permission_missing")
@@ -94,10 +101,11 @@ class SmsToolExecutor(
         tool: String,
         arguments: JsonElement,
     ): ToolOutcome {
-        if (!permissions.isGranted(SEND_SMS_PERMISSION)) {
-            return ToolOutcome.Unavailable("permission_missing")
+        return when {
+            !holdsAssistant() -> ToolOutcome.Unavailable(ASSISTANT_ROLE_REQUIRED)
+            !permissions.isGranted(SEND_SMS_PERMISSION) -> ToolOutcome.Unavailable("permission_missing")
+            else -> parseAndSend(arguments)
         }
-        return parseAndSend(arguments)
     }
 
     private suspend fun parseAndSend(arguments: JsonElement): ToolOutcome {
@@ -133,6 +141,9 @@ class SmsToolExecutor(
         }
 
     companion object {
+        /** The `unavailable` code when Sotto is not the default Assistant, so it may not text. */
+        const val ASSISTANT_ROLE_REQUIRED: String = "assistant_role_required"
+
         /** The runtime permission `send_sms` is backed by (docs/specs/tools.md section 6). */
         const val SEND_SMS_PERMISSION: String = Manifest.permission.SEND_SMS
 
@@ -150,6 +161,7 @@ class SmsToolExecutor(
                     ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED
                 },
                 sender = PlatformSmsSender(app),
+                holdsAssistant = { AssistantRoleController.forContext(app).holdsRole },
                 contacts = ContactResolver(ContentResolverContactSource(app)),
                 history = ContactHistoryStore.forContext(app),
             )

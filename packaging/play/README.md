@@ -12,8 +12,8 @@ Everything needed to put Sotto in front of Play's closed testers. The applicatio
 | `tester-call.md` | A public post asking for 12 testers. |
 | `../../docs/privacy.html` | The privacy policy, published at `https://sotto.doyled-it.com/privacy.html`. |
 
-Placeholders to fill before use: `<CONTACT_EMAIL>` (here and in `docs/privacy.html`), `<OPT_IN_LINK>`,
-`<REVIEW_VIDEO_URL>`. Keep personal details out of the repository: it is public.
+Contact addresses are set: `support@sotto.doyled-it.com` on the listing and `privacy@sotto.doyled-it.com` in
+`docs/privacy.html`. Placeholders to fill before use: `<OPT_IN_LINK>`, `<REVIEW_VIDEO_URL>`. Keep personal details out of the repository: it is public.
 
 ## Build the bundle
 
@@ -49,10 +49,10 @@ jarsigner -keystore <KEYSTORE> -sigalg SHA256withRSA -digestalg SHA-256 \
 4. Content rating: fill the questionnaire from `content-rating.md`.
 5. Target audience: 18 and over.
 6. Data safety: answers from `data-safety.md`. Privacy policy URL: `https://sotto.doyled-it.com/privacy.html`.
-   Fill `<CONTACT_EMAIL>` in `docs/privacy.html` and publish the docs first, so the URL resolves.
+   Publish the docs first, so the URL resolves.
 7. Foreground services: declare `specialUse` and `microphone` with the text and videos from `policy-audit.md`.
-8. Sensitive app permissions: SMS and Call Log declaration for `SEND_SMS`. Read risk 2 in the audit first,
-   because the app does not yet check that Sotto is the default Assistant.
+8. Sensitive app permissions: SMS and Call Log declaration for `SEND_SMS`. Choose "Default Assistant handler".
+   The app offers and sends texts only while Sotto holds the Assistant role (audit risk 2).
 9. Other declarations the Console lists (government app, financial features, health): No.
 10. Store listing: text from `listing.md`, icon, feature graphic, screenshots.
 11. Testing > Closed testing > Create track. Add testers (email list or Google Group). Create release,

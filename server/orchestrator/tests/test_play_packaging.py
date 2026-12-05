@@ -51,10 +51,10 @@ def test_listing_states_the_mac_requirement() -> None:
     assert "privacy.html" in full
 
 
-def test_listing_uses_a_contact_placeholder() -> None:
+def test_listing_states_the_support_contact() -> None:
     text = (PLAY / "listing.md").read_text(encoding="utf-8")
-    assert "<CONTACT_EMAIL>" in text
-    assert not re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", text)
+    assert "<CONTACT_EMAIL>" not in text
+    assert "support@sotto.doyled-it.com" in text
 
 
 def test_tester_call_is_honest_about_the_requirements() -> None:

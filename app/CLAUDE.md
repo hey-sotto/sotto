@@ -111,10 +111,10 @@ Voice, wake word, overlay and spoken confirmation: read
   sends the opening `caps.report`, and writes results back. It declares
   `foregroundServiceType="specialUse"` (manifest and `startForeground`, API 34+ guard) with the
   `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` explanation, never `dataSync` (Android 15 caps it at about 6
-  hours per 24 at SDK 36). On a platform `onTimeout` (both signatures) `ToolLinkTimeout` cancels both
-  loops, raises `SottoAlert.LinkPaused` once and stops the service; `LinkLossWatcher` resolves it when
-  the control stream next opens. Restarts: `MainActivity.onStart` and pairing. `ToolLoopManifestTest`
-  pins the types (`WakeWordService` stays `microphone`).
+  hours per 24). On a platform `onTimeout` `ToolLinkTimeout` cancels both loops, raises
+  `SottoAlert.LinkPaused` once and stops the service; `LinkLossWatcher` resolves it when the control
+  stream next opens. Restarts: `MainActivity.onStart` and pairing. `ToolLoopManifestTest` pins the
+  types (`WakeWordService` stays `microphone`).
 - The Tools screen renders the Mac's `GET /v1/tools` catalog (`ToolCatalogClient`,
   `ToolsListViewModel`) grouped by risk, cached in a DataStore (`ToolCatalogSource`) so it renders
   offline, and refetched once per drained sync session (`CatalogRefreshingListener`). The permission
@@ -125,16 +125,17 @@ Voice, wake word, overlay and spoken confirmation: read
   `tool:global:*` record and applies a mirror record that beats the store. Every reconcile runs under
   the store's policy lock with a compare-and-set, so a tap is never undone by a sync. The first sync
   is the union of both sides ("on if on anywhere").
-- DataStore must stay at 1.3.0 or newer: in 1.1.x and 1.2.x a `data` collector could stay stale when an
-  edit landed during its first read, freezing `ToolPolicyStore.toggles` and the `isEnabled` veto
-  (`ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it).
-- Erase records an off for every stored toggle and cached catalog tool and keeps them until they sync
-  to the next paired Mac (it unpairs first), so that Mac's older "on" rows cannot re-enable tools.
-- Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still
-  reports them granted, so an enabled one resolves `unavailable` at dispatch. The Mac's compose-time
-  caps gate has no live caller yet (exposure is policy-only).
+- DataStore must stay at 1.3.0 or newer (older ones froze `ToolPolicyStore.toggles`;
+  `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it).
+- Erase records an off for every toggle and cached tool until it syncs to the next paired Mac.
+- Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor (they resolve
+  `unavailable`); the Mac's compose-time caps gate has no live caller.
 - **No phone number reaches the Mac from the phone.** A resolved number lives only in the arguments
   the phone executes, the confirmation, and the card.
+- **`SEND_SMS` only while Sotto holds the Assistant role** (Play policy, every build). The SMS row
+  cannot be enabled and never requests the permission otherwise (`ToolsListViewModel.canEnable`), and
+  `SmsToolExecutor` refuses in `prepare` and `execute` with `unavailable` (`assistant_role_required`).
+  Settings > About links the privacy policy (`AboutInfo.privacyPolicyUrl`).
 
 ### Fast path (`fastpath/`)
 
@@ -268,9 +269,8 @@ Voice, wake word, overlay and spoken confirmation: read
   the text until the picker answers (never `rememberSaveable`: it overruns the saved-state limit) and
   rebuilds it after process death. A backed-out picker reports nothing. The write runs on IO.
 - Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`; each row and the summary are
-  one `readsAs` node; clear is confirmed. Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`,
-  `diagnostics_prefs` in `PREFERENCE_FILES` and the log in the eraser's live stores. The eraser calls
-  `clear` from the main thread; a test pins the hop.
+  one `readsAs` node; clear is confirmed. Erase: `diagnostics.jsonl` is in `ERASABLE_FILES`,
+  `diagnostics_prefs` in `PREFERENCE_FILES`; the eraser calls `clear` on the main thread (a test pins it).
 
 ## Play bundle
 
