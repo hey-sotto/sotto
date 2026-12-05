@@ -62,7 +62,7 @@ data class ToolsListState(
     fun statusOf(tool: CatalogTool): String = toolStatusLabel(tool, granted)
 
     /** The row prompt for a grant [tool] is missing, or null (see [companionAccessNote]). */
-    fun accessNoteOf(tool: CatalogTool): String? = companionAccessNote(tool, granted, blocked)
+    fun accessNoteOf(tool: CatalogTool) = companionAccessNote(tool, granted, blocked).takeUnless { needsRole(tool) }
 
     /** The row note explaining that [tool] needs the assistant role, or null when it does not. */
     fun assistantNoteOf(tool: CatalogTool): String? = ASSISTANT_NOTE.takeIf { needsRole(tool) }
@@ -208,8 +208,12 @@ class ToolsListViewModel(
      * through its own signals, so it is not poked here.
      */
     fun onResume() {
+        val roleBefore = mutableState.value.assistantHeld
         mutableState.update { it.withGrants(grantedCapabilities()).copy(assistantHeld = holdsAssistantRole()) }
         blockedStore.save(mutableState.value.blocked)
+        // The role moves in system settings and Android tells no one: re-report so the Mac's
+        // send_sms offer follows it.
+        if (mutableState.value.assistantHeld != roleBefore) onCapabilitiesChanged()
     }
 
     /**

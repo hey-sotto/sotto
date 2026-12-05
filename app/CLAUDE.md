@@ -49,9 +49,8 @@ Voice, wake word, overlay and spoken confirmation: read
   (top bar and system, via `requestLeave()`) is held then (`leaveBlocked`) and there is no Cancel:
   `pair.cancel` after `pair.confirm` retracts nothing, both sides still commit if the peer confirms. A
   "no" is safe: it returns to entry at once and the reject call finishes in the background (result
-  only logged). A peer's window end arrives as `pairing_mismatch`, our own as `bad_params`; accept and
-  confirm faults show fixed lines (raw text logged), "may or may not have finished" after a sent
-  confirm. Open gap: a late success after process death leaves the sidecar trusting the Mac with no `MacPeerStore` record.
+  only logged). Faults show fixed lines (raw text logged). Open gap: a late success after process death
+  leaves the sidecar trusting the Mac with no `MacPeerStore` record.
 - `ProbingLinkStatusSource` dials a tunnel and calls the peer-exempt `GET /health`
   (`SidecarHealthProbe`). Backoff 2 s to 60 s while offline, no polling while online, `recheck()` on
   demand (a recheck that cuts a wait short does not advance the ladder), 15 s per probe, never for
@@ -84,23 +83,19 @@ Voice, wake word, overlay and spoken confirmation: read
   `is_default` is a leftover copy (`ProjectInfo.isLeftoverDefault`, `shownProjects`). Never show it:
   its chats count as "No project", and a move to "No project" names the real default's id. The phone
   refuses `default` as a created or renamed name (`isReservedProjectName`).
-- Key every drawer row by chat (`key(chat.id)`) and each group by project: menus and dialogs are
-  remembered state. The drawer takes state fields plus a remembered `DrawerActions`, so a streamed
-  reply does not recompose it.
-- A failed drawer action is `ConversationUiState.actionError`, separate from the turn `error`; its
-  Retry reruns the action (`ChatActionFailures`). It shows in the drawer while open or opening, in
-  the conversation once closed, never both.
-- Project screen (`Route.Project`, `ProjectViewModel`): only a Mac that answered can say a project is
-  gone. An unpaired phone (`MacNotPairedException`) or unreachable Mac shows a message and stays.
-  "Project gone" means a `404` whose envelope `code` is `not_found` with `param` `project_id` or a
+- Key every drawer row by chat (`key(chat.id)`) and each group by project (menus are remembered state).
+  The drawer takes state fields plus a remembered `DrawerActions`, so a streamed reply does not recompose it.
+- A failed drawer action is `ConversationUiState.actionError`, separate from the turn `error`; Retry
+  reruns the action. It shows in the drawer while open, in the conversation once closed, never both.
+- Project screen (`Route.Project`): only a Mac that answered can say a project is gone; an unpaired
+  phone or unreachable Mac shows a message and stays. "Project gone" means a `404` whose envelope `code` is `not_found` with `param` `project_id` or a
   message starting "unknown project" (`RestHttpException.isUnknownProject`). An older Mac's generic
   404 has a null `code`, so key on the code, never the type. The screen reaches the conversation
   through a `ConversationHandoff` (one per nav host, never global).
 
 ## Model picker
 
-- `ModelPickerBadge` shows the tag the Mac confirmed or last served. The sheet opens fully expanded and
-  pads above the navigation bar (Material 3 draws edge to edge). A switch is not optimistic: the
+- `ModelPickerBadge` shows the tag the Mac confirmed or last served. A switch is not optimistic: the
   badge moves when the Mac confirms. Open gap: a model pull is collected in the picker's
   `viewModelScope`, so a killed process drops it with no notification (a foreground service fixes it).
 
@@ -111,7 +106,7 @@ Voice, wake word, overlay and spoken confirmation: read
   sends the opening `caps.report`, and writes results back. It declares
   `foregroundServiceType="specialUse"` (manifest and `startForeground`, API 34+ guard) with the
   `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` explanation, never `dataSync` (Android 15 caps it at about 6
-  hours per 24). On a platform `onTimeout` `ToolLinkTimeout` cancels both loops, raises
+  hours per 24). On a platform `onTimeout` (both signatures, overridden on purpose) `ToolLinkTimeout` cancels both loops, raises
   `SottoAlert.LinkPaused` once and stops the service; `LinkLossWatcher` resolves it when the control
   stream next opens. Restarts: `MainActivity.onStart` and pairing. `ToolLoopManifestTest` pins the
   types (`WakeWordService` stays `microphone`).
@@ -128,13 +123,15 @@ Voice, wake word, overlay and spoken confirmation: read
 - DataStore must stay at 1.3.0 or newer (older ones froze `ToolPolicyStore.toggles`;
   `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it).
 - Erase records an off for every toggle and cached tool until it syncs to the next paired Mac.
-- Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor (they resolve
-  `unavailable`); the Mac's compose-time caps gate has no live caller.
+- Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still
+  reports them granted, so an enabled one fails only at dispatch (`unavailable`). The Mac's
+  compose-time caps gate has no live caller.
 - **No phone number reaches the Mac from the phone.** A resolved number lives only in the arguments
   the phone executes, the confirmation, and the card.
 - **`SEND_SMS` only while Sotto holds the Assistant role** (Play policy, every build). The SMS row
   cannot be enabled and never requests the permission otherwise (`ToolsListViewModel.canEnable`), and
-  `SmsToolExecutor` refuses in `prepare` and `execute` with `unavailable` (`assistant_role_required`).
+  `SmsToolExecutor` refuses in `prepare` and `execute` with `unavailable` (`assistant_role_required`),
+  and `CapabilityProbe` leaves `sms` out of `caps.report` so the Mac stops offering `send_sms`.
   Settings > About links the privacy policy (`AboutInfo.privacyPolicyUrl`).
 
 ### Fast path (`fastpath/`)
@@ -143,8 +140,7 @@ Voice, wake word, overlay and spoken confirmation: read
   and a whole-sentence grammar; `FastPathReplies` renders the text. Both read `docs/specs/fast-path.json`
   (Gradle copies it into assets and test resources), the file the Mac is locked to: change it, the
   Python `fast_path_reference.py` and this port together. `FastPathCorpusTest` runs every vector and
-  one false match fails. A template word must not be a veto word. An alarm hour with no meridiem
-  resolves to the next occurrence after `now`.
+  one false match fails.
 - The voice loop sends `Send(rawTranscript = DictationState.rawFull)`; the matcher never reads
   `finalText`. `ConversationViewModel` runs `FastPathCoordinator` (over the `FastPathHost` seam,
   `PhoneFastPathHost` in production) before the client and before `refusedSpokenTurn`, which the loop
@@ -156,8 +152,7 @@ Voice, wake word, overlay and spoken confirmation: read
   answered from the failure template and never retried on the Mac. The reply is an unlabeled
   assistant message (not `servedOnDevice`); a media success is `ChatMessage.silent` plus
   `VoiceEarcon.playDone`, and the loop never speaks a silent reply.
-- The reply effect waits for the voice (`awaitVoiceLoaded`, 3 s). `FastPathEvent` logs intent, outcome,
-  step name and duration only.
+- `FastPathEvent` logs intent, outcome, step name and duration only.
 - Phone-handled exchanges reach their Mac chat through the outbox (`outbox/`): read `outbox/CLAUDE.md` first.
 
 ### Contacts resolution
@@ -260,23 +255,23 @@ Voice, wake word, overlay and spoken confirmation: read
   wipe. It drops pending producer state by generation, never by timestamp: a producer holding an event
   across a clear (`TurnTimer`, the wake listener's held miss) reads `clears` at start and writes with
   `recordUnlessCleared`. A new producer that holds state must do the same.
-- Screen (`ui/diagnostics/`, Settings -> Diagnostics, `Route.Diagnostics`): one `LazyColumn` (a 200
-  percent font scale never clips), stacked buttons, no row line cap. It draws the newest 200 rows
-  (`MAX_ROWS`) and says how many more exist; Export carries everything. It re-reads on resume. Row
-  keys are `atMillis` plus a counter. The first turn stage is "Mic open delay". The privacy line
-  names what is not stored (audio, words, contact names, phone numbers), never "no numbers".
-- Export: `CreateDocument("text/plain")`, `sotto-diagnostics.txt`, no permission. The ViewModel holds
-  the text until the picker answers (never `rememberSaveable`: it overruns the saved-state limit) and
-  rebuilds it after process death. A backed-out picker reports nothing. The write runs on IO.
-- Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`; each row and the summary are
-  one `readsAs` node; clear is confirmed. Erase: `diagnostics.jsonl` is in `ERASABLE_FILES`,
-  `diagnostics_prefs` in `PREFERENCE_FILES`; the eraser calls `clear` on the main thread (a test pins it).
+- Screen (`ui/diagnostics/`): one `LazyColumn`, newest 200 rows (`MAX_ROWS`) with a count of the rest;
+  Export carries everything. The privacy line names what is not stored, never "no numbers".
+- Export: `CreateDocument("text/plain")`, no permission. The ViewModel holds the text until the picker
+  answers (never `rememberSaveable`: it overruns the saved-state limit) and rebuilds it after process death.
+- Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`; clear is confirmed. Erase:
+  `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in `PREFERENCE_FILES` and the log in the
+  eraser's live stores; the eraser calls `clear` on the main thread (a test pins it).
 
 ## Play bundle
 
 - A bundle task (`:app:bundleRelease`) moves `stt-en`, `tts-en`, `punct-en`, `case-en` into the
   install-time asset pack `:modelpack` (Play caps the base module at 500 MB; the models are 620 MB).
   An APK build keeps them in base assets. `-Psotto.modelAssetPack=false` opts out. Not yet device-tested.
+  `settings.gradle.kts` sniffs the task names, and a `gradle.taskGraph.whenReady` guard in `app/build.gradle.kts`
+  fails the build on the real graph when the pack is on with any `assemble*`/`package<Variant>` task, or off with
+  any `bundle<Variant>` task (`assembleRelease bundleRelease` together, `bR`). Build the two separately.
+  `:modelpack:stageModelPack` is a `Sync`, so a removed model file cannot linger.
   Signing stays outside Gradle. Listing, audit, Console steps: `packaging/play/`.
 
 ## Accessibility

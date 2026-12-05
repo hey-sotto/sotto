@@ -17,7 +17,8 @@ assetPack {
     }
 }
 
-tasks.register<Copy>("stageModelPack") {
+// Sync, not Copy: a model file removed or renamed upstream must not linger in the staged pack.
+tasks.register<Sync>("stageModelPack") {
     from(rootProject.file("app/src/main/assets")) {
         include("stt-en/**", "tts-en/**", "punct-en/**", "case-en/**")
     }

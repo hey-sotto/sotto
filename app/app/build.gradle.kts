@@ -102,6 +102,30 @@ if (gradle.extra["sotto.modelAssetPack"] == true) {
         dependsOn(":modelpack:stageModelPack")
     }
 }
+// The pack decision is made from the command line before the task graph exists (settings.gradle.kts),
+// so it can disagree with the tasks that actually run: `assembleRelease bundleRelease` together, an
+// abbreviated `bR`, or -Psotto.modelAssetPack set the wrong way. Either mix ships a broken build (an
+// APK without the speech models, or an over-limit base module), so refuse it on the real graph.
+gradle.taskGraph.whenReady {
+    val appTasks = allTasks.filter { it.project.path == ":app" }.map { it.name }
+    val apkTasks = appTasks.filter { it.startsWith("assemble") || it.matches(Regex("package[A-Z][a-z]+")) }
+    val bundleTasks = appTasks.filter { it.matches(Regex("bundle[A-Z][a-z]+")) }
+    val packOn = gradle.extra["sotto.modelAssetPack"] == true
+    if (packOn && apkTasks.isNotEmpty()) {
+        throw GradleException(
+            "The model asset pack is on (a bundle task or -Psotto.modelAssetPack=true), but this build " +
+                "also runs APK tasks ($apkTasks). An APK has no asset packs, so it would ship without the " +
+                "speech models. Run bundleRelease and assembleRelease as separate Gradle invocations.",
+        )
+    }
+    if (!packOn && bundleTasks.isNotEmpty()) {
+        throw GradleException(
+            "The model asset pack is off but this build runs bundle tasks ($bundleTasks). The ~620 MB of " +
+                "speech models would stay in the base module, over Play's 500 MB limit. Spell the task " +
+                "out (bundleRelease) or pass -Psotto.modelAssetPack=true.",
+        )
+    }
+}
 tasks.named("preBuild") {
     dependsOn(fastPathAssets, fastPathTestResources)
 }

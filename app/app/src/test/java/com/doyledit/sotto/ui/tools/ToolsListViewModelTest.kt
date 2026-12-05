@@ -180,6 +180,37 @@ class ToolsListViewModelTest {
         }
 
     @Test
+    fun aLostAssistantRoleHidesTheContactsNoteOfAnEnabledSmsTool() =
+        runTest {
+            val vm = viewModel(FakeClient(everything))
+            enabled.value = setOf("send_sms")
+            granted = setOf("sms")
+            vm.onResume()
+            // Role held, contacts missing: the note is offered.
+            assertNotNull(vm.state.value.accessNoteOf(sms))
+
+            assistantHeld = false
+            vm.onResume()
+
+            assertNull("a tap on it would do nothing", vm.state.value.accessNoteOf(sms))
+            assertNotNull(vm.state.value.assistantNoteOf(sms))
+        }
+
+    @Test
+    fun aMovedAssistantRolePokesTheToolLoopOnResume() =
+        runTest {
+            val vm = viewModel(FakeClient(everything))
+            val before = capabilityPokes
+
+            vm.onResume()
+            assertEquals(before, capabilityPokes)
+
+            assistantHeld = false
+            vm.onResume()
+            assertEquals(before + 1, capabilityPokes)
+        }
+
+    @Test
     fun enablingContactsToolRequestsReadContacts() =
         runTest {
             val vm = viewModel(FakeClient(everything))

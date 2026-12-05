@@ -6,6 +6,7 @@ package com.doyledit.sotto.tools
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.doyledit.sotto.assist.AssistantRoleController
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -46,19 +47,24 @@ import kotlinx.coroutines.flow.merge
  *     permissions: The runtime-permission source (the app's live granted permissions).
  *     notifications: The notification-listener access, read for its enablement only.
  *     shizuku: Whether the Shizuku bridge is authorized right now.
+ *     holdsAssistant: Whether Sotto holds the Assistant role. Google Play allows `SEND_SMS` only
+ *         then, so `sms` is not reported (and the Mac stops offering `send_sms`) without it.
  */
 class CapabilityProbe(
     private val permissions: RuntimePermissionState,
     private val notifications: NotificationAccess,
     private val shizuku: () -> Boolean,
+    private val holdsAssistant: () -> Boolean,
 ) : CapabilityProvider {
     override fun snapshot(): CapabilitySnapshot {
         val shizukuGranted = shizuku()
+        val textingAllowed = holdsAssistant()
         val granted =
             buildSet {
                 addAll(UNGATED_CAPABILITIES)
                 CAPABILITY_PERMISSIONS.forEach { (capability, permission) ->
-                    if (permissions.isGranted(permission)) add(capability)
+                    val allowed = capability != Capability.SMS || textingAllowed
+                    if (allowed && permissions.isGranted(permission)) add(capability)
                 }
                 if (notifications.isEnabled()) add(Capability.NOTIFICATIONS)
                 if (shizukuGranted) {
@@ -148,6 +154,7 @@ class CapabilityProbe(
                 },
                 notifications = SottoNotificationListenerService.access(app),
                 shizuku = shizuku,
+                holdsAssistant = { AssistantRoleController.forContext(app).holdsRole },
             )
         }
     }

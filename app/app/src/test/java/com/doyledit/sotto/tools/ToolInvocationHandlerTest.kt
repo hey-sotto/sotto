@@ -181,6 +181,7 @@ class ToolInvocationHandlerTest {
                             override fun active(): List<NotificationSummary> = emptyList()
                         },
                     shizuku = { false },
+                    holdsAssistant = { true },
                 )
             val job = launch { handler(stream, ToolAvailability.of({ true }, probe)).run() }
 
