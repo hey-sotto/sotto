@@ -197,20 +197,6 @@ class ToolsListViewModelTest {
         }
 
     @Test
-    fun aMovedAssistantRolePokesTheToolLoopOnResume() =
-        runTest {
-            val vm = viewModel(FakeClient(everything))
-            val before = capabilityPokes
-
-            vm.onResume()
-            assertEquals(before, capabilityPokes)
-
-            assistantHeld = false
-            vm.onResume()
-            assertEquals(before + 1, capabilityPokes)
-        }
-
-    @Test
     fun enablingContactsToolRequestsReadContacts() =
         runTest {
             val vm = viewModel(FakeClient(everything))

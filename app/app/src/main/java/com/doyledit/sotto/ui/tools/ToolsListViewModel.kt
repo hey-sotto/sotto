@@ -208,12 +208,8 @@ class ToolsListViewModel(
      * through its own signals, so it is not poked here.
      */
     fun onResume() {
-        val roleBefore = mutableState.value.assistantHeld
         mutableState.update { it.withGrants(grantedCapabilities()).copy(assistantHeld = holdsAssistantRole()) }
         blockedStore.save(mutableState.value.blocked)
-        // The role moves in system settings and Android tells no one: re-report so the Mac's
-        // send_sms offer follows it.
-        if (mutableState.value.assistantHeld != roleBefore) onCapabilitiesChanged()
     }
 
     /**

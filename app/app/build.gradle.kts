@@ -106,10 +106,15 @@ if (gradle.extra["sotto.modelAssetPack"] == true) {
 // so it can disagree with the tasks that actually run: `assembleRelease bundleRelease` together, an
 // abbreviated `bR`, or -Psotto.modelAssetPack set the wrong way. Either mix ships a broken build (an
 // APK without the speech models, or an over-limit base module), so refuse it on the real graph.
+// Only the tasks AGP creates per variant count, so a custom task with a similar name cannot trip it.
+val variantNames = mutableSetOf<String>()
+androidComponents {
+    onVariants { variant -> variantNames += variant.name.replaceFirstChar { it.uppercase() } }
+}
 gradle.taskGraph.whenReady {
-    val appTasks = allTasks.filter { it.project.path == ":app" }.map { it.name }
-    val apkTasks = appTasks.filter { it.startsWith("assemble") || it.matches(Regex("package[A-Z][a-z]+")) }
-    val bundleTasks = appTasks.filter { it.matches(Regex("bundle[A-Z][a-z]+")) }
+    val appTasks = allTasks.filter { it.project.path == ":app" }.map { it.name }.toSet()
+    val apkTasks = variantNames.flatMap { listOf("assemble$it", "package$it") }.filter { it in appTasks }
+    val bundleTasks = variantNames.map { "bundle$it" }.filter { it in appTasks }
     val packOn = gradle.extra["sotto.modelAssetPack"] == true
     if (packOn && apkTasks.isNotEmpty()) {
         throw GradleException(

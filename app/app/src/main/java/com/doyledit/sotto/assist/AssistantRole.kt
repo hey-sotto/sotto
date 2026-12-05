@@ -61,6 +61,9 @@ class AssistantRoleController(
     /** Re-read the role (on resume, or after the role dialog returns) and return the answer. */
     fun refresh(): AssistantRoleStatus = source.status().also { _status.value = it }
 
+    /** Re-read the role and say whether Sotto holds it. */
+    fun refreshHeld(): Boolean = refresh() == AssistantRoleStatus.HELD
+
     companion object {
         /**
          * Build the on-device controller, reading the role through [RoleManager] on Android 10+

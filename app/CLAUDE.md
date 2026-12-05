@@ -131,7 +131,8 @@ Voice, wake word, overlay and spoken confirmation: read
 - **`SEND_SMS` only while Sotto holds the Assistant role** (Play policy, every build). The SMS row
   cannot be enabled and never requests the permission otherwise (`ToolsListViewModel.canEnable`), and
   `SmsToolExecutor` refuses in `prepare` and `execute` with `unavailable` (`assistant_role_required`),
-  and `CapabilityProbe` leaves `sms` out of `caps.report` so the Mac stops offering `send_sms`.
+  and `CapabilityProbe` leaves `sms` out of `caps.report` so the Mac stops offering `send_sms`;
+  `MainActivity.onStart` runs `AssistantRoleWatcher`, which re-reports when the role changed.
   Settings > About links the privacy policy (`AboutInfo.privacyPolicyUrl`).
 
 ### Fast path (`fastpath/`)
@@ -269,7 +270,7 @@ Voice, wake word, overlay and spoken confirmation: read
   install-time asset pack `:modelpack` (Play caps the base module at 500 MB; the models are 620 MB).
   An APK build keeps them in base assets. `-Psotto.modelAssetPack=false` opts out. Not yet device-tested.
   `settings.gradle.kts` sniffs the task names, and a `gradle.taskGraph.whenReady` guard in `app/build.gradle.kts`
-  fails the build on the real graph when the pack is on with any `assemble*`/`package<Variant>` task, or off with
+  fails the build on the real graph when the pack is on with any AGP `assemble<Variant>`/`package<Variant>` task, or off with
   any `bundle<Variant>` task (`assembleRelease bundleRelease` together, `bR`). Build the two separately.
   `:modelpack:stageModelPack` is a `Sync`, so a removed model file cannot linger.
   Signing stays outside Gradle. Listing, audit, Console steps: `packaging/play/`.
