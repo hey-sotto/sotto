@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.43.0] - 2026-12-05
+
+### Changed
+
+- feat: style the product name all lowercase as sotto (#56) (@doyled-it)
+
 ## [0.42.0] - 2026-12-05
 
 ### Changed
