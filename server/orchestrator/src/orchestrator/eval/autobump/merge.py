@@ -30,6 +30,7 @@ POLL_INTERVAL_SECONDS = 2 * 60
 POLL_LIMIT_SECONDS = 90 * 60
 PER_PAGE = 100
 MAX_PAGES = 5
+MAX_REQUESTS = 20
 
 
 class MergeOutcome(Enum):
@@ -71,31 +72,59 @@ def content_hash(paths: dict[str, bytes]) -> str:
     return digest.hexdigest()
 
 
-def _listing(gh: GitHub, path: str, key: str) -> list[dict[str, Any]] | None:
-    """Read a paged list, up to `MAX_PAGES` pages; None when it could not be read in full."""
-    items: list[dict[str, Any]] = []
-    for page in range(1, MAX_PAGES + 1):
-        body = gh.get(f"{path}{'&' if '?' in path else '?'}per_page={PER_PAGE}&page={page}").body
-        batch = (body or {}).get(key, [])
-        items += batch
-        if len(batch) < PER_PAGE:
-            return items
-    return None
+class _Unreadable(Exception):
+    """A listing could not be read in full or had an unexpected shape. Carries no body."""
 
 
-def _latest_conclusion(gh: GitHub, runs: list[dict[str, Any]], name: str) -> str | None:
-    """The conclusion of the job called `name` in the newest run that has one, else None.
+class _Reader:
+    """Reads the runs and jobs of one head commit within one request budget.
 
-    A job list that could not be read in full counts as no conclusion.
+    Arguments:
+        gh: The GitHub client.
     """
-    for run in sorted(runs, key=lambda r: int(r["id"]), reverse=True):
-        jobs = _listing(gh, f"{REPO}/actions/runs/{int(run['id'])}/jobs", "jobs")
-        if jobs is None:
-            return None
-        for job in jobs:
-            if job.get("name") == name:
-                return job.get("conclusion")
-    return None
+
+    def __init__(self, gh: GitHub) -> None:
+        self._gh = gh
+        self._requests = 0
+        self._jobs: dict[int, list[dict[str, Any]]] = {}
+
+    def listing(self, path: str, key: str) -> list[dict[str, Any]]:
+        """Read a paged list, up to `MAX_PAGES` pages.
+
+        Raises:
+            _Unreadable: The request budget is spent, the list is longer than `MAX_PAGES`
+                pages, or a response is not an object holding a list under `key`.
+        """
+        items: list[dict[str, Any]] = []
+        for page in range(1, MAX_PAGES + 1):
+            if self._requests >= MAX_REQUESTS:
+                raise _Unreadable("request budget spent")
+            self._requests += 1
+            joiner = "&" if "?" in path else "?"
+            body = self._gh.get(f"{path}{joiner}per_page={PER_PAGE}&page={page}").body
+            if not isinstance(body, dict):
+                raise _Unreadable("unexpected response shape")
+            batch = body.get(key, [])
+            if not isinstance(batch, list):
+                raise _Unreadable("unexpected response shape")
+            items += [item for item in batch if isinstance(item, dict)]
+            if len(batch) < PER_PAGE:
+                return items
+        raise _Unreadable("list is longer than the page limit")
+
+    def jobs(self, run_id: int) -> list[dict[str, Any]]:
+        """The jobs of a run, fetched at most once per evaluation."""
+        if run_id not in self._jobs:
+            self._jobs[run_id] = self.listing(f"{REPO}/actions/runs/{run_id}/jobs", "jobs")
+        return self._jobs[run_id]
+
+    def conclusion(self, runs: list[dict[str, Any]], name: str) -> str | None:
+        """The conclusion of the job called `name` in the newest run that has one, else None."""
+        for run in sorted(runs, key=lambda r: int(r["id"]), reverse=True):
+            for job in self.jobs(int(run["id"])):
+                if job.get("name") == name:
+                    return job.get("conclusion")
+        return None
 
 
 def required_checks_green(gh: GitHub, head_sha: str) -> bool:
@@ -107,14 +136,17 @@ def required_checks_green(gh: GitHub, head_sha: str) -> bool:
 
     Returns:
         True only when the jobs named exactly `CI gate` and `CLAUDE.md updated` both have the
-        conclusion `success`. A skipped, missing, neutral, cancelled or unfinished job is False,
-        and so is a run or job list longer than `MAX_PAGES` pages of `PER_PAGE`.
+        conclusion `success`. A skipped, missing, neutral, cancelled or unfinished job is False.
+        So is a response of an unexpected shape, a run or job list longer than `MAX_PAGES` pages
+        of `PER_PAGE`, or an evaluation that needs more than `MAX_REQUESTS` requests.
     """
-    listed = _listing(gh, f"{REPO}/actions/runs?head_sha={head_sha}", "workflow_runs")
-    if listed is None:
+    reader = _Reader(gh)
+    try:
+        listed = reader.listing(f"{REPO}/actions/runs?head_sha={head_sha}", "workflow_runs")
+        runs = [r for r in listed if r.get("head_sha", head_sha) == head_sha]
+        return all(reader.conclusion(runs, name) == "success" for name in REQUIRED_CHECKS)
+    except _Unreadable:
         return False
-    runs = [r for r in listed if r.get("head_sha", head_sha) == head_sha]
-    return all(_latest_conclusion(gh, runs, name) == "success" for name in REQUIRED_CHECKS)
 
 
 def _head(pr: dict[str, Any]) -> str:

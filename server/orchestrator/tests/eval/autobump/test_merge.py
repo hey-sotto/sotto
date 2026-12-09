@@ -316,6 +316,43 @@ def test_truncated_run_list_is_not_green(monkeypatch: pytest.MonkeyPatch) -> Non
     assert required_checks_green(world.gh, SHA) is False
 
 
+def test_each_runs_jobs_are_fetched_once_for_both_checks() -> None:
+    world = World()
+    world.jobs = [(GATE, "success"), (MD, "success")]
+    world.runs = [{"id": 11, "head_sha": SHA}]
+    assert required_checks_green(world.gh, SHA) is True
+    job_reads = [p for m, p in world.transport.paths if "/runs/11/jobs" in p]
+    assert len(job_reads) == 1
+
+
+def test_request_budget_bounds_one_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World()
+    # Many newer runs without the required jobs force one jobs request per run.
+    world.runs = [{"id": 100 + i, "head_sha": SHA} for i in range(40)] + [
+        {"id": 11, "head_sha": SHA}
+    ]
+    monkeypatch.setattr(merge_mod, "PER_PAGE", 100)
+    monkeypatch.setattr(merge_mod, "MAX_PAGES", 5)
+    assert required_checks_green(world.gh, SHA) is False
+    assert len(world.transport.calls) <= merge_mod.MAX_REQUESTS + 1  # +1 for the expiry probe
+
+
+@pytest.mark.parametrize("key", ["workflow_runs", "jobs"])
+@pytest.mark.parametrize("bad", ["text", 5, {"a": 1}, None])
+def test_non_list_under_a_listing_key_is_not_green(key: str, bad: Any) -> None:
+    world = World()
+    base = world.handle
+
+    def handler(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
+        status, payload = base(method, path, body)
+        if isinstance(payload, dict) and key in payload:
+            payload = {key: bad}
+        return status, payload
+
+    world.transport.handler = handler
+    assert required_checks_green(world.gh, SHA) is False
+
+
 def test_github_error_carries_the_status_and_no_body() -> None:
     world = World()
     world.transport.handler = lambda m, p, b: (409, {"message": "secret body text"})
