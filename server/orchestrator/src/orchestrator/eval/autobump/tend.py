@@ -482,6 +482,8 @@ def tend(
     if not cfg.enabled:
         log.info("tend: autobump is disabled in the config; standing down")
         return TendResult("disabled")
+    # recover runs before the paused check on purpose: tend is the daily net that revives the
+    # brain after a crashed window even while paused, and recover never clears `paused`.
     outcome = recover(env=env)
     if outcome == "held":
         log.info("tend: another run holds the lock; standing down")

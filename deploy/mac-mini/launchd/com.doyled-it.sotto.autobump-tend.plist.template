@@ -29,10 +29,5 @@
 	<string>@SOTTO_HOME@/logs/autobump-tend.out.log</string>
 	<key>StandardErrorPath</key>
 	<string>@SOTTO_HOME@/logs/autobump-tend.err.log</string>
-	<key>EnvironmentVariables</key>
-	<dict>
-		<key>SOTTO_REPO</key>
-		<string>@SOTTO_REPO@</string>
-	</dict>
 </dict>
 </plist>

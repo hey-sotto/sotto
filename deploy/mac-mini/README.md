@@ -125,6 +125,9 @@ it removes them when that is not set.
 | `autobump-tend` | Daily, 09:00 | `sotto-autobump tend` | Checks the token expiry. Merges a guarded PR once its required checks are green (only when `auto_merge` is true). Keeps open PRs current with `main`, and reports a PR that has sat with failing checks for 5 days. |
 | `autobump-switch` | Monday to Saturday, 03:30 | `sotto-autobump switch` | Moves the live engine link to the pin on `origin/main`, but only when that version was installed and measured by autobump. Verifies the switch and rolls back on failure. |
 
+The switch agent depends on the clone: it fetches `origin/main` there to read the pin, and
+it creates the clone from `SOTTO_REPO` when the clone is missing.
+
 The schedule keeps the switch out of the Sunday window. A manual `run --now` can open a
 window at any hour, so the switch also checks a lock that the window holds. The lock is
 the real safeguard. It lives at `~/.local/state/sotto-autobump/run.lock`.
@@ -137,7 +140,8 @@ the `.err.log` first. launchd appends to these files and nothing rotates them.
 
 The command keeps its own clone under the state directory, `~/.local/state/sotto-autobump/clone`.
 Every run fetches it and resets it to `origin/main`, so it never keeps local edits. The
-clone is created on the first run from `SOTTO_REPO`. The run reads `config.json` from the
+clone is created on the first weekly or switch run from `SOTTO_REPO` (the tend agent only reads an
+existing clone, so it needs no `SOTTO_REPO`). The run reads `config.json` from the
 clone once it exists, so a config change (including the kill switch) takes effect after the
 next fetch.
 
@@ -166,8 +170,8 @@ installs.
    - `SOTTO_REPO`, the clone's source remote
 
    Limitation: the autobump agents probe the orchestrator on port 8000 and the sidecar at
-   `~/Library/Application Support/SOTTO/run/iroh.sock`. The plists pass only `SOTTO_REPO` to the
-   command, so setting `SOTTO_ORCH_PORT` or `SOTTO_SIDECAR_SOCKET` in `sotto-mini.env` does not
+   `~/Library/Application Support/SOTTO/run/iroh.sock`. The weekly and switch agents pass `SOTTO_REPO` and
+   nothing else to the command, so setting `SOTTO_ORCH_PORT` or `SOTTO_SIDECAR_SOCKET` in `sotto-mini.env` does not
    reach them. A different port or socket is not supported by the agents today: the probe cannot
    verify a switch, so the switch rolls back.
 

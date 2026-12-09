@@ -27,7 +27,7 @@ from orchestrator.eval.autobump.token import Secret
 
 from .fakes_switch import make_cfg
 from .shim import EXPIRY, REPO, TOKEN_VALUE, FakeRun, RecordingTransport
-from .test_recover import Rig
+from .test_recover import CAND, Rig
 
 SHA = "a" * 40
 BASE = "b" * 40
@@ -316,6 +316,22 @@ def test_paused_file_makes_tend_stand_down_and_log(
     assert result.status == "paused"
     assert world.transport.calls == []
     assert any("paused" in r.getMessage() for r in caplog.records)
+
+
+def test_a_paused_tend_still_restores_a_crashed_window_first(rig: Rig, world: World) -> None:
+    # recover runs before the paused check on purpose: tend is the daily net that revives the
+    # brain even while paused, and recover never clears `paused`.
+    set_paused(rig.dir, "manual")
+    rig.write_lock(pid=7)  # a dead owner
+    rig.stop_agents()
+    rig.launchctl.loaded.add(CAND)
+    result = run(rig, world)
+    assert result.status == "paused"
+    assert rig.store.load().agents_stopped is False
+    assert not rig.lock_path.exists()
+    assert CAND not in rig.launchctl.loaded
+    assert (rig.dir / "paused").exists()
+    assert world.transport.calls == []
 
 
 def test_enabled_false_makes_tend_stand_down(rig: Rig, world: World) -> None:

@@ -170,6 +170,15 @@ def test_autobump_tokens_survive_sed_and_xml_specials() -> None:
     assert weekly["EnvironmentVariables"]["SOTTO_REPO"] == repo
 
 
+def test_only_the_agents_that_clone_get_the_remote() -> None:
+    # weekly and switch call ensure_clone; tend only reads an existing clone.
+    repo = "https://example.test/o/r.git"
+    for kind in ("weekly", "switch"):
+        plist = _render_plist(_autobump_template(kind), SOTTO_REPO=repo)
+        assert plist["EnvironmentVariables"]["SOTTO_REPO"] == repo
+    assert "EnvironmentVariables" not in _render_plist(_autobump_template("tend"))
+
+
 def test_install_skips_autobump_agents_unless_enabled() -> None:
     script = (MAC_MINI / "install.sh").read_text()
     assert "SOTTO_AUTOBUMP:-0" in script

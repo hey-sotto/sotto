@@ -71,5 +71,10 @@
 	<string>@SOTTO_HOME@/logs/autobump-switch.out.log</string>
 	<key>StandardErrorPath</key>
 	<string>@SOTTO_HOME@/logs/autobump-switch.err.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SOTTO_REPO</key>
+		<string>@SOTTO_REPO@</string>
+	</dict>
 </dict>
 </plist>
