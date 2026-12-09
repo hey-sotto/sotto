@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import plistlib
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -24,8 +25,15 @@ from orchestrator.eval.autobump.runner import Runner
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
-_FOOTPRINT_RE = re.compile(r"Footprint:\s*([\d.]+)\s*(B|KB|MB|GB|TB)\b")
-_SWAP_USED_RE = re.compile(r"\bused\s*=\s*([\d.]+)\s*([KMGT])?")
+_NUMBER = r"(\d+(?:\.\d+)?)"
+_FOOTPRINT_RE = re.compile(r"Footprint:\s*" + _NUMBER + r"\s*(B|KB|MB|GB|TB)\b", re.ASCII)
+_SWAP_USED_RE = re.compile(r"\bused\s*=\s*" + _NUMBER + r"\s*([KMGT])?(?![\w.])", re.ASCII)
+_LABEL_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+_ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PS_RE = re.compile(r"\d+", re.ASCII)
+_ENV_ALLOWED_EXACT = frozenset({"HOME", "PATH", "LANG"})
+_ENV_ALLOWED_PREFIX = "OLLAMA_"
+_SECRET_WORDS = ("TOKEN", "SECRET", "KEY", "PASSWORD", "CREDENTIAL")
 _SWAP_UNITS = {None: 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
 
 
@@ -45,6 +53,24 @@ class Http(Protocol):
         ...
 
 
+def _require_loopback(url: str) -> None:
+    """Raise ValueError unless the URL is plain http to a loopback host."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError as exc:
+        raise ValueError("only loopback http URLs are allowed") from exc
+    if parts.scheme != "http" or host not in _LOOPBACK_HOSTS:
+        raise ValueError("only loopback http URLs are allowed")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect, so a loopback URL cannot lead off-host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
 class UrllibHttp:
     """The production `Http`: urllib, loopback hosts only."""
 
@@ -61,10 +87,9 @@ class UrllibHttp:
         Raises:
             ValueError: When the URL is not plain http to a loopback host.
         """
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme != "http" or parts.hostname not in _LOOPBACK_HOSTS:
-            raise ValueError("only loopback http URLs are allowed")
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        _require_loopback(url)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        with opener.open(url, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
 
 
@@ -82,9 +107,16 @@ class Launchctl:
         self._domain = f"gui/{uid}"
         self._agents_dir = agents_dir
 
+    @staticmethod
+    def _check(label: str) -> str:
+        """Return the label if it is safe to use as a launchctl argument and path part."""
+        if not _LABEL_RE.fullmatch(label):
+            raise ValueError("invalid launchd label")
+        return label
+
     def _plist(self, label: str) -> Path:
         base = self._agents_dir or Path.home() / "Library" / "LaunchAgents"
-        return base / f"{label}.plist"
+        return base / f"{self._check(label)}.plist"
 
     def _do(self, verb: str, *args: str) -> None:
         result = self._run(["launchctl", verb, *args])
@@ -94,16 +126,28 @@ class Launchctl:
             )
 
     def stop(self, label: str) -> None:
-        """Unload an agent (`bootout`) so it stops and is not restarted."""
-        self._do("bootout", f"{self._domain}/{label}")
+        """Unload an agent (`bootout`) so it stops and is not restarted.
+
+        Arguments:
+            label: The agent label (letters, digits, `.`, `-`, `_`).
+        """
+        self._do("bootout", f"{self._domain}/{self._check(label)}")
 
     def start(self, label: str) -> None:
-        """Load an agent from its plist (`bootstrap`)."""
+        """Load an agent from its plist (`bootstrap`).
+
+        Arguments:
+            label: The agent label.
+        """
         self._do("bootstrap", self._domain, str(self._plist(label)))
 
     def kickstart(self, label: str) -> None:
-        """Restart a loaded agent (`kickstart -k`)."""
-        self._do("kickstart", "-k", f"{self._domain}/{label}")
+        """Restart a loaded agent (`kickstart -k`).
+
+        Arguments:
+            label: The agent label.
+        """
+        self._do("kickstart", "-k", f"{self._domain}/{self._check(label)}")
 
     def submit_candidate(self, label: str, binary: str, env: dict[str, str]) -> None:
         """Start the candidate engine as a transient job (`submit`).
@@ -114,17 +158,40 @@ class Launchctl:
             label: The job label.
             binary: The candidate `ollama` executable.
             env: Variables to set for the job.
+
+        Raises:
+            ValueError: When the label, the binary (must be an absolute path) or an environment
+                entry (name `[A-Za-z_][A-Za-z0-9_]*`, value without NUL or newline) is unsafe.
         """
-        pairs = [f"{key}={value}" for key, value in env.items()]
+        self._check(label)
+        if not binary.startswith("/") or any(c in binary for c in "\0\n"):
+            raise ValueError("candidate binary must be an absolute path")
+        pairs = []
+        for key, value in env.items():
+            if not _ENV_KEY_RE.fullmatch(key) or any(c in value for c in "\0\n"):
+                raise ValueError("unsafe environment entry")
+            pairs.append(f"{key}={value}")
         self._do("submit", "-l", label, "--", "/usr/bin/env", *pairs, binary, "serve")
 
     def remove(self, label: str) -> None:
-        """Remove a transient job (`remove`)."""
-        self._do("remove", label)
+        """Remove a transient job (`remove`).
+
+        Arguments:
+            label: The job label.
+        """
+        self._do("remove", self._check(label))
 
     def is_loaded(self, label: str) -> bool:
-        """Report whether launchd knows the job (`print` succeeds)."""
-        return self._run(["launchctl", "print", f"{self._domain}/{label}"]).returncode == 0
+        """Report whether launchd knows the job (`print` succeeds).
+
+        A missing or failing `launchctl` also reads as not loaded; use `list_labels` (which
+        raises on failure) when the difference matters.
+
+        Arguments:
+            label: The job label.
+        """
+        target = f"{self._domain}/{self._check(label)}"
+        return self._run(["launchctl", "print", target]).returncode == 0
 
     def list_labels(self) -> list[str]:
         """List the loaded job labels from `launchctl list` (the third column, exactly)."""
@@ -148,18 +215,24 @@ class OllamaClient:
     """
 
     def __init__(self, base_url: str, http: Http, timeout: float = 10.0) -> None:
+        _require_loopback(base_url)
         self._base = base_url.rstrip("/")
         self._http = http
         self._timeout = timeout
 
     def version(self) -> str:
         """Return the engine version from `/api/version`."""
-        return str(self._http.get_json(f"{self._base}/api/version", self._timeout)["version"])
+        data = self._http.get_json(f"{self._base}/api/version", self._timeout)
+        version = data.get("version")
+        if not isinstance(version, str) or not version:
+            raise RuntimeError("engine reported no version")
+        return version
 
     def resident_models(self) -> list[str]:
         """Return the names of the models loaded now, from `/api/ps`."""
         data = self._http.get_json(f"{self._base}/api/ps", self._timeout)
-        return [str(m.get("name") or m.get("model")) for m in data.get("models", [])]
+        names = (m.get("name") or m.get("model") for m in data.get("models", []))
+        return [str(name) for name in names if name]
 
     def ready(self, model: str) -> bool:
         """Report whether a model is resident."""
@@ -173,11 +246,20 @@ def live_env_from_plist(path: Path) -> dict[str, str]:
         path: The plist file.
 
     Returns:
-        The `EnvironmentVariables` entries whose values are strings (others are dropped).
+        Only `OLLAMA_*` entries and `HOME`, `PATH`, `LANG`, with string values. Any name
+        containing TOKEN, SECRET, KEY, PASSWORD or CREDENTIAL (any case) is dropped, so a
+        credential in the live plist never reaches the candidate job's argv.
     """
     data = plistlib.loads(path.read_bytes())
     env = data.get("EnvironmentVariables", {})
-    return {k: v for k, v in env.items() if isinstance(k, str) and isinstance(v, str)}
+    return {
+        k: v
+        for k, v in env.items()
+        if isinstance(k, str)
+        and isinstance(v, str)
+        and (k in _ENV_ALLOWED_EXACT or k.startswith(_ENV_ALLOWED_PREFIX))
+        and not any(word in k.upper() for word in _SECRET_WORDS)
+    }
 
 
 def parse_footprint(output: str) -> int | None:
@@ -192,7 +274,10 @@ def parse_footprint(output: str) -> int | None:
     match = _FOOTPRINT_RE.search(output)
     if match is None:
         return None
-    return int(float(match.group(1)) * _UNITS[match.group(2)])
+    try:
+        return int(float(match.group(1)) * _UNITS[match.group(2)])
+    except (ValueError, OverflowError):
+        return None
 
 
 def parse_ps_rss(output: str) -> int | None:
@@ -205,7 +290,7 @@ def parse_ps_rss(output: str) -> int | None:
         The resident size in bytes, or None when it is not a single number.
     """
     text = output.strip()
-    return int(text) * 1024 if text.isdigit() else None
+    return int(text) * 1024 if _PS_RE.fullmatch(text) else None
 
 
 def parse_swap_used(output: str) -> int:
@@ -220,7 +305,10 @@ def parse_swap_used(output: str) -> int:
     match = _SWAP_USED_RE.search(output)
     if match is None:
         return 0
-    return int(float(match.group(1)) * _SWAP_UNITS[match.group(2)])
+    try:
+        return int(float(match.group(1)) * _SWAP_UNITS[match.group(2)])
+    except (ValueError, OverflowError):
+        return 0
 
 
 @dataclass(frozen=True)
@@ -231,13 +319,15 @@ class Sample:
         footprint_bytes: The summed footprint (or RSS) of the sampled processes.
         swap_used_bytes: Swap in use at this reading.
         swap_growth_bytes: Swap in use minus the first reading's value (never below zero).
-        source: `footprint` or `ps_rss`.
+        source: `footprint`, `ps_rss`, or `none` when no process could be read.
+        valid: False when every pid failed; such a reading is ignored by `MemorySampler`.
     """
 
     footprint_bytes: int
     swap_used_bytes: int
     swap_growth_bytes: int
     source: str
+    valid: bool = True
 
 
 class MemorySampler:
@@ -271,17 +361,22 @@ class MemorySampler:
             tree_pids: The server and runner process ids. An exited pid is skipped.
 
         Returns:
-            The reading. If any pid needed the RSS fallback, the sample's source is `ps_rss`.
+            The reading. `valid` is False (and the reading not counted) when no pid could be
+            read. If any pid needed the RSS fallback, the source is `ps_rss`.
         """
         total = 0
         source = "footprint"
+        read_any = False
         for pid in tree_pids:
             read = self._read_pid(pid)
             if read is None:
                 continue
+            read_any = True
             total += read[0]
             if read[1] == "ps_rss":
                 source = "ps_rss"
+        if not read_any:
+            return Sample(0, 0, 0, "none", valid=False)
         swap = parse_swap_used(self._run(["sysctl", "vm.swapusage"]).output)
         if self._swap_start is None:
             self._swap_start = swap
