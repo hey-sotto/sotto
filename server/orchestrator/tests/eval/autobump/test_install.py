@@ -194,9 +194,9 @@ def test_version_must_be_whole_token(tmp_path: Path, output: str) -> None:
 
 
 def test_shorter_installed_version_does_not_satisfy_longer_candidate(tmp_path: Path) -> None:
-    data = good_archive("0.40.2")
+    data = good_archive("0.41.2")
     with pytest.raises(WrongVersion):
-        _install(tmp_path, data, cand=_cand(data, "0.40.21"))
+        _install(tmp_path, data, cand=_cand(data, "0.41.21"))
 
 
 @pytest.mark.parametrize(

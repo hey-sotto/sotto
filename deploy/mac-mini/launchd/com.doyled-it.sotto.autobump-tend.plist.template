@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The daily tend step: merge a guarded PR once green, keep PRs mergeable, check token expiry.
+  A scheduled one-shot (RunAtLoad false, no KeepAlive). install.sh loads it only when
+  SOTTO_AUTOBUMP=1 is set in sotto-mini.env. @TOKENS@ come from sotto-mini.env.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.doyled-it.sotto.autobump-tend</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@AUTOBUMP_BIN@</string>
+		<string>tend</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>9</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>@SOTTO_HOME@/logs/autobump-tend.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>@SOTTO_HOME@/logs/autobump-tend.err.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SOTTO_REPO</key>
+		<string>@SOTTO_REPO@</string>
+	</dict>
+</dict>
+</plist>
