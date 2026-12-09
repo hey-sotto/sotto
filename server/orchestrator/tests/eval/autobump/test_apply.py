@@ -78,11 +78,11 @@ def _bump_patch(version: str) -> str:
 CANDIDATE = _bump_patch(PINNED_ENGINE)
 
 
-def _git(cwd: Path, *args: str) -> None:
-    """Run git with no global or system config and a fixed author (never the real HOME)."""
-    env = {
+def _git_env(home: Path) -> dict[str, str]:
+    """Return an environment for git with no global or system config and a fixed author."""
+    return {
         "PATH": os.environ["PATH"],
-        "HOME": str(cwd),
+        "HOME": str(home),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_SYSTEM": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -91,7 +91,11 @@ def _git(cwd: Path, *args: str) -> None:
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
-    subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+
+
+def _git(cwd: Path, *args: str) -> None:
+    """Run git in `cwd` under `_git_env` (never the real HOME or git config)."""
+    subprocess.run(["git", *args], cwd=cwd, env=_git_env(cwd), check=True, capture_output=True)
 
 
 @pytest.fixture(scope="module")
@@ -99,7 +103,12 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A clean one-commit git repo with the files the apply step and focused tests need."""
     root = tmp_path_factory.mktemp("apply-template")
     listed = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=REPO, capture_output=True, text=True, check=True
+        ["git", "ls-files", "-z"],
+        cwd=REPO,
+        env=_git_env(root),
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.split("\0")
     for rel in filter(None, listed):
         if rel in COPY_EXACT or rel.startswith(COPY_PREFIXES):
@@ -501,6 +510,7 @@ def test_subprocess_runner_does_not_inherit_the_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("SOTTO_TEST_SECRET_TOKEN", "hunter2")
+    monkeypatch.setenv("HOME", str(tmp_path))
     runner = SubprocessRunner(timeout=10)
     probe = ["/bin/sh", "-c", "echo token=${SOTTO_TEST_SECRET_TOKEN-unset}"]
     explicit = runner(probe, tmp_path, {"PATH": os.environ["PATH"]})

@@ -77,6 +77,14 @@ def minimal_environment() -> dict[str, str]:
 
 
 def _decode(data: str | bytes | None) -> str:
+    """Turn captured output into text.
+
+    Arguments:
+        data: Text, bytes (decoded as UTF-8 with replacement) or None.
+
+    Returns:
+        The text, empty for None.
+    """
     if data is None:
         return ""
     return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data

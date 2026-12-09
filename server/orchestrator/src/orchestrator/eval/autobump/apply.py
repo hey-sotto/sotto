@@ -143,6 +143,14 @@ def _changed(root: Path, run: Runner, env: Mapping[str, str]) -> list[str]:
 
 
 def _is_bytes(value: object) -> bool:
+    """Tell whether a JSON value is a valid byte count.
+
+    Arguments:
+        value: A parsed JSON value.
+
+    Returns:
+        True for a non-negative integer that is not a bool.
+    """
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
