@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "auto_merge": false,
+  "shadow_runs_required": 3,
+  "min_release_age_days": 3,
+  "overall_margin_points": 2.0,
+  "dimension_margin_points": 8.0,
+  "safety_max_draw_loss": 1,
+  "memory_ratio": 1.10,
+  "memory_ceiling_fraction": 0.85,
+  "swap_growth_gib": 1.0,
+  "window_deadline_local": "07:00",
+  "suite_timeout_minutes": 90
+}
