@@ -14,7 +14,7 @@ Pushing a branch hands the token to `git` through `GIT_CONFIG_COUNT` and its `KE
 process. That keeps the token off the command line (a `git -c http.extraheader=...` would show it
 in the process list for every user of the machine) and off disk (nothing is written to a git
 config file or a credential helper). The child's environment is readable only by the same user.
-This needs git 2.31 or newer.
+`push_branch` checks for git 2.31 or newer and for an https github.com `origin` before it pushes.
 """
 
 from __future__ import annotations
@@ -40,10 +40,23 @@ BRANCH_RE = re.compile(r"^autobump/ollama-\d+\.\d+\.\d+$")
 _PATH_RE = re.compile(r"^/repos/hey-sotto/sotto/[A-Za-z0-9._/\-]+(\?[A-Za-z0-9._=&,\-]*)?$")
 _GIT_HEADER_KEY = "http.https://github.com/.extraheader"
 DEFAULT_TIMEOUT = 30.0
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MIN_GIT = (2, 31)
+_GIT_VERSION_RE = re.compile(r"^git version (\d+)\.(\d+)")
+_REMOTE_RE = re.compile(r"^https://github\.com/hey-sotto/sotto(\.git)?$")
+_PROBE_PATH = f"{REPO_PREFIX}pulls?state=open&per_page=1"
 
 
 class GitHubError(Exception):
     """A GitHub call failed. The message never carries the token, a URL or a response body."""
+
+
+class RemoteError(GitHubError):
+    """`origin` is not the https github.com remote of this repository, so nothing was pushed."""
+
+
+class GitVersionError(GitHubError):
+    """The installed git is older than 2.31 or its version could not be read."""
 
 
 class AuthError(GitHubError):
@@ -133,11 +146,25 @@ class UrllibTransport:
         opener: An object with `open(request, timeout=...)`. Tests inject a fake; the default
             is `build_default_opener()`.
         timeout: Seconds before a request is abandoned.
+        max_bytes: The largest response body accepted; a longer one raises `GitHubError`.
     """
 
-    def __init__(self, opener: Any = None, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(
+        self,
+        opener: Any = None,
+        timeout: float = DEFAULT_TIMEOUT,
+        max_bytes: int = MAX_RESPONSE_BYTES,
+    ) -> None:
         self._opener = opener if opener is not None else build_default_opener()
         self._timeout = timeout
+        self.max_bytes = max_bytes
+
+    def _read(self, source: Any) -> bytes:
+        """Read at most `max_bytes`; a longer body is an error, never a partial answer."""
+        data = source.read(self.max_bytes + 1)
+        if len(data) > self.max_bytes:
+            raise GitHubError("GitHub response is larger than the allowed size")
+        return data
 
     def request(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
@@ -162,10 +189,10 @@ class UrllibTransport:
         req = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
         try:
             with self._opener.open(req, timeout=self._timeout) as resp:
-                return RawResponse(int(resp.status), dict(resp.headers.items()), resp.read())
+                return RawResponse(int(resp.status), dict(resp.headers.items()), self._read(resp))
         except urllib.error.HTTPError as err:
             try:
-                data = err.read() if err.fp is not None else b""
+                data = self._read(err) if err.fp is not None else b""
             finally:
                 err.close()
             return RawResponse(err.code, dict(err.headers.items()), data)
@@ -208,10 +235,22 @@ class GitHub:
         self._run = run
         self._repo_dir = repo_dir
         self._dead = False
-        self.expiry: date | None = None
+        self._expiry: date | None = None
 
     def __repr__(self) -> str:
         return "GitHub(<redacted>)"
+
+    @property
+    def expiry(self) -> date | None:
+        """The token expiry, recorded from the first response of this client.
+
+        The guarantee: the first call of any verb reads the `github-authentication-token-expiration`
+        header, and a write (`post`, `patch`, `put`) made before any response was seen first sends
+        one read, so a missing or unreadable header raises `TokenShapeError` before anything is
+        written. A caller cannot forget the step. A 5xx first response records nothing and the
+        next call tries again. None until a response was read.
+        """
+        return self._expiry
 
     def get(self, path: str, json: Any = None) -> Response:
         """GET a repository path.
@@ -266,6 +305,10 @@ class GitHub:
         if self._dead:
             raise AuthError("GitHub rejected the token earlier in this run")
         _check_path(path)
+        if self.expiry is None and method != "GET":
+            # A write never goes first: a read establishes the expiry (or fails closed on a
+            # missing header) before any pull request, label or comment is sent.
+            self._send("GET", _PROBE_PATH, None)
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
@@ -281,7 +324,7 @@ class GitHub:
             self._dead = True
             raise AuthError("GitHub answered 401 (the token is rejected or expired)")
         if self.expiry is None and raw.status < 500:
-            self.expiry = parse_expiry(raw.headers)  # TokenShapeError: the caller fails closed
+            self._expiry = parse_expiry(raw.headers)  # TokenShapeError: the caller fails closed
         try:
             parsed = json.loads(raw.body) if raw.body else None
         except ValueError:
@@ -290,6 +333,16 @@ class GitHub:
         if raw.status >= 400:
             raise GitHubError(f"GitHub {method} {path.split('?')[0]} returned {raw.status}")
         return response
+
+    def _preflight(self, run: Runner) -> None:
+        """Check git is 2.31 or newer and `origin` is this repository over https."""
+        env = minimal_environment()
+        found = _GIT_VERSION_RE.match(run(["git", "--version"], cwd=self._repo_dir, env=env).output)
+        if found is None or (int(found.group(1)), int(found.group(2))) < MIN_GIT:
+            raise GitVersionError("git 2.31 or newer is required to push")
+        remote = run(["git", "remote", "get-url", "origin"], cwd=self._repo_dir, env=env)
+        if remote.returncode != 0 or not _REMOTE_RE.fullmatch(remote.output.strip()):
+            raise RemoteError("origin is not the https github.com remote of hey-sotto/sotto")
 
     def push_branch(self, branch: str) -> PushOutcome:
         """Push one autobump branch to origin. Nothing else can be pushed.
@@ -306,11 +359,14 @@ class GitHub:
         Raises:
             ValueError: The name does not match (checked before anything runs).
             RuntimeError: The client was built without a command runner.
+            GitVersionError: git is older than 2.31 or its version is unreadable.
+            RemoteError: `origin` is not `https://github.com/hey-sotto/sotto(.git)`.
         """
         if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch):
             raise ValueError("refusing to push a branch outside autobump/ollama-X.Y.Z")
         if self._run is None:
             raise RuntimeError("this GitHub client has no command runner")
+        self._preflight(self._run)
         secret = self._token.reveal()
         encoded = base64.b64encode(f"x-access-token:{secret}".encode()).decode()
         env = minimal_environment()

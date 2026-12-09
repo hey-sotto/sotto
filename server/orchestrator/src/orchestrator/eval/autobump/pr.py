@@ -18,6 +18,7 @@ from orchestrator.eval.autobump.guards import GuardResult
 from orchestrator.eval.autobump.pr_text import (
     REVIEW_LABEL,
     render_commit_message,
+    render_superseded_comment,
     render_tripped_comment,
 )
 from orchestrator.eval.autobump.state import PendingMerge, State
@@ -31,12 +32,6 @@ _PR_OUTCOMES = frozenset({OUTCOME_PASSED, OUTCOME_TRIPPED})
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _BRANCH = re.compile(r"^autobump/ollama-(\d+)\.(\d+)\.(\d+)$")
 _REPO_FULL = "hey-sotto/sotto"
-# Fixed text with no inputs, so nothing from a log can reach it. `pr_text` has no template for
-# this event; TODO(#53): move it there when that module is next touched.
-SUPERSEDED_COMMENT = (
-    "A newer engine release was measured, so this pull request is closed and replaced by a "
-    "newer one.\n"
-)
 
 
 @dataclass(frozen=True)
@@ -179,7 +174,7 @@ def supersede(gh: GitHub, state: State, new_version: str) -> list[int]:
         if tuple(int(p) for p in found.groups()) >= newest:
             continue
         number = int(item["number"])
-        gh.post(f"{REPO_PREFIX}issues/{number}/comments", {"body": SUPERSEDED_COMMENT})
+        gh.post(f"{REPO_PREFIX}issues/{number}/comments", {"body": render_superseded_comment()})
         gh.patch(f"{REPO_PREFIX}pulls/{number}", {"state": "closed"})
         state.pending_merge.pop(number, None)
         closed.append(number)

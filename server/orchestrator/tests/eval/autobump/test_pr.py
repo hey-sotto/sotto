@@ -22,7 +22,9 @@ from orchestrator.eval.autobump.github import (
     AuthError,
     GitHub,
     GitHubError,
+    GitVersionError,
     RawResponse,
+    RemoteError,
     UrllibTransport,
 )
 from orchestrator.eval.autobump.guards import GuardResult, Tripped
@@ -35,6 +37,7 @@ from orchestrator.eval.autobump.token import Secret, TokenShapeError
 TOKEN_VALUE = "github_pat_FAKEFAKEFAKE_0123456789"
 REPO = "/repos/hey-sotto/sotto"
 API = "https://api.github.com"
+REPO_FULL = {"full_name": "hey-sotto/sotto"}
 EXPIRY = {"github-authentication-token-expiration": "2027-03-01 00:00:00 UTC"}
 
 Handler = Callable[[str, str, dict[str, Any] | None], tuple[int, Any]]
@@ -71,8 +74,15 @@ class RecordingTransport:
 
 
 class FakeRun:
-    def __init__(self, result: RunResult | None = None) -> None:
+    def __init__(
+        self,
+        result: RunResult | None = None,
+        version: str = "git version 2.39.5 (Apple Git-154)",
+        remote: str = "https://github.com/hey-sotto/sotto.git",
+    ) -> None:
         self.result = result or RunResult(0, "")
+        self.version = RunResult(0, version)
+        self.remote = RunResult(0, remote)
         self.calls: list[tuple[list[str], Path | None, dict[str, str] | None, str | None]] = []
 
     def __call__(
@@ -83,7 +93,15 @@ class FakeRun:
         input: str | None = None,
     ) -> RunResult:
         self.calls.append((list(argv), cwd, None if env is None else dict(env), input))
+        if list(argv)[1:2] == ["--version"]:
+            return self.version
+        if list(argv)[1:3] == ["remote", "get-url"]:
+            return self.remote
         return self.result
+
+    @property
+    def pushes(self) -> list[tuple[list[str], Path | None, dict[str, str] | None, str | None]]:
+        return [c for c in self.calls if c[0][1:2] == ["push"]]
 
 
 def make(
@@ -190,9 +208,6 @@ def test_newer_version_closes_older_pr() -> None:
     assert any(p == f"{REPO}/issues/7/comments" for _, p in t.paths)
     assert not any("/pulls/9" in p or "/pulls/8" in p or "/pulls/10" in p for _, p in t.paths)
     assert list(state.pending_merge) == [9]
-
-
-REPO_FULL = {"full_name": "hey-sotto/sotto"}
 
 
 def test_labels_go_through_issues_api() -> None:
@@ -346,7 +361,7 @@ def test_push_keeps_token_off_argv_and_in_child_env_only() -> None:
     run = FakeRun(RunResult(0, f"to origin {TOKEN_VALUE}"))
     gh, _ = make(run=run)
     outcome = gh.push_branch("autobump/ollama-0.41.7")
-    argv, cwd, env, stdin = run.calls[0]
+    argv, cwd, env, stdin = run.pushes[0]
     assert argv == [
         "git",
         "push",
@@ -375,6 +390,48 @@ def test_push_failure_reports_without_token() -> None:
     assert not outcome.ok and outcome.returncode == 1
 
 
+def test_push_refused_for_a_non_github_https_remote() -> None:
+    for remote in (
+        "git@github.com:hey-sotto/sotto.git",
+        "https://evil.example/hey-sotto/sotto.git",
+        "https://github.com.evil.example/hey-sotto/sotto.git",
+        "http://github.com/hey-sotto/sotto.git",
+        "https://github.com/other/repo.git",
+        "",
+    ):
+        run = FakeRun(remote=remote)
+        gh, _ = make(run=run)
+        with pytest.raises(RemoteError):
+            gh.push_branch("autobump/ollama-0.41.7")
+        assert run.pushes == []
+        assert all(TOKEN_VALUE not in " ".join(c[0]) for c in run.calls)
+
+
+def test_push_accepts_the_https_remote_without_dot_git() -> None:
+    run = FakeRun(remote="https://github.com/hey-sotto/sotto\n")
+    gh, _ = make(run=run)
+    assert gh.push_branch("autobump/ollama-0.41.7").ok
+
+
+@pytest.mark.parametrize(
+    "version", ["git version 2.30.9", "git version 1.9.0", "garbage", "", "git version 2"]
+)
+def test_push_refused_for_old_or_unreadable_git(version: str) -> None:
+    run = FakeRun(version=version)
+    gh, _ = make(run=run)
+    with pytest.raises(GitVersionError):
+        gh.push_branch("autobump/ollama-0.41.7")
+    assert run.pushes == []
+
+
+@pytest.mark.parametrize(
+    "version", ["git version 2.31.0", "git version 2.50.1", "git version 3.0.0"]
+)
+def test_push_allowed_for_git_231_or_newer(version: str) -> None:
+    gh, _ = make(run=FakeRun(version=version))
+    assert gh.push_branch("autobump/ollama-0.41.7").ok
+
+
 def test_push_without_runner_is_an_error() -> None:
     gh, _ = make()
     with pytest.raises(RuntimeError):
@@ -390,8 +447,8 @@ class FakeHttpResponse:
         self._body = body
         self.headers = headers
 
-    def read(self) -> bytes:
-        return self._body
+    def read(self, amount: int = -1) -> bytes:
+        return self._body if amount < 0 else self._body[:amount]
 
     def __enter__(self) -> FakeHttpResponse:
         return self
@@ -474,3 +531,43 @@ def test_default_opener_has_no_proxy_and_follows_no_redirect(
         redirect.redirect_request(req, None, 302, "Found", {}, "https://evil.example/")  # type: ignore[arg-type]
         is None
     )
+
+
+def test_urllib_transport_caps_the_response_size() -> None:
+    opener = FakeOpener(FakeHttpResponse(200, b"x" * 11, {}))
+    with pytest.raises(GitHubError):
+        UrllibTransport(opener=opener, max_bytes=10).request("GET", f"{API}{REPO}/pulls", {}, None)
+    ok = FakeOpener(FakeHttpResponse(200, b"x" * 10, {}))
+    raw = UrllibTransport(opener=ok, max_bytes=10).request("GET", f"{API}{REPO}/pulls", {}, None)
+    assert len(raw.body) == 10
+    assert UrllibTransport(opener=ok).max_bytes == 8 * 1024 * 1024
+
+
+def test_urllib_transport_caps_an_error_body_too() -> None:
+    import io
+
+    err = urllib.error.HTTPError(f"{API}/x", 500, "e", {}, io.BytesIO(b"y" * 11))  # type: ignore[arg-type]
+    with pytest.raises(GitHubError):
+        UrllibTransport(opener=FakeOpener(error=err), max_bytes=10).request(
+            "GET", f"{API}{REPO}/pulls", {}, None
+        )
+
+
+# --- expiry is established before any write --------------------------------------------------
+
+
+def test_a_write_first_still_checks_expiry_before_sending_it() -> None:
+    t = RecordingTransport(headers={})
+    gh = GitHub(t, Secret(TOKEN_VALUE))
+    with pytest.raises(TokenShapeError):
+        gh.post(f"{REPO}/pulls", {"title": "x"})
+    assert all(m == "GET" for m, _ in t.paths) and t.calls
+
+
+def test_a_write_first_records_expiry_automatically() -> None:
+    gh, t = make()
+    gh.post(f"{REPO}/issues/1/comments", {"body": "x"})
+    assert gh.expiry == date(2027, 3, 1)
+    assert [m for m, _ in t.paths] == ["GET", "POST"]
+    gh.post(f"{REPO}/issues/1/comments", {"body": "x"})
+    assert [m for m, _ in t.paths] == ["GET", "POST", "POST"]

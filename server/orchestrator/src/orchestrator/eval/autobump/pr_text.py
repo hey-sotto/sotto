@@ -430,6 +430,18 @@ def render_issue_comment(
     return text + "\n"
 
 
+def render_superseded_comment() -> str:
+    """Render the comment left on an older pull request that a newer candidate replaces.
+
+    Returns:
+        Fixed text. It takes no input, so nothing from a log can reach it.
+    """
+    return (
+        "A newer engine release was measured, so this pull request is closed and replaced by "
+        "a newer one.\n"
+    )
+
+
 def render_reminder(expiry: date) -> str:
     """Render the token expiry reminder comment, which holds only the date.
 

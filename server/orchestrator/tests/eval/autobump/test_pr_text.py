@@ -22,6 +22,7 @@ from orchestrator.eval.autobump.pr_text import (
     render_issue_comment,
     render_pr_body,
     render_reminder,
+    render_superseded_comment,
     render_tripped_comment,
 )
 
@@ -369,3 +370,10 @@ def test_reminder_holds_only_the_date() -> None:
     text = render_reminder(date(2027, 1, 2))
     assert "2027-01-02" in text
     assert "set-token" in text
+
+
+def test_superseded_comment_is_fixed_public_safe_text() -> None:
+    text = render_superseded_comment()
+    assert text == render_superseded_comment()
+    assert text.endswith("\n") and "closed" in text
+    assert "\u2014" not in text and "/Users" not in text and "token" not in text.lower()
