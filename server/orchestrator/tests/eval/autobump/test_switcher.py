@@ -1,0 +1,433 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 SOTTO contributors
+
+"""Switcher and rollback tests (#53). No real launchctl, Ollama, HOME or network."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from orchestrator.eval.autobump import lock, switcher
+from orchestrator.eval.autobump.runner import RunResult
+from orchestrator.eval.autobump.state import InstalledInfo, State, set_paused
+from orchestrator.eval.comparison_build import PINNED_ENGINE
+
+from .fakes_switch import (
+    CAND,
+    NEW,
+    NEWER,
+    OLD,
+    OLLAMA,
+    ORCH,
+    PREV,
+    RECOMMENDED,
+    SwitchRig,
+    make_cfg,
+)
+
+
+@pytest.fixture
+def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SwitchRig:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    return SwitchRig(tmp_path)
+
+
+def run_switch(rig: SwitchRig, *, enabled: bool = True, probe: object | None = ...) -> object:
+    return switcher.switch(
+        env=rig.env(),
+        cfg=make_cfg(enabled),
+        pin_reader=rig.pin_reader,
+        clock=rig.clock,
+        probe=rig if probe is ... else probe,  # type: ignore[arg-type]
+    )
+
+
+def paused_text(rig: SwitchRig) -> str | None:
+    path = rig.dir / "paused"
+    return path.read_text().strip() if path.exists() else None
+
+
+def stand_down_recover(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(switcher, "recover", lambda *, env: "nothing_to_do")
+
+
+def test_success(rig: SwitchRig) -> None:
+    result = run_switch(rig)
+    assert (result.outcome, result.version) == ("switched", NEW)
+    assert rig.link_version() == NEW
+    kicks = [c for c in rig.launchctl.calls if c[0] == "kickstart"]
+    assert kicks == [("kickstart", OLLAMA), ("kickstart", ORCH)]
+    assert rig.store.load().extra["previous_engine"] == OLD
+    assert paused_text(rig) is None
+    assert rig.notes.reasons == []
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_version_mismatch_after_restart_rolls_back(rig: SwitchRig) -> None:
+    rig.reports[NEW] = OLD
+    result = run_switch(rig)
+    assert result.outcome == "rolled_back"
+    assert rig.link_version() == OLD
+    assert paused_text(rig) == "switch_failed"
+    assert rig.notes.reasons == ["switch_failed"]
+    kicks = [c for c in rig.launchctl.calls if c[0] == "kickstart"]
+    assert kicks == [("kickstart", OLLAMA), ("kickstart", ORCH)] * 2
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_model_not_resident_rolls_back(rig: SwitchRig) -> None:
+    rig.resident_for[NEW] = []
+    started = rig.clock.now()
+    result = run_switch(rig)
+    assert result.outcome == "rolled_back"
+    assert rig.link_version() == OLD
+    assert rig.clock.now() - started >= timedelta(minutes=10)
+    assert paused_text(rig) == "switch_failed"
+
+
+def test_health_failure_rolls_back_and_pauses(rig: SwitchRig) -> None:
+    rig.health_for[NEW] = False
+    result = run_switch(rig)
+    assert (result.outcome, rig.link_version()) == ("rolled_back", OLD)
+    assert paused_text(rig) == "switch_failed"
+    assert rig.notes.reasons == ["switch_failed"]
+
+
+def test_completion_failure_rolls_back(rig: SwitchRig) -> None:
+    rig.token_for[NEW] = False
+    assert run_switch(rig).outcome == "rolled_back"
+    assert rig.link_version() == OLD
+
+
+def test_failed_rollback_pauses_with_rollback_failed(rig: SwitchRig) -> None:
+    rig.health_for[NEW] = False
+    rig.reports[OLD] = "0.0.1"
+    result = run_switch(rig)
+    assert result.outcome == "failed"
+    assert paused_text(rig) == "rollback_failed"
+    assert rig.notes.reasons == ["rollback_failed"]
+    assert rig.link_version() == OLD
+
+
+def test_restart_error_rolls_back(rig: SwitchRig) -> None:
+    def boom(op: str, label: str) -> None:
+        if op == "kickstart" and label == ORCH and rig.link_version() == NEW:
+            raise RuntimeError("launchctl kickstart failed (1)")
+
+    rig.hook_extra = boom
+    result = run_switch(rig)
+    assert result.outcome == "rolled_back"
+    assert rig.link_version() == OLD
+
+
+def test_pin_version_not_installed_is_noop(rig: SwitchRig) -> None:
+    rig.pin = NEWER
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "not_installed")
+    assert rig.link_version() == OLD
+    assert rig.launchctl.calls == []
+
+
+def test_installed_but_not_evaluated_is_noop(rig: SwitchRig) -> None:
+    rig.store.save(State(installed={NEW: InstalledInfo(True, False, 12)}))
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "not_evaluated")
+    rig.store.save(State(installed={NEW: InstalledInfo(True, True, None)}))
+    assert run_switch(rig).reason == "not_evaluated"
+    rig.store.save(State())
+    assert run_switch(rig).reason == "not_evaluated"
+    assert rig.link_version() == OLD
+
+
+@pytest.mark.parametrize("resident", [["other:1b"], [RECOMMENDED, "other:1b"]])
+def test_other_model_resident_is_noop(rig: SwitchRig, resident: list[str]) -> None:
+    rig.ollama.resident = resident
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "other_model_resident")
+    assert rig.link_version() == OLD
+
+
+def test_repeated_run_is_noop(rig: SwitchRig) -> None:
+    assert run_switch(rig).outcome == "switched"
+    calls = list(rig.launchctl.calls)
+    again = run_switch(rig)
+    assert (again.outcome, again.reason) == ("noop", "up_to_date")
+    assert rig.launchctl.calls == calls
+
+
+def test_link_never_absent_during_swap(rig: SwitchRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    real_replace = os.replace
+
+    def check() -> None:
+        assert rig.link.is_symlink()
+        assert rig.link.resolve(strict=True).is_dir()
+        seen.append(rig.link_version())
+
+    def watching_replace(src, dst, *a, **k):  # type: ignore[no-untyped-def]
+        if Path(dst) == rig.link:
+            check()
+            assert Path(src).is_symlink()
+        real_replace(src, dst, *a, **k)
+        if Path(dst) == rig.link:
+            check()
+
+    monkeypatch.setattr(os, "replace", watching_replace)
+    rig.hook_extra = lambda op, label: check()
+    assert run_switch(rig).outcome == "switched"
+    assert seen[0] == OLD and NEW in seen
+    assert not [p for p in rig.root.iterdir() if p.is_symlink() and p != rig.link]
+
+
+def test_link_never_absent_during_rollback(rig: SwitchRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig.health_for[NEW] = False
+    real_replace = os.replace
+    bad: list[str] = []
+
+    def watching_replace(src, dst, *a, **k):  # type: ignore[no-untyped-def]
+        if Path(dst) == rig.link and not rig.link.resolve().exists():
+            bad.append("before")
+        real_replace(src, dst, *a, **k)
+        if Path(dst) == rig.link and not rig.link.resolve().exists():
+            bad.append("after")
+
+    monkeypatch.setattr(os, "replace", watching_replace)
+    assert run_switch(rig).outcome == "rolled_back"
+    assert bad == []
+
+
+def write_run_lock(rig: SwitchRig, *, pid: int = 7, start: str = "t7") -> None:
+    rig.proc.table[7] = "t7"
+    deadline = rig.clock.now() + timedelta(hours=1)
+    (rig.dir / "run.lock").write_text(
+        json.dumps(
+            {"pid": pid, "start_time": start, "phase": "window", "deadline": deadline.isoformat()}
+        )
+    )
+
+
+def test_interlock_weekly_lock_held(rig: SwitchRig) -> None:
+    write_run_lock(rig)
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "weekly_lock")
+    assert rig.link_version() == OLD
+    assert rig.launchctl.calls == []
+    assert (rig.dir / "run.lock").exists()
+
+
+def test_interlock_agents_stopped_flag(rig: SwitchRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    stand_down_recover(monkeypatch)
+    rig.store.save(State(agents_stopped=True, installed={NEW: InstalledInfo(True, True, 12)}))
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "agents_stopped")
+    assert rig.link_version() == OLD
+
+
+def test_interlock_candidate_job_loaded_with_no_state_file(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stand_down_recover(monkeypatch)
+    (rig.dir / "state.json").unlink()
+    rig.launchctl.loaded.add(CAND)
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "candidate_loaded")
+    assert rig.link_version() == OLD
+
+
+def test_candidate_job_loaded_is_repaired_by_recover_first(rig: SwitchRig) -> None:
+    rig.launchctl.loaded.add(CAND)
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "recovered")
+    assert CAND not in rig.launchctl.loaded
+    assert rig.link_version() == OLD
+
+
+def test_recover_failure_stands_down(rig: SwitchRig) -> None:
+    rig.launchctl.loaded.add(CAND)
+    rig.launchctl.fail.add("remove")
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "recover_failed")
+    assert rig.link_version() == OLD
+
+
+def test_interlock_candidate_serving_with_link_on_old_version(rig: SwitchRig) -> None:
+    rig.ollama._version = "0.41.9"
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "candidate_serving")
+    assert rig.link_version() == OLD
+    assert rig.launchctl.calls == []
+
+
+def test_unreachable_engine_stands_down(rig: SwitchRig) -> None:
+    def down() -> str:
+        raise OSError("refused")
+
+    rig.ollama.version = down  # type: ignore[method-assign]
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "engine_unreachable")
+
+
+def test_run_refuses_to_start_while_switch_lock_live(rig: SwitchRig) -> None:
+    observed: dict[str, object] = {}
+
+    def during(op: str, label: str) -> None:
+        if "info" in observed:
+            return
+        path = rig.dir / "switch.lock"
+        info = lock.read(path)
+        observed["info"] = info
+        observed["stale"] = lock.is_stale(info, now=rig.clock.now(), proc=rig.proc)
+        with pytest.raises(lock.LockHeld):
+            lock.acquire(
+                path, phase="window", deadline=rig.clock.now() + timedelta(hours=1), proc=rig.proc
+            )
+        observed["second"] = run_switch(rig)
+
+    rig.hook_extra = during
+    assert run_switch(rig).outcome == "switched"
+    info = observed["info"]
+    assert info.phase == "switching" and not observed["stale"]  # type: ignore[attr-defined]
+    assert (observed["second"].outcome, observed["second"].reason) == ("noop", "switch_lock")  # type: ignore[attr-defined]
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_interlock_paused(rig: SwitchRig, caplog: pytest.LogCaptureFixture) -> None:
+    set_paused(rig.dir, "manual")
+    with caplog.at_level(logging.INFO, logger=switcher.__name__):
+        result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "paused")
+    assert rig.link_version() == OLD
+    assert rig.launchctl.calls == []
+    assert any("paused" in r.getMessage() for r in caplog.records)
+
+
+def test_enabled_false_stands_down(rig: SwitchRig) -> None:
+    result = run_switch(rig, enabled=False)
+    assert (result.outcome, result.reason) == ("noop", "disabled")
+    assert rig.link_version() == OLD
+    assert rig.launchctl.calls == []
+
+
+def test_no_probe_stands_down(rig: SwitchRig) -> None:
+    result = run_switch(rig, probe=None)
+    assert (result.outcome, result.reason) == ("noop", "no_probe")
+    assert rig.link_version() == OLD
+
+
+@pytest.mark.parametrize("bad", ["", "../x", "0.41.3-rc", "0.41.3/../..", "latest"])
+def test_unsafe_pin_is_noop(rig: SwitchRig, bad: str) -> None:
+    rig.pin = bad
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "pin_unreadable")
+    assert rig.link_version() == OLD
+
+
+def test_pin_reader_error_is_noop(rig: SwitchRig) -> None:
+    def boom() -> str:
+        raise ValueError("no")
+
+    rig.pin_reader = boom  # type: ignore[method-assign]
+    assert run_switch(rig).reason == "pin_unreadable"
+
+
+def prune_rig(tmp_path: Path) -> SwitchRig:
+    rig = SwitchRig(tmp_path, installed=("0.41.0", OLD, PREV, NEW, NEWER))
+    rig.link.unlink()
+    rig.link.symlink_to(rig.root / f"ollama-{PREV}")
+    rig.ollama._version = PREV
+    (rig.root / "ollama-staging-0.41.9").mkdir()
+    return rig
+
+
+def test_prune_keeps_exactly_target_previous_and_candidate_and_only_after_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    failing = prune_rig(tmp_path / "a")
+    failing.health_for[NEW] = False
+    before = failing.versions_on_disk()
+    assert run_switch(failing).outcome == "rolled_back"
+    assert failing.versions_on_disk() == before
+    assert failing.link_version() == PREV
+
+    ok = prune_rig(tmp_path / "b")
+    assert run_switch(ok).outcome == "switched"
+    assert ok.link_version() == NEW
+    assert ok.versions_on_disk() == sorted([PREV, NEW, NEWER, "staging-0.41.9"])
+    assert (ok.root / f"ollama-{PREV}" / "bin" / "ollama").exists()
+
+
+def test_prune_drops_older_than_previous_and_keeps_target_and_previous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    rig = SwitchRig(tmp_path, installed=(OLD, NEW, "0.41.0"))
+    rig.pin = NEW
+    assert run_switch(rig).outcome == "switched"
+    assert rig.versions_on_disk() == [OLD, NEW]
+
+
+def test_read_pin_from_origin_uses_git_show(tmp_path: Path) -> None:
+    seen: list[tuple[list[str], Path | None]] = []
+
+    def run(argv, cwd=None, env=None, input=None):  # type: ignore[no-untyped-def]
+        seen.append((list(argv), cwd))
+        return RunResult(0, json.dumps({"pinned_engine": PINNED_ENGINE, "rows": []}))
+
+    assert switcher.read_pin_from_origin(run, tmp_path) == PINNED_ENGINE
+    argv, cwd = seen[0]
+    assert argv[:2] == ["git", "show"] and argv[2].startswith("origin/main:")
+    assert argv[2].endswith("comparison.json") and cwd == tmp_path
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        RunResult(1, "fatal"),
+        RunResult(0, "not json"),
+        RunResult(0, json.dumps({"pinned_engine": "../x"})),
+        RunResult(0, json.dumps({})),
+    ],
+)
+def test_read_pin_from_origin_rejects_bad_output(tmp_path: Path, result: RunResult) -> None:
+    with pytest.raises(ValueError):
+        switcher.read_pin_from_origin(lambda *a, **k: result, tmp_path)
+
+
+def test_manual_rollback_repoints_and_pauses(rig: SwitchRig) -> None:
+    assert run_switch(rig).outcome == "switched"
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.version) == ("rolled_back", OLD)
+    assert rig.link_version() == OLD
+    assert paused_text(rig) == "manual"
+    assert rig.store.load().extra["previous_engine"] == NEW
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_manual_rollback_without_previous_is_noop(rig: SwitchRig) -> None:
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.reason) == ("noop", "no_previous")
+    assert rig.link_version() == OLD
+
+
+def test_manual_rollback_refuses_while_weekly_lock_live(rig: SwitchRig) -> None:
+    assert run_switch(rig).outcome == "switched"
+    write_run_lock(rig)
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.reason) == ("noop", "weekly_lock")
+    assert rig.link_version() == NEW
+
+
+def test_manual_rollback_verify_failure_pauses_rollback_failed(rig: SwitchRig) -> None:
+    assert run_switch(rig).outcome == "switched"
+    rig.reports[OLD] = "0.0.1"
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert result.outcome == "failed"
+    assert paused_text(rig) == "rollback_failed"
+    assert rig.notes.reasons == ["rollback_failed"]

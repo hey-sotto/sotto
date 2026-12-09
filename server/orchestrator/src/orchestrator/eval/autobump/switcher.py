@@ -1,0 +1,472 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 SOTTO contributors
+
+"""The engine switch and its rollback (#53, spec section 11).
+
+`switch` moves the Ollama link to the version the pin on `origin/main` names, when that version
+was installed and measured by an autobump run, then restarts the engine and the orchestrator and
+verifies the result. Any failure repoints the link to the previous version, restarts both and
+verifies again, then writes `paused` and requests the attention issue through `env.notify`. This
+module never imports the GitHub client.
+
+Safety rules, in order of importance:
+
+1. The link never goes missing. A new symlink is created under a temporary name in the link's
+   directory and renamed over the link (`os.replace`, atomic), so the link resolves at every step.
+2. Every interlock is checked before anything changes: the kill switch in the config, the
+   `paused` file, a live weekly lock, the agents-stopped flag, a loaded candidate job (asked of
+   launchd directly), a different engine version serving than the link names, another model
+   resident. `recover` runs first, so a crashed window is repaired before a switch is considered.
+3. `switch.lock` (phase `switching`) is held for the whole switch, so a weekly run cannot start in
+   the middle of one. A weekly lock that appears after it is taken makes the switch stand down.
+4. Old versions are pruned only after a verified success, and the link target, the previous
+   version and the newest candidate are never removed.
+5. Verification needs a `Probe` (the orchestrator's `/health/ready` and a one-token completion).
+   With no probe the switch stands down rather than switch unverified.
+
+Nothing logged or notified carries a path, a command output or a token: only typed reason codes.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import re
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import Literal, Protocol
+
+from orchestrator.eval.autobump import lock
+from orchestrator.eval.autobump.config import Config
+from orchestrator.eval.autobump.env import AutobumpEnv, Clock
+from orchestrator.eval.autobump.pinsites import COMPARISON_PATH
+from orchestrator.eval.autobump.recover import recover
+from orchestrator.eval.autobump.runner import Runner
+from orchestrator.eval.autobump.state import PauseReason, paused, set_paused
+
+log = logging.getLogger(__name__)
+
+Outcome = Literal["switched", "noop", "rolled_back", "failed"]
+
+SWITCH_LOCK = "switch.lock"
+PREVIOUS_KEY = "previous_engine"
+VERIFY_TIMEOUT = timedelta(minutes=10)
+LOCK_DEADLINE = timedelta(minutes=30)
+POLL_SECONDS = 5.0
+_PREFIX = "ollama-"
+_VERSION = re.compile(r"\d+(?:\.\d+)+")
+
+
+@dataclass(frozen=True)
+class SwitchResult:
+    """How a switch or rollback ended.
+
+    Arguments:
+        outcome: `switched`, `noop` (nothing changed), `rolled_back` (the previous version is
+            serving again) or `failed` (the rollback itself did not verify, or the link could
+            not be changed).
+        reason: A fixed code for a `noop` or `failed` outcome, else None.
+        version: The version now live when the outcome is `switched` or `rolled_back`.
+    """
+
+    outcome: Outcome
+    reason: str | None = None
+    version: str | None = None
+
+
+class Probe(Protocol):
+    """Checks that go through the orchestrator, injected so tests never need one."""
+
+    def health_loaded(self, model: str) -> bool:
+        """Report whether `/health/ready` shows the model `loaded`."""
+        ...
+
+    def complete_one_token(self, model: str) -> bool:
+        """Report whether a one-token completion through the orchestrator's own route works."""
+        ...
+
+
+class _Failure(Exception):
+    """A switch step failed. Carries no detail, so nothing sensitive can leak."""
+
+
+def _noop(reason: str) -> SwitchResult:
+    log.info("autobump switch stands down: %s", reason)
+    return SwitchResult("noop", reason)
+
+
+def read_pin_from_origin(run: Runner, repo_path: Path) -> str:
+    """Read the engine pin from `origin/main` without touching the checkout.
+
+    Arguments:
+        run: The command runner (only `git show` is run).
+        repo_path: The dedicated clone.
+
+    Returns:
+        The `pinned_engine` of the comparison data on `origin/main`.
+
+    Raises:
+        ValueError: If git fails, the output is not JSON, or the pin is not a plain version.
+    """
+    result = run(["git", "show", f"origin/main:{COMPARISON_PATH}"], cwd=repo_path)
+    if result.returncode != 0:
+        raise ValueError("could not read the pin from origin/main")
+    try:
+        pin = json.loads(result.output)["pinned_engine"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError("the comparison data has no readable pin") from exc
+    if not isinstance(pin, str) or not _VERSION.fullmatch(pin):
+        raise ValueError("the pin is not a plain version")
+    return pin
+
+
+def _link_version(env: AutobumpEnv) -> str:
+    """Return the version the link points at, or raise `_Failure`."""
+    try:
+        name = env.link_path.resolve(strict=True).name
+    except OSError as exc:
+        raise _Failure("link does not resolve") from exc
+    version = name.removeprefix(_PREFIX)
+    if not name.startswith(_PREFIX) or not _VERSION.fullmatch(version):
+        raise _Failure("link target is not a versioned directory")
+    return version
+
+
+def _version_dir(env: AutobumpEnv, version: str) -> Path:
+    return env.link_path.parent / f"{_PREFIX}{version}"
+
+
+def _point_link(env: AutobumpEnv, version: str) -> None:
+    """Repoint the link atomically: new symlink under a temporary name, renamed over the link."""
+    link = env.link_path
+    tmp = link.parent / f".{link.name}.switch-tmp"
+    with contextlib.suppress(FileNotFoundError):
+        tmp.unlink()
+    os.symlink(_version_dir(env, version), tmp)
+    try:
+        os.replace(tmp, link)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _restart(env: AutobumpEnv) -> None:
+    """Restart Ollama, then the orchestrator (which loads the model at startup)."""
+    env.launchctl.kickstart(env.ollama_label)
+    env.launchctl.kickstart(env.orchestrator_label)
+
+
+def _verify(env: AutobumpEnv, clock: Clock, version: str, probe: Probe | None) -> bool:
+    """Wait up to `VERIFY_TIMEOUT` for the engine to pass every check.
+
+    Arguments:
+        env: The run environment.
+        clock: Time for the deadline and the waits.
+        version: The version `/api/version` must report.
+        probe: The orchestrator checks; None skips them (a rollback verifies the engine only).
+
+    Returns:
+        True when the version matches, the recommended model is resident and, with a probe,
+        `/health/ready` shows it loaded and a one-token completion works.
+    """
+    model = env.recommended_model()
+    deadline = clock.now() + VERIFY_TIMEOUT
+    while True:
+        try:
+            ok = env.ollama.version() == version and model in env.ollama.resident_models()
+            if ok and probe is not None:
+                ok = probe.health_loaded(model) and probe.complete_one_token(model)
+        except Exception:  # the engine or orchestrator is still starting; the deadline bounds it
+            ok = False
+        if ok:
+            return True
+        if clock.now() >= deadline:
+            return False
+        clock.sleep(POLL_SECONDS)
+
+
+def _notify(env: AutobumpEnv, reason: PauseReason) -> None:
+    """Request the attention issue. A failing notification never undoes the pause."""
+    with contextlib.suppress(Exception):
+        env.notify(reason)
+
+
+def _roll_back(
+    env: AutobumpEnv, clock: Clock, previous: str, probe: Probe | None, *, cause: str
+) -> SwitchResult:
+    """Repoint to `previous`, restart both agents and verify, then pause and notify.
+
+    Arguments:
+        env: The run environment.
+        clock: Time for the verification.
+        previous: The version to return to.
+        probe: The orchestrator checks.
+        cause: A fixed code logged for the operator.
+
+    Returns:
+        `rolled_back` when the previous version verified, else `failed`.
+    """
+    log.warning("autobump switch rolls back: %s", cause)
+    try:
+        _point_link(env, previous)
+        _restart(env)
+        verified = _verify(env, clock, previous, probe)
+    except Exception:
+        verified = False
+    if verified:
+        set_paused(env.state_dir, "switch_failed")
+        _notify(env, "switch_failed")
+        return SwitchResult("rolled_back", cause, previous)
+    set_paused(env.state_dir, "rollback_failed")
+    _notify(env, "rollback_failed")
+    return SwitchResult("failed", "rollback_failed", previous)
+
+
+def _switch_lock_path(env: AutobumpEnv) -> Path:
+    return env.lock_path.parent / SWITCH_LOCK
+
+
+def _weekly_lock_live(env: AutobumpEnv) -> bool:
+    """Report whether a weekly lock exists that is not provably stale (unreadable counts live)."""
+    try:
+        info = lock.read(env.lock_path)
+        return info is not None and not lock.is_stale(info, now=env.clock.now(), proc=env.proc)
+    except lock.LockError:
+        return True
+
+
+def _take_switch_lock(env: AutobumpEnv, clock: Clock) -> lock.LockHandle | None:
+    """Create `switch.lock`, taking over a stale one. None when a live one is held."""
+    path = _switch_lock_path(env)
+    deadline = clock.now() + LOCK_DEADLINE
+    for _ in range(2):
+        try:
+            return lock.acquire(path, phase="switching", deadline=deadline, proc=env.proc)
+        except lock.LockHeld:
+            try:
+                if not lock.take_over_stale(path, now=clock.now(), proc=env.proc):
+                    return None
+            except lock.LockError:
+                return None
+    return None
+
+
+def _prune(env: AutobumpEnv, target: str, previous: str) -> None:
+    """Remove version directories except the link target, the previous version and the candidate.
+
+    The candidate is the newest installed version above the target. Directories whose names are
+    not a plain version (staging directories) are left alone, and so is anything that is a
+    symlink. Failures are ignored: pruning only saves disk.
+    """
+    base = env.link_path.parent
+    found: dict[str, Path] = {}
+    for entry in base.glob(f"{_PREFIX}*"):
+        version = entry.name.removeprefix(_PREFIX)
+        if _VERSION.fullmatch(version) and entry.is_dir() and not entry.is_symlink():
+            found[version] = entry
+
+    def key(version: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in version.split("."))
+
+    keep = {target, previous}
+    newer = [v for v in found if key(v) > key(target)]
+    if newer:
+        keep.add(max(newer, key=key))
+    for version, path in found.items():
+        if version not in keep:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def _remember_previous(env: AutobumpEnv, previous: str) -> None:
+    state = env.state.load()
+    state.extra[PREVIOUS_KEY] = previous
+    env.state.save(state)
+
+
+def _interlock(env: AutobumpEnv, cfg: Config) -> SwitchResult | None:
+    """Run the stand-down checks. Returns the no-op result, or None when the switch may go on."""
+    if not cfg.enabled:
+        return _noop("disabled")
+    if paused(env.state_dir):
+        return _noop("paused")
+    if _weekly_lock_live(env):
+        return _noop("weekly_lock")
+    outcome = recover(env=env)
+    if outcome == "held":
+        return _noop("recover_held")
+    if outcome == "failed":
+        return _noop("recover_failed")
+    if outcome == "restored":
+        return _noop("recovered")
+    try:
+        state = env.state.load()
+    except Exception:
+        return _noop("state_unreadable")
+    if state.agents_stopped:
+        return _noop("agents_stopped")
+    if env.launchctl.is_loaded(env.candidate_label):
+        return _noop("candidate_loaded")
+    return None
+
+
+def switch(
+    *,
+    env: AutobumpEnv,
+    cfg: Config,
+    pin_reader: Callable[[], str],
+    clock: Clock | None = None,
+    probe: Probe | None = None,
+) -> SwitchResult:
+    """Switch the engine link to the pinned version when every condition holds.
+
+    Arguments:
+        env: The run environment.
+        cfg: The autobump config (`enabled` is the kill switch).
+        pin_reader: Returns the pin on `origin/main` (see `read_pin_from_origin`).
+        clock: Time for the lock deadline and verification; defaults to `env.clock`.
+        probe: The orchestrator health and completion checks. Without one nothing is switched.
+
+    Returns:
+        The result. A `noop` changes nothing. `switched` means the new engine verified.
+        `rolled_back` means the previous engine is serving again and `paused` is written.
+        `failed` means the rollback did not verify (paused as `rollback_failed`) or the link
+        could not be changed.
+    """
+    clock = clock or env.clock
+    if probe is None:
+        return _noop("no_probe")
+    stand_down = _interlock(env, cfg)
+    if stand_down is not None:
+        return stand_down
+
+    handle = _take_switch_lock(env, clock)
+    if handle is None:
+        return _noop("switch_lock")
+    try:
+        if _weekly_lock_live(env):  # a run began between the first check and our lock
+            return _noop("weekly_lock")
+        return _decide_and_switch(env, clock, pin_reader, probe)
+    finally:
+        handle.release()
+
+
+def _decide_and_switch(
+    env: AutobumpEnv, clock: Clock, pin_reader: Callable[[], str], probe: Probe
+) -> SwitchResult:
+    """Evaluate the triggers and switch when they all hold. Holds `switch.lock` already."""
+    try:
+        pin = pin_reader()
+    except Exception:
+        return _noop("pin_unreadable")
+    if not isinstance(pin, str) or not _VERSION.fullmatch(pin):
+        return _noop("pin_unreadable")
+    try:
+        current = _link_version(env)
+    except _Failure:
+        return _noop("link_unresolved")
+    if pin == current:
+        return _noop("up_to_date")
+    try:
+        serving = env.ollama.version()
+        resident = env.ollama.resident_models()
+    except Exception:
+        return _noop("engine_unreachable")
+    if serving != current:
+        return _noop("candidate_serving")
+    if not (_version_dir(env, pin) / "bin" / "ollama").is_file():
+        return _noop("not_installed")
+    try:
+        info = env.state.load().installed.get(pin)
+    except Exception:
+        return _noop("state_unreadable")
+    if info is None or not info.evaluated or info.pr is None:
+        return _noop("not_evaluated")
+    if any(name != env.recommended_model() for name in resident):
+        return _noop("other_model_resident")
+
+    return _do_switch(env, clock, pin, current, probe)
+
+
+def _do_switch(
+    env: AutobumpEnv, clock: Clock, pin: str, previous: str, probe: Probe
+) -> SwitchResult:
+    """Swap, restart and verify, rolling back on any failure. Holds `switch.lock` already."""
+    try:
+        _remember_previous(env, previous)
+        _point_link(env, pin)
+    except Exception:
+        set_paused(env.state_dir, "switch_failed")
+        _notify(env, "switch_failed")
+        return SwitchResult("failed", "swap_error")
+    try:
+        _restart(env)
+        verified = _verify(env, clock, pin, probe)
+    except Exception:
+        verified = False
+    if not verified:
+        return _roll_back(env, clock, previous, probe, cause="verify_failed")
+    with contextlib.suppress(Exception):
+        _prune(env, pin, previous)
+    return SwitchResult("switched", None, pin)
+
+
+def rollback(
+    *, env: AutobumpEnv, cfg: Config, probe: Probe | None = None, clock: Clock | None = None
+) -> SwitchResult:
+    """Repoint the link to the previous version by hand (the CLI `rollback` command).
+
+    An operator action, so the kill switch and an existing `paused` file do not block it. It
+    refuses while a weekly run or another switch is live. On success it writes `paused` as
+    `manual` (so the next switcher run does not undo it) and records the version it left as the
+    new previous, so a second rollback reverses the first.
+
+    Arguments:
+        env: The run environment.
+        cfg: The autobump config (unused beyond the signature the CLI shares with `switch`).
+        probe: The orchestrator checks; without one only the engine version and model are verified.
+        clock: Time for the verification; defaults to `env.clock`.
+
+    Returns:
+        `rolled_back` when the previous version verified, `noop` when there is nothing to roll
+        back to or a lock is live, `failed` when the verification failed (paused as
+        `rollback_failed`, attention issue requested).
+    """
+    clock = clock or env.clock
+    if _weekly_lock_live(env):
+        return _noop("weekly_lock")
+    handle = _take_switch_lock(env, clock)
+    if handle is None:
+        return _noop("switch_lock")
+    try:
+        try:
+            current = _link_version(env)
+        except _Failure:
+            return _noop("link_unresolved")
+        previous = env.state.load().extra.get(PREVIOUS_KEY)
+        if not isinstance(previous, str) or not _VERSION.fullmatch(previous):
+            return _noop("no_previous")
+        if previous == current:
+            return _noop("up_to_date")
+        if not (_version_dir(env, previous) / "bin" / "ollama").is_file():
+            return _noop("previous_missing")
+        try:
+            _point_link(env, previous)
+            _restart(env)
+            verified = _verify(env, clock, previous, probe)
+        except Exception:
+            verified = False
+        if not verified:
+            set_paused(env.state_dir, "rollback_failed")
+            _notify(env, "rollback_failed")
+            return SwitchResult("failed", "rollback_failed", previous)
+        _remember_previous(env, current)
+        set_paused(env.state_dir, "manual")
+        return SwitchResult("rolled_back", None, previous)
+    finally:
+        handle.release()
