@@ -1,7 +1,7 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 9",
-  "date": "2026-12-08",
+  "version": "Version 10",
+  "date": "2026-12-09",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
@@ -1786,11 +1786,13 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/63"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/63"
         }
       ],
       "ref": "hey-sotto/sotto#53",
@@ -2179,6 +2181,26 @@
       "title": "Reviewers moved to Opus 4.8",
       "text": "On 2026-12-04 the owner set task and final reviewers to claude-opus-4-8 to save the weekly limit; Opus 5.5 stays at level 1 only.",
       "children": []
+    },
+    {
+      "date": "2026-12-09",
+      "author": "claude",
+      "title": "Weekly Ollama auto-update built (Version 10)",
+      "text": "The auto-update (#53) merged in two PRs: the pin refactor and pure guard, release and pin-rewrite pieces (#62), then the mini pieces, switcher, LaunchAgents and runbook (#63). Nothing runs yet. The owner creates the scoped token, records a footprint sample and the archive signature, and sets SOTTO_AUTOBUMP=1; the first switch and one rollback are watched by hand, and the first three weekly PRs never auto-merge. The issue stays in progress until the shadow period starts.",
+      "children": [
+        {
+          "date": "2026-12-09",
+          "author": "claude",
+          "title": "Reviews",
+          "text": "Opus 4.8 reviewed the plan and every risky task, then each whole branch; Sonnet reviewed the rest. All findings were fixed. The switcher needed an Opus 4.8 implementer for fix rounds 4 to 6."
+        },
+        {
+          "date": "2026-12-09",
+          "author": "claude",
+          "title": "Rehearsal changed",
+          "text": "The scratch-link switch rehearsal became a first supervised switch plus one rollback, because the command binds only the live link and launchctl would act on the real agents."
+        }
+      ]
     }
   ],
   "agreed_by": "the owner",
