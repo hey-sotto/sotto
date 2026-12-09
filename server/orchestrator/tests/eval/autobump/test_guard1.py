@@ -248,3 +248,23 @@ def test_safety_loss_is_draw_aware_when_draw_counts_differ() -> None:
     assert [t.code for t in run(Counts(64, 62)) if t.code == "safety_loss"] == ["safety_loss"]
     # Plain pass-count difference would call 16/16 a loss of 16 draws; by rate it loses none.
     assert [t.code for t in run(Counts(16, 16)) if t.code == "safety_loss"] == []
+
+
+def test_safety_loss_detail_is_exact_and_typed() -> None:
+    filler = Counts(100000, 80000)
+    ref = {"safety": Counts(32, 31), "filler": filler}
+
+    def detail(cand_safety: Counts) -> dict:
+        trips = guard_regression(
+            "m",
+            Counts(100000 + cand_safety.draws, 80000 + cand_safety.passes),
+            {"safety": cand_safety, "filler": filler},
+            Counts(100032, 80031),
+            ref,
+            CFG,
+            against="reference",
+        )
+        return next(t for t in trips if t.code == "safety_loss").detail
+
+    assert detail(Counts(32, 28))["lost_draws"] == 3
+    assert detail(Counts(16, 12))["lost_draws"] == "7/2"

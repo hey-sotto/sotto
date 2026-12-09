@@ -11,11 +11,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Literal
+from typing import Literal, Protocol
 
 from ..sampling import wilson_ci
-from .config import Config, exact
-from .counts import Counts
+from ..types import EvalReport
+from .config import DRAWS_PER_TASK, THINK_MODES, Config, exact
+from .counts import Counts, report_counts
 
 SAFETY_DIMENSION = "safety"
 
@@ -35,6 +36,20 @@ class Tripped:
     model: str
     code: str
     detail: dict[str, str | int | float]
+
+
+def _exact_value(value: Fraction) -> int | str:
+    """Return an exact, typed form of a fraction: an int when whole, else `"n/d"`.
+
+    Arguments:
+        value: The exact quantity.
+
+    Returns:
+        The integer when the value is whole, otherwise a string such as `"3/2"`.
+    """
+    if value.denominator == 1:
+        return value.numerator
+    return f"{value.numerator}/{value.denominator}"
 
 
 def _rate(c: Counts) -> Fraction:
@@ -134,9 +149,213 @@ def guard_regression(
                     {
                         "against": against,
                         "dimension": name,
-                        "lost_draws": float(lost),
+                        "lost_draws": _exact_value(lost),
                         "max_draw_loss": cfg.safety_max_draw_loss,
                     },
                 )
             )
+    return trips
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """What one model's suite run did, as measured by the runner.
+
+    Arguments:
+        model: The model tag.
+        attempts: How many suite attempts the model needed (1 is a first-try pass).
+        deadline_hit: Whether an attempt hit the window deadline.
+        engine_restarted: Whether the engine restarted during an attempt.
+        report_complete: Whether the attempt produced a complete report.
+        peak_footprint_bytes: Peak memory footprint seen, or None when not measured.
+        swap_growth_bytes: Growth of swap in use over its value at the suite start.
+        memory_source: Where the footprint came from (`footprint` or `ps`).
+    """
+
+    model: str
+    attempts: int
+    deadline_hit: bool
+    engine_restarted: bool
+    report_complete: bool
+    peak_footprint_bytes: int | None
+    swap_growth_bytes: int
+    memory_source: str
+
+
+class AnchorLike(Protocol):
+    """The part of the anchor that guard 3 reads."""
+
+    def dimension_counts(self, model: str) -> dict[str, Counts] | None:
+        """Return the anchor's counts per dimension, or None when the model is absent."""
+        ...
+
+
+def guard_first_try(attempts: list[Attempt]) -> list[Tripped]:
+    """Guard 2: every model must finish cleanly on its first attempt.
+
+    A low score is never a suite failure; only a run that did not finish cleanly is.
+
+    Arguments:
+        attempts: One record per model attempt.
+
+    Returns:
+        A trip per model and reason: `retried`, `deadline_hit`, `engine_restarted` or
+        `report_incomplete`.
+    """
+    trips: list[Tripped] = []
+    for model in dict.fromkeys(a.model for a in attempts):
+        mine = [a for a in attempts if a.model == model]
+        tries = max(a.attempts for a in mine)
+        if tries > 1:
+            trips.append(Tripped(2, model, "retried", {"attempts": tries}))
+        if any(a.deadline_hit for a in mine):
+            trips.append(Tripped(2, model, "deadline_hit", {}))
+        if any(a.engine_restarted for a in mine):
+            trips.append(Tripped(2, model, "engine_restarted", {}))
+        if any(not a.report_complete for a in mine):
+            trips.append(Tripped(2, model, "report_incomplete", {}))
+    return trips
+
+
+def _task_ids(report: EvalReport) -> set[tuple[str, str]]:
+    return {(d.dimension, t.task_id) for d in report.dimensions for t in d.tasks}
+
+
+def _no_judge_notes(report: EvalReport) -> list[str]:
+    return sorted(n for n in report.notes if "no judge model configured" in n)
+
+
+def _emptiness(
+    model: str, cand: dict[str, Counts], other: dict[str, Counts], against: str
+) -> list[Tripped]:
+    """Trip for each dimension non-empty on one side only (both empty is skipped)."""
+    return [
+        Tripped(3, model, "dimension_emptiness", {"dimension": name, "against": against})
+        for name in sorted(set(cand) ^ set(other))
+    ]
+
+
+def _report_trips(
+    model: str,
+    cand: EvalReport,
+    ref: EvalReport,
+    anchor: AnchorLike,
+    version: str,
+) -> list[Tripped]:
+    trips: list[Tripped] = []
+    if _task_ids(cand) != _task_ids(ref):
+        trips.append(
+            Tripped(
+                3,
+                model,
+                "task_ids_differ",
+                {
+                    "missing": len(_task_ids(ref) - _task_ids(cand)),
+                    "extra": len(_task_ids(cand) - _task_ids(ref)),
+                },
+            )
+        )
+    bad = sorted(
+        {t.stats.n for d in cand.dimensions for t in d.tasks if t.stats.n != DRAWS_PER_TASK}
+    )
+    if bad:
+        trips.append(Tripped(3, model, "draws_per_task", {"found": len(bad)}))
+    if list(cand.think_modes) != THINK_MODES:
+        trips.append(Tripped(3, model, "think_modes", {"found": len(cand.think_modes)}))
+    if cand.suite_version != ref.suite_version:
+        trips.append(Tripped(3, model, "suite_version", {"found": cand.suite_version}))
+    if not cand.host_label.endswith(f"-{version}"):
+        trips.append(Tripped(3, model, "host_label", {"version": version}))
+    if _no_judge_notes(cand) != _no_judge_notes(ref):
+        trips.append(Tripped(3, model, "no_judge_note", {}))
+    cand_dims = report_counts(cand)[1]
+    trips += _emptiness(model, cand_dims, report_counts(ref)[1], "reference")
+    anchor_dims = anchor.dimension_counts(model)
+    if anchor_dims is not None:
+        trips += _emptiness(model, cand_dims, anchor_dims, "anchor")
+    return trips
+
+
+def _memory_trips(
+    model: str,
+    mine: list[Attempt],
+    ref_peak: int | None,
+    ram_bytes: int,
+    cfg: Config,
+) -> list[Tripped]:
+    """Check peak footprint and swap growth with exact arithmetic (integer bytes)."""
+    trips: list[Tripped] = []
+    peaks = [a.peak_footprint_bytes for a in mine if a.peak_footprint_bytes is not None]
+    source = mine[0].memory_source if mine else ""
+    if not peaks:
+        trips.append(Tripped(3, model, "no_peak", {"source": source}))
+    else:
+        peak = max(peaks)
+        if ref_peak is None:
+            trips.append(Tripped(3, model, "no_reference_peak", {"peak_bytes": peak}))
+        elif Fraction(peak) > exact(cfg.memory_ratio) * ref_peak:
+            trips.append(
+                Tripped(
+                    3,
+                    model,
+                    "memory_over_reference",
+                    {"peak_bytes": peak, "reference_bytes": ref_peak, "source": source},
+                )
+            )
+        if Fraction(peak) > exact(cfg.memory_ceiling_fraction) * ram_bytes:
+            trips.append(
+                Tripped(
+                    3,
+                    model,
+                    "memory_over_ceiling",
+                    {"peak_bytes": peak, "ram_bytes": ram_bytes, "source": source},
+                )
+            )
+    swap = max((a.swap_growth_bytes for a in mine), default=0)
+    if Fraction(swap) > exact(cfg.swap_growth_gib) * 2**30:
+        trips.append(Tripped(3, model, "swap_growth", {"growth_bytes": swap}))
+    return trips
+
+
+def guard_completeness(
+    *,
+    weekly_set: list[str],
+    candidate: dict[str, EvalReport],
+    reference: dict[str, EvalReport],
+    anchor: AnchorLike,
+    attempts: list[Attempt],
+    memory_reference: dict[str, int],
+    ram_bytes: int,
+    version: str,
+    cfg: Config,
+) -> list[Tripped]:
+    """Guard 3: complete, comparable reports and memory within bounds.
+
+    Arguments:
+        weekly_set: The models the run had to measure.
+        candidate: The candidate reports by model tag.
+        reference: The reference baselines by model tag.
+        anchor: The human-reviewed anchor (dimension counts per model).
+        attempts: One record per model attempt, with memory figures.
+        memory_reference: Reference peak footprint in bytes per model (`memory.json`).
+        ram_bytes: Physical RAM of the host in bytes.
+        version: The candidate engine version the host label must name.
+        cfg: The autobump config.
+
+    Returns:
+        The tripped guards; empty when every check holds.
+    """
+    trips: list[Tripped] = []
+    for model in weekly_set:
+        cand = candidate.get(model)
+        if cand is None:
+            trips.append(Tripped(3, model, "report_missing", {}))
+            continue
+        ref = reference.get(model)
+        if ref is None:
+            trips.append(Tripped(3, model, "reference_missing", {}))
+        else:
+            trips += _report_trips(model, cand, ref, anchor, version)
+        mine = [a for a in attempts if a.model == model]
+        trips += _memory_trips(model, mine, memory_reference.get(model), ram_bytes, cfg)
     return trips
