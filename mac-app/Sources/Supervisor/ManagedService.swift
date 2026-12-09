@@ -66,6 +66,9 @@ public enum ServiceState: Sendable, Equatable {
     case running
     /// Launch failed, readiness never passed, or the restart budget ran out.
     case failed
+    /// Left alone on purpose: an engine autobump lock is held, so the supervisor neither
+    /// restarts the service nor touches its plist until the lock is gone or stale.
+    case heldByAutobump
 }
 
 public extension ServiceState {
@@ -79,6 +82,7 @@ public extension ServiceState {
         case .starting: "starting"
         case .running: "running"
         case .failed: "failed"
+        case .heldByAutobump: "held by autobump"
         }
     }
 }

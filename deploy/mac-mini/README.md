@@ -188,10 +188,10 @@ installs.
    `com.doyled-it.sotto.autobump-*` agents, needs `SOTTO_AUTOBUMP=1`, `AUTOBUMP_BIN` and `SOTTO_REPO`,
    and touches no other agent.
 6. The live Ollama agent must exist at `~/Library/LaunchAgents/com.doyled-it.sotto.ollama.plist`.
-   Without it, a run exits 1 early. If the sotto app is set to manage the model engine
-   (Settings, `manageModelEngine`), its health monitor restarts a stopped or unresponsive Ollama
-   agent and rewrites that plist from its own spec, which fights the switcher and the measurement
-   window. Leave that setting off (the app then adopts the running Ollama and never restarts it).
+   Without it, a run exits 1 early. While an autobump lock (`run.lock` or `switch.lock` in
+   `~/.local/state/sotto-autobump`) is held by a live process inside its deadline, the sotto app
+   stands back from the Ollama agent: it neither restarts it nor rewrites its plist, even with
+   "manage model engine" on. A stale or malformed lock does not hold it.
 
 Exit codes for every subcommand: 0 for success and for quiet stand-downs (disabled, paused,
 a held lock, no candidate, a switch that is not due); 1 for any failure, including a rolled

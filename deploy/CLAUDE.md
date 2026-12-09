@@ -50,6 +50,7 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
   (`probe.resolve_orchestrator_endpoint`), with the process environment and then the install
   defaults as fallbacks. On a Mac the sotto app manages, load the agents with `./install.sh
   --autobump-only`; a plain `./install.sh` replaces the app's orchestrator, sidecar and Ollama agents.
+  The app stands back from the Ollama agent while a live autobump lock is held (`mac-app/CLAUDE.md`).
 - Logs go to `$SOTTO_HOME/logs/autobump-<weekly|tend|switch>.err.log` (read it first) and the matching
   `.out.log`. Nothing rotates them.
 - There is no scratch-link rehearsal. The first supervised `sotto-autobump switch` that moves the pin,

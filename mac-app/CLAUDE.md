@@ -219,6 +219,11 @@ native macOS runner (no Xcode on Linux).
   (`manageModelEngine`, off by default) turns adoption off; it needs no competing Ollama on the
   port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a proxy. Bundled
   services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to restart.
+- **The supervisor stands back from Ollama while an autobump lock is live** (`AutobumpLock`, injected
+  into `Supervisor`): `~/.local/state/sotto-autobump/{run,switch}.lock` (names and JSON format from
+  `eval/autobump/lock.py`), held while the `pid` is alive and the `deadline` has not passed. Held means
+  state `.heldByAutobump`, no restart, no bootout, no plist rewrite (`start` too), budget untouched.
+  An unreadable or malformed lock is not held (logged), so it cannot freeze the app. Only `.ollama`.
 - Engine check: `EngineChecker` compares the engine with the pin and yields an
   `EngineStatus` (`matches`, `differs`, `differsInstalled`, `absent`, `unknown`, `unpinned`). The
   pin is only `pinned_engine` in the bundled `comparison.json` (`EnginePin`, the suite named by
