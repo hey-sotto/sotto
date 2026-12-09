@@ -114,6 +114,8 @@ EXEMPT_PATHSPECS: tuple[str, ...] = (
     "CHANGELOG.md",
     "roadmap/",
     "docs/superpowers/",
+    # The runbook records the release it was checked against (6.6), a fact a bump must not edit.
+    "deploy/mac-mini/README.md",
     # The anchor legitimately lags the pin; memory.json is rewritten by the apply step itself.
     "server/orchestrator/eval/autobump/anchor.json",
     "server/orchestrator/eval/autobump/memory.json",

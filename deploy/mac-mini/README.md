@@ -158,7 +158,7 @@ installs.
 
 1. Check `git --version` on the mini. The command needs git 2.31 or newer and fails at the
    push on an older one. The Xcode command line git is often older, so install a newer git
-   if the check fails.
+   if the check fails. git 2.50.1 was checked on the mini and passes.
 2. Install the command from a checkout of the repository. The package declares the
    `sotto-autobump` script, so `uv tool install` puts it in `~/.local/bin`. Confirm with
    `sotto-autobump --help` (it exits 0). The exact install command is not yet verified on the mini.
@@ -169,18 +169,29 @@ installs.
    - `AUTOBUMP_BIN`, the absolute path from `command -v sotto-autobump`
    - `SOTTO_REPO`, the clone's source remote
 
-   Limitation: the autobump agents probe the orchestrator on port 8000 and the sidecar at
-   `~/Library/Application Support/SOTTO/run/iroh.sock`. The weekly and switch agents pass `SOTTO_REPO` and
-   nothing else to the command, so setting `SOTTO_ORCH_PORT` or `SOTTO_SIDECAR_SOCKET` in `sotto-mini.env` does not
-   reach them. A different port or socket is not supported by the agents today: the probe cannot
-   verify a switch, so the switch rolls back.
+   The command finds the orchestrator port and the sidecar socket itself, from the live orchestrator
+   agent plist (`~/Library/LaunchAgents/com.doyled-it.sotto.orchestrator.plist`, keys
+   `SOTTO_ORCH_PORT` and `SOTTO_SIDECAR_SOCKET` under `EnvironmentVariables`). The sotto Mac app
+   layout (socket under `<SOTTO data dir>/sidecar.sock`, no port key, so port 8000) and the
+   `install.sh` layout (`run/iroh.sock`, `SOTTO_ORCH_PORT`) both work. When the file is missing,
+   malformed or lacks a key, the command falls back to the process environment, then to port 8000
+   and `<SOTTO data dir>/run/iroh.sock`, and logs a warning for a malformed file. Nothing needs
+   setting in `sotto-mini.env` for the probe.
 
    `OLLAMA_BIN` is not an autobump setting. The command does not read it. It matters here only
    because the live Ollama agent must run the engine link (`~/.local/ollama/bin/ollama`), not a
    versioned or Homebrew path.
-5. Run `./install.sh` again.
+5. Run `./install.sh` again. On a Mac whose services the sotto Mac app manages, run
+   `./install.sh --autobump-only` instead, and never plain `./install.sh`. The plain run
+   re-renders and reloads every template, which replaces the app's orchestrator, sidecar and Ollama
+   agents with the templates here. `--autobump-only` renders and loads only the three
+   `com.doyled-it.sotto.autobump-*` agents, needs `SOTTO_AUTOBUMP=1`, `AUTOBUMP_BIN` and `SOTTO_REPO`,
+   and touches no other agent.
 6. The live Ollama agent must exist at `~/Library/LaunchAgents/com.doyled-it.sotto.ollama.plist`.
-   Without it, a run exits 1 early.
+   Without it, a run exits 1 early. If the sotto app is set to manage the model engine
+   (Settings, `manageModelEngine`), its health monitor restarts a stopped or unresponsive Ollama
+   agent and rewrites that plist from its own spec, which fights the switcher and the measurement
+   window. Leave that setting off (the app then adopts the running Ollama and never restarts it).
 
 Exit codes for every subcommand: 0 for success and for quiet stand-downs (disabled, paused,
 a held lock, no candidate, a switch that is not due); 1 for any failure, including a rolled
@@ -271,13 +282,12 @@ After a manual rollback, clearing the file lets the switch move the link forward
 The release archive's name and signature state were never checked against a real release.
 Record them from the actual release, before the weekly agent runs, and fill in the blanks:
 
-- [ ] Release checked (tag): `____`. Date: `____`
-- [ ] Archive asset name: `____` (the spec expects `ollama-darwin.tgz`; confirm against the
-  release).
-- [ ] The release API gives the asset a `sha256` digest: `____`
-- [ ] `codesign -dv` on the extracted `bin/ollama`. Signature state (unsigned, ad-hoc, or
-  Developer ID): `____`. Team identifier: `____`
-- [ ] `bin/ollama --version` prints the release version: `____`
+- [x] Release checked (tag): `v0.40.21`. Date: `2026-12-09`
+- [x] Archive asset name: `ollama-darwin.tgz`, as the spec expects.
+- [x] The release API gives the asset a `sha256` digest: yes.
+- [x] `codesign -dv` on the extracted `bin/ollama`. Signature state: Developer ID. Team
+  identifier: `3MU9H2V9Y9`
+- [x] `bin/ollama --version` prints the release version: `0.40.21`
 
 A later release that changes the signature state or the team identifier does not abort the
 run, but it sends a note to the attention issue. Record any change here.

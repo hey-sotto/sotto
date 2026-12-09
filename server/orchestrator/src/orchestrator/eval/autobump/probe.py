@@ -18,16 +18,66 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import plistlib
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from orchestrator.eval.autobump.env import LABEL_PREFIX
 from orchestrator.eval.autobump.services import Http, NoRedirect, UrllibHttp, require_loopback
 from orchestrator.model.tags import canonical_tag
 from orchestrator.sidecar.client import SidecarClient
 
 log = logging.getLogger(__name__)
+
+DEFAULT_ORCH_PORT = "8000"
+
+
+def resolve_orchestrator_endpoint(home: Path, environ: Mapping[str, str]) -> tuple[str, Path]:
+    """Find the orchestrator port and the sidecar control socket the probe must use.
+
+    The live orchestrator LaunchAgent plist is the source of truth, because the sotto Mac app
+    and `install.sh` lay the agents out differently (socket under the data dir or under `run/`,
+    port set or left at the default). A missing file, a malformed plist or an absent key falls
+    back to the process environment, then to the install defaults. Never raises.
+
+    Arguments:
+        home: The user's home directory.
+        environ: The process environment, the second source.
+
+    Returns:
+        The port as digits and the sidecar socket path.
+    """
+    plist = home / "Library" / "LaunchAgents" / f"{LABEL_PREFIX}.orchestrator.plist"
+    live: Mapping[str, object] = {}
+    try:
+        data = plistlib.loads(plist.read_bytes())
+        found = data.get("EnvironmentVariables", {}) if isinstance(data, dict) else None
+        if isinstance(found, dict):
+            live = found
+        else:
+            log.warning("the orchestrator plist %s has no environment table", plist.name)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, plistlib.InvalidFileException) as exc:
+        log.warning("cannot read the orchestrator plist %s: %s", plist.name, type(exc).__name__)
+    port = DEFAULT_ORCH_PORT
+    for source in (live, environ):
+        value = source.get("SOTTO_ORCH_PORT")
+        if isinstance(value, str) and value.isdigit():
+            port = value
+            break
+    socket = ""
+    for source in (live, environ):
+        value = source.get("SOTTO_SIDECAR_SOCKET")
+        if isinstance(value, str) and value:
+            socket = value
+            break
+    if not socket:
+        return port, home / "Library" / "Application Support" / "SOTTO" / "run" / "iroh.sock"
+    return port, Path(socket)
+
 
 DEFAULT_TIMEOUT = 120.0
 SOCKET_TIMEOUT = 5.0

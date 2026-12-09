@@ -673,11 +673,10 @@ def test_the_version_hint_holds_no_number(capsys: pytest.CaptureFixture[str]) ->
     assert not re.search(r"\d+\.\d+\.\d+", capsys.readouterr().err)
 
 
-def test_the_env_example_states_the_probe_socket_and_port_limits() -> None:
+def test_the_env_example_points_app_managed_macs_at_autobump_only() -> None:
     text = (REPO_ROOT / "deploy" / "mac-mini" / "sotto-mini.env.example").read_text()
-    assert "run/iroh.sock" in text
-    assert "port 8000" in text
-    assert "not supported today" in text
+    assert "live orchestrator agent" in text
+    assert "--autobump-only" in text
 
 
 def _fork_listing(head: Any) -> Any:

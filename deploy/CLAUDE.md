@@ -46,8 +46,10 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
   an environment variable, an argument, or a log. It is set with `pbpaste | sotto-autobump set-token`.
 - **No workflow file runs autobump.** The agents run on the mini, so nothing in `.github/workflows`
   may invoke `sotto-autobump`.
-- **The agents probe the orchestrator on port 8000.** `SOTTO_ORCH_PORT` does not reach them, so a
-  different orchestrator port is not supported by autobump today.
+- **The probe reads the orchestrator port and sidecar socket from the live orchestrator agent plist**
+  (`probe.resolve_orchestrator_endpoint`), with the process environment and then the install
+  defaults as fallbacks. On a Mac the sotto app manages, load the agents with `./install.sh
+  --autobump-only`; a plain `./install.sh` replaces the app's orchestrator, sidecar and Ollama agents.
 - Logs go to `$SOTTO_HOME/logs/autobump-<weekly|tend|switch>.err.log` (read it first) and the matching
   `.out.log`. Nothing rotates them.
 - There is no scratch-link rehearsal. The first supervised `sotto-autobump switch` that moves the pin,
