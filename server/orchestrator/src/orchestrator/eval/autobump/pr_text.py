@@ -391,6 +391,10 @@ _EVENTS: dict[str, str] = {
     "was pushed.",
     "push_pending": "GitHub was unreachable at the end of the run for Ollama {version}. The "
     "result is kept and the next daily run retries the push.",
+    "push_rejected": "The push for Ollama {version} was refused by git or the remote, for "
+    "example because a branch with that name already exists with other commits. Nothing was "
+    "forced and no pull request was opened. The version is marked attempted. Remove or "
+    "reconcile the branch, then run again for this version.",
 }
 
 

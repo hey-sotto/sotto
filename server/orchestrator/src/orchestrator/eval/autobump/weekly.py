@@ -31,10 +31,12 @@ Failures that stop a run before a result are never silent: `settings_mismatch` a
 `state_corrupt` write `paused` (a person must act), `worktree_failed` and a lost lock mark the
 version attempted, and each calls `env.notify` once with a fixed reason code.
 
-If GitHub is unreachable once the result exists, the result is kept in `unpushed_result` for
-`tend` to retry. A rejected push (for example a leftover remote branch, which is never forced)
-is stored the same way and its comment says GitHub was unreachable; that wording is the closest
-fixed template, and `tend` keeps retrying until a person intervenes. Nothing here logs or stores
+If GitHub is unreachable once the result exists (a transport error), the result is kept in
+`unpushed_result` for `tend` to retry. A push that git or the remote refuses (non-fast-forward,
+a branch that already exists, a wrong remote or git version) is different: it is never forced
+and a retry would fail the same way, so the version is marked `push_rejected`, the attention
+issue gets a typed comment and nothing is stored. If the pull request is created but a later
+step fails, its number is saved right away and a retry resumes it. Nothing here logs or stores
 the token.
 """
 
@@ -65,7 +67,14 @@ from orchestrator.eval.autobump.attention import post_attention
 from orchestrator.eval.autobump.config import Config, weekly_models
 from orchestrator.eval.autobump.counts import report_counts
 from orchestrator.eval.autobump.env import AutobumpEnv
-from orchestrator.eval.autobump.github import REPO_PREFIX, AuthError, GitHub, GitHubError
+from orchestrator.eval.autobump.github import (
+    REPO_PREFIX,
+    AuthError,
+    GitHub,
+    GitHubError,
+    GitVersionError,
+    RemoteError,
+)
 from orchestrator.eval.autobump.guards import Attempt, CandidateRun, GuardResult, evaluate_guards
 from orchestrator.eval.autobump.install import (
     Fetcher,
@@ -140,6 +149,13 @@ COMMIT_NAME = "autobump"
 COMMIT_EMAIL = "autobump@users.noreply.github.com"
 STUB_NAME = "dry-run"
 IN_PROGRESS = "in_progress"
+REJECTED_MARKERS = (
+    "[rejected]",
+    "[remote rejected]",
+    "non-fast-forward",
+    "fetch first",
+    "already exists",
+)
 _PR_OUTCOMES = frozenset({OUTCOME_PASSED, OUTCOME_TRIPPED})
 
 Status = Literal[
@@ -933,6 +949,20 @@ class _Pipeline:
         state.attempted[version] = "unpushed"
         self.env.state.save(state)
 
+    def _push_rejected(self, state: State, version: str) -> WeeklyResult:
+        """Record a push the remote or git refused (never forced): mark, comment, no retry.
+
+        Arguments:
+            state: The autobump state.
+            version: The candidate version.
+
+        Returns:
+            The `no_pr` result with reason `push_rejected`.
+        """
+        self._mark(state, "push_rejected")
+        post_attention(self.gh, "push_rejected", version=version)
+        return WeeklyResult("no_pr", version, "push_rejected")
+
     def _publish(
         self,
         state: State,
@@ -960,8 +990,14 @@ class _Pipeline:
         """
         env, gh, cfg = self.env, self.gh, self.cfg
         try:
-            if not gh.push_branch(branch_name(version)).ok:
-                raise GitHubError("the push failed")
+            try:
+                pushed = gh.push_branch(branch_name(version))
+            except (RemoteError, GitVersionError):
+                return self._push_rejected(state, version)  # a local setup refusal, not the net
+            if not pushed.ok:
+                if any(m in pushed.output.lower() for m in REJECTED_MARKERS):
+                    return self._push_rejected(state, version)
+                raise GitHubError("the push could not reach the remote")
             with contextlib.suppress(GitHubError):  # a failed supersede never blocks the PR
                 supersede(gh, state, version)
             pr = open_pr(
@@ -972,6 +1008,7 @@ class _Pipeline:
                 content_hash=hashed,
                 state=state,
                 base_sha=base_sha,
+                on_created=lambda _n: env.state.save(state),  # keep the PR number if it fails
             )
         except AuthError:
             self._store_unpushed(state, version, body, guards, hashed, base_sha)

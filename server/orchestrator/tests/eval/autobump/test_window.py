@@ -5,14 +5,18 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import re
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
+from concurrent.futures import Future
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -341,15 +345,27 @@ class Blocking:
         self.make_report = make_report
         self.release = threading.Event()
         self.calls = 0
+        self.slow_wake = 0.0  # a deliberate real delay after release: a thread slow to wake up
 
     def __call__(self, model: str, host_label: str) -> EvalReport:
         self.calls += 1
         self.release.wait(20)
+        time.sleep(self.slow_wake)
         return self.make_report(model, {"safety": 1.0}, host_label=host_label)
 
 
 def pgreps(rig: Rig) -> int:
     return sum(1 for c in rig.runner.calls if c[0] == "pgrep")
+
+
+@pytest.fixture(autouse=True)
+def patient_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A suite that returns at once is waited for until it does: no real-time cutoff to race.
+
+    The first wait ends the moment the attempt does, so a long bound costs nothing; only a
+    blocked suite (see `no_grace`) needs the bound to be zero.
+    """
+    monkeypatch.setattr(window, "START_GRACE_SECONDS", 120.0)
 
 
 @pytest.fixture
@@ -359,16 +375,35 @@ def no_grace(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("no_grace")
-def test_sampling_cadence_follows_the_injected_clock(rig: Rig, make_report: MakeReport) -> None:
+@pytest.mark.parametrize("slow_wake", [0.0, 0.3])
+def test_sampling_cadence_follows_the_injected_clock(
+    rig: Rig, make_report: MakeReport, monkeypatch: pytest.MonkeyPatch, slow_wake: float
+) -> None:
     clock = SteppingClock()
     rig.clock = clock
     suite = Blocking(make_report)
-    clock.on_sleep = lambda n: suite.release.set() if n >= 6 else None
+    suite.slow_wake = slow_wake
+    futures: list[Future[EvalReport]] = []
+    real_start = window._start_attempt
+
+    def capture(*args: Any) -> Future[EvalReport]:
+        futures.append(real_start(*args))
+        return futures[-1]
+
+    monkeypatch.setattr(window, "_start_attempt", capture)
+
+    def on_sleep(n: int) -> None:
+        if n == 6:
+            suite.release.set()
+            # Wait for the attempt itself, not the clock: the fake clock must never outrun
+            # a real thread, or a slow wake-up looks like a 90 minute timeout.
+            concurrent.futures.wait(futures, timeout=60)
+
+    clock.on_sleep = on_sleep
     result = rig.go(suite, [RECOMMENDED])
     assert result.aborted is None
     assert pgreps(rig) >= 6
-    # one poll per 2 seconds on the injected clock (extra polls: the thread was waking up)
-    assert clock.sleeps >= 6
+    assert clock.sleeps == 6  # exactly one poll per 2 seconds, none after the attempt ended
 
 
 @pytest.mark.usefixtures("no_grace")

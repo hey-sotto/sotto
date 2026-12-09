@@ -38,7 +38,7 @@ from orchestrator.eval.types import EvalReport
 
 from .fakes import FakeClock, FakeProc
 from .fakes_window import EngineOllama, SamplerRunner, WindowLaunchctl
-from .test_pr import TOKEN_VALUE, FakeRun, RecordingTransport
+from .shim import TOKEN_VALUE, FakeRun, RecordingTransport
 
 RECOMMENDED = "model-a:latest"
 OLLAMA, ORCH, SIDECAR, CAND = "lbl.ollama", "lbl.orchestrator", "lbl.sidecar", "lbl.candidate"

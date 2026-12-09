@@ -9,7 +9,6 @@ import base64
 import json
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -23,7 +22,6 @@ from orchestrator.eval.autobump.github import (
     GitHub,
     GitHubError,
     GitVersionError,
-    RawResponse,
     RemoteError,
     UrllibTransport,
 )
@@ -34,87 +32,15 @@ from orchestrator.eval.autobump.runner import RunResult
 from orchestrator.eval.autobump.state import PendingMerge, State
 from orchestrator.eval.autobump.token import Secret, TokenShapeError
 
-TOKEN_VALUE = "github_pat_FAKEFAKEFAKE_0123456789"
-REPO = "/repos/hey-sotto/sotto"
-API = "https://api.github.com"
-REPO_FULL = {"full_name": "hey-sotto/sotto"}
-EXPIRY = {"github-authentication-token-expiration": "2027-03-01 00:00:00 UTC"}
-
-Handler = Callable[[str, str, dict[str, Any] | None], tuple[int, Any]]
-
-
-class RecordingTransport:
-    """Records every request and answers from a handler. Never touches the network."""
-
-    def __init__(self, handler: Handler | None = None, headers: Mapping[str, str] | None = None):
-        self.handler = handler or self.default
-        self.headers = dict(EXPIRY if headers is None else headers)
-        self.calls: list[tuple[str, str, dict[str, str], bytes | None]] = []
-        self._next = 100
-
-    def default(self, method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
-        if method == "POST" and path.endswith("/pulls"):
-            self._next += 1
-            return 201, {"number": self._next, "html_url": f"https://example.invalid/{self._next}"}
-        if method == "GET" and "/pulls" in path:
-            return 200, []
-        return 200, {}
-
-    def request(
-        self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
-    ) -> RawResponse:
-        self.calls.append((method, url, dict(headers), body))
-        parsed = json.loads(body) if body else None
-        status, payload = self.handler(method, url.removeprefix(API), parsed)
-        return RawResponse(status, dict(self.headers), json.dumps(payload).encode())
-
-    @property
-    def paths(self) -> list[tuple[str, str]]:
-        return [(m, u.removeprefix(API)) for m, u, _, _ in self.calls]
-
-
-class FakeRun:
-    def __init__(
-        self,
-        result: RunResult | None = None,
-        version: str = "git version 2.39.5 (Apple Git-154)",
-        remote: str = "https://github.com/hey-sotto/sotto.git",
-        push_remote: str | None = None,
-        version_rc: int = 0,
-    ) -> None:
-        self.result = result or RunResult(0, "")
-        self.version = RunResult(version_rc, version)
-        self.remote = RunResult(0, remote)
-        self.push_remote = RunResult(0, remote if push_remote is None else push_remote)
-        self.calls: list[tuple[list[str], Path | None, dict[str, str] | None, str | None]] = []
-
-    def __call__(
-        self,
-        argv: Sequence[str],
-        cwd: Path | None = None,
-        env: Mapping[str, str] | None = None,
-        input: str | None = None,
-    ) -> RunResult:
-        self.calls.append((list(argv), cwd, None if env is None else dict(env), input))
-        if list(argv)[1:2] == ["--version"]:
-            return self.version
-        if list(argv)[1:4] == ["remote", "get-url", "--push"]:
-            return self.push_remote
-        if list(argv)[1:3] == ["remote", "get-url"]:
-            return self.remote
-        return self.result
-
-    @property
-    def pushes(self) -> list[tuple[list[str], Path | None, dict[str, str] | None, str | None]]:
-        return [c for c in self.calls if c[0][1:2] == ["push"]]
-
-
-def make(
-    handler: Handler | None = None, run: FakeRun | None = None
-) -> tuple[GitHub, RecordingTransport]:
-    transport = RecordingTransport(handler)
-    return GitHub(transport, Secret(TOKEN_VALUE), run=run, repo_dir=Path("/work/repo")), transport
-
+from .shim import (
+    API,
+    REPO,
+    REPO_FULL,
+    TOKEN_VALUE,
+    FakeRun,
+    RecordingTransport,
+    make,
+)
 
 PASSED = GuardResult(passed=True, tripped=[], notices=[])
 TRIPPED = GuardResult(
@@ -236,6 +162,63 @@ def test_failed_label_leaves_no_pending_merge() -> None:
     with pytest.raises(GitHubError):
         open_pr(gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=state)
     assert state.pending_merge == {}
+
+
+def _flaky_labels() -> tuple[Any, RecordingTransport, dict[str, bool]]:
+    gh, t = make()
+    broken = {"on": True}
+    default = t.default
+
+    def handler(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
+        if broken["on"] and method == "POST" and path.endswith("/labels"):
+            return 500, {"message": "boom"}
+        return default(method, path, body)
+
+    t.handler = handler
+    return gh, t, broken
+
+
+def test_a_pr_orphaned_by_a_later_failure_is_recorded_and_resumed() -> None:
+    gh, t, broken = _flaky_labels()
+    state = State()
+    created: list[int] = []
+    with pytest.raises(GitHubError):
+        open_pr(
+            gh,
+            version="0.41.7",
+            body="b",
+            guards=PASSED,
+            content_hash="h",
+            state=state,
+            base_sha="a" * 40,
+            on_created=created.append,
+        )
+    assert created == [101]  # reported before the label step, so the caller can save it
+    assert state.extra["created_prs"] == {"0.41.7": 101}
+    assert state.pending_merge == {}
+    broken["on"] = False
+    result = open_pr(
+        gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=state,
+        base_sha="a" * 40,
+    )  # fmt: skip
+    assert (result.opened, result.number, result.pending_merge) == (True, 101, True)
+    assert len([p for m, p in t.paths if m == "POST" and p.endswith("/pulls")]) == 1
+    assert state.pending_merge[101].base_sha == "a" * 40
+    assert state.attempted["0.41.7"] == "pr_guards_passed"
+    assert "created_prs" not in state.extra or "0.41.7" not in state.extra["created_prs"]
+
+
+def test_a_resumed_review_pr_gets_its_label_and_one_comment() -> None:
+    gh, t, broken = _flaky_labels()
+    state = State()
+    with pytest.raises(GitHubError):
+        open_pr(gh, version="0.41.7", body="b", guards=TRIPPED, content_hash="h", state=state)
+    broken["on"] = False
+    result = open_pr(gh, version="0.41.7", body="b", guards=TRIPPED, content_hash="h", state=state)
+    assert result.number == 101 and not result.pending_merge
+    assert REVIEW_LABEL in labels_posted(t)
+    assert len([p for m, p in t.paths if m == "POST" and p.endswith("/comments")]) == 1
+    assert state.attempted["0.41.7"] == "pr_needs_review"
 
 
 def test_bad_version_refused_before_any_call() -> None:

@@ -194,3 +194,14 @@ def test_process_suite_runner_rejects_a_report_with_other_settings(
     )
     with pytest.raises(SuiteFailed):
         runner("m", "x")
+
+
+def test_the_stub_archive_is_byte_identical_across_clock_ticks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orchestrator.eval.autobump.suite_runner import stub_archive
+
+    monkeypatch.setattr(time, "time", lambda: 1_000_000.0)
+    first = stub_archive("0.41.2")
+    monkeypatch.setattr(time, "time", lambda: 1_000_005.0)
+    assert stub_archive("0.41.2") == first  # a gzip header holding the time broke the sha256

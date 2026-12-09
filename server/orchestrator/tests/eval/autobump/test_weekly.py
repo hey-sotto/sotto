@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from orchestrator.eval.autobump import lock
+from orchestrator.eval.autobump import lock, window
 from orchestrator.eval.autobump import weekly as weekly_mod
 from orchestrator.eval.autobump.apply import ApplyResult
 from orchestrator.eval.autobump.config import Config
@@ -39,12 +39,14 @@ from .fakes_weekly import (
     WeeklyRig,
     make_cfg,
 )
-from .test_pr import TOKEN_VALUE, FakeRun
+from .shim import TOKEN_VALUE, FakeRun
 
 
 @pytest.fixture
 def rig(tmp_path: Path, make_report: MakeReport, monkeypatch: pytest.MonkeyPatch) -> WeeklyRig:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # The suite returns at once; the window waits for it with no real-time cutoff to race.
+    monkeypatch.setattr(window, "START_GRACE_SECONDS", 120.0)
     return WeeklyRig(tmp_path, make_report)
 
 
@@ -352,8 +354,6 @@ def test_dry_run_judges_recorded_reports(rig: WeeklyRig, make_report: MakeReport
 def test_hanging_abandon_hook_does_not_block_the_restore(
     rig: WeeklyRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from orchestrator.eval.autobump import window
-
     monkeypatch.setattr(window, "START_GRACE_SECONDS", 0.0)
     monkeypatch.setattr(weekly_mod, "ABANDON_BOUND_SECONDS", 0.3)
     release = threading.Event()
@@ -667,3 +667,42 @@ def test_the_token_stays_out_of_state_argv_and_logs(
     assert secret not in "".join(rig.notes)
     assert all(secret not in (i or "") for i in rig.git.inputs)
     assert all(secret not in str(e) for e in rig.git.envs)
+
+
+REJECTED = "! [rejected]        autobump/ollama-0.41.2 -> autobump/ollama-0.41.2 (non-fast-forward)"
+
+
+def test_a_rejected_push_is_typed_marked_and_not_called_unreachable(rig: WeeklyRig) -> None:
+    rig.push_run = FakeRun(result=RunResult(1, REJECTED))
+    result = go(rig)
+    assert (result.status, result.reason) == ("no_pr", "push_rejected")
+    state = rig.store.load()
+    assert state.unpushed_result is None  # a retry would be rejected the same way
+    assert state.attempted[NEW] == "push_rejected"
+    text = sent_text(rig)
+    assert "refused" in text and "unreachable" not in text
+    assert posts(rig, "/pulls") == []
+    assert go(rig).status == "no_candidate"  # not retried every week
+
+
+def test_an_unreachable_remote_still_keeps_the_result_for_tend(rig: WeeklyRig) -> None:
+    rig.push_run = FakeRun(result=RunResult(1, "fatal: unable to access: Could not resolve host"))
+    result = go(rig)
+    assert result.status == "unpushed"
+    assert rig.store.load().unpushed_result is not None
+    assert "unreachable" in sent_text(rig)
+
+
+def test_a_pr_orphaned_mid_open_is_stored_with_its_number(rig: WeeklyRig) -> None:
+    def handler(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
+        if method == "POST" and path.endswith("/pulls"):
+            return 201, {"number": 101, "html_url": "https://example.invalid/101"}
+        if method == "POST" and path.endswith("/labels"):
+            return 500, {}
+        return 200, [] if method == "GET" else {}
+
+    rig.transport.handler = handler
+    assert go(rig).status == "unpushed"
+    state = rig.store.load()
+    assert state.unpushed_result is not None
+    assert state.extra["created_prs"] == {NEW: 101}  # tend resumes this PR, never a second one

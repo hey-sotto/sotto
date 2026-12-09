@@ -12,6 +12,7 @@ restore up. `stub_archive` and `eval_command` are small helpers for a dry run an
 from __future__ import annotations
 
 import contextlib
+import gzip
 import io
 import logging
 import os
@@ -216,7 +217,12 @@ def stub_archive(version: str) -> bytes:
     """
     script = f'#!/bin/sh\necho "ollama version is {version}"\n'.encode()
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tf:
+    # mtime=0 keeps the gzip header free of the clock, so the same version always gives the same
+    # bytes (and the same sha256, which the install checks against the release digest).
+    with (
+        gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as packed,
+        tarfile.open(fileobj=packed, mode="w") as tf,
+    ):
         info = tarfile.TarInfo("ollama")
         info.size = len(script)
         info.mode = 0o755

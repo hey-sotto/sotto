@@ -142,6 +142,7 @@ EVENTS = (
     "restart_failed",
     "verification_failed",
     "push_pending",
+    "push_rejected",
 )
 
 ADVERSARIAL = {

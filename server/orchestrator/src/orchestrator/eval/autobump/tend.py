@@ -297,6 +297,7 @@ def _retry_unpushed(env: AutobumpEnv, gh: GitHub, state: State) -> bool:
             content_hash=str(stored["content_hash"]),
             state=state,
             base_sha=stored.get("base_sha"),
+            on_created=lambda _n: env.state.save(state),  # keep a created PR's number
         )
     except AuthError:
         raise

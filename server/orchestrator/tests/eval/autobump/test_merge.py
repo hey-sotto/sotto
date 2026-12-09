@@ -24,7 +24,7 @@ from orchestrator.eval.autobump.state import PendingMerge, State
 from orchestrator.eval.autobump.token import Secret
 
 from .fakes import FakeClock
-from .test_pr import REPO, TOKEN_VALUE, RecordingTransport
+from .shim import REPO, TOKEN_VALUE, RecordingTransport
 
 SHA = "a" * 40
 OTHER = "b" * 40

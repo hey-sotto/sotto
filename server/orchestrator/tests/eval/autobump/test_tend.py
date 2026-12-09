@@ -26,7 +26,7 @@ from orchestrator.eval.autobump.tend import tend
 from orchestrator.eval.autobump.token import Secret
 
 from .fakes_switch import make_cfg
-from .test_pr import EXPIRY, REPO, TOKEN_VALUE, FakeRun, RecordingTransport
+from .shim import EXPIRY, REPO, TOKEN_VALUE, FakeRun, RecordingTransport
 from .test_recover import Rig
 
 SHA = "a" * 40
@@ -517,3 +517,35 @@ def test_exactly_three_full_pages_count_as_complete(
     else:
         with pytest.raises(ValueError):
             paths(PR)
+
+
+def test_a_pr_created_before_a_label_failure_is_resumed_not_duplicated(
+    rig: Rig, world: World
+) -> None:
+    from dataclasses import asdict
+
+    guards = GuardResult(passed=True, tripped=[], notices=[])
+    rig.store.save(
+        State(
+            unpushed_result={
+                "version": "0.41.9",
+                "body": "body text",
+                "guards": asdict(guards),
+                "content_hash": "abc",
+                "base_sha": BASE,
+            }
+        )
+    )
+    world.fail_label = True
+    run(rig, world)
+    mid = rig.store.load()
+    assert mid.unpushed_result is not None
+    assert mid.extra["created_prs"] == {"0.41.9": 99}  # saved before the label step failed
+    world.fail_label = False
+    run(rig, world)
+    created = [w for w in world.writes() if w[1] == f"{REPO}/pulls"]
+    assert len(created) == 1  # one pull request in total
+    after = rig.store.load()
+    assert after.unpushed_result is None
+    assert after.attempted["0.41.9"] == "pr_guards_passed"
+    assert "created_prs" not in after.extra

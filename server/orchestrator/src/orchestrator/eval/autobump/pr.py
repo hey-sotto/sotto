@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 from orchestrator.eval.autobump.github import REPO_PREFIX, GitHub
@@ -28,6 +29,7 @@ PASSED_LABEL = "autobump:guards-passed"
 BASE = "main"
 OUTCOME_PASSED = "pr_guards_passed"
 OUTCOME_TRIPPED = "pr_needs_review"
+CREATED_KEY = "created_prs"
 _PR_OUTCOMES = frozenset({OUTCOME_PASSED, OUTCOME_TRIPPED})
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _BRANCH = re.compile(r"^autobump/ollama-(\d+)\.(\d+)\.(\d+)$")
@@ -83,6 +85,14 @@ def already_attempted(state: State, version: str) -> bool:
     return version in state.attempted
 
 
+def _finished(state: State, version: str) -> None:
+    """Forget the created-pull-request record once every step for it is done."""
+    orphans = state.extra.get(CREATED_KEY, {})
+    orphans.pop(version, None)
+    if not orphans:
+        state.extra.pop(CREATED_KEY, None)
+
+
 def _guards_json(guards: GuardResult) -> str:
     """Serialize the typed guard outcome for the pending-merge entry."""
     return json.dumps(asdict(guards), sort_keys=True)
@@ -97,6 +107,7 @@ def open_pr(
     content_hash: str,
     state: State,
     base_sha: str | None = None,
+    on_created: Callable[[int], None] | None = None,
 ) -> PrResult:
     """Open the pull request against `main` and label it.
 
@@ -115,6 +126,10 @@ def open_pr(
         base_sha: The tip of `main` the branch was cut from (the fork point). Recorded in the
             pending-merge entry so `tend` can tell whether `main` changed a measured path since.
             A missing value makes `tend` send the pull request to review when it falls behind.
+        on_created: Called with the pull request number right after it was created and recorded
+            in `state.extra["created_prs"]`, before the label and comment steps, so the caller can
+            save the state. If a later step fails, a retry of the same version resumes this pull
+            request (it never creates a second one) and the record is dropped once it finishes.
 
     Returns:
         The result. `skipped` is set, and nothing is sent, when this module already opened a
@@ -127,22 +142,32 @@ def open_pr(
     branch = branch_name(version)
     if state.attempted.get(version) in _PR_OUTCOMES:
         return PrResult(opened=False, skipped=True)
-    title = render_commit_message(version, []).splitlines()[0]
-    created = gh.post(
-        f"{REPO_PREFIX}pulls", {"title": title, "head": branch, "base": BASE, "body": body}
-    ).body
-    number = int(created["number"])
-    url = created.get("html_url")
+    orphans: dict[str, int] = state.extra.get(CREATED_KEY, {})
+    url = None
+    if version in orphans:  # an earlier run created the pull request and stopped before labeling
+        number = int(orphans[version])
+    else:
+        title = render_commit_message(version, []).splitlines()[0]
+        created = gh.post(
+            f"{REPO_PREFIX}pulls", {"title": title, "head": branch, "base": BASE, "body": body}
+        ).body
+        number = int(created["number"])
+        url = created.get("html_url")
+        state.extra.setdefault(CREATED_KEY, {})[version] = number
+        if on_created is not None:
+            on_created(number)
     issue = f"{REPO_PREFIX}issues/{number}"
     gh.post(f"{issue}/labels", {"labels": [VERSION_LABEL]})
     if guards.passed:
         gh.post(f"{issue}/labels", {"labels": [PASSED_LABEL]})
         state.pending_merge[number] = PendingMerge(_guards_json(guards), content_hash, base_sha)
         state.attempted[version] = OUTCOME_PASSED
+        _finished(state, version)
         return PrResult(True, number=number, url=url, pending_merge=True)
     gh.post(f"{issue}/labels", {"labels": [REVIEW_LABEL]})
     gh.post(f"{issue}/comments", {"body": render_tripped_comment(guards)})
     state.attempted[version] = OUTCOME_TRIPPED
+    _finished(state, version)
     return PrResult(True, number=number, url=url)
 
 
