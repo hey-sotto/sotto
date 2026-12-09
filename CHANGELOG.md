@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.43.3] - 2026-12-09
+
+### Changed
+
+- chore(eval): pin the engine to Ollama 0.40.21 and add the Qwen 4 contender (#59) (@doyled-it)
+
 ## [0.43.2] - 2026-12-05
 
 ### Changed
