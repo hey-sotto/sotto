@@ -41,7 +41,17 @@ class RestoreError(Exception):
 
 
 def _link_version(env: AutobumpEnv) -> str:
-    """Return the version the Ollama link points at (the directory name after `ollama-`)."""
+    """Return the version the Ollama link points at (the directory name after `ollama-`).
+
+    Arguments:
+        env: The run environment.
+
+    Returns:
+        The version text after the `ollama-` prefix.
+
+    Raises:
+        RestoreError: If the link does not resolve or its target is not a versioned directory.
+    """
     try:
         name = env.link_path.resolve(strict=True).name
     except OSError as exc:
@@ -52,7 +62,15 @@ def _link_version(env: AutobumpEnv) -> str:
 
 
 def _ensure_running(env: AutobumpEnv, label: str) -> None:
-    """Restart a loaded agent, or load one the window had stopped."""
+    """Restart a loaded agent, or load one the window had stopped.
+
+    Arguments:
+        env: The run environment.
+        label: The agent label.
+
+    Raises:
+        RestoreError: If the agent is not loaded afterwards.
+    """
     if env.launchctl.is_loaded(label):
         env.launchctl.kickstart(label)
     else:
@@ -62,7 +80,16 @@ def _ensure_running(env: AutobumpEnv, label: str) -> None:
 
 
 def _verify(env: AutobumpEnv, version: str, model: str) -> None:
-    """Wait for the engine to report the link version and hold the recommended model."""
+    """Wait for the engine to report the link version and hold the recommended model.
+
+    Arguments:
+        env: The run environment.
+        version: The version the engine must report.
+        model: The model tag that must be resident.
+
+    Raises:
+        RestoreError: If both are not true within `VERIFY_TIMEOUT`.
+    """
     deadline = env.clock.now() + VERIFY_TIMEOUT
     while True:
         try:
@@ -77,7 +104,14 @@ def _verify(env: AutobumpEnv, version: str, model: str) -> None:
 
 
 def _restore(env: AutobumpEnv) -> None:
-    """Put the live set back and verify it. Raises on the first step that fails."""
+    """Put the live set back and verify it. Raises on the first step that fails.
+
+    Arguments:
+        env: The run environment.
+
+    Raises:
+        RestoreError: If a step does not verify. Launchctl errors propagate as `RuntimeError`.
+    """
     version = _link_version(env)
     if env.launchctl.is_loaded(env.candidate_label):
         env.launchctl.remove(env.candidate_label)
@@ -96,7 +130,14 @@ def _restore(env: AutobumpEnv) -> None:
 
 
 def _fail(env: AutobumpEnv) -> RecoverResult:
-    """Pause, then request the attention issue. A failing notification never undoes the pause."""
+    """Pause, then request the attention issue. A failing notification never undoes the pause.
+
+    Arguments:
+        env: The run environment.
+
+    Returns:
+        `failed`.
+    """
     set_paused(env.state_dir, "restore_failed")
     with contextlib.suppress(Exception):
         env.notify("restore_failed")

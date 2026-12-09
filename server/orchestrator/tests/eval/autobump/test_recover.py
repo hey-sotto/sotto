@@ -255,3 +255,25 @@ def test_failed_restore_is_retried_by_the_next_run(rig: Rig) -> None:
     rig.ollama.resident = [RECOMMENDED]
     assert recover.recover(env=rig.env()) == "restored"
     assert not rig.lock_path.exists()
+
+
+@pytest.mark.parametrize("label", [ORCH, SIDECAR])
+def test_kickstart_failure_fails_closed(rig: Rig, label: str) -> None:
+    rig.write_lock(pid=7)
+    rig.stop_agents()
+    rig.launchctl.loaded.add(label)
+    rig.launchctl.fail = {"kickstart"}
+    assert recover.recover(env=rig.env()) == "failed"
+    info = lock.read(rig.lock_path)
+    assert info is not None and info.phase == "restoring"
+    assert (rig.dir / "paused").read_text().strip() == "restore_failed"
+    assert rig.notes.reasons == ["restore_failed"]
+    assert rig.store.load().agents_stopped is True
+
+
+def test_corrupt_state_still_restores_and_is_not_rewritten(rig: Rig) -> None:
+    rig.store.path.write_text("not json")
+    assert recover.recover(env=rig.env()) == "restored"
+    assert rig.store.path.read_text() == "not json"
+    assert not rig.lock_path.exists()
+    assert {label for op, label in rig.launchctl.calls if op == "start"} == {OLLAMA, ORCH, SIDECAR}
