@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.43.5] - 2026-12-09
+
+### Changed
+
+- docs(roadmap): record Version 9 of the production-readiness plan (#61) (@doyled-it)
+
 ## [0.43.4] - 2026-12-09
 
 ### Changed
