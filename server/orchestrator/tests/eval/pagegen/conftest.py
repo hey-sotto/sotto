@@ -98,7 +98,7 @@ def make_row() -> Callable[..., ComparisonRow]:
         tool: float = 90.0,
         ttft_ms: float = 100.0,
         multi_step: float | None = 80.0,
-        engine: str = "0.40.19",
+        engine: str = "0.40.21",
         family: str = "Gemma",
         multimodal: bool = False,
         untuned: RowScores | None = None,
@@ -143,7 +143,7 @@ def make_comparison() -> Callable[..., Comparison]:
     """Build a comparison from rows."""
 
     def build(
-        rows: list[ComparisonRow], *, recommended: str, pinned_engine: str = "0.40.19"
+        rows: list[ComparisonRow], *, recommended: str, pinned_engine: str = "0.40.21"
     ) -> Comparison:
         """Build one ``Comparison``.
 

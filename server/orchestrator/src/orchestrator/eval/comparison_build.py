@@ -36,7 +36,7 @@ from .baseline import SUITE_VERSION
 from .pagegen.data import load_baselines
 from .types import EvalReport
 
-PINNED_ENGINE: str = "0.40.19"
+PINNED_ENGINE: str = "0.40.21"
 HOST_LABEL: str = "reference:mini"
 # Relative to server/orchestrator, where both this script and sotto-eval run.
 DEFAULT_MODELS_PATH: Path = Path("eval/comparison/v1/models.json")

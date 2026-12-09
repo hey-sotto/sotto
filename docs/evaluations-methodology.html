@@ -146,7 +146,7 @@
   <p class="seclabel">The recommendation</p>
   <h2>How the recommended model is chosen</h2>
   <p class="kick2">Tool and agent use is the mean pass rate over <code>tool_selection</code>, <code>tool_args</code>, <code>restraint</code>, <code>stt_robustness</code> and <code>multi_step</code>.</p>
-  <p class="kick2">The recommended model has the highest tool and agent score among models that clear both floors and were measured on ollama 0.40.19, the engine the reference mini is pinned to. A model measured on another engine keeps its verdict but is not recommended until it is measured again on the pinned one. Ties go to the lower latency, then the tag.</p>
+  <p class="kick2">The recommended model has the highest tool and agent score among models that clear both floors and were measured on ollama 0.40.21, the engine the reference mini is pinned to. A model measured on another engine keeps its verdict but is not recommended until it is measured again on the pinned one. Ties go to the lower latency, then the tag.</p>
   <p class="kick2"><code>gemma4:31b-mlx</code> stays recommended unless the leader is more than 3 points ahead of it.</p>
   <p class="kick2">Verdicts and the choice use unrounded scores, so two models a table shows 3.0 points apart can land on either side of the band. The choice is computed once, when the comparison data is built, and committed with it. Today it is <code>gemma4:31b-mlx</code>.</p>
 </div></section>

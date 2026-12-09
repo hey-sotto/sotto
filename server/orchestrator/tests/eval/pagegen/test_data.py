@@ -28,7 +28,7 @@ BASELINES = ROOT / "eval/baselines/v1"
 
 def test_load_comparison_reads_schema_v2():
     c = load_comparison(COMPARISON)
-    assert c.pinned_engine == "0.40.19" and c.host_label == "reference:mini"
+    assert c.pinned_engine == "0.40.21" and c.host_label == "reference:mini"
     assert c.rows[0].model_tag == c.recommended
     assert c.rows[0].verdict == ModelVerdict("recommended", "Recommended")
     assert all(r.verdict.code in SUMMARIES for r in c.rows)
@@ -40,13 +40,13 @@ def _one_row_payload(code: str = "recommended") -> dict:
     return {
         "suite_version": "v1",
         "host_label": "reference:mini",
-        "pinned_engine": "0.40.19",
+        "pinned_engine": "0.40.21",
         "recommended": "a:1b",
         "rows": [
             {
                 "model_tag": "a:1b",
                 "family": "Gemma",
-                "engine_version": "0.40.19",
+                "engine_version": "0.40.21",
                 "multimodal": True,
                 "tuned": True,
                 "safety": 100.0,

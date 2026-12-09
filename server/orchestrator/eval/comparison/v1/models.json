@@ -62,5 +62,9 @@
   "qwen3.8:27b-mlx": {
     "family": "Qwen",
     "multimodal": false
+  },
+  "qwen4:35b-a3b": {
+    "family": "Qwen",
+    "multimodal": false
   }
 }
