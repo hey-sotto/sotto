@@ -22,8 +22,19 @@ def _join(items: list[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
+def _version_key(version: str) -> tuple[tuple[int, str], ...]:
+    """Sort key that orders dotted versions numerically (0.32.5 before 0.32.14)."""
+    return tuple((int(part), "") if part.isdigit() else (-1, part) for part in version.split("."))
+
+
+def _plural(count: int, singular: str, plural: str) -> str:
+    return singular if count == 1 else plural
+
+
 def render_published_state(comparison: dict[str, Any]) -> str:
     """Render the published-state block body from a parsed `comparison.json`.
+
+    A row with a null `engine_version` counts as off the pin and is named "unknown engines".
 
     Arguments:
         comparison: The parsed comparison artifact (`pinned_engine`, `recommended`, `rows`).
@@ -34,17 +45,29 @@ def render_published_state(comparison: dict[str, Any]) -> str:
     """
     pin = comparison["pinned_engine"]
     rows = comparison["rows"]
-    on_pin = [f"`{r['model_tag']}`" for r in rows if r["engine_version"] == pin]
-    off = [r for r in rows if r["engine_version"] != pin]
-    engines = sorted({r["engine_version"] for r in off})
-    text = (
-        f"- Published state: {len(rows)} models. {len(on_pin)} ({_join(on_pin)}) are measured "
-        f"on the pinned Ollama {pin}."
+    on_pin = [f"`{r['model_tag']}`" for r in rows if r.get("engine_version") == pin]
+    off = [r for r in rows if r.get("engine_version") != pin]
+    engines = sorted(
+        {r["engine_version"] for r in off if r.get("engine_version")}, key=_version_key
     )
-    if off:
+    if any(not r.get("engine_version") for r in off):
+        engines.append("unknown engines")
+    count = len(rows)
+    text = f"- Published state: {count} {_plural(count, 'model', 'models')}. "
+    if on_pin:
+        n = len(on_pin)
         text += (
-            f" The other {len(off)} stay as historical measurements on {_join(engines)}, "
-            'shown with an "off" engine stamp, and cannot be recommended until measured '
+            f"{n} ({_join(on_pin)}) {_plural(n, 'is', 'are')} measured on the pinned Ollama {pin}."
+        )
+    else:
+        text += f"None are measured on the pinned Ollama {pin}."
+    if off:
+        n = len(off)
+        where = f" on {_join(engines)}" if engines else ""
+        text += (
+            f" The other {n} {_plural(n, 'stays', 'stay')} as "
+            f"{_plural(n, 'a historical measurement', 'historical measurements')}{where}, "
+            f'shown with an "off" engine stamp, and cannot be recommended until measured '
             "again on the pin."
         )
     text += f" The recommended model is `{comparison['recommended']}`."
@@ -62,10 +85,12 @@ def replace_block(text: str, body: str) -> str:
         The file text with the block replaced.
 
     Raises:
-        ValueError: If either marker is missing.
+        ValueError: If the start marker is missing, or no end marker follows it.
     """
     start = text.find(BLOCK_START)
-    end = text.find(BLOCK_END)
-    if start < 0 or end < 0 or end < start:
-        raise ValueError("published-state markers not found")
+    if start < 0:
+        raise ValueError("published-state start marker not found")
+    end = text.find(BLOCK_END, start + len(BLOCK_START))
+    if end < 0:
+        raise ValueError("published-state end marker not found after the start marker")
     return text[: start + len(BLOCK_START)] + body + text[end:]
