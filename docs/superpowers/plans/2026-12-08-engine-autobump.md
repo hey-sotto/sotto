@@ -47,16 +47,16 @@ Focused loop while working: `cd server/orchestrator && uv run pytest <path> -x`.
 ## Dependency graph and parallel lanes
 
 ```
-Prerequisite lane:  1 ; 2 ; 3   (independent of each other)   ->  4 -> 10 -> 11
+Prerequisite lane:  1 ; 2 -> 3   (1 and 2 independent; 3 needs 2's package files)   ->  4 -> 10 -> 11
 Pure lane:          3 -> 5 ;  3 -> 6 -> 7 -> 8 -> 12 ;  6 -> 9
 Mini lane:          3 -> 13 -> 14 ;  3 -> 15 ;  3 -> 16 ;  3 -> 19
-                    14,16 -> 17 -> 18 ;  14,16,19 -> 23
+                    14,16 -> 17 ; 7,14,16,17 -> 18 ;  14,16,19 -> 23
                     12,19 -> 20 -> 21 -> 22
 Assembly:           5,8,11,15,18,20,21 -> 24 -> 25 (also needs 9,17,22,23) -> 27 -> 28
                     3 -> 26 (templates, independent) -> joins at 28
 ```
 
-Parallel without file overlap: {1, 2, 3} together; then {4, 5, 6, 13, 15, 16, 19, 26} together (each owns its own module and tests). Serial because they share a file: 4 then 10 (`pinsites.py`); 6 then 7 then 8 (`guards.py`); 20 then 21 then 22 (`github.py` plus `pr.py`); 24 then 25 (`weekly.py`, `cli.py`).
+Parallel without file overlap: {1, 2} together; then Task 3; then {4, 5, 6, 13, 15, 16, 19, 26} together (each owns its own module and tests). Serial because they share a file: 4 then 10 (`pinsites.py`); 6 then 7 then 8 (`guards.py`). Serial because each consumes the previous task's interface, not a shared file: 20 then 21 then 22 (21 uses 20, 22 uses 21), and 24 then 25 (25 wires 24).
 
 Task classes: M = mechanical (Haiku capable), S = standard (Sonnet medium), R = risky (Sonnet implements, Opus 4.8 reviews the diff).
 
@@ -64,10 +64,10 @@ Task classes: M = mechanical (Haiku capable), S = standard (Sonnet medium), R = 
 |---|---|---|---|
 | 1 | M | 15 | S |
 | 2 | S | 16 | S |
-| 3 | M | 17 | R |
+| 3 | S | 17 | R |
 | 4 | S | 18 | R |
 | 5 | S | 19 | R |
-| 6 | S | 20 | S |
+| 6 | S | 20 | R |
 | 7 | S | 21 | R |
 | 8 | S | 22 | R |
 | 9 | S | 23 | R |
@@ -99,7 +99,7 @@ New package `server/orchestrator/src/orchestrator/eval/autobump/`:
 | `switcher.py` | link swap, verification, rollback |
 | `weekly.py`, `cli.py` | the weekly pipeline; the `sotto-autobump` entry point |
 
-Data: `server/orchestrator/eval/autobump/{config,anchor,memory,pin_sites}.json`. Tests: `server/orchestrator/tests/eval/autobump/` (an `__init__.py` and a `conftest.py` holding shared fakes, created in Task 3). Deploy: `deploy/mac-mini/launchd/*.plist.template`, `install.sh`, `render.sh`, `README.md`.
+Data: `server/orchestrator/eval/autobump/{config,anchor,memory,pin_sites}.json`. Tests: `server/orchestrator/tests/eval/autobump/` (Task 2 creates both `__init__.py` files and owns them; Task 3 adds `conftest.py` holding shared fakes). Deploy: `deploy/mac-mini/launchd/*.plist.template`, `install.sh`, `render.sh`, `README.md`.
 
 Read before editing (briefs must name these): root `CLAUDE.md`, `server/orchestrator/CLAUDE.md`, `server/orchestrator/src/orchestrator/eval/CLAUDE.md`, and for Tasks 26 to 28 `deploy/CLAUDE.md`.
 
@@ -121,7 +121,7 @@ Read before editing (briefs must name these): root `CLAUDE.md`, `server/orchestr
 
 ### Task 2 (S): Generated published-state block in eval/CLAUDE.md
 
-**Files:** Create `autobump/__init__.py`, `autobump/pinsites.py` (block functions only; Task 4 and 10 extend it), `tests/eval/autobump/__init__.py`, `tests/eval/autobump/test_published_state.py`. Modify `eval/CLAUDE.md` (the "Published state" bullet).
+**Files:** Create `autobump/__init__.py` and `tests/eval/autobump/__init__.py` (Task 2 is their sole owner; no other task creates them), `autobump/pinsites.py` (block functions only; Task 4 and 10 extend it), `tests/eval/autobump/test_published_state.py`. Modify `eval/CLAUDE.md` (the "Published state" bullet).
 
 **Interfaces:** Produces in `pinsites.py`:
 `render_published_state(comparison: dict) -> str` (model count, the pin, count and names of on-pin models, the engines of the off-pin rows, the recommended model) and `replace_block(text: str, body: str) -> str` swapping the text between `<!-- autobump:published-state -->` and `<!-- /autobump:published-state -->`. Raises `ValueError` if either marker is missing.
@@ -131,12 +131,14 @@ Read before editing (briefs must name these): root `CLAUDE.md`, `server/orchestr
 - [ ] **Step 3:** Implement. Wrap the bullet in the markers, drop the hand remarks about individual models from it (keep any worth keeping as ordinary prose outside the markers), and paste the generated text. Output must name only data in `comparison.json`.
 - [ ] **Step 4:** run the file, expects PASS. Gate G. Commit `refactor(eval): generate the published-state block from comparison.json (#53)`.
 
-### Task 3 (M): Package skeleton, config, weekly model set
+### Task 3 (S): Config, weekly model set, shared fakes
+
+Depends on 2 (the package `__init__.py` files).
 
 **Files:** Create `autobump/config.py`, `eval/autobump/config.json` (spec 9, verbatim), `tests/eval/autobump/conftest.py`, `tests/eval/autobump/test_config.py`.
 
 **Interfaces:** Produces:
-`@dataclass(frozen=True) class Config` with the spec 9 keys as attributes; `load_config(path: Path) -> Config` (unknown or missing key raises `ValueError`); `weekly_models(comparison: dict) -> list[str]` (rows whose `engine_version == pinned_engine`, recommended model first, otherwise file order); `check_suite_settings(report: EvalReport, *, suite_version: str = SUITE_VERSION) -> list[str]` returning mismatch strings (draws per task not 8, think modes not `["off"]`, suite version, judge present). `conftest.py` defines shared fakes later tasks extend: `FakeClock`, `tmp_state_dir`.
+`@dataclass(frozen=True) class Config` with the spec 9 keys as attributes; `load_config(path: Path) -> Config` (unknown or missing key raises `ValueError`); `weekly_models(comparison: dict) -> list[str]` (rows whose `engine_version == pinned_engine`, recommended model first, otherwise file order); `check_suite_settings(report: EvalReport, *, suite_version: str = SUITE_VERSION) -> list[str]` returning mismatch strings (draws per task not 8, think modes not `["off"]`, suite version, judge present). `conftest.py` (created here, imports only from the packages Task 2 made) defines shared fakes later tasks extend: `FakeClock`, `tmp_state_dir`.
 
 - [ ] **Step 1: RED.** `test_committed_config_loads_with_spec_values`, `test_unknown_key_rejected`, `test_weekly_models_recommended_first_and_on_pin_only` (against the committed `comparison.json`: four models today, `gemma4:31b-mlx` first), `test_check_suite_settings_flags_think_on_and_wrong_draws`.
 - [ ] **Step 2:** run, expects FAIL. **Step 3:** implement. **Step 4:** PASS. Gate G. Commit `feat(eval): autobump config and weekly model set (#53)`.
@@ -221,7 +223,7 @@ Depends on 4.
 
 **Interfaces:** Produces `rewrite_pin(root: Path, old: str, new: str, manifest: dict[str, int]) -> list[str]` (exact string replace; a file whose occurrence count differs from the manifest raises `PinSiteError`; returns changed paths; also rewrites the generated block via `replace_block`/`render_published_state` after `comparison.json` is rebuilt, exposed as `refresh_published_state(root: Path) -> None`).
 
-- [ ] **Step 1: RED.** `test_rewrite_changes_exactly_manifest_files`, `test_count_mismatch_raises_and_leaves_tree_untouched`, `test_idempotent_on_new_pin`.
+- [ ] **Step 1: RED.** `test_rewrite_changes_exactly_manifest_files`, `test_count_mismatch_raises_and_leaves_tree_untouched` (snapshot the bytes of every manifest file and assert each is byte-for-byte unchanged after the raise), `test_idempotent_on_new_pin`.
 - [ ] **Step 2:** run, expects FAIL. **Step 3:** implement (compute all replacements first, write only if every file checks out). **Step 4:** PASS. Gate G. Commit `feat(eval): autobump pin rewriting (#53)`.
 
 ### Task 11 (S): Candidate application and offline verification
@@ -232,7 +234,7 @@ Depends on 10, 9, 3.
 
 **Interfaces:** Produces `ALLOWED_PATHS(manifest) -> frozenset[str]` (baselines for measured models, `comparison.json`, both generated pages, the manifest sites, `eval/autobump/memory.json`); `apply_candidate(root: Path, *, version: str, reports: dict[str, EvalReport], peaks: dict[str, int], manifest: dict[str, int], run: Runner) -> ApplyResult` doing spec 7 steps 2 to 6: write baselines with host label `reference:mini-ollama-<version>`, rewrite pins, run `python -m orchestrator.eval.comparison_build` then refresh each embedded `verdict` then `python -m orchestrator.eval.pagegen --out-dir docs` through the injected `Runner` (a callable taking argv and cwd, returning exit code and output), update `memory.json`, then verify: changed-file set within the allowlist, `find_pin_hits` shows no stale pin, and the five focused tests pass (`test_drift.py`, `test_comparison_artifact.py`, `test_baseline_artifacts.py`, `test_verdict.py`, `test_comparison_build.py`). `ApplyResult` holds `changed: list[str]`, `rebuilt_recommended: str | None`, `build_error: str | None`, `verified: bool`, `failure: str | None`.
 
-- [ ] **Step 1: RED.** Fixture: copy the needed repo paths into a temp git repo, derive a synthetic `0.40.22` candidate by rewriting the host label of the committed baselines. `test_changed_set_equals_allowlist`, `test_no_stale_pin_outside_exempt_paths`, `test_results_pass_the_five_focused_tests` (run through the real `Runner` against the temp tree), `test_stray_edit_outside_allowlist_fails_verification`, `test_build_failure_is_reported_not_raised`.
+- [ ] **Step 1: RED.** Fixture: copy the needed repo paths into a temp git repo, derive a synthetic `0.40.22` candidate by rewriting the host label of the committed baselines. `test_changed_set_equals_allowlist`, `test_no_stale_pin_outside_exempt_paths`, `test_results_pass_the_five_focused_tests` (run through the real `Runner` against the temp tree), `test_stray_edit_outside_allowlist_fails_verification`, `test_build_failure_is_reported_not_raised`, `test_empty_memory_json_is_seeded_with_every_measured_peak`.
 - [ ] **Step 2:** run, expects FAIL. **Step 3:** implement. **Step 4:** PASS. Gate G. Commit `feat(eval): apply a measured candidate to a clean checkout (#53)`.
 
 ### Task 12 (S): Public text templates
@@ -289,7 +291,7 @@ Depends on 3.
 
 **Files:** Create `autobump/services.py`, `tests/eval/autobump/test_services.py`.
 
-**Interfaces:** Produces `class Launchctl(run: Runner, uid: int)` with `stop(label)`, `start(label)`, `kickstart(label)`, `submit_candidate(label, binary, env)`, `remove(label)`, `is_loaded(label) -> bool`, `list_labels() -> list[str]`; `class OllamaClient(base_url: str, http: Http)` with `version()`, `resident_models()` (`/api/ps`), `ready(model)`; `live_env_from_plist(path: Path) -> dict[str, str]`; `parse_footprint(output: str) -> int | None`, `parse_ps_rss(output: str) -> int | None`, `parse_swap_used(output: str) -> int`; `class MemorySampler` (`sample(tree_pids) -> Sample`, `peak`, `swap_growth`, `source`). Fixtures: recorded `footprint`, `ps`, `sysctl vm.swapusage` text (see Open question 6).
+**Interfaces:** Produces `class Launchctl(run: Runner, uid: int)` with `stop(label)`, `start(label)`, `kickstart(label)`, `submit_candidate(label, binary, env)`, `remove(label)`, `is_loaded(label) -> bool`, `list_labels() -> list[str]`; `class OllamaClient(base_url: str, http: Http)` with `version()`, `resident_models()` (`/api/ps`), `ready(model)`; `live_env_from_plist(path: Path) -> dict[str, str]`; `parse_footprint(output: str) -> int | None`, `parse_ps_rss(output: str) -> int | None`, `parse_swap_used(output: str) -> int`; `class MemorySampler` (`sample(tree_pids) -> Sample`, `peak`, `swap_growth`, `source`). Fixtures: recorded `footprint`, `ps`, `sysctl vm.swapusage` text (see Settled 6).
 
 - [ ] **Step 1: RED.** `test_launchctl_builds_expected_argv_for_gui_domain`, `test_live_env_read_from_plist` (plistlib fixture: `OLLAMA_KEEP_ALIVE`, models dir), `test_parse_footprint_sample`, `test_footprint_failure_falls_back_to_rss_and_records_source`, `test_swap_growth_is_relative_to_start`, `test_ollama_client_version_and_ps`.
 - [ ] **Step 2 to 4:** RED, implement, GREEN. Gate G. Commit `feat(eval): autobump service clients and memory sampling (#53)`.
@@ -307,7 +309,7 @@ Depends on 14, 16, 13.
 
 ### Task 18 (R): The measurement window
 
-Depends on 17, 16, 14, 6.
+Depends on 7 (the `Attempt` type), 16, 14, 17.
 
 **Files:** Create `autobump/window.py`, `tests/eval/autobump/test_window.py`.
 
@@ -327,7 +329,7 @@ Depends on 3, 13.
 - [ ] **Step 1: RED.** `test_expired_token_fails_closed_before_any_stop`, `test_401_fails_closed_no_further_call`, `test_missing_expiry_header_fails_run_at_start`, `test_reminder_opens_at_14_days_updates_then_closes_above_14`, `test_token_never_in_argv_log_or_state` (capture argv of every fake `security` call, the log buffer and the state file, assert the secret is absent), `test_secret_repr_is_redacted`.
 - [ ] **Step 2 to 4:** RED, implement, GREEN. Gate G. Commit `feat(eval): autobump token handling (#53)`. Opus review.
 
-### Task 20 (S): GitHub client and PR opening
+### Task 20 (R): GitHub client and PR opening
 
 Depends on 12, 19.
 
@@ -336,7 +338,7 @@ Depends on 12, 19.
 **Interfaces:** Produces `class GitHub(transport: Transport, token: Secret)` with `get/post/patch/put(path, json) -> Response(status, headers, body)`; raises `AuthError` on 401; the first call records the expiry header. `push_branch(branch)` refuses any name not matching `^autobump/ollama-\d+\.\d+\.\d+$`. In `pr.py`: `open_pr(gh, *, version, body, guards: GuardResult, content_hash: str, state) -> PrResult` (creates the PR against `main`, applies label `version:patch`, then `autobump:guards-passed` and a pending-merge entry on a full pass, or `autobump:needs-review` plus a tripped comment on a trip), `supersede(gh, state, new_version)` (closes the older open autobump PR with a comment), `already_attempted(state, version) -> bool`.
 
 - [ ] **Step 1: RED.** Recorded-response shim. `test_pass_labels_and_records_pending_merge_and_does_not_merge`, `test_trip_labels_comments_and_records_no_pending_merge`, `test_second_run_same_version_opens_nothing`, `test_newer_version_closes_older_pr`, `test_push_refused_outside_autobump_prefix`, `test_labels_go_through_issues_api`.
-- [ ] **Step 2 to 4:** RED, implement, GREEN. Gate G. Commit `feat(eval): autobump pull request opening (#53)`.
+- [ ] **Step 2 to 4:** RED, implement, GREEN. Gate G. Commit `feat(eval): autobump pull request opening (#53)`. Opus review (token handoff and the `push_branch` refusal).
 
 ### Task 21 (R): Merge gate
 
@@ -357,7 +359,7 @@ Depends on 21.
 
 **Interfaces:** Produces `tend(*, env: AutobumpEnv, gh: GitHub, cfg: Config) -> TendResult`. Order: recover, stand down on a live lock or `paused`, token expiry action (Task 19), then per open `autobump/*` PR: merge via `try_merge`; if behind `main`, drop the pending entry, label `autobump:needs-review` and comment when `main` changed an allowlisted path since the base, else update the branch through the API; after 5 days with failing or pending checks comment once and list it in the attention issue; retry a stored `unpushed_result`.
 
-- [ ] **Step 1: RED.** `test_tend_drops_pending_entry_when_main_touched_allowlisted_path`, `test_tend_updates_branch_when_main_did_not`, `test_tend_merges_a_green_guarded_pr`, `test_stale_pr_after_5_days_comments_once`, `test_live_lock_makes_tend_stand_down`, `test_expiry_issue_opens_updates_and_closes`, `test_401_pauses_and_makes_no_further_call`, `test_unpushed_result_is_retried`.
+- [ ] **Step 1: RED.** `test_tend_drops_pending_entry_when_main_touched_allowlisted_path`, `test_tend_updates_branch_when_main_did_not`, `test_tend_merges_a_green_guarded_pr`, `test_stale_pr_after_5_days_comments_once`, `test_live_lock_makes_tend_stand_down`, `test_expiry_issue_opens_updates_and_closes`, `test_401_pauses_and_makes_no_further_call`, `test_unpushed_result_is_retried`, `test_paused_file_makes_tend_stand_down_and_log` (no network call), `test_enabled_false_makes_tend_stand_down` (config `enabled: false`, no network call).
 - [ ] **Step 2 to 4:** RED, implement, GREEN. Gate G. Commit `feat(eval): autobump tend step (#53)`. Opus review.
 
 ### Task 23 (R): Switcher and rollback
@@ -368,7 +370,9 @@ Depends on 14, 16, 13, 19.
 
 **Interfaces:** Produces `switch(*, env: AutobumpEnv, pin_reader: Callable[[], str], clock) -> SwitchResult` and `rollback(*, env) -> SwitchResult`. Interlock first (spec 11): stand down on the weekly lock, `agents_stopped`, a loaded candidate job (checked in launchd directly), or `paused`; run `recover` first. Triggers: pin on `origin/main` (read with `git show`, no checkout change) differs from the link target; `~/.local/ollama-<pin>/bin/ollama` exists and state records `evaluated: true` with a PR number; no `paused`; no other model resident. Steps: record `previous`; create the new link under a temporary name and rename it over the link; kickstart Ollama then orchestrator; verify within 10 minutes (version, recommended resident, `/health/ready` loaded, one-token completion); on failure repoint to `previous`, restart both, verify, write `paused`, request the attention issue. Holds `switch.lock` (phase `switching`) while switching; prunes old versions only after success, never the link target or the previous version.
 
-- [ ] **Step 1: RED.** `test_success`, `test_version_mismatch_after_restart_rolls_back`, `test_model_not_resident_rolls_back`, `test_health_failure_rolls_back_and_pauses`, `test_pin_version_not_installed_is_noop`, `test_installed_but_not_evaluated_is_noop`, `test_other_model_resident_is_noop`, `test_repeated_run_is_noop`, `test_link_never_absent_during_swap` (a watcher thread or a patched `os.replace` asserts the link resolves at every step), `test_interlock_weekly_lock_held`, `test_interlock_agents_stopped_flag`, `test_interlock_candidate_job_loaded_with_no_state_file`, `test_interlock_candidate_serving_with_link_on_old_version`, `test_run_refuses_to_start_while_switch_lock_live` (against Task 14).
+- [ ] **Step 1: RED.** `test_success`, `test_version_mismatch_after_restart_rolls_back`, `test_model_not_resident_rolls_back`, `test_health_failure_rolls_back_and_pauses`, `test_pin_version_not_installed_is_noop`, `test_installed_but_not_evaluated_is_noop`, `test_other_model_resident_is_noop`, `test_repeated_run_is_noop`, `test_link_never_absent_during_swap` (a watcher thread or a patched `os.replace` asserts the link resolves at every step), `test_interlock_weekly_lock_held`, `test_interlock_agents_stopped_flag`, `test_interlock_candidate_job_loaded_with_no_state_file`, `test_interlock_candidate_serving_with_link_on_old_version`, `test_run_refuses_to_start_while_switch_lock_live` (against Task 14), `test_interlock_paused` (an existing `paused` file: no link change, a log line), `test_enabled_false_stands_down`, `test_prune_keeps_exactly_target_previous_and_candidate_and_only_after_success` (after a failed switch nothing is pruned; the link target and `previous` are never removed).
+
+The attention issue is requested only through `env.notify`; `switcher.py` never imports the GitHub client. Task 25 binds `notify` to the GitHub path.
 - [ ] **Step 2 to 4:** RED, implement, GREEN. Gate G. Commit `feat(eval): autobump switcher and rollback (#53)`. Opus review.
 
 ### Task 24 (S): Weekly pipeline
@@ -377,9 +381,9 @@ Depends on 5, 8, 11, 15, 18, 20, 21.
 
 **Files:** Create `autobump/weekly.py`, `tests/eval/autobump/test_weekly.py`.
 
-**Interfaces:** Produces `run_weekly(*, env: AutobumpEnv, gh: GitHub, cfg: Config, dry_run: bool = False, force_version: str | None = None) -> WeeklyResult`. Sequence: recover; lock; token check; discover (`select_candidate` against the pin read from `origin/main`); install; window; evaluate guards (running `apply_candidate` in a clean worktree under the state dir to learn `rebuilt_recommended`); on a verified tree commit, push, open PR; poll for merge; increment `shadow_completed` once per completed run while `auto_merge` is false; mark `attempted`; record `installed[version].evaluated`. Failure rows of spec 10 map to issue comments through `pr_text`. `dry_run` installs into a scratch directory with a stub `ollama` and evaluates guards against recorded reports, touching no agent and pushing nothing.
+**Interfaces:** Produces `run_weekly(*, env: AutobumpEnv, gh: GitHub, cfg: Config, dry_run: bool = False, force_version: str | None = None) -> WeeklyResult`. Sequence: recover; lock; token check; discover (`select_candidate` against the pin read from `origin/main`); install; window; evaluate guards (running `apply_candidate` in a clean worktree under the state dir to learn `rebuilt_recommended`); on a verified tree commit, push, open PR; poll for merge; increment `shadow_completed` once per run that opened a PR while `auto_merge` is false; mark `attempted`; record `installed[version].evaluated`. Failure rows of spec 10 map to issue comments through `pr_text`. Branching rule: a model missing after two suite failures, a deadline, or a failed offline verification opens no PR; any other guard trip opens a review PR. `shadow_completed` increments only for a run that reached guard evaluation and opened a PR (a quiet no-candidate exit or an aborted run does not count). Stand-down checks (`paused` file, `enabled: false`) come first, before the token read and before any agent stops. `dry_run` installs into a scratch directory with a stub `ollama` and evaluates guards against recorded reports, touching no agent and pushing nothing.
 
-- [ ] **Step 1: RED.** `test_no_candidate_exits_quietly`, `test_download_failure_aborts_before_touching_agents`, `test_tripped_guard_opens_review_pr`, `test_double_suite_failure_opens_no_pr`, `test_deadline_opens_no_pr_and_comments`, `test_verification_failure_pushes_nothing`, `test_github_unreachable_stores_result_for_tend`, `test_dry_run_touches_no_agent_and_pushes_nothing`, `test_shadow_run_never_requests_merge`, `test_same_version_not_retried_without_force`.
+- [ ] **Step 1: RED.** `test_no_candidate_exits_quietly`, `test_download_failure_aborts_before_touching_agents`, `test_tripped_guard_opens_review_pr`, `test_double_suite_failure_opens_no_pr`, `test_deadline_opens_no_pr_and_comments`, `test_verification_failure_pushes_nothing`, `test_github_unreachable_stores_result_for_tend`, `test_dry_run_touches_no_agent_and_pushes_nothing`, `test_shadow_run_never_requests_merge`, `test_same_version_not_retried_without_force`, `test_paused_file_makes_weekly_stand_down_before_any_stop`, `test_enabled_false_makes_weekly_stand_down_before_any_stop`, `test_no_candidate_run_does_not_increment_shadow_completed`, `test_run_that_opened_a_pr_increments_shadow_completed_once`.
 - [ ] **Step 2 to 4:** RED, implement, GREEN. Gate G. Commit `feat(eval): autobump weekly pipeline (#53)`.
 
 ### Task 25 (S): CLI and entry point
@@ -399,9 +403,9 @@ Depends on 3 (command names are fixed by spec 1 and Task 25).
 
 **Files:** Create `deploy/mac-mini/launchd/com.doyled-it.sotto.autobump-weekly.plist.template`, `...autobump-tend.plist.template`, `...autobump-switch.plist.template`. Modify `deploy/mac-mini/{install.sh,render.sh,sotto-mini.env.example}`, `server/orchestrator/tests/test_mac_mini_render.py`.
 
-**Interfaces:** Weekly: `StartCalendarInterval` Weekday 0, 00:30. Tend: daily. Switch: 03:30 with one dict per Weekday 1 to 6 (never Sunday). All run `@AUTOBUMP_BIN@ <subcommand>`, log under `@SOTTO_HOME@/logs/`. New tokens `@AUTOBUMP_BIN@` and `@SOTTO_REPO@` are added to `render` (XML then sed escaping, in that order) and to `sotto-mini.env.example`. `install.sh` loads the autobump agents only when `SOTTO_AUTOBUMP=1` (Open question 1).
+**Interfaces:** Weekly: `StartCalendarInterval` Weekday 0, 00:30. Tend: daily. Switch: 03:30 with one dict per Weekday 1 to 6 (never Sunday). All run `@AUTOBUMP_BIN@ <subcommand>`, log under `@SOTTO_HOME@/logs/`. New tokens `@AUTOBUMP_BIN@` and `@SOTTO_REPO@` are added to `render` (XML then sed escaping, in that order) and to `sotto-mini.env.example`. `install.sh` loads the autobump agents only when `SOTTO_AUTOBUMP=1` (Settled 1). `sotto-mini.env.example` sets `OLLAMA_BIN` to the link's `bin/ollama` (`$HOME/.local/ollama/bin/ollama` spelled with the example user placeholder), because the switch is a no-op unless the live agent launches through the link (Settled 3).
 
-- [ ] **Step 1: RED.** `test_autobump_templates_parse_as_plists`, `test_switch_never_scheduled_on_sunday`, `test_weekly_is_sunday_0030`, `test_autobump_tokens_survive_sed_and_xml_specials`, `test_install_skips_autobump_agents_unless_enabled` (grep the script; no launchctl call in the test).
+- [ ] **Step 1: RED.** `test_autobump_templates_parse_as_plists`, `test_switch_never_scheduled_on_sunday`, `test_weekly_is_sunday_0030`, `test_autobump_tokens_survive_sed_and_xml_specials`, `test_install_skips_autobump_agents_unless_enabled` (grep the script; no launchctl call in the test), `test_rendered_ollama_plist_invokes_the_link_path` (render the Ollama template with the env example's `OLLAMA_BIN` and assert `ProgramArguments[0]` is the link's `bin/ollama`, not a versioned or Homebrew path).
 - [ ] **Step 2 to 4:** RED, implement, GREEN. Stamp new `.sh` and templates per the license-header tool where it applies. Gate G plus `bash -n deploy/mac-mini/install.sh`. Commit `feat(deploy): autobump LaunchAgents (#53)`. Opus review.
 
 ### Task 27 (M): Runbook
@@ -410,7 +414,7 @@ Depends on 25, 26.
 
 **Files:** Modify `deploy/mac-mini/README.md`.
 
-Content, no private paths or host names: what the three agents do; `set-token` and the fine-grained token's exact permission table (spec 8) and 90 day lifetime; the `paused` file and how to clear it; the real archive's asset name and signature state, recorded once from the actual release before enabling (spec 3 step 5); the real `footprint` output sample; the noreply email check; manual `rollback`, `recover`, `run --now`, `--dry-run`; the one-time scratch-link switch rehearsal; and last, the manual shadow-period enablement steps from spec 12 (enable the weekly agent with `auto_merge: false`, three completed runs, then a PR setting `auto_merge: true`, watch the first merge by hand). That last item is a note only. Nothing in this plan enables it.
+Content, no private paths or host names: what the three agents do; the dedicated clone is fetched and reset to `origin/main` each run, and its disk cost is stated next to the 5 GiB free-space check; `set-token` and the fine-grained token's exact permission table (spec 8) and 90 day lifetime; the `paused` file and how to clear it; the real archive's asset name and signature state, recorded once from the actual release before enabling (spec 3 step 5); the real `footprint` output sample; the noreply email check; manual `rollback`, `recover`, `run --now`, `--dry-run`; the one-time scratch-link switch rehearsal; and last, the manual shadow-period enablement steps from spec 12 (enable the weekly agent with `auto_merge: false`, three completed runs, then a PR setting `auto_merge: true`, watch the first merge by hand). That last item is a note only. Nothing in this plan enables it.
 
 - [ ] Write it, then a search for the em dash character in that file must find nothing. Commit `docs(deploy): autobump runbook (#53)`.
 
@@ -434,7 +438,7 @@ Depends on 25, 27.
 |---|---|
 | Release selection table | 5 |
 | Guard tables, boundaries, reason strings render | 6, 7, 8, 12 |
-| Pin rewriting, allowlist, git grep, four drift tests, manifest covers hits | 4, 10, 11 |
+| Pin rewriting, allowlist, git grep, five focused tests, manifest covers hits | 4, 10, 11 |
 | Release install cases | 15 |
 | Window and recovery cases, lock cases | 14, 17, 18 |
 | Switcher and interlock cases | 23 |
@@ -444,12 +448,14 @@ Depends on 25, 27.
 
 Cases from spec 13 that I could not place in a CI test: none, apart from the three on-mini rehearsals above. Spec 4's "refuses to run if suite settings differ" (not listed in 13) is placed in Tasks 3 and 18.
 
-## Open questions
+## Settled
 
-1. **Does `install.sh` load the autobump agents by default?** It loads every `*.plist.template` in the directory. Spec 12 says enablement is a manual step after the shadow review. Recommended: load them only when `SOTTO_AUTOBUMP=1` is set in `sotto-mini.env` (Task 26).
-2. **Which checkout does the tool use?** Spec 7 says "a clean checkout of main" but not where it lives. Recommended: a dedicated clone under the autobump state directory, never the owner's working tree, with commands run as subprocesses from that clone (`uv run python -m orchestrator.eval.comparison_build`) so the committed code produces the committed files. The suite itself runs from the installed orchestrator (the live code), which spec 4 does not contradict. The `@SOTTO_REPO@` token in Task 26 is the clone's source remote only.
-3. **Ollama plist binary path.** The repo template uses `@OLLAMA_BIN@` (env example: a Homebrew path) while the switcher repoints `~/.local/ollama`. Recommended: the mini's `sotto-mini.env` sets `OLLAMA_BIN` to the link's `bin/ollama`; the switcher never edits the plist. State this in the runbook.
-4. **Guard 4 and purity.** Spec 5 says `evaluate_guards` does no I/O but guard 4 needs `comparison_build`. Recommended and planned: Task 11 runs the build and passes `rebuilt_recommended` or `build_error` in `CandidateRun` (Task 8).
-5. **Allowlist for the new autobump data files.** Spec 7 lists `memory.json` but the PR also changes the generated CLAUDE.md block and the manifest sites. Recommended: the allowlist is the spec table plus `memory.json`, with manifest sites derived from `pin_sites.json` (Task 11), and the PR never edits `anchor.json`, `config.json` or `pin_sites.json`.
-6. **Real `footprint` output format.** The spec names `footprint` but not its output. Recommended: Task 16 parses a recorded sample and falls back to `ps` RSS (recording the source). Capture a real sample on the mini once and add it to the fixture before the shadow period; the runbook (27) lists this.
-7. **Asset name.** `ollama-darwin.tgz` is flagged "confirm at build time" in spec 3. Recommended: one constant (`release.ASSET_NAME`), confirmed against the real release by the implementer of Task 5 with `gh api` if the name differs, and the fixture adjusted.
+All seven earlier open questions are settled with these answers.
+
+1. `install.sh` loads the autobump agents only when `SOTTO_AUTOBUMP=1` is set in `sotto-mini.env` (Task 26).
+2. The tool uses a dedicated clone under the autobump state directory, never the owner's working tree. It is fetched and reset to `origin/main` on each run so a drifted clone cannot produce a stale diff. Build commands run as subprocesses from that clone (`uv run python -m orchestrator.eval.comparison_build`). The suite runs from the installed orchestrator. The runbook states the clone's disk cost next to the 5 GiB check (Task 27). The `@SOTTO_REPO@` token is the clone's source remote only.
+3. `OLLAMA_BIN` in the env example is the link's `bin/ollama`, with a render test (Task 26). The switcher never edits the plist.
+4. Guard 4 stays pure: Task 11 runs `comparison_build` and passes `rebuilt_recommended` or `build_error` in `CandidateRun` (Task 8).
+5. The PR allowlist is the spec 7 table plus `memory.json`, with manifest sites derived from `pin_sites.json`. The PR never edits `anchor.json`, `config.json` or `pin_sites.json` (Task 11).
+6. `footprint` is parsed from a recorded sample with a `ps` RSS fallback that records the source. A real sample is captured on the mini before the shadow period (Tasks 16, 27).
+7. v0.40.21 ships `ollama-darwin.tgz` with a sha256 digest. It stays one constant, `release.ASSET_NAME`, re-confirmed with `gh api` at build time (Task 5).
