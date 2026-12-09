@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 # GitHub runs both suffixes, so the guard globs both.
 WORKFLOWS = sorted(p for p in WORKFLOWS_DIR.iterdir() if p.suffix in {".yml", ".yaml"})
-HOSTED_LABELS = {"ubuntu-latest", "macos-latest"}
+HOSTED_LABELS = {"ubuntu-latest", "macos-15-intel"}
 FORBIDDEN_TEXT = ("CI_RUNNER_", "GPU_CI_ENABLED", "self-hosted")
 REMOVED_WORKFLOWS = {"ci-gpu.yml", "release.yml"}
 

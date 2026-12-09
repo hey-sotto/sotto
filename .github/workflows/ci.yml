@@ -9,7 +9,7 @@ name: CI
 # milestone branches are already covered by their open PR, so they are not run
 # twice). A path filter runs each component gate only when its files change; the
 # Python gate always runs because it is the required merge check. Every job runs on a
-# GitHub-hosted runner (ubuntu-latest, macos-latest); this repository has no
+# GitHub-hosted runner (ubuntu-latest, macos-15-intel); this repository has no
 # self-hosted job.
 
 on:
@@ -325,9 +325,11 @@ jobs:
     name: Mac app (Swift)
     needs: changes
     if: ${{ needs.changes.outputs.swift == 'true' }}
-    # GitHub-hosted macOS (arm64). Minutes on public repositories are free. Package.swift
-    # needs macOS 14 and swift-tools 5.9, which macos-latest's Xcode satisfies.
-    runs-on: macos-latest
+    # GitHub-hosted macOS on the Intel image: hosted arm64 runners (macos-latest) went short
+    # on capacity and left this job unacquired. macos-15-intel is supported until August
+    # 2027; move back to an arm64 label before then. Minutes on public repositories are
+    # free. Package.swift needs macOS 14 and swift-tools 5.9, which its Xcode satisfies.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     defaults:
       run:

@@ -4,7 +4,7 @@
 home machine. Register only to `hey-sotto/sotto-ops`, which is private.
 
 Pull-request CI (`.github/workflows/ci.yml` and the other PR workflows) runs on
-GitHub-hosted runners (`ubuntu-latest`, `macos-latest`) and never reads a runner
+GitHub-hosted runners (`ubuntu-latest`, `macos-15-intel`) and never reads a runner
 variable. No workflow in this repository names a self-hosted runner. This pool serves only
 the post-merge tier (the GPU suite and the signed release), which lives in the private
 sotto-ops repo, so register runners by the labels that repo's workflows ask for. Two
@@ -107,7 +107,7 @@ resolves. If you ever recreate the runner with a raw `docker run`, keep
 ## macOS runner (native)
 
 A Swift or Xcode job cannot run in a Linux container. The Swift gate in this repository runs
-on a GitHub-hosted `macos-latest` runner, so this section matters only for a post-merge job
+on a GitHub-hosted `macos-15-intel` runner, so this section matters only for a post-merge job
 in the sotto-ops repo that needs a native macOS host. Register one with the GitHub Actions
 runner binary, using the runner registration commands for that repo (Settings, Actions,
 Runners, New self-hosted runner), and run it as a launchd service with `./svc.sh install`

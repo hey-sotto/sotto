@@ -128,6 +128,12 @@ def test_mac_app_job_runs_the_swift_gate(workflow: dict[str, Any]) -> None:
     assert "swift build" in script
 
 
+def test_mac_app_job_runs_on_the_hosted_intel_image(workflow: dict[str, Any]) -> None:
+    # Hosted macOS arm64 runners (macos-latest) went short on capacity and left the
+    # Swift gate unacquired, so it runs on the hosted Intel image, supported to 2027.
+    assert _runs_on(_jobs(workflow)["mac-app"]) == "macos-15-intel"
+
+
 # --- Relay: wait on the container's own health, not a host-port probe. ---------
 
 
