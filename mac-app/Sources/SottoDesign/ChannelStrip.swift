@@ -82,12 +82,13 @@ public struct ChannelStrip: View {
     private var controls: some View {
         HStack(spacing: 4) {
             Button("Start", systemImage: "play.fill", action: onStart)
-                .disabled(state == .running || state == .starting)
+                .disabled(state == .running || state == .starting || state == .heldByAutobump)
                 .focused($focusedControl, equals: .start)
             Button("Stop", systemImage: "stop.fill", action: onStop)
-                .disabled(state == .stopped)
+                .disabled(state == .stopped || state == .heldByAutobump)
                 .focused($focusedControl, equals: .stop)
             Button("Restart", systemImage: "arrow.clockwise", action: onRestart)
+                .disabled(state == .heldByAutobump)
                 .focused($focusedControl, equals: .restart)
         }
         .labelStyle(.iconOnly)

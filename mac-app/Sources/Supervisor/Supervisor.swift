@@ -177,6 +177,11 @@ public actor Supervisor {
     ///
     /// - Parameter service: The service to stop.
     public func stop(_ service: ManagedService) {
+        // A held service is autobump's: no terminate, no bootout. The state says why.
+        if isHeldByAutobump(service) {
+            states[service] = .heldByAutobump
+            return
+        }
         processes[service]?.terminate()
         processes[service] = nil
         // An adopted external service has no process here to terminate; dropping the
@@ -199,6 +204,11 @@ public actor Supervisor {
     ///
     /// - Parameter service: The service to restart.
     public func restart(_ service: ManagedService) async {
+        // Held: stop() would boot the agent out and start() would not bring it back.
+        if isHeldByAutobump(service) {
+            states[service] = .heldByAutobump
+            return
+        }
         stop(service)
         await start(service)
     }
@@ -223,7 +233,7 @@ public actor Supervisor {
     /// retried by this tick.
     public func checkHealth() async {
         for service in services where states[service] == .running || states[service] == .heldByAutobump {
-            if standBackForAutobump(service) {
+            if await standBackForAutobump(service) {
                 continue
             }
             // An adopted external service owns no process: re-probe its endpoint
@@ -413,7 +423,7 @@ public actor Supervisor {
     /// and kickstarts it to switch versions. Restarting here would bootout and rewrite the plist
     /// under it, so the tick stands back without spending restart budget. Returns true when the
     /// tick should skip this service.
-    private func standBackForAutobump(_ service: ManagedService) -> Bool {
+    private func standBackForAutobump(_ service: ManagedService) async -> Bool {
         if isHeldByAutobump(service) {
             states[service] = .heldByAutobump
             return true
@@ -424,8 +434,10 @@ public actor Supervisor {
         // The lock is gone or stale: the normal path resumes with a fresh budget.
         restartCounts[service] = 0
         if processes[service] == nil, !external.contains(service) {
-            // Held before it ever launched (an operator start during the hold).
+            // Held before it ever launched (an operator start during the hold): honor that
+            // start now, which adopts an Ollama autobump left running or launches one.
             states[service] = .stopped
+            await start(service, resetBudget: false)
             return true
         }
         states[service] = .running

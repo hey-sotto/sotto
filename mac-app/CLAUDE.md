@@ -221,9 +221,11 @@ native macOS runner (no Xcode on Linux).
   services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to restart.
 - **The supervisor stands back from Ollama while an autobump lock is live** (`AutobumpLock`, injected
   into `Supervisor`): `~/.local/state/sotto-autobump/{run,switch}.lock` (names and JSON format from
-  `eval/autobump/lock.py`), held while the `pid` is alive and the `deadline` has not passed. Held means
-  state `.heldByAutobump`, no restart, no bootout, no plist rewrite (`start` too), budget untouched.
-  An unreadable or malformed lock is not held (logged), so it cannot freeze the app. Only `.ollama`.
+  `eval/autobump/lock.py`), held while the `pid` is alive, its real start time equals `start_time`
+  (a recycled pid is stale) and the `deadline` has not passed nor lies over 24 h away. Held means
+  state `.heldByAutobump`, no restart, no bootout, no plist rewrite, and `start`, `stop` and `restart`
+  refuse (the UI disables the controls), budget untouched. On release a start made during the hold is
+  honored (adopt or launch). An unreadable or malformed lock is not held (logged). Only `.ollama`.
 - Engine check: `EngineChecker` compares the engine with the pin and yields an
   `EngineStatus` (`matches`, `differs`, `differsInstalled`, `absent`, `unknown`, `unpinned`). The
   pin is only `pinned_engine` in the bundled `comparison.json` (`EnginePin`, the suite named by

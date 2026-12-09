@@ -41,6 +41,11 @@ public struct ServiceDetail: View {
         self.onRestart = onRestart
     }
 
+    /// Autobump holds the service: the supervisor refuses these controls, so they are disabled.
+    private var isHeld: Bool {
+        service.state == .heldByAutobump
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
@@ -58,10 +63,11 @@ public struct ServiceDetail: View {
             }
             HStack(spacing: 8) {
                 Button("Start", systemImage: "play.fill", action: onStart)
-                    .disabled(service.state == .running || service.state == .starting)
+                    .disabled(service.state == .running || service.state == .starting || isHeld)
                 Button("Stop", systemImage: "stop.fill", action: onStop)
-                    .disabled(service.state == .stopped)
+                    .disabled(service.state == .stopped || isHeld)
                 Button("Restart", systemImage: "arrow.clockwise", action: onRestart)
+                    .disabled(isHeld)
             }
             .buttonStyle(.bordered)
             .tint(SottoColor.amber)

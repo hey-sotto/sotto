@@ -24,14 +24,15 @@ final class AutobumpHoldTests: XCTestCase {
         _ name: String = "run.lock",
         pid: Int = 4242,
         deadlineOffset: TimeInterval = 3600,
-        fractional: Bool = false
+        fractional: Bool = false,
+        startTime: String = "1"
     ) throws {
         let formatter = ISO8601DateFormatter()
         if fractional {
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         }
         let deadline = formatter.string(from: clockNow.addingTimeInterval(deadlineOffset))
-        let body = #"{"pid": \#(pid), "start_time": "1", "phase": "window", "deadline": "\#(deadline)"}"#
+        let body = #"{"pid": \#(pid), "start_time": "\#(startTime)", "phase": "window", "deadline": "\#(deadline)"}"#
         try body.write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
     }
 
@@ -50,6 +51,8 @@ final class AutobumpHoldTests: XCTestCase {
     private func makeSupervisor(
         runner: FakeServiceRunner,
         alivePids: Set<Int32> = [4242],
+        actualStartTime: String? = "1",
+        specs: [ServiceSpec]? = nil,
         log: LogBox = LogBox()
     ) -> Supervisor {
         let instant = clockNow
@@ -57,10 +60,11 @@ final class AutobumpHoldTests: XCTestCase {
             stateDirectory: directory,
             now: { instant },
             isProcessAlive: { alivePids.contains($0) },
+            processStartTime: { _ in actualStartTime },
             log: { log.add($0) }
         )
         return Supervisor(
-            specs: [
+            specs: specs ?? [
                 ServiceSpec(service: .ollama, executable: "ollama"),
                 ServiceSpec(service: .orchestrator, executable: "orch"),
             ],
@@ -194,6 +198,107 @@ final class AutobumpHoldTests: XCTestCase {
 
         XCTAssertEqual(runner.launchCount, 2)
         XCTAssertTrue(log.all.contains { $0.contains("run.lock") })
+    }
+
+    func testStopWhileHeldBootsNothingOut() async throws {
+        let runner = FakeServiceRunner()
+        let supervisor = makeSupervisor(runner: runner)
+        await supervisor.start(.ollama)
+        try writeLock()
+
+        await supervisor.stop(.ollama)
+
+        let state = await supervisor.state(of: .ollama)
+        XCTAssertEqual(state, .heldByAutobump)
+        XCTAssertEqual(runner.lastProcess(for: .ollama)?.terminateCount, 0)
+    }
+
+    func testRestartWhileHeldTouchesNothing() async throws {
+        let runner = FakeServiceRunner()
+        let supervisor = makeSupervisor(runner: runner)
+        await supervisor.start(.ollama)
+        try writeLock()
+
+        await supervisor.restart(.ollama)
+
+        let state = await supervisor.state(of: .ollama)
+        XCTAssertEqual(state, .heldByAutobump)
+        XCTAssertEqual(runner.lastProcess(for: .ollama)?.terminateCount, 0)
+        XCTAssertEqual(runner.launchCount, 1)
+    }
+
+    func testAFarFutureDeadlineIsNotTrusted() async throws {
+        let runner = FakeServiceRunner()
+        let supervisor = makeSupervisor(runner: runner)
+        await supervisor.start(.ollama)
+        try writeLock(deadlineOffset: AutobumpLock.maxTrustedDeadline + 60)
+        runner.lastProcess(for: .ollama)?.simulateCrash()
+
+        await supervisor.checkHealth()
+
+        XCTAssertEqual(runner.launchCount, 2)
+    }
+
+    func testARecycledPidReadsAsStale() async throws {
+        let runner = FakeServiceRunner()
+        let supervisor = makeSupervisor(runner: runner, actualStartTime: "999")
+        await supervisor.start(.ollama)
+        try writeLock(startTime: "1")
+        runner.lastProcess(for: .ollama)?.simulateCrash()
+
+        await supervisor.checkHealth()
+
+        XCTAssertEqual(runner.launchCount, 2)
+    }
+
+    func testAMatchingStartTimeHolds() async throws {
+        let runner = FakeServiceRunner()
+        let supervisor = makeSupervisor(runner: runner, actualStartTime: "1700000000")
+        await supervisor.start(.ollama)
+        try writeLock(startTime: "1700000000")
+        runner.lastProcess(for: .ollama)?.simulateCrash()
+
+        await supervisor.checkHealth()
+
+        let state = await supervisor.state(of: .ollama)
+        XCTAssertEqual(state, .heldByAutobump)
+        XCTAssertEqual(runner.launchCount, 1)
+    }
+
+    func testAnUnknownStartTimeIsNeverAMismatch() async throws {
+        let runner = FakeServiceRunner()
+        let supervisor = makeSupervisor(runner: runner, actualStartTime: nil)
+        await supervisor.start(.ollama)
+        try writeLock(startTime: "1")
+        runner.lastProcess(for: .ollama)?.simulateCrash()
+
+        await supervisor.checkHealth()
+
+        let state = await supervisor.state(of: .ollama)
+        XCTAssertEqual(state, .heldByAutobump)
+    }
+
+    func testAStartDuringTheHoldAdoptsARunningOllamaOnRelease() async throws {
+        let runner = FakeServiceRunner()
+        let supervisor = makeSupervisor(runner: runner, specs: ServiceSpec.defaults)
+        try writeLock()
+        await supervisor.start(.ollama)
+        let held = await supervisor.state(of: .ollama)
+        XCTAssertEqual(held, .heldByAutobump)
+
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("run.lock"))
+        await supervisor.checkHealth()
+
+        let state = await supervisor.state(of: .ollama)
+        let external = await supervisor.isExternal(of: .ollama)
+        XCTAssertEqual(state, .running)
+        XCTAssertTrue(external, "the healthy Ollama autobump left running is adopted")
+        XCTAssertEqual(runner.launchCount, 0)
+    }
+
+    func testTheKernelReportsThisProcessStartTime() {
+        let start = AutobumpLock.kernelStartTime(getpid())
+        XCTAssertNotNil(start.flatMap { Int($0) })
     }
 
     func testTheDefaultDirectoryFollowsTheXDGStateHome() {

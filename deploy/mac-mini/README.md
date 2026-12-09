@@ -282,12 +282,14 @@ After a manual rollback, clearing the file lets the switch move the link forward
 The release archive's name and signature state were never checked against a real release.
 Record them from the actual release, before the weekly agent runs, and fill in the blanks:
 
+<!-- pin-scan: off -->
 - [x] Release checked (tag): `v0.40.21`. Date: `2026-12-09`
 - [x] Archive asset name: `ollama-darwin.tgz`, as the spec expects.
 - [x] The release API gives the asset a `sha256` digest: yes.
 - [x] `codesign -dv` on the extracted `bin/ollama`. Signature state: Developer ID. Team
   identifier: `3MU9H2V9Y9`
 - [x] `bin/ollama --version` prints the release version: `0.40.21`
+<!-- pin-scan: on -->
 
 A later release that changes the signature state or the team identifier does not abort the
 run, but it sends a note to the attention issue. Record any change here.

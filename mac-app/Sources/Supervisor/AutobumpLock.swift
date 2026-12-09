@@ -14,19 +14,25 @@ import os
 /// `start_time`, a `phase` and a hard `deadline` (ISO 8601 with an offset). `state.py`'s
 /// `default_state_dir` names the directory. Keep the names and format in step with those files.
 ///
-/// A lock is held while its owner pid is alive and the deadline has not passed. Unlike
-/// autobump's own check, a file that cannot be parsed or read is not held, so a damaged lock
-/// can never freeze the supervisor (autobump's `recover` repairs it). A recycled pid is not
-/// detected here; the deadline bounds it.
+/// A lock is held while its owner pid is alive, the pid's real start time matches the recorded
+/// `start_time` (so a recycled pid reads as stale, as in `lock.py`), and the deadline has not
+/// passed. Unlike autobump's own check, a file that cannot be parsed or read is not held, and
+/// neither is one whose deadline is more than `maxTrustedDeadline` away, so a damaged or
+/// hand-edited lock can never freeze the supervisor (autobump's `recover` repairs it).
 public struct AutobumpLock: Sendable {
     /// The lock file names autobump uses.
     public static let fileNames = ["run.lock", "switch.lock"]
     /// The state directory name autobump uses under the XDG state home.
     public static let directoryName = "sotto-autobump"
 
+    /// The furthest deadline the reader trusts. This matches `lock.py`'s `CORRUPT_STALE_AFTER`
+    /// (24 hours), which is longer than any run (the window is 6.5 hours).
+    public static let maxTrustedDeadline: TimeInterval = 24 * 3600
+
     private let stateDirectory: URL
     private let now: @Sendable () -> Date
     private let isProcessAlive: @Sendable (Int32) -> Bool
+    private let processStartTime: @Sendable (Int32) -> String?
     private let log: @Sendable (String) -> Void
 
     /// Creates a lock reader.
@@ -35,16 +41,20 @@ public struct AutobumpLock: Sendable {
     ///   - stateDirectory: The autobump state directory.
     ///   - now: The clock.
     ///   - isProcessAlive: Whether a pid exists. Defaults to `kill(pid, 0)`.
+    ///   - processStartTime: A pid's start time as epoch seconds in text, or nil when unknown.
+    ///     Defaults to the kernel's `pbi_start_tvsec`, which is what `lock.py` records.
     ///   - log: Receives one line for a lock file that cannot be read or parsed.
     public init(
         stateDirectory: URL = AutobumpLock.defaultStateDirectory(),
         now: @escaping @Sendable () -> Date = { Date() },
         isProcessAlive: @escaping @Sendable (Int32) -> Bool = AutobumpLock.processExists,
+        processStartTime: @escaping @Sendable (Int32) -> String? = AutobumpLock.kernelStartTime,
         log: @escaping @Sendable (String) -> Void = AutobumpLock.systemLog
     ) {
         self.stateDirectory = stateDirectory
         self.now = now
         self.isProcessAlive = isProcessAlive
+        self.processStartTime = processStartTime
         self.log = log
     }
 
@@ -84,7 +94,20 @@ public struct AutobumpLock: Sendable {
             log("\(name) is malformed; treating it as not held")
             return false
         }
-        return isProcessAlive(Int32(pid)) && now() <= deadline
+        let current = now()
+        guard isProcessAlive(Int32(pid)), current <= deadline,
+              deadline.timeIntervalSince(current) <= Self.maxTrustedDeadline
+        else {
+            return false
+        }
+        // A recorded start time that differs from the pid's real one means the pid was reused.
+        // An unknown time on either side is never judged a mismatch (as in `lock.py`).
+        let recorded = object["start_time"] as? String
+        let actual = processStartTime(Int32(pid))
+        if let recorded, let actual, recorded != actual {
+            return false
+        }
+        return true
     }
 
     private static func parse(_ text: String) -> Date? {
@@ -114,6 +137,17 @@ public struct AutobumpLock: Sendable {
             return false
         }
         return kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// The pid's start time in epoch seconds (text), read from the kernel; nil when unreadable.
+    @Sendable
+    public static func kernelStartTime(_ pid: Int32) -> String? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else {
+            return nil
+        }
+        return String(info.pbi_start_tvsec)
     }
 
     /// Writes a lock problem to the unified log.
