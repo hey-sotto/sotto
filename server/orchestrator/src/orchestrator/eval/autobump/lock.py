@@ -19,7 +19,15 @@ lock (`set_phase`, `release`), or the lock is still stale by a fresh check (`tak
 So an owner that is past its deadline, and was therefore taken over, can never overwrite or
 delete its successor's lock: its next `set_phase` raises `LockLost` and its `release` does
 nothing. `acquire` needs no guard because `O_CREAT|O_EXCL` is atomic. The guard is advisory and
-covers cooperating processes of this module only, on a local filesystem.
+covers cooperating processes of this module only, on a local filesystem. The guard file must
+never be deleted or replaced while any process may use it: flock is per inode, so a new inode
+would let two holders both succeed and the guarantee above would not hold. Nothing here removes
+it. If it is removed by hand, mutual exclusion is lost until every process reopens it, so leave
+it alone.
+
+If the guard cannot be opened or created (missing directory, no write permission) the
+mutators raise `LockError`, except `release`, which then returns without removing anything and
+never raises (it runs in `finally` blocks and must not mask the original exception).
 
 An unreadable lock file (a read error other than "missing") raises `LockUnreadable` from `read`
 and `take_over_stale`, so the caller can report it. It is never silently treated as stale.
@@ -56,7 +64,11 @@ class LockHeld(Exception):
     """The lock file already exists, so another owner (or a crash) holds it."""
 
 
-class LockUnreadable(Exception):
+class LockError(Exception):
+    """A lock operation could not run (the guard or the lock file cannot be opened)."""
+
+
+class LockUnreadable(LockError):
     """The lock file exists but cannot be read (a permission or I/O error)."""
 
 
@@ -163,7 +175,10 @@ class LockInfo:
 def _guard(path: Path) -> Iterator[None]:
     """Hold the exclusive advisory guard for one lock file while mutating it."""
     guard = path.parent / f".{path.name}.guard"
-    fd = os.open(guard, os.O_RDWR | os.O_CREAT, _MODE)
+    try:
+        fd = os.open(guard, os.O_RDWR | os.O_CREAT, _MODE)
+    except OSError as exc:
+        raise LockError(f"cannot open the guard for {path.name}: {exc.strerror}") from exc
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -288,6 +303,7 @@ class LockHandle:
         Raises:
             ValueError: If the phase is unknown.
             LockLost: If the file is gone, corrupt, or owned by someone else.
+            LockError: If the guard cannot be opened.
         """
         _check_phase(phase)
         with _guard(self.path):
@@ -309,12 +325,13 @@ class LockHandle:
     def release(self) -> None:
         """Remove the lock file, only if it still holds this handle's pid and start time.
 
-        Another owner's lock, a corrupt file and a missing file are all left alone.
+        Another owner's lock, a corrupt file and a missing file are all left alone. It never
+        raises: if the guard cannot be opened (missing or unwritable directory) or the unlink
+        fails, nothing is removed and the call returns, so it is safe in a `finally`.
         """
-        with _guard(self.path):
+        with contextlib.suppress(LockError, OSError), _guard(self.path):
             if self._owns():
-                with contextlib.suppress(FileNotFoundError):
-                    self.path.unlink()
+                self.path.unlink(missing_ok=True)
 
 
 def acquire(path: Path, *, phase: str, deadline: datetime, proc: ProcInfo) -> LockHandle:
@@ -364,6 +381,7 @@ def take_over_stale(path: Path, *, now: datetime, proc: ProcInfo) -> bool:
 
     Raises:
         LockUnreadable: If the file exists but cannot be read.
+        LockError: If the guard cannot be opened (missing or unwritable directory).
     """
     with _guard(path):
         info = read(path)

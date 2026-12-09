@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
+import threading
+import unittest.mock as mock
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -388,10 +391,8 @@ def test_past_deadline_owner_cannot_clobber_a_takeover(path: Path) -> None:
     new.release()
 
 
-def test_take_over_serializes_with_set_phase(path: Path) -> None:
-    """The takeover waits for the guard; it cannot remove the file mid set_phase."""
-    import fcntl
-
+def test_set_phase_swaps_the_file_while_holding_the_guard(path: Path) -> None:
+    """The guard is held (a second flock is refused) at the instant of the swap."""
     handle = lock.acquire(path, phase="window", deadline=DEADLINE, proc=FakeProc())
     order: list[str] = []
     real_replace = os.replace
@@ -405,8 +406,6 @@ def test_take_over_serializes_with_set_phase(path: Path) -> None:
             os.close(guard)
         order.append("replace under guard")
         real_replace(src, dst)
-
-    import unittest.mock as mock
 
     with mock.patch.object(lock.os, "replace", spy):
         handle.set_phase("restoring")
@@ -445,3 +444,50 @@ def test_corrupt_lock_take_over_follows_the_mtime_bound(path: Path) -> None:
     later = NOW + lock.CORRUPT_STALE_AFTER + timedelta(seconds=1)
     assert lock.take_over_stale(path, now=later, proc=FakeProc()) is True
     assert not path.exists()
+
+
+def test_take_over_blocks_while_another_holds_the_guard(path: Path) -> None:
+    _raw(path)
+    result: list[bool] = []
+    done = threading.Event()
+
+    def takeover() -> None:
+        result.append(lock.take_over_stale(path, now=NOW, proc=FakeProc(table={})))
+        done.set()
+
+    with lock._guard(path):
+        worker = threading.Thread(target=takeover, daemon=True)
+        worker.start()
+        assert not done.wait(0.3)  # blocked on the guard
+        assert path.exists()
+    assert done.wait(5)
+    worker.join(5)
+    assert result == [True]
+    assert not path.exists()
+
+
+def test_release_is_a_no_op_when_the_directory_is_missing(tmp_path: Path) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    handle = lock.acquire(gone / "run.lock", phase="window", deadline=DEADLINE, proc=FakeProc())
+    for child in gone.iterdir():
+        child.unlink()
+    gone.rmdir()
+    handle.release()  # must not raise
+
+
+def test_release_is_a_no_op_when_the_directory_is_unwritable(path: Path) -> None:
+    handle = lock.acquire(path, phase="window", deadline=DEADLINE, proc=FakeProc())
+    (path.parent / ".run.lock.guard").unlink(missing_ok=True)
+    path.parent.chmod(0o500)
+    try:
+        handle.release()  # guard cannot be created: nothing removed, nothing raised
+        assert path.exists()
+    finally:
+        path.parent.chmod(0o700)
+
+
+def test_take_over_reports_a_guard_failure_as_lock_error(tmp_path: Path) -> None:
+    with pytest.raises(lock.LockError):
+        lock.take_over_stale(tmp_path / "gone" / "run.lock", now=NOW, proc=FakeProc())
+    assert issubclass(lock.LockUnreadable, lock.LockError)
