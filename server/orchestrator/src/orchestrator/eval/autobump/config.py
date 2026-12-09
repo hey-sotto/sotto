@@ -69,7 +69,15 @@ def exact(value: float | int) -> Fraction:
 
 
 def _type_ok(want: type, value: object) -> bool:
-    """Return whether a JSON value fits a config field type (a bool is never a number)."""
+    """Return whether a JSON value fits a config field type (a bool is never a number).
+
+    Arguments:
+        want: The declared type of the field.
+        value: The parsed JSON value.
+
+    Returns:
+        True when the value is acceptable for the field.
+    """
     if want is bool:
         return isinstance(value, bool)
     if isinstance(value, bool):

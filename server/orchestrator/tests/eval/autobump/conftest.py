@@ -52,6 +52,13 @@ def tmp_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """An empty state directory under tmp_path, with HOME pointed at tmp_path too.
 
     Code that resolves `~` lands in the scratch tree, never the real home.
+
+    Arguments:
+        tmp_path: The pytest scratch directory.
+        monkeypatch: Used to point HOME and XDG_STATE_HOME at the scratch tree.
+
+    Returns:
+        The empty state directory.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "home" / ".local" / "state"))

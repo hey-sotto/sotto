@@ -21,6 +21,8 @@ from orchestrator.eval.autobump.config import (
 )
 from orchestrator.eval.types import EvalReport
 
+from .conftest import FakeClock
+
 ORCH = Path(__file__).resolve().parents[3]
 CONFIG = ORCH / "eval" / "autobump" / "config.json"
 COMPARISON = ORCH / "eval" / "comparison" / "v1" / "comparison.json"
@@ -111,7 +113,7 @@ def test_check_suite_settings_flags_think_on_and_wrong_draws(
     assert len(problems) == 4
 
 
-def test_fakes_do_not_touch_real_home(tmp_state_dir: Path, fake_clock) -> None:
+def test_fakes_do_not_touch_real_home(tmp_state_dir: Path, fake_clock: FakeClock) -> None:
     assert Path(os.environ["HOME"]).is_relative_to(tmp_state_dir.parent)
     assert Path(os.environ["XDG_STATE_HOME"]).is_relative_to(tmp_state_dir.parent)
     assert tmp_state_dir.is_dir()
