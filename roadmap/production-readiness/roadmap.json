@@ -1,9 +1,9 @@
 {
-  "title": "Sotto production readiness",
-  "version": "Version 8",
-  "date": "2026-12-04",
+  "title": "sotto production readiness",
+  "version": "Version 9",
+  "date": "2026-12-08",
   "agreed": true,
-  "goal": "The owner uses Sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
+  "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
   "forge": {
     "kind": "github",
@@ -49,7 +49,7 @@
     {
       "id": "model-candidates",
       "name": "Model candidates (overnight runs)",
-      "note": "Large-model evaluations run only in an owner-approved overnight window, with Sotto off. Outside the no-large-model rule by the owner's explicit choice.",
+      "note": "Large-model evaluations run only in an owner-approved overnight window, with sotto off. Outside the no-large-model rule by the owner's explicit choice.",
       "ref": "hey-sotto/sotto#35",
       "url": "https://github.com/hey-sotto/sotto/issues/35"
     }
@@ -1283,7 +1283,25 @@
         "M"
       ],
       "ref": "hey-sotto/sotto#40",
-      "url": "https://github.com/hey-sotto/sotto/issues/40"
+      "url": "https://github.com/hey-sotto/sotto/issues/40",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#518",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/518",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#520",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/520",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "fresh-repo-cutover",
@@ -1307,7 +1325,25 @@
         "U"
       ],
       "ref": "hey-sotto/sotto#41",
-      "url": "https://github.com/hey-sotto/sotto/issues/41"
+      "url": "https://github.com/hey-sotto/sotto/issues/41",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto-archive#519",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/519",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto-archive#521",
+          "url": "https://github.com/hey-sotto/sotto-archive/pull/521",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "first-release",
@@ -1573,7 +1609,7 @@
       "title": "Move the engine pin to Ollama 0.40.21 and measure Qwen 4",
       "detail": "Qwen 4 (qwen4:35b-a3b, 4-bit, 37 GB) needs Ollama 0.40.21. Engine moved on the mini with 0.40.19 kept for rollback; overnight 2026-12-05 full suite on 0.40.21 for gemma4:31b-mlx, qwen4:35b-a3b, gemma4:e4b and gemma4:26b-mlx; then one PR with the pin, baselines and regenerated pages. The recommended model changes only on the owner's call.",
       "epic": "model-candidates",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "contenders-remeasure"
       ],
@@ -1587,15 +1623,43 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/59"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/59"
         }
       ],
       "ref": "hey-sotto/sotto#46",
-      "url": "https://github.com/hey-sotto/sotto/issues/46"
+      "url": "https://github.com/hey-sotto/sotto/issues/46",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#48",
+          "url": "https://github.com/hey-sotto/sotto/pull/48",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#52",
+          "url": "https://github.com/hey-sotto/sotto/pull/52",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#59",
+          "url": "https://github.com/hey-sotto/sotto/pull/59",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "download-page",
@@ -1626,7 +1690,25 @@
         }
       ],
       "ref": "hey-sotto/sotto#49",
-      "url": "https://github.com/hey-sotto/sotto/issues/49"
+      "url": "https://github.com/hey-sotto/sotto/issues/49",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#51",
+          "url": "https://github.com/hey-sotto/sotto/pull/51",
+          "state": "open",
+          "draft": true,
+          "pipeline": "success",
+          "pipeline_url": "https://github.com/hey-sotto/sotto/pull/51/checks"
+        },
+        {
+          "ref": "hey-sotto/sotto#52",
+          "url": "https://github.com/hey-sotto/sotto/pull/52",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "play-store",
@@ -1657,14 +1739,40 @@
         }
       ],
       "ref": "hey-sotto/sotto#50",
-      "url": "https://github.com/hey-sotto/sotto/issues/50"
+      "url": "https://github.com/hey-sotto/sotto/issues/50",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#52",
+          "url": "https://github.com/hey-sotto/sotto/pull/52",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#54",
+          "url": "https://github.com/hey-sotto/sotto/pull/54",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#55",
+          "url": "https://github.com/hey-sotto/sotto/pull/55",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     },
     {
       "id": "engine-autobump",
       "title": "Move the Ollama pin automatically after a passing eval",
-      "detail": "Weekly on the mini: newest stable Ollama release at least 3 days old, installed beside the current one, overnight eval, then a pin PR that auto-merges only if no model drops past a margin against the pinned scores (and total drift stays inside it), every suite passed first try, every suite and model is present with peak memory in limit, and the recommended model is unchanged. Otherwise the PR waits for review. The mini switches engines the night after a merge and keeps the old one for rollback.",
+      "detail": "Weekly on the mini: newest stable Ollama release at least 3 days old, installed beside the current one, overnight eval, then a pin PR that auto-merges only if no model drops past a margin against the pinned scores (and total drift stays inside it), every suite passed first try, every suite and model is present with peak memory in limit, and the recommended model is unchanged. Otherwise the PR waits for review. The mini switches engines the night after a merge and keeps the old one for rollback. Design spec docs/superpowers/specs/2026-12-08-engine-autobump-design.md (PR #60) records the owner decisions: fine-grained token scoped to hey-sotto/sotto in the login keychain, a LaunchAgent on the mini, thresholds of 2.0 overall and 8 per dimension, one safety draw, memory within 110% of the pinned peak, 85% RAM and 1 GiB swap, and no auto-merge for the first three weekly PRs.",
       "epic": "model-candidates",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "engine-qwen4"
       ],
@@ -1686,7 +1794,25 @@
         }
       ],
       "ref": "hey-sotto/sotto#53",
-      "url": "https://github.com/hey-sotto/sotto/issues/53"
+      "url": "https://github.com/hey-sotto/sotto/issues/53",
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#54",
+          "url": "https://github.com/hey-sotto/sotto/pull/54",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#60",
+          "url": "https://github.com/hey-sotto/sotto/pull/60",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
     }
   ],
   "timeline": [
@@ -1769,7 +1895,7 @@
     {
       "date": "Nov 25",
       "title": "Inkling 2 Mini evaluation added",
-      "text": "The owner added an overnight evaluation of Thinking Machines' Inkling 2 Mini (Ollama 0.40.17, 18.3 GB, no MLX tag) as a candidate to replace gemma4:31b-mlx, with gemma re-measured on the same engine. Roadmap Version 2. Sotto stays off before and after; the run is a one-shot LaunchAgent at 1:00 AM.",
+      "text": "The owner added an overnight evaluation of Thinking Machines' Inkling 2 Mini (Ollama 0.40.17, 18.3 GB, no MLX tag) as a candidate to replace gemma4:31b-mlx, with gemma re-measured on the same engine. Roadmap Version 2. sotto stays off before and after; the run is a one-shot LaunchAgent at 1:00 AM.",
       "author": "claude"
     },
     {
@@ -1807,7 +1933,7 @@
     {
       "date": "Nov 25",
       "title": "#440: capture stops off screen, wake word resumes",
-      "text": "The owner decided that in-app voice mode and composer dictation stop capturing when Sotto leaves the screen, and that the mic goes back to the Hey Sotto listener meanwhile, so the wake word keeps working; the shown surface takes the mic back on return.",
+      "text": "The owner decided that in-app voice mode and composer dictation stop capturing when sotto leaves the screen, and that the mic goes back to the hey sotto listener meanwhile, so the wake word keeps working; the shown surface takes the mic back on return.",
       "author": "claude"
     },
     {
@@ -2012,6 +2138,47 @@
       "title": "Ollama auto-bump agreed; Google Play started (Version 8)",
       "text": "The owner chose auto-merging Ollama pin moves behind four guards (#53), with the mini switching engines after each merge. The Play account is verified, so the closed test now starts before the first release: one release key for Play and the direct APK, testers from a public call. Production on Play still waits on first-release.",
       "children": []
+    },
+    {
+      "date": "2026-12-08",
+      "author": "claude",
+      "title": "Engine on Ollama 0.40.21; auto-bump designed (Version 9)",
+      "text": "The pin moved to Ollama 0.40.21 with Qwen 4 measured (#46 done). gemma4:31b-mlx stays recommended at 685/728; qwen4:35b-a3b scored 641 and is weak on contact disambiguation and phone numbers. The auto-bump design (#53) is merged, so implementation can start; its review and merge gates are open.",
+      "children": [
+        {
+          "date": "2026-12-08",
+          "author": "claude",
+          "title": "Pin PR reviewed and merged",
+          "text": "Reviewed by Opus 4.8, all findings fixed, merged as PR #59 on 2026-12-08."
+        },
+        {
+          "date": "2026-12-08",
+          "author": "claude",
+          "title": "Auto-bump spec reviewed",
+          "text": "Opus 4.8 found six issues in the spec; all were fixed and a Sonnet re-review confirmed them before PR #60 merged."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-08",
+      "author": "claude",
+      "title": "Play bundle passes on a phone; signing key next",
+      "text": "The privacy page and Play bundle merged (PR #55). The signed 0.43.2 bundle installed as an update over 0.36.0 on the owner's Pixel with no data loss; speech models load from the asset pack, and wake word, transcription and spoken replies work. Play enrolled the app in a Google-held key, so the owner is fetching the PEPK tool to hand Play our own key before the closed test. R, M and U stay open.",
+      "children": []
+    },
+    {
+      "date": "2026-12-05",
+      "author": "claude",
+      "title": "Product name lowercase; store crash fixed",
+      "text": "The owner chose \"sotto\" in lowercase wherever people see it, including the logo wordmark (PRs #56, #57 and sotto-ops PR #1). Model-facing prompts keep \"Sotto\" until an eval checks the change. A Lazy.get shadowing crash in the orchestrator store was fixed (PR #58) and deployed on the mini, which now keeps the model loaded.",
+      "children": []
+    },
+    {
+      "date": "2026-12-04",
+      "author": "claude",
+      "title": "Reviewers moved to Opus 4.8",
+      "text": "On 2026-12-04 the owner set task and final reviewers to claude-opus-4-8 to save the weekly limit; Opus 5.5 stays at level 1 only.",
+      "children": []
     }
   ],
   "agreed_by": "the owner",
@@ -2036,9 +2203,9 @@
           "note": "brief holds the exact code, or same-shape edits"
         },
         "reviewer": {
-          "model": "claude-opus-5-5",
+          "model": "claude-opus-4-8",
           "effort": "high",
-          "note": "tight budget, prepared diff package, findings only"
+          "note": "tight budget, prepared diff package, findings only; Opus 4.8 per owner 2026-12-04"
         },
         "re_reviewer": {
           "model": "claude-sonnet-5-5",
@@ -2046,7 +2213,7 @@
           "note": "Haiku for a one-file fix"
         },
         "final_reviewer": {
-          "model": "claude-opus-5-5",
+          "model": "claude-opus-4-8",
           "effort": "high",
           "note": "once per epic, on packaged diffs"
         }
@@ -2058,5 +2225,14 @@
   },
   "orca": {
     "run": "run_14c862351058"
+  },
+  "orca_observation": {
+    "source": "live",
+    "observed_at": "2026-12-09T07:07:22.239777+00:00",
+    "coverage_complete": true,
+    "configured_runs": [
+      "run_14c862351058"
+    ],
+    "workers": []
   }
 }
