@@ -89,9 +89,10 @@ def _restore(env: AutobumpEnv) -> None:
     env.launchctl.start(env.ollama_label)
     if not env.launchctl.is_loaded(env.ollama_label):
         raise RestoreError("the Ollama agent did not load")
-    _verify(env, version, env.recommended_model())
+    # The orchestrator loads the model at startup, so verify after it is up.
     _ensure_running(env, env.orchestrator_label)
     _ensure_running(env, env.sidecar_label)
+    _verify(env, version, env.recommended_model())
 
 
 def _fail(env: AutobumpEnv) -> RecoverResult:
