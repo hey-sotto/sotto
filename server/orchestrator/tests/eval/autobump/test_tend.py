@@ -100,6 +100,8 @@ class World:
             other = {"number": 8, "head": {"ref": "feat/other", "repo": {"full_name": "x/y"}}}
             everything = [*self.page_one, self.pr_info(), other, *self.extra_prs]
             return 200, self.page(everything, path)
+        if path == f"{REPO}/pulls/99":  # the pull request created by a resumed retry
+            return 200, {"number": 99, "state": "open", "html_url": "u"}
         if path.startswith(f"{REPO}/pulls/{PR}/files"):
             return 200, self.page(self.pr_files, path)
         if path.startswith(f"{REPO}/pulls/{PR}"):

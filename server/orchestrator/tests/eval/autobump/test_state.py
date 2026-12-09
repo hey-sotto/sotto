@@ -330,3 +330,19 @@ def test_pending_base_sha_defaults_to_none(tmp_state_dir: Path) -> None:
         json.dumps({"pending_merge": {"7": {"guards_json": "{}", "content_hash": "h"}}})
     )
     assert StateStore(tmp_state_dir).load().pending_merge[7].base_sha is None
+
+
+def test_autobump_extra_keys_survive_save_and_load(tmp_state_dir: Path) -> None:
+    store = StateStore(tmp_state_dir)
+    state = State()
+    state.extra["created_prs"] = {"0.41.7": 101}
+    state.installed["0.41.7"] = InstalledInfo(
+        extra={"signature_state": "valid", "team_id": "ABCDE12345"}
+    )
+    store.save(state)
+    loaded = store.load()
+    assert loaded.extra["created_prs"] == {"0.41.7": 101}
+    assert loaded.installed["0.41.7"].extra == {
+        "signature_state": "valid",
+        "team_id": "ABCDE12345",
+    }

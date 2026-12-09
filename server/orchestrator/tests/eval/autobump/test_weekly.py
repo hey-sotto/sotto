@@ -440,6 +440,23 @@ def test_restart_failure_keeps_the_lock_pauses_and_posts_an_urgent_comment(
     assert posts(rig, "/pulls") == []
 
 
+def test_an_unexpected_window_error_after_a_failed_restore_keeps_the_lock(
+    tmp_path: Path, make_report: MakeReport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = WeeklyRig(tmp_path, make_report)
+    rig.launchctl.fail = {"start"}
+    real = weekly_mod.run_window
+
+    def boom(**kwargs: Any) -> Any:
+        real(**kwargs)  # the restore fails inside, then something else breaks
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(weekly_mod, "run_window", boom)
+    with pytest.raises(RuntimeError):
+        go(rig, released=False)
+    assert (rig.dir / "run.lock").exists()
+
+
 def test_wrong_candidate_version_is_an_engine_start_failure(rig: WeeklyRig) -> None:
     rig.ollama.candidate = "9.9.9"
     result = go(rig)

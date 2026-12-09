@@ -221,6 +221,66 @@ def test_a_resumed_review_pr_gets_its_label_and_one_comment() -> None:
     assert state.attempted["0.41.7"] == "pr_needs_review"
 
 
+def _orphan(gh: Any, broken: dict[str, bool], state: State) -> None:
+    with pytest.raises(GitHubError):
+        open_pr(gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=state)
+    broken["on"] = False
+
+
+def test_a_resumed_pr_returns_its_real_url() -> None:
+    gh, _t, broken = _flaky_labels()
+    state = State()
+    _orphan(gh, broken, state)
+    result = open_pr(gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=state)
+    assert result.number == 101
+    assert result.url == "https://example.invalid/101"
+
+
+@pytest.mark.parametrize("closed", ["state", "gone"])
+def test_a_recorded_pr_that_is_no_longer_open_is_replaced(closed: str) -> None:
+    gh, t, broken = _flaky_labels()
+    state = State()
+    _orphan(gh, broken, state)
+    default = t.handler
+
+    def handler(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
+        if method == "GET" and path.endswith("/pulls/101"):
+            if closed == "gone":
+                return 404, {"message": "Not Found"}
+            return 200, {"number": 101, "state": "closed", "html_url": "u"}
+        return default(method, path, body)
+
+    t.handler = handler
+    result = open_pr(gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=state)
+    assert result.number == 102  # a fresh pull request, not the dead one
+    assert list(state.pending_merge) == [102]
+    assert "created_prs" not in state.extra
+
+
+def test_a_failing_lookup_of_the_recorded_pr_is_not_treated_as_closed() -> None:
+    gh, t, broken = _flaky_labels()
+    state = State()
+    _orphan(gh, broken, state)
+    default = t.handler
+    t.handler = lambda m, p, b: (
+        (500, {"message": "x"}) if m == "GET" and p.endswith("/pulls/101") else default(m, p, b)
+    )
+    with pytest.raises(GitHubError):
+        open_pr(gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=state)
+    assert state.extra["created_prs"] == {"0.41.7": 101}
+
+
+def test_supersede_drops_the_orphans_of_older_versions_only() -> None:
+    gh, _t = make()
+    state = State()
+    state.extra["created_prs"] = {"0.41.5": 90, "0.41.7": 91, "0.41.9": 92}
+    supersede(gh, state, "0.41.8")
+    assert state.extra["created_prs"] == {"0.41.9": 92}
+    state.extra["created_prs"] = {"0.41.5": 90}
+    supersede(gh, state, "0.41.8")
+    assert "created_prs" not in state.extra
+
+
 def test_bad_version_refused_before_any_call() -> None:
     gh, t = make()
     with pytest.raises(ValueError):

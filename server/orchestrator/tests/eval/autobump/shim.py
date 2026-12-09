@@ -39,6 +39,13 @@ class RecordingTransport:
         if method == "POST" and path.endswith("/pulls"):
             self._next += 1
             return 201, {"number": self._next, "html_url": f"https://example.invalid/{self._next}"}
+        tail = path.rsplit("/pulls/", 1)[-1]
+        if method == "GET" and "/pulls/" in path and tail.isdigit():
+            return 200, {
+                "number": int(tail),
+                "state": "open",
+                "html_url": f"https://example.invalid/{tail}",
+            }
         if method == "GET" and "/pulls" in path:
             return 200, []
         return 200, {}

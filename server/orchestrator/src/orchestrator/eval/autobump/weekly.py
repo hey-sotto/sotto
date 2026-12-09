@@ -750,6 +750,10 @@ class _Pipeline:
             result = self._stand_down("settings_mismatch", "settings_mismatch")
             result.install_notes = notes
             return result
+        except Exception:
+            # Agents may be down and the restore unverified: leave the lock file for `recover`.
+            self.handle = None
+            raise
         if wr.aborted == "restart_failed":
             self.handle = None  # the window keeps the lock for `recover`; never release it here
         elif not self._phase("finishing"):

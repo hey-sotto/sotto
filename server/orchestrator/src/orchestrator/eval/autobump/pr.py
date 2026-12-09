@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
-from orchestrator.eval.autobump.github import REPO_PREFIX, GitHub
+from orchestrator.eval.autobump.github import REPO_PREFIX, GitHub, GitHubError
 from orchestrator.eval.autobump.guards import GuardResult
 from orchestrator.eval.autobump.pr_text import (
     REVIEW_LABEL,
@@ -93,6 +93,19 @@ def _finished(state: State, version: str) -> None:
         state.extra.pop(CREATED_KEY, None)
 
 
+def _resume(gh: GitHub, number: int) -> tuple[int, str | None] | None:
+    """Return `(number, html_url)` when the recorded pull request is still open, else None."""
+    try:
+        item = gh.get(f"{REPO_PREFIX}pulls/{number}").body
+    except GitHubError as exc:
+        if exc.status == 404:
+            return None
+        raise
+    if not isinstance(item, dict) or item.get("state") != "open":
+        return None
+    return number, item.get("html_url")
+
+
 def _guards_json(guards: GuardResult) -> str:
     """Serialize the typed guard outcome for the pending-merge entry."""
     return json.dumps(asdict(guards), sort_keys=True)
@@ -144,9 +157,14 @@ def open_pr(
         return PrResult(opened=False, skipped=True)
     orphans: dict[str, int] = state.extra.get(CREATED_KEY, {})
     url = None
+    number = 0
     if version in orphans:  # an earlier run created the pull request and stopped before labeling
-        number = int(orphans[version])
-    else:
+        found = _resume(gh, int(orphans[version]))
+        if found is None:  # closed or gone meanwhile: forget it and open a fresh one
+            _finished(state, version)
+        else:
+            number, url = found
+    if not number:
         title = render_commit_message(version, []).splitlines()[0]
         created = gh.post(
             f"{REPO_PREFIX}pulls", {"title": title, "head": branch, "base": BASE, "body": body}
@@ -195,6 +213,10 @@ def supersede(gh: GitHub, state: State, new_version: str) -> list[int]:
     newest = tuple(int(p) for p in match.groups())
     listing = gh.get(f"{REPO_PREFIX}pulls?state=open&base={BASE}&per_page=100").body or []
     closed: list[int] = []
+    for old in list(state.extra.get(CREATED_KEY, {})):  # an orphan of an older version is moot
+        older = _VERSION.fullmatch(old)
+        if older and tuple(int(p) for p in older.groups()) < newest:
+            _finished(state, old)
     for item in listing:
         head = item.get("head") or {}
         found = _BRANCH.fullmatch(str(head.get("ref", "")))
