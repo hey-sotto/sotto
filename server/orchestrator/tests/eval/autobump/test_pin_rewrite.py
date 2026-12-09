@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -112,7 +113,7 @@ def test_staging_failure_leaves_tree_untouched_and_no_temp_files(
 
     monkeypatch.setattr(pinsites.tempfile, "mkstemp", flaky)
     before = _snapshot(tree)
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(PinSiteError, match="disk full"):
         rewrite_pin(tree, OLD, NEW, MANIFEST)
     assert _snapshot(tree) == before
     assert list(tree.rglob(".pin-*")) == []
@@ -250,3 +251,56 @@ def test_load_manifest_refuses_non_positive_count(tmp_path: Path) -> None:
     path.write_text(json.dumps({"x.md": 0}), encoding="utf-8")
     with pytest.raises(PinSiteError, match="at least 1"):
         load_manifest(path)
+
+
+def test_fdopen_failure_closes_fd_and_removes_temp(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = pinsites.tempfile.mkstemp
+    fds: list[int] = []
+
+    def record(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        fd, name = real(*args, **kwargs)
+        fds.append(fd)
+        return fd, name
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("fdopen failed")
+
+    monkeypatch.setattr(pinsites.tempfile, "mkstemp", record)
+    monkeypatch.setattr(pinsites.os, "fdopen", boom)
+    before = _snapshot(tree)
+    with pytest.raises(PinSiteError, match="fdopen failed"):
+        rewrite_pin(tree, OLD, NEW, MANIFEST)
+    assert _snapshot(tree) == before
+    assert list(tree.rglob(".pin-*")) == []
+    for fd in fds:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
+def test_write_failure_surfaces_as_pin_site_error(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise OSError("copymode failed")
+
+    monkeypatch.setattr(pinsites.shutil, "copymode", boom)
+    before = _snapshot(tree)
+    with pytest.raises(PinSiteError, match="copymode failed"):
+        rewrite_pin(tree, OLD, NEW, MANIFEST)
+    assert _snapshot(tree) == before
+    assert list(tree.rglob(".pin-*")) == []
+
+
+def test_read_oserror_becomes_pin_site_error(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = Path.read_bytes
+
+    def flaky(self: Path) -> bytes:
+        if self.name == "two.md":
+            raise PermissionError("denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    with pytest.raises(PinSiteError, match=r"b/two\.md.*denied"):
+        rewrite_pin(tree, OLD, NEW, MANIFEST)

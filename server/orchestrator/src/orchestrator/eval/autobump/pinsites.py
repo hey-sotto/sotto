@@ -291,9 +291,18 @@ def rewrite_pin(root: Path, old: str, new: str, manifest: dict[str, int]) -> lis
         for file, text in texts.items():
             fd, tmp = tempfile.mkstemp(dir=paths[file].parent, prefix=".pin-", suffix=".tmp")
             staged[file] = Path(tmp)
-            with os.fdopen(fd, "wb") as handle:
+            try:
+                handle = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with handle:
                 handle.write(text.replace(old_b, new_b))
             shutil.copymode(paths[file], tmp)
+    except OSError as exc:
+        for tmp_path in staged.values():
+            tmp_path.unlink(missing_ok=True)
+        raise PinSiteError(f"cannot stage the rewrite: {exc}") from exc
     except BaseException:
         for tmp_path in staged.values():
             tmp_path.unlink(missing_ok=True)
