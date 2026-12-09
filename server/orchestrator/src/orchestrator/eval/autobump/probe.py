@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from orchestrator.eval.autobump.services import Http, UrllibHttp, _NoRedirect, _require_loopback
+from orchestrator.eval.autobump.services import Http, NoRedirect, UrllibHttp, require_loopback
 from orchestrator.model.tags import canonical_tag
 from orchestrator.sidecar.client import SidecarClient
 
@@ -52,8 +52,8 @@ def post_json(
     Raises:
         ValueError: The URL is not plain http to a loopback host, or the answer is not an object.
     """
-    _require_loopback(url)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    require_loopback(url)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode(),
@@ -107,7 +107,7 @@ class LoopbackProbe:
         peer_id: Callable[[], str],
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        _require_loopback(orchestrator_url)
+        require_loopback(orchestrator_url)
         self._orch = orchestrator_url.rstrip("/")
         self._http = http or UrllibHttp()
         self._post = post

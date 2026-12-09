@@ -54,7 +54,7 @@ class Http(Protocol):
         ...
 
 
-def _require_loopback(url: str) -> None:
+def require_loopback(url: str) -> None:
     """Raise ValueError unless the URL is plain http to a loopback host."""
     try:
         parts = urllib.parse.urlsplit(url)
@@ -65,7 +65,7 @@ def _require_loopback(url: str) -> None:
         raise ValueError("only loopback http URLs are allowed")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse every redirect, so a loopback URL cannot lead off-host."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
@@ -88,8 +88,8 @@ class UrllibHttp:
         Raises:
             ValueError: When the URL is not plain http to a loopback host.
         """
-        _require_loopback(url)
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        require_loopback(url)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         with opener.open(url, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
 
@@ -215,7 +215,7 @@ class OllamaClient:
     """
 
     def __init__(self, base_url: str, http: Http, timeout: float = 10.0) -> None:
-        _require_loopback(base_url)
+        require_loopback(base_url)
         self._base = base_url.rstrip("/")
         self._http = http
         self._timeout = timeout

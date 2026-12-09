@@ -274,7 +274,9 @@ def load_config_from(repo_dir: Path, run: Runner) -> Config:
         The config.
     """
     if (repo_dir / ".git").exists():
-        run(["git", "fetch", "--quiet", "origin", "main"], cwd=repo_dir)
+        fetched = run(["git", "fetch", "--quiet", "origin", "main"], cwd=repo_dir)
+        if fetched.returncode != 0:
+            log.warning("origin/main could not be fetched; using the last fetched config")
     text = _show_origin_main(run, repo_dir, _CONFIG_REL)
     if text is None:
         return load_config(config_path())
@@ -333,7 +335,8 @@ def engine_url(home: Path) -> str:
             return OLLAMA_URL
     except ValueError:
         return OLLAMA_URL
-    return f"http://{parts.hostname}:{parts.port}"
+    host = f"[{parts.hostname}]" if ":" in (parts.hostname or "") else parts.hostname
+    return f"http://{host}:{parts.port}"
 
 
 def ensure_clone(run: Runner, repo_dir: Path, remote: str) -> bool:
@@ -522,7 +525,7 @@ def build_runtime(environ: Mapping[str, str] | None = None) -> Runtime:
 
 def _plain_version(text: str) -> str:
     if not _VERSION.fullmatch(text):
-        raise argparse.ArgumentTypeError("must look like 0.41.2")
+        raise argparse.ArgumentTypeError("must look like X.Y.Z")
     return text
 
 
@@ -850,6 +853,7 @@ def _accept_locked(rt: Runtime, gh: GitHub, wanted: str | None) -> int:
     root = rt.env.state_dir / "accept" / f"ollama-{version}"
     shutil.rmtree(root, ignore_errors=True)
     root.parent.mkdir(parents=True, exist_ok=True)
+    made_branch = False  # the local branch is only ours to delete once `worktree add -B` made it
     try:
         if run(["git", "fetch", "--quiet", "origin", branch], cwd=repo).returncode != 0:
             _say("autobump accept: the branch could not be fetched")
@@ -860,6 +864,7 @@ def _accept_locked(rt: Runtime, gh: GitHub, wanted: str | None) -> int:
         if made.returncode != 0:
             _say("autobump accept: the worktree could not be made")
             return EXIT_FAILURE
+        made_branch = True
         head = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=root)
         if head.returncode != 0 or head.output.strip() != branch:
             _say("autobump accept: the worktree is not on the autobump branch")
@@ -922,7 +927,8 @@ def _accept_locked(rt: Runtime, gh: GitHub, wanted: str | None) -> int:
     finally:
         with contextlib.suppress(Exception):
             run(["git", "worktree", "remove", "--force", str(root)], cwd=repo)
-            run(["git", "branch", "-D", branch], cwd=repo)
+            if made_branch:
+                run(["git", "branch", "-D", branch], cwd=repo)
         shutil.rmtree(root, ignore_errors=True)
 
 

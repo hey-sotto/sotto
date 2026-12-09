@@ -27,6 +27,7 @@ from orchestrator.eval.autobump.anchor import build_anchor
 from orchestrator.eval.autobump.config import Config
 from orchestrator.eval.autobump.github import GitHub, GitHubError, RawResponse
 from orchestrator.eval.autobump.runner import RunResult
+from orchestrator.eval.autobump.services import OllamaClient, UrllibHttp
 from orchestrator.eval.autobump.state import PAUSE_REASON_CODES, set_paused
 from orchestrator.eval.autobump.switcher import SwitchResult
 from orchestrator.eval.autobump.tend import TendResult
@@ -656,6 +657,27 @@ def test_accept_stops_when_a_baseline_is_missing(rig: WeeklyRig, make_report: Ma
     assert rig.git.anchors == [] and rig.push_run.pushes == []
 
 
+def test_accept_keeps_the_local_branch_when_it_never_made_the_worktree(
+    rig: WeeklyRig, make_report: MakeReport
+) -> None:
+    rig.git = AcceptRunner(make_report)
+    rig.git.fetch_rc = 1
+    rig.transport.handler = _pr_listing(BRANCH)
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 1
+    assert rig.git.ran("git", "branch", "-D") == []
+
+
+def test_the_version_hint_holds_no_number(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["run", "--version", "bad", "--force"])
+    assert not re.search(r"\d+\.\d+\.\d+", capsys.readouterr().err)
+
+
+def test_the_env_example_says_when_to_set_the_sidecar_socket() -> None:
+    text = (REPO_ROOT / "deploy" / "mac-mini" / "sotto-mini.env.example").read_text()
+    assert "SOTTO_SIDECAR_SOCKET" in text
+
+
 def _fork_listing(head: Any) -> Any:
     def handler(method: str, path: str, body: Any) -> tuple[int, Any]:
         if method == "GET" and "pulls?state=open" in path:
@@ -980,6 +1002,11 @@ def test_the_engine_address_follows_the_live_agent_plist(
         plistlib.dumps({"EnvironmentVariables": {"OLLAMA_HOST": "http://example.invalid:1"}})
     )
     assert cli.engine_url(home) == cli.OLLAMA_URL  # a non-loopback host is ignored
+    (agents / f"{label}.plist").write_bytes(
+        plistlib.dumps({"EnvironmentVariables": {"OLLAMA_HOST": "[::1]:11434"}})
+    )
+    assert cli.engine_url(home) == "http://[::1]:11434"
+    OllamaClient(cli.engine_url(home), UrllibHttp())  # a valid loopback address, no ValueError
     assert cli.engine_url(tmp_path / "nobody") == cli.OLLAMA_URL
 
 
@@ -1010,7 +1037,7 @@ def test_recommended_model_comes_from_origin_main_then_the_data_dir_then_the_def
 
 
 def test_config_is_read_from_origin_main_after_a_fetch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     cfg_text = (ORCH_ROOT / "eval" / "autobump" / "config.json").read_text(encoding="utf-8")
     packaged = tmp_path / "data" / "autobump"
@@ -1029,7 +1056,9 @@ def test_config_is_read_from_origin_main_after_a_fetch(
     assert [c[1] for c in calls] == ["fetch", "show"]
     # No clone, or origin/main unreadable: the packaged copy.
     assert cli.load_config_from(tmp_path / "none", run).enabled is False
-    assert cli.load_config_from(clone, lambda *a, **k: RunResult(1, "")).enabled is False
+    with caplog.at_level("WARNING"):
+        assert cli.load_config_from(clone, lambda *a, **k: RunResult(1, "")).enabled is False
+    assert any("could not be fetched" in r.getMessage() for r in caplog.records)
 
 
 def test_ensure_clone_clones_once_with_a_safe_command(tmp_path: Path) -> None:
