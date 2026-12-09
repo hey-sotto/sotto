@@ -9,11 +9,13 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from orchestrator.eval.baseline import to_json
+from orchestrator.eval.comparison_build import PINNED_ENGINE
 from orchestrator.eval.separation import load_scored_entities
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.types import (
@@ -124,15 +126,20 @@ def test_init_creates_layout(tmp_path, monkeypatch):
     assert "## Current context" in (run / "core_prompt.md").read_text()
 
 
+def test_script_pin_matches_the_comparison_pin():
+    """The script keeps its own pin copy; a bump must move both (#53)."""
+    assert _load("prompt_notes_tune").PINNED_ENGINE == PINNED_ENGINE
+
+
 def test_init_refuses_an_unpinned_engine(tmp_path, monkeypatch):
     mod = _load("prompt_notes_tune")
     monkeypatch.setattr(
         mod, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": "0.32.14"}
     )
-    with pytest.raises(SystemExit, match=r"0\.40\.21"):
+    with pytest.raises(SystemExit, match=re.escape(mod.PINNED_ENGINE)):
         mod.main(["init", "--model", "m:1", "--runs-root", str(tmp_path)])
     assert not (tmp_path / "m_1").exists()
-    with pytest.raises(SystemExit, match=r"0\.40\.21"):
+    with pytest.raises(SystemExit, match=re.escape(mod.PINNED_ENGINE)):
         mod.main(
             ["init", "--model", "m:1", "--runs-root", str(tmp_path), "--allow-engine", "0.33.0"]
         )
