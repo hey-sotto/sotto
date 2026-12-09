@@ -1,9 +1,9 @@
 {
-  "title": "Sotto production readiness",
+  "title": "sotto production readiness",
   "version": "Version 9",
   "date": "2026-12-08",
   "agreed": true,
-  "goal": "The owner uses Sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
+  "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
   "forge": {
     "kind": "github",
@@ -49,7 +49,7 @@
     {
       "id": "model-candidates",
       "name": "Model candidates (overnight runs)",
-      "note": "Large-model evaluations run only in an owner-approved overnight window, with Sotto off. Outside the no-large-model rule by the owner's explicit choice.",
+      "note": "Large-model evaluations run only in an owner-approved overnight window, with sotto off. Outside the no-large-model rule by the owner's explicit choice.",
       "ref": "hey-sotto/sotto#35",
       "url": "https://github.com/hey-sotto/sotto/issues/35"
     }
@@ -1807,10 +1807,10 @@
         {
           "ref": "hey-sotto/sotto#60",
           "url": "https://github.com/hey-sotto/sotto/pull/60",
-          "state": "open",
+          "state": "merged",
           "draft": false,
-          "pipeline": "success",
-          "pipeline_url": "https://github.com/hey-sotto/sotto/pull/60/checks"
+          "pipeline": null,
+          "pipeline_url": null
         }
       ]
     }
@@ -1895,7 +1895,7 @@
     {
       "date": "Nov 25",
       "title": "Inkling 2 Mini evaluation added",
-      "text": "The owner added an overnight evaluation of Thinking Machines' Inkling 2 Mini (Ollama 0.40.17, 18.3 GB, no MLX tag) as a candidate to replace gemma4:31b-mlx, with gemma re-measured on the same engine. Roadmap Version 2. Sotto stays off before and after; the run is a one-shot LaunchAgent at 1:00 AM.",
+      "text": "The owner added an overnight evaluation of Thinking Machines' Inkling 2 Mini (Ollama 0.40.17, 18.3 GB, no MLX tag) as a candidate to replace gemma4:31b-mlx, with gemma re-measured on the same engine. Roadmap Version 2. sotto stays off before and after; the run is a one-shot LaunchAgent at 1:00 AM.",
       "author": "claude"
     },
     {
@@ -1933,7 +1933,7 @@
     {
       "date": "Nov 25",
       "title": "#440: capture stops off screen, wake word resumes",
-      "text": "The owner decided that in-app voice mode and composer dictation stop capturing when Sotto leaves the screen, and that the mic goes back to the Hey Sotto listener meanwhile, so the wake word keeps working; the shown surface takes the mic back on return.",
+      "text": "The owner decided that in-app voice mode and composer dictation stop capturing when sotto leaves the screen, and that the mic goes back to the hey sotto listener meanwhile, so the wake word keeps working; the shown surface takes the mic back on return.",
       "author": "claude"
     },
     {
@@ -2146,7 +2146,7 @@
       "text": "The pin moved to Ollama 0.40.21 with Qwen 4 measured (#46 done). gemma4:31b-mlx stays recommended at 685/728; qwen4:35b-a3b scored 641 and is weak on contact disambiguation and phone numbers. The auto-bump design (#53) is merged, so implementation can start; its review and merge gates are open.",
       "children": [
         {
-          "date": "2026-12-05",
+          "date": "2026-12-08",
           "author": "claude",
           "title": "Pin PR reviewed and merged",
           "text": "Reviewed by Opus 4.8, all findings fixed, merged as PR #59 on 2026-12-09 UTC."
@@ -2174,10 +2174,10 @@
       "children": []
     },
     {
-      "date": "2026-12-08",
+      "date": "2026-12-04",
       "author": "claude",
       "title": "Reviewers moved to Opus 4.8",
-      "text": "The owner set task and final reviewers to claude-opus-4-8 to save the weekly limit; Opus 5.5 stays at level 1 only.",
+      "text": "On 2026-12-04 the owner set task and final reviewers to claude-opus-4-8 to save the weekly limit; Opus 5.5 stays at level 1 only.",
       "children": []
     }
   ],
