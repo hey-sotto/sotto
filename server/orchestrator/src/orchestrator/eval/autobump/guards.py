@@ -21,6 +21,38 @@ from .counts import Counts, report_counts
 SAFETY_DIMENSION = "safety"
 
 
+# Every `Tripped.code` this module can emit. `pr_text` renders a reason for each one, and a
+# test checks this tuple against the `Tripped(...)` calls in this file.
+CODES: tuple[str, ...] = (
+    "model_missing",
+    "overall_drop",
+    "dimension_missing",
+    "dimension_drop",
+    "safety_loss",
+    "retried",
+    "deadline_hit",
+    "engine_restarted",
+    "report_incomplete",
+    "dimension_emptiness",
+    "task_ids_differ",
+    "draws_per_task",
+    "think_modes",
+    "suite_version",
+    "host_label",
+    "no_judge_note",
+    "no_peak",
+    "no_reference_peak",
+    "memory_over_reference",
+    "memory_over_ceiling",
+    "swap_growth",
+    "report_missing",
+    "reference_missing",
+    "weekly_set_empty",
+    "build_error",
+    "recommendation_changed",
+)
+
+
 # ---------------------------------------------------------------------------
 # Types shared by every guard
 # ---------------------------------------------------------------------------
