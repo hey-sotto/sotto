@@ -57,7 +57,7 @@ def _parse_published(value: object) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        when = datetime.fromisoformat(value)
     except ValueError:
         return None
     if when.tzinfo is None:
@@ -87,7 +87,7 @@ def _candidate(release: object) -> tuple[tuple[int, int, int], Candidate] | None
         match = _DIGEST.fullmatch(digest) if isinstance(digest, str) else None
         url = asset.get("browser_download_url")
         if match is None or not isinstance(url, str) or not url:
-            return None
+            continue
         return parsed, Candidate(tag[1:], when, url, match.group(1).lower())
     return None
 

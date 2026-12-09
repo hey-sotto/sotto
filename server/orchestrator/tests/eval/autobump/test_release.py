@@ -196,3 +196,33 @@ def test_non_dict_entries_are_skipped() -> None:
     got = _pick(["junk", None, 7, [], bad_asset, _rel()])
     assert got is not None
     assert got.version == "0.95.0"
+
+
+def test_bad_duplicate_asset_does_not_hide_a_valid_one() -> None:
+    release = _rel()
+    bad = dict(release["assets"][0], digest="sha256:zz")
+    release["assets"].insert(0, bad)
+    got = _pick([release])
+    assert got is not None
+    assert got.sha256 == "ab" * 32
+
+
+def test_bad_url_duplicate_asset_does_not_hide_a_valid_one() -> None:
+    release = _rel()
+    release["assets"].insert(0, dict(release["assets"][0], browser_download_url=""))
+    assert _pick([release]) is not None
+
+
+def test_all_matching_assets_bad_is_not_a_candidate() -> None:
+    release = _rel()
+    release["assets"] = [
+        dict(release["assets"][0], digest="sha256:zz"),
+        dict(release["assets"][0], browser_download_url=None),
+    ]
+    assert _pick([release]) is None
+
+
+def test_trailing_z_timestamp_parses_as_utc() -> None:
+    got = _pick([_rel(published_at="2026-11-20T09:00:00Z")])
+    assert got is not None
+    assert got.published_at == datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
