@@ -121,9 +121,8 @@ class Launchctl:
     def _do(self, verb: str, *args: str) -> None:
         result = self._run(["launchctl", verb, *args])
         if result.returncode != 0:
-            raise RuntimeError(
-                f"launchctl {verb} failed ({result.returncode}): {result.output[:200]}"
-            )
+            # The output is left out: a submit failure can echo the job environment.
+            raise RuntimeError(f"launchctl {verb} failed ({result.returncode})")
 
     def stop(self, label: str) -> None:
         """Unload an agent (`bootout`) so it stops and is not restarted.
@@ -276,7 +275,7 @@ def parse_footprint(output: str) -> int | None:
         return None
     try:
         return int(float(match.group(1)) * _UNITS[match.group(2)])
-    except (ValueError, OverflowError):
+    except OverflowError:  # huge input makes float() inf; the regex rules out ValueError
         return None
 
 
@@ -307,7 +306,7 @@ def parse_swap_used(output: str) -> int:
         return 0
     try:
         return int(float(match.group(1)) * _SWAP_UNITS[match.group(2)])
-    except (ValueError, OverflowError):
+    except OverflowError:  # huge input makes float() inf; the regex rules out ValueError
         return 0
 
 

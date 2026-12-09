@@ -109,10 +109,11 @@ def test_launchctl_loaded_and_list_labels() -> None:
 
 
 def test_launchctl_failure_raises_and_error_omits_env_values() -> None:
-    ctl = Launchctl(FakeRunner(lambda argv: RunResult(5, "boom")), uid=501)
+    marker = "hunter2-marker"
+    ctl = Launchctl(FakeRunner(lambda argv: RunResult(5, f"failed: {' '.join(argv)}")), uid=501)
     with pytest.raises(RuntimeError, match="submit") as info:
-        ctl.submit_candidate("com.example.c", "/opt/o/ollama", {"OLLAMA_HOST": "hunter2-value"})
-    assert "hunter2-value" not in str(info.value)
+        ctl.submit_candidate("com.example.c", "/opt/o/ollama", {"OLLAMA_HOST": marker})
+    assert marker not in str(info.value)
 
 
 def test_live_env_read_from_plist(tmp_path: Path) -> None:
@@ -402,3 +403,24 @@ def test_all_pids_failing_is_not_a_reading() -> None:
     assert s.valid is False
     assert sampler.peak == 0
     assert sampler.source == "none"
+
+
+def test_live_env_secret_filter_is_case_insensitive_and_prefix_is_case_sensitive(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ollama.plist"
+    env = {
+        "OLLAMA_api_token": "a",
+        "OLLAMA_Secret_Thing": "b",
+        "OLLAMA_Pass_Word": "c",  # not a secret word once split; kept
+        "ollama_keep_alive": "d",  # prefix match is case-sensitive: dropped
+        "OLLAMA_KEEP_ALIVE": "-1",
+    }
+    path.write_bytes(plistlib.dumps({"EnvironmentVariables": env}))
+    assert live_env_from_plist(path) == {"OLLAMA_Pass_Word": "c", "OLLAMA_KEEP_ALIVE": "-1"}
+
+
+def test_parse_huge_numbers_do_not_raise() -> None:
+    huge = "9" * 400
+    assert parse_footprint(f"Footprint: {huge} MB") is None
+    assert parse_swap_used(f"used = {huge} M") == 0
