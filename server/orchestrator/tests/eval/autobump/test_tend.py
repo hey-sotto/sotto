@@ -61,6 +61,7 @@ class World:
         self.fail_status: int | None = None
         self.fail_label = False
         self.oversize = False
+        self.contents_override: Any = None
         self.page_one: list[dict[str, Any]] = []
         self.transport = RecordingTransport(self.handle)
         self.gh = GitHub(self.transport, Secret(TOKEN_VALUE), run=FakeRun(), repo_dir=Path("/w"))
@@ -110,6 +111,8 @@ class World:
             return 200, {"files": [{"filename": f} for f in self.commit_files.get(sha, [])]}
         if path.startswith(f"{REPO}/contents/"):
             name = path.split("?")[0].removeprefix(f"{REPO}/contents/")
+            if self.contents_override is not None:
+                return 200, self.contents_override
             if self.oversize:
                 return 200, {"encoding": "none", "content": "", "size": 5_000_000}
             data = FILES[name]
@@ -401,6 +404,7 @@ def test_unpushed_result_is_retried(rig: Rig, world: World) -> None:
                 "body": "body text",
                 "guards": asdict(guards),
                 "content_hash": "abc",
+                "base_sha": BASE,
             }
         )
     )
@@ -413,6 +417,26 @@ def test_unpushed_result_is_retried(rig: Rig, world: World) -> None:
     after = rig.store.load()
     assert after.unpushed_result is None
     assert after.attempted["0.41.9"] == "pr_guards_passed"
+    assert after.pending_merge[99].base_sha == BASE
+
+
+def test_unpushed_result_in_the_old_shape_retries_without_a_fork_point(
+    rig: Rig, world: World
+) -> None:
+    rig.store.save(
+        State(
+            unpushed_result={
+                "version": "0.41.9",
+                "body": "b",
+                "guards": {"passed": True, "tripped": [], "notices": []},
+                "content_hash": "abc",
+            }
+        )
+    )
+    run(rig, world)
+    after = rig.store.load()
+    assert after.unpushed_result is None
+    assert after.pending_merge[99].base_sha is None
 
 
 def test_unpushed_result_stays_when_the_push_fails(rig: Rig, world: World) -> None:
@@ -432,3 +456,64 @@ def test_unpushed_result_stays_when_the_push_fails(rig: Rig, world: World) -> No
     run(rig, world)
     assert rig.store.load().unpushed_result is not None
     assert not any(w[1] == f"{REPO}/pulls" for w in world.writes())
+
+
+def flag_world(rig: Rig, world: World) -> None:
+    pending(rig)
+    world.mergeable_state = "behind"
+    world.commit_files[MAIN_NEW] = [CHANGED]
+
+
+def test_flagging_a_pr_notifies_once(rig: Rig, world: World) -> None:
+    flag_world(rig, world)
+    run(rig, world)
+    run(rig, world)
+    assert rig.notes.reasons == ["needs_review"]
+
+
+def test_flagged_pr_is_escalated_after_the_stale_window_even_with_green_checks(
+    rig: Rig, world: World
+) -> None:
+    flag_world(rig, world)
+    world.created_at = rig.clock.now() - timedelta(days=6)
+    run(rig, world)
+    run(rig, world)
+    assert rig.notes.reasons == ["needs_review", "stale_pr"]
+    assert not any(
+        w[1] == f"{REPO}/issues/{PR}/comments" and "5 days" in str(w[2]) for w in world.writes()
+    )
+
+
+def test_contents_response_that_is_not_an_object_never_matches(rig: Rig, world: World) -> None:
+    pending(rig)
+    world.contents_override = [{"name": "dir"}]
+    run(rig, world)
+    assert not any(w[1].endswith("/merge") for w in world.writes())
+
+
+def test_non_list_markers_are_treated_as_empty(rig: Rig, world: World) -> None:
+    rig.store.save(
+        State(
+            shadow_completed=3,
+            pending_merge={PR: PendingMerge("{}", GOOD_HASH, BASE)},
+            extra={"stale_commented": "oops", "review_labeled": 5, "review_commented": {}},
+        )
+    )
+    world.mergeable_state = "behind"
+    world.commit_files[MAIN_NEW] = [CHANGED]
+    run(rig, world)
+    assert PR not in rig.store.load().pending_merge
+    assert rig.store.load().extra["review_labeled"] == [PR]
+
+
+@pytest.mark.parametrize(("count", "complete"), [(300, True), (301, False)])
+def test_exactly_three_full_pages_count_as_complete(
+    rig: Rig, world: World, count: int, complete: bool
+) -> None:
+    world.pr_files = [{"filename": f"f{i}", "status": "modified"} for i in range(count)]
+    paths = tend_mod.default_allowed_paths(world.gh)
+    if complete:
+        assert len(paths(PR)) >= count
+    else:
+        with pytest.raises(ValueError):
+            paths(PR)

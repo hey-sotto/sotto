@@ -67,9 +67,11 @@ MAX_COMMITS = 60
 OVERSIZE = b"\x00oversize\x00"
 MAX_PAGES = 3
 PER_PAGE = 100
+NOTIFIED_KEY = "review_notified"
+NEEDS_REVIEW_REASON = "needs_review"
 LABELED_KEY = "review_labeled"
 COMMENTED_KEY = "review_commented"
-MARKER_KEYS = (STALE_KEY, LABELED_KEY, COMMENTED_KEY)
+MARKER_KEYS = (STALE_KEY, LABELED_KEY, COMMENTED_KEY, NOTIFIED_KEY)
 
 Status = Literal[
     "done",
@@ -135,7 +137,9 @@ def _paged(gh: GitHub, path: str) -> _Listing:
         items += batch
         if len(batch) < PER_PAGE:
             return _Listing(items, False, headers)
-    return _Listing(items, True, headers)
+    # Every page was full: the list is cut short only when one more page has something in it.
+    more = gh.get(f"{path}{joiner}per_page={PER_PAGE}&page={MAX_PAGES + 1}").body or []
+    return _Listing(items, bool(more), headers)
 
 
 def _pr_files(gh: GitHub, number: int) -> list[dict[str, Any]]:
@@ -185,8 +189,8 @@ def default_allowlisted_files(gh: GitHub) -> FilesFn:
             if item.get("status") == "removed":
                 continue
             name = str(item["filename"])
-            body = gh.get(f"{REPO_PREFIX}contents/{name}?ref={sha}").body or {}
-            if body.get("encoding") != "base64":
+            body = gh.get(f"{REPO_PREFIX}contents/{name}?ref={sha}").body
+            if not isinstance(body, dict) or body.get("encoding") != "base64":
                 # Too large for the contents API (over 1 MB): no bytes, so it can never match
                 # the recorded hash and the merge gate stays closed.
                 out[name] = OVERSIZE + name.encode()
@@ -268,7 +272,8 @@ def _retry_unpushed(env: AutobumpEnv, gh: GitHub, state: State) -> bool:
     """Push a stored unpushed result and open its pull request. Keeps it on any failure.
 
     The stored object has `version`, `body`, `guards` (the `GuardResult` fields) and
-    `content_hash`.
+    `content_hash`, plus `base_sha` (the main tip the branch was cut from). A stored result
+    without `base_sha` still retries; the PR then goes to review when it falls behind.
     """
     stored = state.unpushed_result
     if stored is None:
@@ -291,6 +296,7 @@ def _retry_unpushed(env: AutobumpEnv, gh: GitHub, state: State) -> bool:
             guards=guards,
             content_hash=str(stored["content_hash"]),
             state=state,
+            base_sha=stored.get("base_sha"),
         )
     except AuthError:
         raise
@@ -307,12 +313,18 @@ def _is_stale(info: dict[str, Any], now: datetime) -> bool:
     return now - created > STALE_AFTER
 
 
+def _markers(state: State, key: str) -> list[int]:
+    """The marker list for a key; a stored value that is not a list counts as empty."""
+    value = state.extra.get(key)
+    return value if isinstance(value, list) else []
+
+
 def _marked(state: State, key: str, number: int) -> bool:
-    return number in state.extra.get(key, [])
+    return number in _markers(state, key)
 
 
 def _mark(env: AutobumpEnv, state: State, key: str, number: int) -> None:
-    state.extra.setdefault(key, []).append(number)
+    state.extra[key] = [*_markers(state, key), number]
     env.state.save(state)
 
 
@@ -328,6 +340,9 @@ def _flag_for_review(env: AutobumpEnv, gh: GitHub, state: State, number: int) ->
     if not _marked(state, COMMENTED_KEY, number):
         gh.post(f"{REPO_PREFIX}issues/{number}/comments", {"body": render_needs_review_comment()})
         _mark(env, state, COMMENTED_KEY, number)
+    if not _marked(state, NOTIFIED_KEY, number):
+        env.notify(NEEDS_REVIEW_REASON)
+        _mark(env, state, NOTIFIED_KEY, number)
     state.pending_merge.pop(number, None)
     env.state.save(state)
 
@@ -374,15 +389,18 @@ def _tend_pr(
         gh.put(f"{REPO_PREFIX}pulls/{number}/update-branch", {"expected_head_sha": head_sha})
         result.updated.append(number)
         return
-    done = state.extra.setdefault(STALE_KEY, [])
-    if (
-        number not in done
-        and _is_stale(info, env.clock.now())
-        and not required_checks_green(gh, str((info.get("head") or {}).get("sha", "")))
-    ):
+    if _marked(state, STALE_KEY, number) or not _is_stale(info, env.clock.now()):
+        return
+    head = str((info.get("head") or {}).get("sha", ""))
+    if _marked(state, LABELED_KEY, number):
+        # Flagged for review and still open after the window: ask for attention, no new comment
+        # (the comment text is about failing checks).
+        _mark(env, state, STALE_KEY, number)
+        env.notify(STALE_REASON)
+        result.stale.append(number)
+    elif not required_checks_green(gh, head):
         gh.post(f"{REPO_PREFIX}issues/{number}/comments", {"body": render_stale_comment()})
-        done.append(number)
-        env.state.save(state)
+        _mark(env, state, STALE_KEY, number)
         env.notify(STALE_REASON)
         result.stale.append(number)
 
@@ -420,8 +438,8 @@ def _work(
     numbers = _open_autobump_prs(gh)
     pruned = False
     for key in MARKER_KEYS:  # forget pull requests that are gone
-        kept = [n for n in state.extra.get(key, []) if n in numbers]
-        if kept != state.extra.get(key, []):
+        kept = [n for n in _markers(state, key) if n in numbers]
+        if key in state.extra and kept != state.extra[key]:
             state.extra[key] = kept
             pruned = True
     if pruned:
