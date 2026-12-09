@@ -117,7 +117,7 @@ def test_pass_labels_and_records_pending_merge_and_does_not_merge() -> None:
     gh, t = make()
     state = State()
     result = open_pr(
-        gh, version="0.40.21", body="body text", guards=PASSED, content_hash="abc", state=state
+        gh, version="0.41.7", body="body text", guards=PASSED, content_hash="abc", state=state
     )
     assert result.opened and result.number == 101
     assert labels_posted(t) == ["version:patch", "autobump:guards-passed"]
@@ -127,9 +127,9 @@ def test_pass_labels_and_records_pending_merge_and_does_not_merge() -> None:
     create = next(c for c in t.calls if c[0] == "POST" and c[1].endswith("/pulls"))
     sent = json.loads(create[3] or b"")
     assert sent["base"] == "main"
-    assert sent["head"] == "autobump/ollama-0.40.21"
+    assert sent["head"] == "autobump/ollama-0.41.7"
     assert sent["body"] == "body text"
-    assert sent["title"].startswith("chore(eval): pin the engine to Ollama 0.40.21")
+    assert sent["title"].startswith("chore(eval): pin the engine to Ollama 0.41.7")
     for _method, path in t.paths:
         assert "/merge" not in path
     for _, _, _, body in t.calls:
@@ -140,7 +140,7 @@ def test_trip_labels_comments_and_records_no_pending_merge() -> None:
     gh, t = make()
     state = State()
     result = open_pr(
-        gh, version="0.40.21", body="b", guards=TRIPPED, content_hash="abc", state=state
+        gh, version="0.41.7", body="b", guards=TRIPPED, content_hash="abc", state=state
     )
     assert result.opened
     assert labels_posted(t) == ["version:patch", REVIEW_LABEL]
@@ -153,36 +153,36 @@ def test_trip_labels_comments_and_records_no_pending_merge() -> None:
 def test_second_run_same_version_opens_nothing() -> None:
     gh, t = make()
     state = State()
-    open_pr(gh, version="0.40.21", body="b", guards=PASSED, content_hash="h", state=state)
-    assert already_attempted(state, "0.40.21")
+    open_pr(gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=state)
+    assert already_attempted(state, "0.41.7")
     before = len(t.calls)
-    again = open_pr(gh, version="0.40.21", body="b", guards=PASSED, content_hash="h", state=state)
+    again = open_pr(gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=state)
     assert not again.opened and again.skipped
     assert len(t.calls) == before
-    assert not already_attempted(state, "0.40.22")
+    assert not already_attempted(state, "0.41.8")
 
 
 def test_already_attempted_reads_any_state_entry() -> None:
-    assert already_attempted(State(attempted={"0.40.21": "failed"}), "0.40.21")
+    assert already_attempted(State(attempted={"0.41.7": "failed"}), "0.41.7")
 
 
 def test_newer_version_closes_older_pr() -> None:
     def handler(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
         if method == "GET" and "/pulls" in path:
             return 200, [
-                {"number": 7, "head": {"ref": "autobump/ollama-0.40.20", "repo": REPO_FULL}},
+                {"number": 7, "head": {"ref": "autobump/ollama-0.41.6", "repo": REPO_FULL}},
                 {"number": 8, "head": {"ref": "feat/other", "repo": REPO_FULL}},
-                {"number": 9, "head": {"ref": "autobump/ollama-0.40.30", "repo": REPO_FULL}},
+                {"number": 9, "head": {"ref": "autobump/ollama-0.41.30", "repo": REPO_FULL}},
                 {
                     "number": 10,
-                    "head": {"ref": "autobump/ollama-0.40.19", "repo": {"full_name": "x/y"}},
+                    "head": {"ref": "autobump/ollama-0.41.5", "repo": {"full_name": "x/y"}},
                 },
             ]
         return 200, {}
 
     gh, t = make(handler)
     state = State(pending_merge={7: PendingMerge("{}", "h"), 9: PendingMerge("{}", "h")})
-    closed = supersede(gh, state, "0.40.21")
+    closed = supersede(gh, state, "0.41.7")
     assert closed == [7]
     assert ("PATCH", f"{REPO}/pulls/7") in t.paths
     patch = next(c for c in t.calls if c[0] == "PATCH")
@@ -197,7 +197,7 @@ REPO_FULL = {"full_name": "hey-sotto/sotto"}
 
 def test_labels_go_through_issues_api() -> None:
     gh, t = make()
-    open_pr(gh, version="0.40.21", body="b", guards=PASSED, content_hash="h", state=State())
+    open_pr(gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=State())
     label_calls = [p for _, p in t.paths if "label" in p]
     assert label_calls and all(p == f"{REPO}/issues/101/labels" for p in label_calls)
     assert not any("/pulls/101/labels" in p for _, p in t.paths)
@@ -214,7 +214,7 @@ def test_failed_label_leaves_no_pending_merge() -> None:
     gh, _ = make(handler)
     state = State()
     with pytest.raises(GitHubError):
-        open_pr(gh, version="0.40.21", body="b", guards=PASSED, content_hash="h", state=state)
+        open_pr(gh, version="0.41.7", body="b", guards=PASSED, content_hash="h", state=state)
     assert state.pending_merge == {}
 
 
@@ -241,8 +241,8 @@ def test_client_exposes_no_merge_call() -> None:
 def test_token_only_in_authorization_header_and_never_elsewhere(tmp_path: Path) -> None:
     gh, t = make()
     state = State()
-    open_pr(gh, version="0.40.21", body="b", guards=TRIPPED, content_hash="h", state=state)
-    supersede(gh, state, "0.40.22")
+    open_pr(gh, version="0.41.7", body="b", guards=TRIPPED, content_hash="h", state=state)
+    supersede(gh, state, "0.41.8")
     for _method, url, headers, body in t.calls:
         assert TOKEN_VALUE not in url
         assert TOKEN_VALUE not in (body or b"").decode()
@@ -324,13 +324,13 @@ def test_missing_expiry_header_on_first_call_raises_shape_error() -> None:
         "main",
         "feat/x",
         "autobump/ollama-0.40",
-        "autobump/ollama-0.40.21-rc1",
-        "autobump/ollama-0.40.21\n",
-        "autobump/ollama-0.40.21 --force",
-        "refs/heads/autobump/ollama-0.40.21",
-        "+autobump/ollama-0.40.21",
-        "autobump/ollama-0.40.21:main",
-        "xautobump/ollama-0.40.21",
+        "autobump/ollama-0.41.7-rc1",
+        "autobump/ollama-0.41.7\n",
+        "autobump/ollama-0.41.7 --force",
+        "refs/heads/autobump/ollama-0.41.7",
+        "+autobump/ollama-0.41.7",
+        "autobump/ollama-0.41.7:main",
+        "xautobump/ollama-0.41.7",
         "",
     ],
 )
@@ -345,13 +345,13 @@ def test_push_refused_outside_autobump_prefix(branch: str) -> None:
 def test_push_keeps_token_off_argv_and_in_child_env_only() -> None:
     run = FakeRun(RunResult(0, f"to origin {TOKEN_VALUE}"))
     gh, _ = make(run=run)
-    outcome = gh.push_branch("autobump/ollama-0.40.21")
+    outcome = gh.push_branch("autobump/ollama-0.41.7")
     argv, cwd, env, stdin = run.calls[0]
     assert argv == [
         "git",
         "push",
         "origin",
-        "refs/heads/autobump/ollama-0.40.21:refs/heads/autobump/ollama-0.40.21",
+        "refs/heads/autobump/ollama-0.41.7:refs/heads/autobump/ollama-0.41.7",
     ]
     assert cwd == Path("/work/repo")
     assert stdin is None
@@ -371,14 +371,14 @@ def test_push_keeps_token_off_argv_and_in_child_env_only() -> None:
 def test_push_failure_reports_without_token() -> None:
     run = FakeRun(RunResult(1, "denied"))
     gh, _ = make(run=run)
-    outcome = gh.push_branch("autobump/ollama-0.40.21")
+    outcome = gh.push_branch("autobump/ollama-0.41.7")
     assert not outcome.ok and outcome.returncode == 1
 
 
 def test_push_without_runner_is_an_error() -> None:
     gh, _ = make()
     with pytest.raises(RuntimeError):
-        gh.push_branch("autobump/ollama-0.40.21")
+        gh.push_branch("autobump/ollama-0.41.7")
 
 
 # --- production transport (injected opener only) ---------------------------------------------
