@@ -567,3 +567,40 @@ def test_system_exit_in_the_worker_is_a_failed_attempt_and_restore_runs(
     assert result.aborted == "models_failed"
     assert rig.launchctl.loaded == {OLLAMA, ORCH, SIDECAR}
     assert not rig.lock_path.exists()
+
+
+def test_window_adopts_a_held_lock_and_releases_only_what_it_acquired(
+    rig: Rig, make_report: MakeReport
+) -> None:
+    handle = lock.acquire(
+        rig.lock_path,
+        phase="finishing",
+        deadline=rig.clock.now() + timedelta(hours=12),
+        proc=rig.proc,
+    )
+    phases: list[str | None] = []
+
+    def peek(op: str, label: str) -> None:
+        info = lock.read(rig.lock_path)
+        phases.append(info.phase if info else None)
+
+    rig.launchctl.on_call = peek
+    result = rig.go(Suite(make_report), [RECOMMENDED], lock=handle)
+    assert result.aborted is None
+    assert phases and None not in phases  # the file never disappeared mid-run
+    assert rig.lock_path.exists()  # the caller owns it and releases it
+    handle.release()
+    assert not rig.lock_path.exists()
+
+
+def test_window_with_a_lost_adopted_lock_touches_nothing(rig: Rig, make_report: MakeReport) -> None:
+    handle = lock.acquire(
+        rig.lock_path,
+        phase="finishing",
+        deadline=rig.clock.now() + timedelta(hours=12),
+        proc=rig.proc,
+    )
+    rig.lock_path.unlink()
+    with pytest.raises(lock.LockHeld):
+        rig.go(Suite(make_report), [RECOMMENDED], lock=handle)
+    assert rig.launchctl.calls == []

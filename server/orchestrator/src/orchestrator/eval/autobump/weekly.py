@@ -8,22 +8,34 @@
 1. Stand-down checks with no network and no agent touched: `enabled` off, the `paused` file, a
    live `switch.lock`. Then `recover`, then the run lock (phase `discovering`).
 2. The token check (the first GitHub call fails closed on a 401, a missing expiry or an expired
-   token), before any agent stops.
-3. Discovery against the pin on `origin/main`, then a clean worktree cut from `origin/main`, then
-   the install (phase `installing`). A failed download leaves every agent alone.
-4. The window. `run_window` takes the run lock itself, so this module releases its own handle
-   just before and takes it again (phase `finishing`) after. The gap touches no agent.
+   token), before any agent stops. The expiry is recorded in the state file.
+3. Discovery against the pin on `origin/main`, the install (phase `installing`) and a clean
+   worktree cut from the recorded `origin/main` commit. A failed download leaves every agent
+   alone. The version is marked `in_progress` before the window starts, so a run that dies in
+   the window is never retried blindly (`--force` overrides).
+4. The window adopts this run's lock (`run_window(lock=...)`), so the lock is held from the
+   first step to the last and never re-acquired. After a failed restore the window's lock stays
+   for `recover`, and this module leaves it alone.
 5. Only when `WindowResult.usable` is True: apply the candidate in the worktree (to learn the
    rebuilt recommendation), evaluate the guards, verify offline, commit, push, open the PR and,
    when `auto_merge` is on, poll for the merge.
 
 Branching rule: a model missing after two suite failures, a deadline, a restart failure or a
-failed offline verification opens no PR and posts an issue comment. Any other guard trip opens a
-review PR. `shadow_completed` goes up once for a run that reached guard evaluation and opened a
-PR while `auto_merge` is false. A shadow run never requests a merge.
+failed offline verification (allowlist, stale pin, focused tests, commit) opens no PR and posts
+an issue comment. A failed comparison build is not a verification failure: it trips guard 4
+(`build_error`) and opens a review PR, as spec section 5 says. Any other guard trip opens a
+review PR too. `shadow_completed` goes up once for a run that reached guard evaluation and
+opened a PR while `auto_merge` is false. A shadow run never requests a merge.
+
+Failures that stop a run before a result are never silent: `settings_mismatch` and
+`state_corrupt` write `paused` (a person must act), `worktree_failed` and a lost lock mark the
+version attempted, and each calls `env.notify` once with a fixed reason code.
 
 If GitHub is unreachable once the result exists, the result is kept in `unpushed_result` for
-`tend` to retry. Nothing here logs or stores the token.
+`tend` to retry. A rejected push (for example a leftover remote branch, which is never forced)
+is stored the same way and its comment says GitHub was unreachable; that wording is the closest
+fixed template, and `tend` keeps retrying until a person intervenes. Nothing here logs or stores
+the token.
 """
 
 from __future__ import annotations
@@ -31,17 +43,9 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import hashlib
-import io
 import json
 import logging
-import os
 import shutil
-import signal
-import subprocess
-import sys
-import tarfile
-import tempfile
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -51,36 +55,57 @@ from typing import Any, Literal
 from orchestrator.eval.autobump import lock
 from orchestrator.eval.autobump.anchor import AnchorError, load_anchor, load_memory
 from orchestrator.eval.autobump.apply import (
+    ALLOWED_PATHS,
     MEMORY_PATH,
     ApplyResult,
     apply_candidate,
     baseline_path,
 )
-from orchestrator.eval.autobump.config import (
-    DRAWS_PER_TASK,
-    Config,
-    check_suite_settings,
-    weekly_models,
-)
+from orchestrator.eval.autobump.attention import post_attention
+from orchestrator.eval.autobump.config import Config, weekly_models
 from orchestrator.eval.autobump.counts import report_counts
 from orchestrator.eval.autobump.env import AutobumpEnv
 from orchestrator.eval.autobump.github import REPO_PREFIX, AuthError, GitHub, GitHubError
 from orchestrator.eval.autobump.guards import Attempt, CandidateRun, GuardResult, evaluate_guards
-from orchestrator.eval.autobump.install import Fetcher, InstallResult, install_engine
+from orchestrator.eval.autobump.install import (
+    Fetcher,
+    InstallResult,
+    PreviousSignature,
+    install_engine,
+)
 from orchestrator.eval.autobump.merge import MergeOutcome, content_hash, poll_until
 from orchestrator.eval.autobump.pinsites import COMPARISON_PATH, PinSiteError, load_manifest
-from orchestrator.eval.autobump.pr import branch_name, open_pr, supersede
+from orchestrator.eval.autobump.pr import (
+    OUTCOME_PASSED,
+    OUTCOME_TRIPPED,
+    branch_name,
+    open_pr,
+    supersede,
+)
 from orchestrator.eval.autobump.pr_text import (
     MemoryRow,
     ModelRow,
     render_commit_message,
-    render_issue_comment,
     render_pr_body,
 )
 from orchestrator.eval.autobump.recover import recover
-from orchestrator.eval.autobump.release import Candidate, select_candidate
+from orchestrator.eval.autobump.release import Candidate, parse_version, select_candidate
 from orchestrator.eval.autobump.runner import minimal_environment
-from orchestrator.eval.autobump.state import InstalledInfo, State, StateCorruptError, paused
+from orchestrator.eval.autobump.state import (
+    InstalledInfo,
+    PauseReason,
+    State,
+    StateCorruptError,
+    paused,
+    set_paused,
+)
+from orchestrator.eval.autobump.suite_runner import (  # noqa: F401  (public names, re-exported)
+    DEFAULT_BOUND_SECONDS,
+    ProcessSuiteRunner,
+    bounded,
+    eval_command,
+    stub_archive,
+)
 from orchestrator.eval.autobump.switcher import SWITCH_LOCK, read_pin_from_origin
 from orchestrator.eval.autobump.tend import FilesFn, default_allowlisted_files
 from orchestrator.eval.autobump.token import (
@@ -93,30 +118,29 @@ from orchestrator.eval.autobump.token import (
 from orchestrator.eval.autobump.window import (
     RESTORE_TRIES,
     SettingsMismatch,
-    SuiteFailed,
     SuiteRunner,
     WindowResult,
     run_window,
 )
-from orchestrator.eval.baseline import SUITE_VERSION, from_json
+from orchestrator.eval.baseline import from_json
 from orchestrator.eval.types import EvalReport
-from orchestrator.model.tags import sanitize_tag
 
 log = logging.getLogger(__name__)
 
 ANCHOR_PATH = "server/orchestrator/eval/autobump/anchor.json"
 MANIFEST_PATH = "server/orchestrator/eval/autobump/pin_sites.json"
 TEMPLATE_PATH = ".github/pull_request_template.md"
-ATTENTION_TITLE = "Engine autobump needs attention"
-ATTENTION_LABEL = "autobump"
 RESOLVE_REASON = "weekly_clean"
 SIGNATURE_REASON = "engine_signature_changed"
+LOCK_LOST_REASON = "lock_lost"
+WORKTREE_REASON = "worktree_failed"
 LOCK_SPAN = timedelta(hours=14)  # the window (to 07:00) plus the merge poll, with room
-ABANDON_BOUND_SECONDS = 10.0
+ABANDON_BOUND_SECONDS = DEFAULT_BOUND_SECONDS
 COMMIT_NAME = "autobump"
 COMMIT_EMAIL = "autobump@users.noreply.github.com"
-SUITE_SEED = 7
 STUB_NAME = "dry-run"
+IN_PROGRESS = "in_progress"
+_PR_OUTCOMES = frozenset({OUTCOME_PASSED, OUTCOME_TRIPPED})
 
 Status = Literal[
     "disabled",
@@ -213,195 +237,19 @@ class WeeklyDeps:
 
 
 # ---------------------------------------------------------------------------
-# Production helpers Task 25 wires
-# ---------------------------------------------------------------------------
-
-
-def bounded(
-    hook: Callable[[], None] | None, *, seconds: float = ABANDON_BOUND_SECONDS
-) -> Callable[[], None] | None:
-    """Wrap a hook so it can never hold the caller for more than `seconds`.
-
-    The window calls its `abandon` hook synchronously before the restore, so a hook that hangs
-    would hold the restore up. The wrapped hook runs on a daemon thread and the caller waits for
-    it only up to `seconds`. An exception in the hook is swallowed.
-
-    Arguments:
-        hook: The hook, or None.
-        seconds: The longest the caller waits.
-
-    Returns:
-        The bounded hook, or None when there was none.
-    """
-    if hook is None:
-        return None
-
-    def run() -> None:
-        with contextlib.suppress(Exception):
-            hook()
-
-    def call() -> None:
-        worker = threading.Thread(target=run, daemon=True)
-        worker.start()
-        worker.join(seconds)
-
-    return call
-
-
-class ProcessSuiteRunner:
-    """The production `SuiteRunner`: one `sotto-eval` child process per attempt.
-
-    A child process (not a thread) so `cancel` can really stop a stuck suite before the restore
-    brings the live engine up on the same port. It passes the fixed settings of the reference
-    baselines (8 draws, seed 7, thinking off, no judge, `--emit-baseline`) and reads the written
-    baseline back.
-
-    Arguments:
-        command: The argv prefix that runs the eval CLI (for example the interpreter and a
-            `-c` program that calls `orchestrator.eval.cli.main`).
-        ollama_host: The base URL of the candidate engine.
-        timeout_seconds: Hard limit for one attempt; the child is killed past it.
-        scratch: A directory for the baseline output of each attempt.
-        env: The child environment; defaults to the minimal environment.
-    """
-
-    def __init__(
-        self,
-        *,
-        command: Sequence[str],
-        ollama_host: str,
-        timeout_seconds: float,
-        scratch: Path,
-        env: Mapping[str, str] | None = None,
-    ) -> None:
-        self._command = list(command)
-        self._host = ollama_host
-        self._timeout = timeout_seconds
-        self._scratch = scratch
-        self._env = dict(minimal_environment() if env is None else env)
-        self._proc: subprocess.Popen[bytes] | None = None
-        self._guard = threading.Lock()
-
-    def __call__(self, model: str, host_label: str) -> EvalReport:
-        """Run one model's suite.
-
-        Arguments:
-            model: The model tag.
-            host_label: The host label to record on the report.
-
-        Returns:
-            The complete report.
-
-        Raises:
-            SuiteFailed: The child failed to start, crashed, timed out, was cancelled, or wrote
-                no valid report with the reference settings.
-        """
-        self._scratch.mkdir(parents=True, exist_ok=True)
-        out = Path(tempfile.mkdtemp(dir=self._scratch, prefix="suite-"))
-        argv = [
-            *self._command,
-            "--model",
-            model,
-            "--host-label",
-            host_label,
-            "--ollama-host",
-            self._host,
-            "--samples",
-            str(DRAWS_PER_TASK),
-            "--seed",
-            str(SUITE_SEED),
-            "--emit-baseline",
-            "--baseline-dir",
-            str(out),
-        ]
-        try:
-            try:
-                proc = subprocess.Popen(
-                    argv,
-                    env=self._env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-            except (OSError, ValueError) as exc:
-                raise SuiteFailed("the suite process could not start") from exc
-            with self._guard:
-                self._proc = proc
-            try:
-                code = proc.wait(timeout=self._timeout)
-            except subprocess.TimeoutExpired:
-                self._stop(proc)
-                raise SuiteFailed("the suite timed out") from None
-            if code != 0:
-                raise SuiteFailed("the suite process failed")
-            try:
-                path = out / SUITE_VERSION / f"{sanitize_tag(model)}.json"
-                report = from_json(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, KeyError) as exc:
-                raise SuiteFailed("the suite wrote no readable report") from exc
-            if check_suite_settings(report):
-                raise SuiteFailed("the report settings differ from the baselines")
-            return report
-        finally:
-            with self._guard:
-                self._proc = None
-            shutil.rmtree(out, ignore_errors=True)
-
-    def cancel(self) -> None:
-        """Stop the running child and its group (the window's `abandon` hook; bounded)."""
-        with self._guard:
-            proc = self._proc
-        if proc is not None:
-            self._stop(proc)
-
-    @staticmethod
-    def _stop(proc: subprocess.Popen[bytes], grace: float = 3.0) -> None:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, sig)
-            try:
-                proc.wait(timeout=grace)
-                return
-            except subprocess.TimeoutExpired:
-                continue
-
-
-def eval_command() -> list[str]:
-    """The argv prefix that runs the `sotto-eval` entry point with this interpreter."""
-    return [
-        sys.executable,
-        "-c",
-        "import sys; from orchestrator.eval.cli import main; sys.exit(main())",
-    ]
-
-
-def stub_archive(version: str) -> bytes:
-    """Build an engine archive whose `ollama` prints the version (for a dry run).
-
-    Arguments:
-        version: The version the stub reports.
-
-    Returns:
-        A gzip tar holding a top-level executable script named `ollama`.
-    """
-    script = f'#!/bin/sh\necho "ollama version is {version}"\n'.encode()
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tf:
-        info = tarfile.TarInfo("ollama")
-        info.size = len(script)
-        info.mode = 0o755
-        tf.addfile(info, io.BytesIO(script))
-    return buffer.getvalue()
-
-
-# ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
 
 
 def _switch_lock_live(env: AutobumpEnv) -> bool:
-    """Whether a `switch.lock` exists that is not provably stale (unreadable counts as live)."""
+    """Report whether a `switch.lock` exists that is not provably stale.
+
+    Arguments:
+        env: The run environment (its lock directory holds `switch.lock`).
+
+    Returns:
+        True for a live lock; an unreadable one counts as live.
+    """
     try:
         info = lock.read(env.lock_path.parent / SWITCH_LOCK)
         return info is not None and not lock.is_stale(info, now=env.clock.now(), proc=env.proc)
@@ -409,36 +257,15 @@ def _switch_lock_live(env: AutobumpEnv) -> bool:
         return True
 
 
-def _say(gh: GitHub, event: str, **kwargs: Any) -> None:
-    """Post one comment on the attention issue (opening it when absent). Best effort.
-
-    A failed post never changes the run's outcome; a rejected token still surfaces.
-    """
-    text = render_issue_comment(event, **kwargs)
-    try:
-        listing = (
-            gh.get(f"{REPO_PREFIX}issues?state=open&labels={ATTENTION_LABEL}&per_page=100").body
-            or []
-        )
-        found = next(
-            (i for i in listing if "pull_request" not in i and i.get("title") == ATTENTION_TITLE),
-            None,
-        )
-        if found is None:
-            gh.post(
-                f"{REPO_PREFIX}issues",
-                {"title": ATTENTION_TITLE, "body": text, "labels": [ATTENTION_LABEL]},
-            )
-        else:
-            gh.post(f"{REPO_PREFIX}issues/{found['number']}/comments", {"body": text})
-    except AuthError:
-        raise
-    except GitHubError:
-        log.warning("weekly: the attention issue could not be updated")
-
-
 def _check_name(failure: str | None) -> str:
-    """Map an apply failure to a fixed check name (never free text)."""
+    """Map an apply failure message to a fixed check name (never free text).
+
+    Arguments:
+        failure: `ApplyResult.failure`.
+
+    Returns:
+        A short fixed token for the issue comment.
+    """
     text = failure or ""
     for prefix, name in (
         ("changed outside the allowlist", "allowlist"),
@@ -456,10 +283,12 @@ def _check_name(failure: str | None) -> str:
 
 
 def _rate(passes: int, draws: int) -> float:
+    """Return passes over draws, or 0 for no draws."""
     return passes / draws if draws else 0.0
 
 
 def _git_env() -> dict[str, str]:
+    """Return the child environment for a commit: minimal, with a fixed neutral identity."""
     env = minimal_environment()
     env.update(
         {
@@ -473,11 +302,19 @@ def _git_env() -> dict[str, str]:
 
 
 def _stub_cand(cand: Candidate, archive: bytes) -> Candidate:
+    """Return the candidate re-pointed at a stub archive (its sha256 replaced)."""
     return dataclasses.replace(cand, sha256=hashlib.sha256(archive).hexdigest())
 
 
 def _window_event(wr: WindowResult) -> tuple[str, str | None]:
-    """Map an unusable window to an issue event and the model it concerns."""
+    """Map an unusable window to an issue event and the model it concerns.
+
+    Arguments:
+        wr: The window result.
+
+    Returns:
+        The `pr_text` event name and the model tag, when the event has one.
+    """
     if wr.aborted == "restart_failed":
         return "restart_failed", None
     if wr.aborted in ("candidate_version", "candidate_lost"):
@@ -487,6 +324,41 @@ def _window_event(wr: WindowResult) -> tuple[str, str | None]:
     failed = next((a.model for a in wr.attempts if not a.report_complete), None)
     model = failed or (wr.missing_models[0] if wr.missing_models else None)
     return "suite_failed", model
+
+
+def _previous_signature(state: State, version: str) -> PreviousSignature | None:
+    """Return the signature recorded for the newest other install, if any.
+
+    Arguments:
+        state: The autobump state (`installed[v].extra` carries `signature_state`, `team_id`).
+        version: The candidate version (excluded).
+
+    Returns:
+        The newest recorded signature, or None when no install recorded one.
+    """
+    best: tuple[tuple[int, int, int], PreviousSignature] | None = None
+    for other, info in state.installed.items():
+        key = parse_version(f"v{other}")
+        recorded = info.extra.get("signature_state")
+        if (
+            other == version
+            or key is None
+            or recorded not in ("unsigned", "ad-hoc", "developer-id", "unknown")
+        ):
+            continue
+        team = info.extra.get("team_id")
+        found = (key, PreviousSignature(recorded, team if isinstance(team, str) else None))
+        if best is None or key > best[0]:
+            best = found
+    return best[1] if best else None
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    """Read a JSON object from a file."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("not an object")
+    return data
 
 
 @dataclass
@@ -524,7 +396,7 @@ def run_weekly(
             against recorded reports. No agent is touched, no lock or state is written and
             nothing is pushed or posted.
         force_version: Run this version even when it was attempted before (only the attempted
-            check is bypassed).
+            check is bypassed; a version that already has a pull request is left alone).
 
     Returns:
         The result. A stand-down or a fail-closed stop is a status, not an exception.
@@ -557,23 +429,8 @@ def run_weekly(
     pipeline = _Pipeline(env, gh, cfg, deps, dry_run, force_version, handle)
     try:
         return pipeline.run()
-    except AuthError:
-        reason = 401
-    except TokenShapeError:
-        reason = 0
-    except FailClosed:
-        return WeeklyResult("token_failure")
-    except GitHubError:
-        log.warning("weekly: GitHub could not be reached")
-        return WeeklyResult("github_error", pipeline.version)
     finally:
         pipeline.close()
-    try:
-        if reason:
-            fail_on_401(env, reason)
-        fail_closed(env, "token_failure")
-    except FailClosed:
-        return WeeklyResult("token_failure", pipeline.version)
 
 
 class _Pipeline:
@@ -600,20 +457,25 @@ class _Pipeline:
         self._worktree: Path | None = None
         self._scratch: Path | None = None
 
-    # -- cleanup -----------------------------------------------------------
+    # -- cleanup and small steps --------------------------------------------
 
     def close(self) -> None:
-        """Release the lock and remove the worktree and any scratch install."""
+        """Release the lock (when still ours) and remove the worktree and any scratch install.
+
+        A dry run also deletes the local branch its worktree created, so it leaves no ref in
+        the clone. A real run keeps the branch for the unpushed retry.
+        """
         if self.handle is not None:
             self.handle.release()
             self.handle = None
         if self._worktree is not None:
+            run, repo = self.env.run, self.deps.repo_dir
             with contextlib.suppress(Exception):
-                self.env.run(
-                    ["git", "worktree", "remove", "--force", str(self._worktree)],
-                    cwd=self.deps.repo_dir,
-                )
+                run(["git", "worktree", "remove", "--force", str(self._worktree)], cwd=repo)
             shutil.rmtree(self._worktree, ignore_errors=True)
+            if self.dry_run and self.version is not None:
+                with contextlib.suppress(Exception):
+                    run(["git", "branch", "-D", branch_name(self.version)], cwd=repo)
             self._worktree = None
         if self._scratch is not None:
             shutil.rmtree(self._scratch, ignore_errors=True)
@@ -630,10 +492,42 @@ class _Pipeline:
             return False
         return True
 
-    # -- steps -------------------------------------------------------------
+    def _notify(self, reason: str) -> None:
+        """Request the attention issue with a fixed code; a failing request never stops the run."""
+        with contextlib.suppress(Exception):
+            self.env.notify(reason)
 
-    def _token_check(self) -> None:
-        """Make the first GitHub call; fail closed on a 401 or a bad or expired token."""
+    def _stand_down(self, reason: PauseReason, status: Status) -> WeeklyResult:
+        """Write `paused`, notify once and stop: a person must act before the next run."""
+        set_paused(self.env.state_dir, reason)
+        self._notify(reason)
+        return WeeklyResult(status, self.version)
+
+    def _mark(self, state: State, outcome: str) -> None:
+        """Record the version's outcome in the attempted map and save."""
+        assert self.version is not None
+        state.attempted[self.version] = outcome
+        self.env.state.save(state)
+
+    def _lost_lock(self, state: State | None) -> WeeklyResult:
+        """Stop after the run lock was lost: mark the version, notify, touch nothing more."""
+        if state is None:
+            with contextlib.suppress(StateCorruptError):
+                state = self.env.state.load()
+        if state is not None and self.version is not None:
+            self._mark(state, LOCK_LOST_REASON)
+        self._notify(LOCK_LOST_REASON)
+        return WeeklyResult("held", self.version)
+
+    def _token_check(self, state: State) -> None:
+        """Make the first GitHub call, fail closed on a bad token and record the expiry.
+
+        Arguments:
+            state: The autobump state; its `token_expiry` is updated and saved.
+
+        Raises:
+            FailClosed: The token is rejected, has no readable expiry or has expired.
+        """
         try:
             self.gh.get(f"{REPO_PREFIX}pulls?state=open&per_page=1")
         except AuthError:
@@ -644,9 +538,18 @@ class _Pipeline:
         if expiry is None:
             fail_closed(self.env, "token_failure")
         require_unexpired(self.env, expiry, self.env.clock.now().date())
+        state.token_expiry = expiry
+        self.env.state.save(state)
 
-    def _discover(self, state: State) -> tuple[Candidate | None, str, str] | WeeklyResult:
-        """Fetch `origin/main`, read the pin and pick a candidate."""
+    def _discover(self, state: State) -> tuple[Candidate | None, str] | WeeklyResult:
+        """Fetch `origin/main`, read the pin and the fork point, and pick a candidate.
+
+        Arguments:
+            state: The autobump state (its attempted map is skipped).
+
+        Returns:
+            The candidate (or None) and the `origin/main` commit, or a stop result.
+        """
         env, repo = self.env, self.deps.repo_dir
         if env.run(["git", "fetch", "--quiet", "origin", "main"], cwd=repo).returncode != 0:
             return WeeklyResult("fetch_failed")
@@ -675,10 +578,18 @@ class _Pipeline:
             min_age_days=self.cfg.min_release_age_days,
             attempted=attempted,
         )
-        return cand, pin, sha
+        return cand, sha
 
-    def _make_tree(self, version: str) -> _Tree | None:
-        """Cut a clean worktree from `origin/main` and read the references from it."""
+    def _make_tree(self, version: str, base_sha: str) -> _Tree | None:
+        """Cut a clean worktree from the recorded `origin/main` commit and read it.
+
+        Arguments:
+            version: The candidate version (names the branch and the directory).
+            base_sha: The `origin/main` commit read at discovery.
+
+        Returns:
+            The worktree facts, or None when the worktree or its data cannot be made.
+        """
         env, repo = self.env, self.deps.repo_dir
         root = env.state_dir / "worktrees" / f"ollama-{version}"
         self._worktree = root
@@ -688,7 +599,7 @@ class _Pipeline:
         root.parent.mkdir(parents=True, exist_ok=True)
         env.run(["git", "worktree", "prune"], cwd=repo)
         made = env.run(
-            ["git", "worktree", "add", "-B", branch_name(version), str(root), "origin/main"],
+            ["git", "worktree", "add", "-B", branch_name(version), str(root), base_sha],
             cwd=repo,
         )
         if made.returncode != 0:
@@ -705,66 +616,100 @@ class _Pipeline:
             return None
         return _Tree(root, comparison, models, references)
 
-    def _install(self, cand: Candidate, local_dir: Path, fetch: Fetcher) -> InstallResult:
+    def _install(
+        self,
+        cand: Candidate,
+        local_dir: Path,
+        fetch: Fetcher,
+        previous: PreviousSignature | None = None,
+    ) -> InstallResult:
+        """Install the candidate engine through the injected download and disk seams."""
         return install_engine(
             cand,
             local_dir=local_dir,
             fetch=fetch,
             run=self.env.run,
             free_bytes=self.deps.free_bytes,
+            previous=previous,
         )
 
-    def _mark(self, state: State, outcome: str) -> None:
-        assert self.version is not None
-        state.attempted[self.version] = outcome
-        self.env.state.save(state)
+    # -- the run -------------------------------------------------------------
 
     def run(self) -> WeeklyResult:
-        """Run the steps after the stand-down checks and the lock."""
+        """Run the pipeline, turning a token or GitHub failure into a status."""
+        try:
+            return self._steps()
+        except AuthError:
+            return self._fail_closed(401)
+        except TokenShapeError:
+            return self._fail_closed(0)
+        except FailClosed:
+            return WeeklyResult("token_failure", self.version)
+        except GitHubError:
+            log.warning("weekly: GitHub could not be reached")
+            return WeeklyResult("github_error", self.version)
+
+    def _fail_closed(self, status: int) -> WeeklyResult:
+        """Pause on a rejected or unreadable token (a 401 mid-run included)."""
+        try:
+            if status:
+                fail_on_401(self.env, status)
+            fail_closed(self.env, "token_failure")
+        except FailClosed:
+            return WeeklyResult("token_failure", self.version)
+
+    def _steps(self) -> WeeklyResult:
+        """Discovery, install, window and finish."""
         env, cfg = self.env, self.cfg
         try:
             state = env.state.load()
         except StateCorruptError:
-            log.error("weekly: the state file is corrupt; standing down")
-            return WeeklyResult("state_corrupt")
+            log.error("weekly: the state file is corrupt; pausing")
+            return self._stand_down("state_corrupt", "state_corrupt")
         if not self.dry_run:
-            self._token_check()
+            self._token_check(state)
         found = self._discover(state)
         if isinstance(found, WeeklyResult):
             return found
-        cand, pin, base_sha = found
+        cand, base_sha = found
         if cand is None:
             log.info("weekly: no candidate release")
             if not self.dry_run:
                 env.resolve(RESOLVE_REASON)
             return WeeklyResult("no_candidate")
         version = self.version = cand.version
+        if state.attempted.get(version) in _PR_OUTCOMES:
+            log.info("weekly: %s already has a pull request; nothing to do", version)
+            return WeeklyResult("pr_skipped", version)
         if not self._phase("installing"):
-            return WeeklyResult("held", version)
+            return self._lost_lock(state)
         if self.dry_run:
-            return self._dry_run(cand)
+            return self._dry_run(cand, base_sha)
 
         try:
-            installed = self._install(cand, self.deps.local_dir, self.deps.fetch)
+            installed = self._install(
+                cand, self.deps.local_dir, self.deps.fetch, _previous_signature(state, version)
+            )
         except Exception:
             self._mark(state, "download_failed")
-            _say(self.gh, "download_failed", version=version)
+            post_attention(self.gh, "download_failed", version=version)
             return WeeklyResult("no_pr", version, "download_failed")
-        state.installed[version] = InstalledInfo(checksum_ok=True)
+        info = state.installed.setdefault(version, InstalledInfo())
+        info.checksum_ok = True
+        info.extra["signature_state"] = installed.signature_state
+        info.extra["team_id"] = installed.team_id
         env.state.save(state)
         notes = list(installed.notes)
         if notes:
-            with contextlib.suppress(Exception):
-                env.notify(SIGNATURE_REASON)
+            self._notify(SIGNATURE_REASON)
 
-        tree = self._make_tree(version)
+        tree = self._make_tree(version, base_sha)
         if tree is None:
+            self._mark(state, WORKTREE_REASON)
+            self._notify(WORKTREE_REASON)
             return WeeklyResult("worktree_failed", version, install_notes=notes)
 
-        # run_window takes the run lock itself, so hand ours back for the window.
-        if self.handle is not None:
-            self.handle.release()
-            self.handle = None
+        self._mark(state, IN_PROGRESS)  # a run that dies in the window is not retried blindly
         try:
             wr = run_window(
                 env=env,
@@ -776,19 +721,25 @@ class _Pipeline:
                 now=env.clock.now,
                 live_env=dict(self.deps.live_env),
                 references=list(tree.references.values()),
-                abandon=bounded(self.deps.abandon),
+                abandon=bounded(self.deps.abandon, seconds=ABANDON_BOUND_SECONDS),
+                lock=self.handle,
             )
         except lock.LockHeld:
-            return WeeklyResult("held", version, install_notes=notes)
+            self.handle = None
+            result = self._lost_lock(None)
+            result.install_notes = notes
+            return result
         except SettingsMismatch:
-            return WeeklyResult("settings_mismatch", version, install_notes=notes)
-        with contextlib.suppress(lock.LockHeld, lock.LockError):
-            self.handle = lock.acquire(
-                env.lock_path,
-                phase="finishing",
-                deadline=env.clock.now() + LOCK_SPAN,
-                proc=env.proc,
-            )
+            self._mark(env.state.load(), "settings_mismatch")
+            result = self._stand_down("settings_mismatch", "settings_mismatch")
+            result.install_notes = notes
+            return result
+        if wr.aborted == "restart_failed":
+            self.handle = None  # the window keeps the lock for `recover`; never release it here
+        elif not self._phase("finishing"):
+            result = self._lost_lock(None)
+            result.install_notes = notes
+            return result
 
         state = env.state.load()  # the window rewrote the agents-stopped flag
         if not wr.usable:
@@ -799,16 +750,25 @@ class _Pipeline:
                 kwargs["model"] = model
             if event == "restart_failed":
                 kwargs.update(attempts=RESTORE_TRIES, urgent=True)
-            _say(self.gh, event, **kwargs)
+            post_attention(self.gh, event, **kwargs)
             return WeeklyResult("no_pr", version, event, install_notes=notes)
-        result = self._finish(state, wr, tree, base_sha, pin)
+        result = self._finish(state, wr, tree, base_sha)
         result.install_notes = notes
         return result
 
     # -- guards, verification, publication ---------------------------------
 
     def _evaluate(self, wr: WindowResult, tree: _Tree, applied: ApplyResult) -> GuardResult | None:
-        """Run the guards on the measured reports. None when the anchor cannot be read."""
+        """Run the four guards on the measured reports.
+
+        Arguments:
+            wr: The usable window result.
+            tree: The worktree facts (references, anchor and memory files).
+            applied: The apply result (its rebuilt recommendation or build error).
+
+        Returns:
+            The guard outcome, or None when the anchor or memory file cannot be read.
+        """
         assert self.version is not None
         try:
             anchor = load_anchor(tree.root / ANCHOR_PATH)
@@ -833,6 +793,15 @@ class _Pipeline:
         )
 
     def _rows(self, wr: WindowResult, tree: _Tree) -> tuple[list[ModelRow], list[MemoryRow]]:
+        """Build the typed result and memory rows for the commit message and PR body.
+
+        Arguments:
+            wr: The usable window result.
+            tree: The worktree facts (reference baselines, restamped verdicts, memory file).
+
+        Returns:
+            The model rows and the memory rows.
+        """
         try:
             memory = load_memory(tree.root / MEMORY_PATH)
         except (AnchorError, OSError):
@@ -864,12 +833,22 @@ class _Pipeline:
                 )
         return rows, peaks
 
-    def _finish(
-        self, state: State, wr: WindowResult, tree: _Tree, base_sha: str, pin: str
-    ) -> WeeklyResult:
+    def _finish(self, state: State, wr: WindowResult, tree: _Tree, base_sha: str) -> WeeklyResult:
+        """Apply, judge, verify, commit and publish a usable window's result.
+
+        Arguments:
+            state: The autobump state, loaded after the window.
+            wr: The usable window result.
+            tree: The worktree facts.
+            base_sha: The `origin/main` commit the worktree was cut from.
+
+        Returns:
+            The run result (a PR, an unpushed result, or a no-PR verification failure).
+        """
         env = self.env
         version = self.version
         assert version is not None
+        reports = {r.model_tag: r for r in wr.reports}
         peaks = {a.model: a.peak_footprint_bytes for a in wr.attempts if a.peak_footprint_bytes}
         try:
             manifest = load_manifest(tree.root / MANIFEST_PATH)
@@ -878,7 +857,7 @@ class _Pipeline:
         applied = self.deps.apply(
             tree.root,
             version=version,
-            reports={r.model_tag: r for r in wr.reports},
+            reports=reports,
             peaks=peaks,
             manifest=manifest,
             run=env.run,
@@ -888,14 +867,20 @@ class _Pipeline:
         if guards is None:
             return self._no_verification(state, "anchor")
         state.installed.setdefault(version, InstalledInfo(checksum_ok=True)).evaluated = True
-        if not applied.verified:
+        # A failed comparison build is guard 4's `build_error` trip (a review PR), not a failed
+        # verification. Everything else that is unverified opens no PR.
+        build_failed = not applied.verified and applied.build_error is not None
+        if not applied.verified and not build_failed:
             return self._no_verification(state, _check_name(applied.failure))
+        if build_failed and set(applied.changed) - ALLOWED_PATHS(manifest, reports):
+            return self._no_verification(state, "allowlist")
         rows, memory_rows = self._rows(wr, tree)
         git = _git_env()
+        no_hooks = ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
         committed = (
             env.run(["git", "add", "--", *applied.changed], cwd=tree.root, env=git).returncode == 0
             and env.run(
-                ["git", "commit", "--no-verify", "-F", "-"],
+                ["git", *no_hooks, "commit", "--no-verify", "-F", "-"],
                 cwd=tree.root,
                 env=git,
                 input=render_commit_message(version, rows),
@@ -919,16 +904,25 @@ class _Pipeline:
         return self._publish(state, version, body, guards, hashed, base_sha)
 
     def _no_verification(self, state: State, check: str) -> WeeklyResult:
-        """Record a failed offline verification: no push, an issue comment."""
+        """Record a failed offline verification: no push and an issue comment.
+
+        Arguments:
+            state: The autobump state.
+            check: The fixed name of the check that failed.
+
+        Returns:
+            The `no_pr` result.
+        """
         version = self.version
         assert version is not None
         self._mark(state, "verification_failed")
-        _say(self.gh, "verification_failed", version=version, check=check)
+        post_attention(self.gh, "verification_failed", version=version, check=check)
         return WeeklyResult("no_pr", version, "verification_failed")
 
     def _store_unpushed(
         self, state: State, version: str, body: str, guards: GuardResult, hashed: str, sha: str
     ) -> None:
+        """Keep the finished result for `tend` to push and open later."""
         state.unpushed_result = {
             "version": version,
             "body": body,
@@ -948,8 +942,23 @@ class _Pipeline:
         hashed: str,
         base_sha: str,
     ) -> WeeklyResult:
+        """Push the branch, open the PR and (when `auto_merge`) poll for the merge.
+
+        Arguments:
+            state: The autobump state.
+            version: The candidate version.
+            body: The PR body.
+            guards: The guard outcome.
+            hashed: The content hash of the judged files.
+            base_sha: The `origin/main` commit the branch was cut from.
+
+        Returns:
+            `pr_opened`, `pr_skipped`, or `unpushed` when GitHub could not be reached.
+
+        Raises:
+            AuthError: GitHub rejected the token (the result is stored first).
+        """
         env, gh, cfg = self.env, self.gh, self.cfg
-        pr = None
         try:
             if not gh.push_branch(branch_name(version)).ok:
                 raise GitHubError("the push failed")
@@ -967,17 +976,17 @@ class _Pipeline:
         except AuthError:
             self._store_unpushed(state, version, body, guards, hashed, base_sha)
             raise
-        except (GitHubError, ValueError):
+        except GitHubError:
             self._store_unpushed(state, version, body, guards, hashed, base_sha)
-            with contextlib.suppress(GitHubError):
-                _say(gh, "push_pending", version=version)
+            post_attention(gh, "push_pending", version=version)
             return WeeklyResult("unpushed", version, guards=guards)
         result = WeeklyResult("pr_skipped" if pr.skipped else "pr_opened", version, guards=guards)
         if pr.skipped or pr.number is None:
             env.state.save(state)
             return result
-        result.pr_number, result.pr_url = pr.number, pr.url
-        state.installed[version].pr = pr.number
+        number = pr.number
+        result.pr_number, result.pr_url = number, pr.url
+        state.installed.setdefault(version, InstalledInfo(checksum_ok=True)).pr = number
         state.unpushed_result = None
         if not cfg.auto_merge:
             state.shadow_completed += 1
@@ -985,16 +994,21 @@ class _Pipeline:
         env.state.save(state)
         if cfg.auto_merge and pr.pending_merge:
             files_fn = self.deps.allowlisted_files or default_allowlisted_files(gh)
-            number = pr.number
-            outcome = poll_until(
-                gh,
-                pr=number,
-                cfg=cfg,
-                state=state,
-                paused=lambda: paused(env.state_dir),
-                allowlisted_files=lambda sha: files_fn(number, sha),
-                clock=env.clock,
-            )
+            try:
+                outcome = poll_until(
+                    gh,
+                    pr=number,
+                    cfg=cfg,
+                    state=state,
+                    paused=lambda: paused(env.state_dir),
+                    allowlisted_files=lambda sha: files_fn(number, sha),
+                    clock=env.clock,
+                )
+            except AuthError:
+                raise
+            except GitHubError:
+                log.warning("weekly: the merge poll could not read GitHub; tend will retry")
+                outcome = MergeOutcome.not_ready
             if outcome is MergeOutcome.merged:
                 state.pending_merge.pop(number, None)
                 env.state.save(state)
@@ -1004,8 +1018,17 @@ class _Pipeline:
 
     # -- dry run ------------------------------------------------------------
 
-    def _dry_run(self, cand: Candidate) -> WeeklyResult:
-        """Install a stub engine into a scratch directory and judge recorded reports."""
+    def _dry_run(self, cand: Candidate, base_sha: str) -> WeeklyResult:
+        """Install a stub engine into a scratch directory and judge recorded reports.
+
+        Arguments:
+            cand: The chosen release (re-pointed at a generated stub archive).
+            base_sha: The `origin/main` commit to read the references from.
+
+        Returns:
+            A `dry_run` result with the guard outcome (reason `anchor_unreadable` when the
+            anchor or memory file cannot be read).
+        """
         env = self.env
         version = cand.version
         scratch = self._scratch = env.state_dir / STUB_NAME
@@ -1019,7 +1042,7 @@ class _Pipeline:
             self._install(_stub_cand(cand, archive), scratch, fetch)
         except Exception:
             return WeeklyResult("download_failed", version)
-        tree = self._make_tree(version)
+        tree = self._make_tree(version, base_sha)
         if tree is None:
             return WeeklyResult("worktree_failed", version)
         label = f"reference:mini-ollama-{version}"
@@ -1053,10 +1076,3 @@ class _Pipeline:
             self.cfg,
         )
         return WeeklyResult("dry_run", version, guards=guards)
-
-
-def _load_json(path: Path) -> dict[str, Any]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("not an object")
-    return data

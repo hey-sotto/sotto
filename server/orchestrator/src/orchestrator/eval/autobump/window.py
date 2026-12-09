@@ -60,6 +60,7 @@ START_GRACE_SECONDS = 2.0  # real time bound on the first wait; it ends when the
 CANDIDATE_WAIT = timedelta(minutes=2)
 CANDIDATE_POLL_SECONDS = 2.0
 LOCK_GRACE = timedelta(minutes=30)
+_lock = lock  # `run_window` has a parameter named `lock`, which hides the module
 
 
 class SuiteFailed(Exception):
@@ -402,6 +403,7 @@ def run_window(
     live_env: dict[str, str] | None = None,
     references: Sequence[EvalReport] = (),
     abandon: Callable[[], None] | None = None,
+    lock: lock.LockHandle | None = None,
 ) -> WindowResult:
     """Measure the models on the candidate engine, then restore the live set.
 
@@ -426,6 +428,11 @@ def run_window(
             deadline). The production binding supplies a hook that kills or cancels the suite
             runner, since the restore brings the live engine up on the same port. An exception
             in the hook is ignored.
+        lock: An already held run lock to adopt instead of acquiring one (the weekly pipeline
+            holds it from discovery on, so no gap exists around the window). Its phase moves to
+            `window`, then `restoring`. The window never releases an adopted lock, even after a
+            verified restore: the caller does. A lock that cannot be adopted (lost or replaced)
+            raises `LockHeld` before anything is stopped.
 
     Returns:
         The reports, the per-model attempts and why the run aborted, if it did.
@@ -437,9 +444,17 @@ def run_window(
     _check_references(references)
     started = now()
     deadline = _hard_deadline(started, cfg.window_deadline_local)
-    handle = lock.acquire(
-        env.lock_path, phase="window", deadline=deadline + LOCK_GRACE, proc=env.proc
-    )
+    adopted = lock is not None
+    if lock is not None:
+        handle = lock
+        try:
+            handle.set_phase("window")
+        except (_lock.LockLost, _lock.LockError) as exc:
+            raise _lock.LockHeld("the adopted run lock is no longer held") from exc
+    else:
+        handle = _lock.acquire(
+            env.lock_path, phase="window", deadline=deadline + LOCK_GRACE, proc=env.proc
+        )
     recommended = env.recommended_model()
     ordered = sorted(models, key=lambda m: m != recommended)  # stable: recommended first
     result = WindowResult()
@@ -459,10 +474,10 @@ def run_window(
             abandon=abandon,
         )
     finally:
-        with contextlib.suppress(lock.LockError, lock.LockLost):
+        with contextlib.suppress(_lock.LockError, _lock.LockLost):
             handle.set_phase("restoring")
         restored = _restore_live(env)
-        if restored:
+        if restored and not adopted:
             handle.release()
     result.completed_models = [r.model_tag for r in result.reports]
     result.missing_models = [m for m in ordered if m not in result.completed_models]

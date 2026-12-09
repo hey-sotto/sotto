@@ -19,10 +19,12 @@ from orchestrator.eval.autobump.apply import (
 )
 from orchestrator.eval.autobump.config import Config
 from orchestrator.eval.autobump.env import AutobumpEnv
+from orchestrator.eval.autobump.github import GitHub
 from orchestrator.eval.autobump.pinsites import COMPARISON_PATH
 from orchestrator.eval.autobump.release import ASSET_NAME
 from orchestrator.eval.autobump.runner import RunResult
 from orchestrator.eval.autobump.state import StateStore
+from orchestrator.eval.autobump.token import Secret
 from orchestrator.eval.autobump.weekly import (
     ANCHOR_PATH,
     MANIFEST_PATH,
@@ -30,12 +32,13 @@ from orchestrator.eval.autobump.weekly import (
     WeeklyDeps,
     stub_archive,
 )
+from orchestrator.eval.autobump.window import SuiteFailed
 from orchestrator.eval.baseline import to_json
 from orchestrator.eval.types import EvalReport
 
 from .fakes import FakeClock, FakeProc
 from .fakes_window import EngineOllama, SamplerRunner, WindowLaunchctl
-from .test_pr import FakeRun, RecordingTransport
+from .test_pr import TOKEN_VALUE, FakeRun, RecordingTransport
 
 RECOMMENDED = "model-a:latest"
 OLLAMA, ORCH, SIDECAR, CAND = "lbl.ollama", "lbl.orchestrator", "lbl.sidecar", "lbl.candidate"
@@ -49,6 +52,7 @@ MakeReport = Callable[..., EvalReport]
 
 
 def make_cfg(*, enabled: bool = True, auto_merge: bool = False, shadow: int = 3) -> Config:
+    """Build the test config (the shipped thresholds, a short release age)."""
     return Config(
         enabled=enabled,
         auto_merge=auto_merge,
@@ -99,9 +103,17 @@ class GitRunner(SamplerRunner):
         self.inputs: list[str | None] = []
         self.envs: list[Mapping[str, str] | None] = []
         self.fetch_rc = 0
+        self.worktree_rc = 0
+        self.on_fetch: Callable[[], None] | None = None
+        self.reference_suite_version = "v1"
 
     def reference(self) -> EvalReport:
-        return self.make_report(RECOMMENDED, RATES, host_label=f"reference:mini-ollama-{PIN}")
+        return self.make_report(
+            RECOMMENDED,
+            RATES,
+            host_label=f"reference:mini-ollama-{PIN}",
+            suite_version=self.reference_suite_version,
+        )
 
     def _build_tree(self, root: Path) -> None:
         files: dict[str, str] = {
@@ -140,12 +152,16 @@ class GitRunner(SamplerRunner):
             self.inputs.append(input)
             self.envs.append(env)
             if args[1] == "fetch":
+                if self.on_fetch:
+                    self.on_fetch()
                 return RunResult(self.fetch_rc, "")
             if args[1] == "show":
                 return RunResult(0, json.dumps({"pinned_engine": PIN}))
             if args[1] == "rev-parse":
                 return RunResult(0, BASE_SHA + "\n")
             if args[1:3] == ["worktree", "add"]:
+                if self.worktree_rc:
+                    return RunResult(self.worktree_rc, "")
                 self._build_tree(Path(args[5]))
             return RunResult(0, "")
         if args[-1] == "--version":
@@ -236,20 +252,11 @@ class WeeklyRig:
             candidate_label=CAND,
         )
 
-    def gh(self):  # type: ignore[no-untyped-def]
-        from orchestrator.eval.autobump.github import GitHub
-        from orchestrator.eval.autobump.token import Secret
-
-        return GitHub(
-            self.transport,
-            Secret("github_pat_FAKE_0123456789"),
-            run=self.push_run,
-            repo_dir=self.repo,
-        )
+    def gh(self) -> GitHub:
+        """A GitHub client over the recording transport and the push runner."""
+        return GitHub(self.transport, Secret(TOKEN_VALUE), run=self.push_run, repo_dir=self.repo)
 
     def suite(self, model: str, host_label: str) -> EvalReport:
-        from orchestrator.eval.autobump.window import SuiteFailed
-
         self.suite_calls.append((model, host_label))
         if self.suite_hook:
             self.suite_hook(model)

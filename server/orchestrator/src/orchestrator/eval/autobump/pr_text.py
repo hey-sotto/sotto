@@ -47,6 +47,8 @@ _NOTICE_BAD = re.compile(
 )
 
 REVIEW_LABEL = "autobump:needs-review"
+ATTENTION_TITLE = "Engine autobump needs attention"
+ATTENTION_LABEL = "autobump"
 # Built in two parts because `test_single_model_vocabulary` bans the router alias prefix
 # ("sotto", a hyphen, "auto"), which also starts this command's name. Once that pattern gains a
 # negative lookahead for "bump", write the name whole and delete this split. Other modules

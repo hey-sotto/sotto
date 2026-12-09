@@ -31,6 +31,8 @@ PauseReason = Literal[
     "restart_failed",
     "switch_failed",
     "rollback_failed",
+    "settings_mismatch",
+    "state_corrupt",
 ]
 PAUSE_REASON_CODES: tuple[str, ...] = get_args(PauseReason)
 PAUSE_REASONS: frozenset[str] = frozenset(PAUSE_REASON_CODES)
