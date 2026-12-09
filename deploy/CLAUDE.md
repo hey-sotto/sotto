@@ -103,7 +103,7 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
 - `sotto-ci-mini` registered with a one-hour registration token, not a stored PAT. Its
   registration lives in the `sotto-ci-mini-data` volume, so a restart needs no token (see the
   runner README).
-- The Swift gate runs on a hosted `macos-latest` runner (a Linux container has no Xcode). The
+- The Swift gate runs on a hosted `macos-15-intel` runner (a Linux container has no Xcode). The
   Android gate runs on `ubuntu-latest` and passes `packages: platform-tools` to
   `android-actions/setup-android`, because the action's default also asks for a legacy `tools`
   package the SDK repository no longer serves.
