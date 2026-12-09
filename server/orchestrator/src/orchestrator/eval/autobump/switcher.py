@@ -461,14 +461,14 @@ def _settle_finishing(env: AutobumpEnv, clock: Clock, probe: Probe) -> SwitchRes
     healthy: retry the pause and the notice, so the engine does not stay in service unmonitored
     and forgotten, and keep the lock `finishing` for the next run.
 
+    A single failing check does not pause: the engine may be mid-reload, so one short wait and a
+    retry run before it is judged unhealthy. While the pause stays unwritable the notice is sent
+    once (a marker in state), not every run.
+
     Arguments:
         env: The run environment.
         clock: Time for the verification.
         probe: The orchestrator checks.
-
-    A single failing check does not pause: the engine may be mid-reload, so one short wait and a
-    retry run before it is judged unhealthy. While the pause stays unwritable the notice is sent
-    once (a marker in state), not every run.
 
     Returns:
         A `noop` with reason `finishing_confirmed` when healthy; else a `failed` result whose
@@ -889,12 +889,19 @@ def rollback(
         if took_over == "switching":
             result = _heal_crashed_switch(env, clock, probe)
             return result
-        # A manual rollback is itself the settlement for a finishing lock: the operator is moving
-        # off this engine, so run the rollback (not `_settle_finishing`) and release the lock on
-        # any ordinary result, exactly as a clean manual rollback. An unhealthy engine is the very
-        # case the operator needs this for.
         if took_over == "finishing":
-            took_over = None
+            # A manual rollback that moves the link is itself the settlement: run it, release the
+            # lock on that result (like a clean manual rollback), and drop the stale marker. But a
+            # rollback that changes nothing (`up_to_date`, `no_previous`, ...) has not settled the
+            # finishing lock, so verify the engine and pause as needed rather than dropping the
+            # watch; `_settle_finishing` keeps or releases the lock on the engine's health.
+            result = _manual_rollback(env, clock, probe)
+            if result.outcome != "noop":
+                _clear_settle_notified(env)
+                took_over = None
+                return result
+            result = _settle_finishing(env, clock, probe)
+            return result
         result = _manual_rollback(env, clock, probe)
         return result
     finally:

@@ -1028,3 +1028,35 @@ def test_a_transient_verify_failure_in_a_finishing_lock_does_not_pause(
     assert paused_text(rig) is None
     assert calls["n"] >= 2  # the first check failed, the retry ran
     assert not (rig.dir / "switch.lock").exists()
+
+
+def test_rollback_noop_on_a_finishing_lock_still_verifies_the_engine(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The heal rolled back to the old engine (previous_engine == current) and could not write the
+    # pause, so the lock is finishing and the engine unhealthy and unpaused. A manual rollback
+    # finds nothing to move, but it must not drop the lock without verifying: it settles the
+    # finishing lock, so the engine is kept under watch (lock kept, pause attempted).
+    seed_finishing_lock(rig, link_on=OLD, previous=OLD)
+    rig.health_for[OLD] = False
+    monkeypatch.setattr(
+        switcher, "set_paused", lambda *a, **k: (_ for _ in ()).throw(OSError("ro"))
+    )
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.reason) == ("failed", "settle_error_unpaused")
+    assert rig.link_version() == OLD
+    assert paused_text(rig) is None
+    assert rig.notes.reasons == ["rollback_failed"]
+    info = lock.read(rig.dir / "switch.lock")
+    assert info is not None and info.phase == "finishing"
+
+
+def test_rollback_of_a_finishing_lock_clears_the_settle_notified_marker(rig: SwitchRig) -> None:
+    seed_finishing_lock(rig, link_on=NEW, previous=OLD)
+    state = rig.store.load()
+    state.extra["settle_notified"] = True
+    rig.store.save(state)
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.version) == ("rolled_back", OLD)
+    assert rig.store.load().extra.get("settle_notified") is None
+    assert not (rig.dir / "switch.lock").exists()
