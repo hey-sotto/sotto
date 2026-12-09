@@ -18,6 +18,7 @@ from orchestrator.eval.autobump.pinsites import (
     COMPARISON_PATH,
     GUIDE_PATH,
     PinSiteError,
+    load_manifest,
     refresh_published_state,
     render_published_state,
     rewrite_pin,
@@ -191,3 +192,61 @@ def test_refresh_without_comparison_raises(tree: Path) -> None:
     guide.write_text(f"{BLOCK_START}\n{BLOCK_END}\n", encoding="utf-8")
     with pytest.raises(FileNotFoundError):
         refresh_published_state(tree)
+
+
+def test_non_utf8_manifest_file_is_rewritten_as_bytes(tree: Path) -> None:
+    (tree / "a/one.py").write_bytes(b"\xff\xfe" + OLD.encode() + b"\x80")
+    rewrite_pin(tree, OLD, NEW, MANIFEST)
+    assert (tree / "a/one.py").read_bytes() == b"\xff\xfe" + NEW.encode() + b"\x80"
+
+
+def test_replace_failure_removes_remaining_temp_files(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = pinsites.os.replace
+    calls = {"n": 0}
+
+    def flaky(src: Any, dst: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("replace failed")
+        real(src, dst)
+
+    monkeypatch.setattr(pinsites.os, "replace", flaky)
+    with pytest.raises(OSError, match="replace failed"):
+        rewrite_pin(tree, OLD, NEW, MANIFEST)
+    assert list(tree.rglob(".pin-*")) == []
+
+
+def test_two_keys_for_one_file_through_a_symlink_are_refused(tree: Path) -> None:
+    (tree / "link.py").symlink_to(tree / "a/one.py")
+    before = _snapshot(tree)
+    with pytest.raises(PinSiteError, match="same file"):
+        rewrite_pin(tree, OLD, NEW, {**MANIFEST, "link.py": 1})
+    assert _snapshot(tree) == before
+
+
+def test_symlink_escaping_root_is_refused(
+    tree: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    outside = tmp_path_factory.mktemp("outside") / "x.txt"
+    outside.write_text(f"{OLD}\n", encoding="utf-8")
+    (tree / "esc.txt").symlink_to(outside)
+    with pytest.raises(PinSiteError, match="outside"):
+        rewrite_pin(tree, OLD, NEW, {"esc.txt": 1})
+    assert outside.read_text() == f"{OLD}\n"
+
+
+@pytest.mark.parametrize("count", [0, -1])
+def test_non_positive_expected_count_is_refused(tree: Path, count: int) -> None:
+    before = _snapshot(tree)
+    with pytest.raises(PinSiteError, match="at least 1"):
+        rewrite_pin(tree, OLD, NEW, {**MANIFEST, "a/one.py": count})
+    assert _snapshot(tree) == before
+
+
+def test_load_manifest_refuses_non_positive_count(tmp_path: Path) -> None:
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps({"x.md": 0}), encoding="utf-8")
+    with pytest.raises(PinSiteError, match="at least 1"):
+        load_manifest(path)

@@ -130,9 +130,16 @@ def load_manifest(path: Path) -> dict[str, int]:
 
     Returns:
         Repo-relative file path to the expected number of pin occurrences in it.
+
+    Raises:
+        PinSiteError: If an expected count is below 1.
     """
     data = json.loads(path.read_text(encoding="utf-8"))
-    return {str(file): int(count) for file, count in data.items()}
+    manifest = {str(file): int(count) for file, count in data.items()}
+    for file, count in manifest.items():
+        if count < 1:
+            raise PinSiteError(f"{file}: expected count must be at least 1, got {count}")
+    return manifest
 
 
 def find_pin_hits(root: Path, pin: str) -> dict[str, int]:
@@ -183,7 +190,7 @@ class PinSiteError(Exception):
     """A manifest site does not hold the expected pin occurrences."""
 
 
-def _site_state(text: str, old: str, new: str, expected: int) -> str | None:
+def _site_state(text: bytes, old: bytes, new: bytes, expected: int) -> str | None:
     """Classify one file as `"todo"` (holds the old pin), `"done"` (holds the new one) or None.
 
     When one pin contains the other (`1.2` and `1.21`) a raw count is ambiguous, so the
@@ -193,11 +200,11 @@ def _site_state(text: str, old: str, new: str, expected: int) -> str | None:
     if old in new:
         if text.count(new) == 0 and text.count(old) == expected:
             return "todo"
-        if text.count(new) == expected and text.replace(new, "").count(old) == 0:
+        if text.count(new) == expected and text.replace(new, b"").count(old) == 0:
             return "done"
         return None
     if new in old:
-        if text.count(old) == expected and text.replace(old, "").count(new) == 0:
+        if text.count(old) == expected and text.replace(old, b"").count(new) == 0:
             return "todo"
         if text.count(new) == expected and text.count(old) == 0:
             return "done"
@@ -244,24 +251,34 @@ def rewrite_pin(root: Path, old: str, new: str, manifest: dict[str, int]) -> lis
         already rewritten).
 
     Raises:
-        PinSiteError: If a manifest key escapes `root`, a file is missing, or the sites are
-            neither all old nor all new.
+        PinSiteError: If a manifest key escapes `root`, a file is missing, a count is below 1,
+            two keys name the same file, or the sites are neither all old nor all new.
     """
     if old == new:
         return []
-    texts: dict[str, str] = {}
+    old_b, new_b = old.encode("utf-8"), new.encode("utf-8")
+    texts: dict[str, bytes] = {}
     states: dict[str, str] = {}
     paths: dict[str, Path] = {}
+    seen: dict[Path, str] = {}
     for file, expected in manifest.items():
+        if expected < 1:
+            raise PinSiteError(f"{file}: expected count must be at least 1, got {expected}")
         path = _resolve_site(root, file)
+        if path in seen:
+            raise PinSiteError(f"{file}: resolves to the same file as {seen[path]}")
+        seen[path] = file
         if not path.is_file():
             raise PinSiteError(f"{file}: pin site file is missing")
-        text = path.read_bytes().decode("utf-8")
-        state = _site_state(text, old, new, expected)
+        try:
+            text = path.read_bytes()
+        except OSError as exc:
+            raise PinSiteError(f"{file}: cannot read pin site: {exc}") from exc
+        state = _site_state(text, old_b, new_b, expected)
         if state is None:
             raise PinSiteError(
                 f"{file}: expected {expected} occurrences of {old} (or of {new} once rewritten), "
-                f"found {text.count(old)} and {text.count(new)}"
+                f"found {text.count(old_b)} and {text.count(new_b)}"
             )
         paths[file], texts[file], states[file] = path, text, state
     if set(states.values()) <= {"done"}:
@@ -275,14 +292,19 @@ def rewrite_pin(root: Path, old: str, new: str, manifest: dict[str, int]) -> lis
             fd, tmp = tempfile.mkstemp(dir=paths[file].parent, prefix=".pin-", suffix=".tmp")
             staged[file] = Path(tmp)
             with os.fdopen(fd, "wb") as handle:
-                handle.write(text.replace(old, new).encode("utf-8"))
+                handle.write(text.replace(old_b, new_b))
             shutil.copymode(paths[file], tmp)
     except BaseException:
         for tmp_path in staged.values():
             tmp_path.unlink(missing_ok=True)
         raise
-    for file, tmp_path in staged.items():
-        os.replace(tmp_path, paths[file])
+    try:
+        for file, tmp_path in staged.items():
+            os.replace(tmp_path, paths[file])
+    finally:
+        # Anything not swapped in (a failure partway) must not be left behind.
+        for tmp_path in staged.values():
+            tmp_path.unlink(missing_ok=True)
     return sorted(staged)
 
 
