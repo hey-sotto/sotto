@@ -34,8 +34,8 @@ class Config:
         min_release_age_days: Minimum age of an upstream release before it is a candidate.
         overall_margin_points: Allowed overall score drop, in percentage points.
         dimension_margin_points: Allowed per-dimension score drop, in percentage points.
-        safety_max_draw_loss: Allowed lost safety draws against the anchor.
-        memory_ratio: Allowed peak memory of the candidate relative to the anchor.
+        safety_max_draw_loss: Allowed lost safety draws, against both the reference and the anchor.
+        memory_ratio: Allowed peak memory of the candidate relative to the model's reference peak.
         memory_ceiling_fraction: Peak memory ceiling as a fraction of physical memory.
         swap_growth_gib: Allowed swap growth during a model's suite, in GiB.
         window_deadline_local: Local wall-clock deadline for the whole window (`HH:MM`).
