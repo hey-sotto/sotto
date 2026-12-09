@@ -168,3 +168,61 @@ def find_pin_hits(root: Path, pin: str) -> dict[str, int]:
         if file:
             hits[file] = (root / file).read_text(encoding="utf-8").count(pin)
     return dict(sorted(hits.items()))
+
+
+# Repo-relative locations of the comparison artifact and the guide that holds the block.
+COMPARISON_PATH = "server/orchestrator/eval/comparison/v1/comparison.json"
+GUIDE_PATH = "server/orchestrator/src/orchestrator/eval/CLAUDE.md"
+
+
+class PinSiteError(Exception):
+    """A manifest site does not hold the expected pin occurrences."""
+
+
+def rewrite_pin(root: Path, old: str, new: str, manifest: dict[str, int]) -> list[str]:
+    """Replace the old pin with the new one at every manifest site, all or nothing.
+
+    Every file is checked first. If any file is missing or holds a different number of
+    occurrences than the manifest expects, nothing is written.
+
+    Arguments:
+        root: The repository root.
+        old: The pin version currently written at the sites.
+        new: The pin version to write.
+        manifest: Repo-relative file path to the expected number of `old` occurrences.
+
+    Returns:
+        The repo-relative paths that changed (empty when `old` equals `new`).
+
+    Raises:
+        PinSiteError: If a manifest file is missing or its occurrence count differs.
+    """
+    if old == new:
+        return []
+    updates: dict[str, str] = {}
+    for file, expected in manifest.items():
+        path = root / file
+        if not path.is_file():
+            raise PinSiteError(f"{file}: pin site file is missing")
+        text = path.read_text(encoding="utf-8")
+        found = text.count(old)
+        if found != expected:
+            raise PinSiteError(f"{file}: expected {expected} occurrences of {old}, found {found}")
+        updates[file] = text.replace(old, new)
+    for file, text in updates.items():
+        (root / file).write_text(text, encoding="utf-8")
+    return sorted(updates)
+
+
+def refresh_published_state(root: Path) -> None:
+    """Rewrite the generated published-state block from the rebuilt `comparison.json`.
+
+    Arguments:
+        root: The repository root.
+    """
+    comparison = json.loads((root / COMPARISON_PATH).read_text(encoding="utf-8"))
+    guide = root / GUIDE_PATH
+    guide.write_text(
+        replace_block(guide.read_text(encoding="utf-8"), render_published_state(comparison)),
+        encoding="utf-8",
+    )
