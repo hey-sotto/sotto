@@ -14,6 +14,7 @@ human with physical access does them). Both are below, in order.
 | --- | --- |
 | `sotto-mini.env.example` | Copy to `sotto-mini.env` (git-ignored) and fill in paths, ports, and the backup destination. Everything else reads from it. |
 | `launchd/*.plist.template` | LaunchAgents for the orchestrator, the iroh sidecar (listen mode), and Ollama. Rendered by `install.sh`. |
+| `launchd/autobump-*.plist.template` | Weekly engine pin bump: the weekly, `tend` and switch agents, opt-in with `SOTTO_AUTOBUMP=1`. See section 6. |
 | `install.sh` | Renders and loads the agents (auto-start on login, restart on crash). |
 | `firewall.sh` | pf rules: default-deny inbound, allow loopback plus the one iroh UDP port. |
 | `backup.sh` / `restore.sh` | Encrypted backup and tested restore of the iroh key, trust store, and canonical store. |
@@ -104,6 +105,212 @@ nothing.
 
 A restore that puts `node.key` and `trust.json` back means paired devices keep
 working with no re-pairing. A backup you have never restored is not a backup.
+
+## 6. Engine autobump (weekly Ollama pin bump)
+
+Once a week the mini finds the newest stable Ollama release, installs it beside the live
+engine, measures each recommendable model on it, and opens a pull request that moves the
+engine pin. The pull request merges by itself only when every guard passes. The design is
+in `docs/superpowers/specs/2026-12-08-engine-autobump-design.md`. The command is
+`sotto-autobump`, built from `server/orchestrator/src/orchestrator/eval/autobump/`.
+
+The autobump agents are opt-in. `install.sh` loads them only when `SOTTO_AUTOBUMP=1`, and
+it removes them when that is not set.
+
+### 6.1 What runs
+
+| Agent (label suffix) | When | Command | What it does |
+| --- | --- | --- | --- |
+| `autobump-weekly` | Sunday 00:30 | `sotto-autobump run` | Discovers the release, installs and verifies it, stops the sotto agents and the live Ollama, measures every model on the candidate engine, restores the live set, evaluates the guards, and opens the PR. The window ends by 07:00 at the latest, and each suite attempt gets 90 minutes. |
+| `autobump-tend` | Daily, 09:00 | `sotto-autobump tend` | Checks the token expiry. Merges a guarded PR once its required checks are green (only when `auto_merge` is true). Keeps open PRs current with `main`, and reports a PR that has sat with failing checks for 5 days. |
+| `autobump-switch` | Monday to Saturday, 03:30 | `sotto-autobump switch` | Moves the live engine link to the pin on `origin/main`, but only when that version was installed and measured by autobump. Verifies the switch and rolls back on failure. |
+
+The schedule keeps the switch out of the Sunday window. A manual `run --now` can open a
+window at any hour, so the switch also checks a lock that the window holds. The lock is
+the real safeguard.
+
+### 6.2 The dedicated clone and disk use
+
+The command keeps its own clone under the state directory, `~/.local/state/sotto-autobump/clone`.
+Every run fetches it and resets it to `origin/main`, so it never keeps local edits. The
+clone is created on the first run from `SOTTO_REPO`. The run reads `config.json` from the
+clone once it exists, so a config change (including the kill switch) takes effect after the
+next fetch.
+
+Disk: discovery refuses to install below 5 GiB free (spec section 3, step 1). Each installed
+engine version takes its own copy of the binary and libraries, and the run keeps the live
+version, the previous one, and the newest candidate.
+
+- Clone and build output size: `____` (not measured yet). Measure once after the first run
+  with `du -sh ~/.local/state/sotto-autobump`, and record the figure here.
+
+### 6.3 Install the command
+
+1. Install the command from a checkout of the repository. The package declares the
+   `sotto-autobump` script, so `uv tool install` puts it in `~/.local/bin`. Confirm with
+   `sotto-autobump --help` (it exits 0).
+2. Put `uv` in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. The command looks for
+   `uv` at those absolute paths, because launchd agents run with a PATH that lacks them.
+3. In `sotto-mini.env`, set:
+   - `SOTTO_AUTOBUMP=1`
+   - `AUTOBUMP_BIN`, the absolute path from `command -v sotto-autobump`
+   - `SOTTO_REPO`, the clone's source remote
+   - `SOTTO_ORCH_PORT`, only when the orchestrator is not on 8000
+   - `OLLAMA_BIN`, the engine link's `bin/ollama` (`~/.local/ollama/bin/ollama`), not a
+     versioned or Homebrew path
+4. Run `./install.sh` again.
+5. The live Ollama agent must exist at `~/Library/LaunchAgents/com.doyled-it.sotto.ollama.plist`.
+   Without it, a run exits 1 early.
+
+Exit codes for every subcommand: 0 for success and for quiet stand-downs (disabled, paused,
+a held lock, no candidate, a switch that is not due); 1 for any failure, including a rolled
+back switch, a run that stopped before opening a PR, and a manual rollback that changed
+nothing; 2 for bad usage (for example `--force` without `--version`).
+
+### 6.4 The GitHub token
+
+`sotto-autobump` authenticates with a fine-grained personal access token. It stays in the
+mini's login keychain and is read at the start of each run. It never goes into a file, a
+log, an argument, or the state file.
+
+Create the token on the account that will author the PRs, pushes and merges. Restrict it to
+the single repository `hey-sotto/sotto`, and grant exactly these repository permissions with
+no account or organization permissions:
+
+| Permission | Level | Used for |
+| --- | --- | --- |
+| Contents | Read and write | Push `autobump/*` branches |
+| Pull requests | Read and write | Open the PR, read `mergeable_state`, update the branch, merge |
+| Issues | Read and write | The attention issue, the expiry reminder, and labels |
+| Actions | Read | List the workflow runs for the head SHA and read each run's jobs, to see the required checks |
+| Metadata | Read | Granted automatically |
+
+The token lifetime is 90 days. The first call of each run reads the expiry header and records
+the date in the state file. Fourteen days before expiry the command opens (or updates) an
+issue titled "Engine autobump token expires on <date>". A 401 response, or a response with no
+expiry header (a classic token by mistake), fails closed: the run writes `paused`, posts a
+local macOS notice, and stands down until you set a new token and clear `paused`.
+
+Set the token from standard input only. Copy the token to the clipboard, then run:
+
+```bash
+pbpaste | sotto-autobump set-token
+pbcopy </dev/null     # clear the clipboard
+```
+
+`set-token` reads the keychain item back and fails if the stored value differs from what it
+sent, so a stored value that does not match is caught at once.
+
+One-time smoke test of the keychain stdin path. The tests never ran `security`, so this is
+the first real check that its prompt reads the piped value:
+
+- [ ] `pbpaste | sotto-autobump set-token` exits 0 on the mini. Date: `____`. Result: `____`
+- [ ] `sotto-autobump tend` makes its first authenticated call, exits 0, and leaves no new
+  `paused` file. Expiry date recorded: `____`
+
+If `set-token` exits 1 with a token error, the stored value is missing or wrong. Do not test
+by putting the token on a command line.
+
+### 6.5 The `paused` file
+
+The kill switch is `~/.local/state/sotto-autobump/paused`. While it exists, the weekly run,
+`tend` and the switch all exit at once and log why. The file records a reason code. These
+paths write it:
+
+- `token_failure`: a 401, an expired token, or a missing expiry header.
+- `switch_failed` and `rollback_failed`: a switch that did not verify, or a rollback that
+  failed.
+- `manual`: a manual `sotto-autobump rollback`.
+- `restart_failed`: the agents would not restart after a measurement window.
+- `settings_mismatch` and `state_corrupt`: the weekly run refused to start.
+
+To clear it, read the reason (`cat ~/.local/state/sotto-autobump/paused`), fix the cause, and
+delete the file. For a token failure, set the token first. After a manual rollback, clearing
+the file lets the switch move the link forward to the pin on `main` again, so decide what the
+pin should be before you clear it.
+
+### 6.6 Record the real release once, before enabling
+
+The release archive's name and signature state were never checked against a real release.
+Record them from the actual release, before the weekly agent runs, and fill in the blanks:
+
+- [ ] Release checked (tag): `____`. Date: `____`
+- [ ] Archive asset name: `____` (the spec expects `ollama-darwin.tgz`; confirm against the
+  release).
+- [ ] The release API gives the asset a `sha256` digest: `____`
+- [ ] `codesign -dv` on the extracted `bin/ollama`. Signature state (unsigned, ad-hoc, or
+  Developer ID): `____`. Team identifier: `____`
+- [ ] `bin/ollama --version` prints the release version: `____`
+
+A later release that changes the signature state or the team identifier does not abort the
+run, but it sends a note to the attention issue. Record any change here.
+
+### 6.7 Memory sampling: footprint and pgrep
+
+The measurement window samples the candidate's memory with `footprint` and finds the
+candidate's processes (the server and its runner children) with `pgrep -f`. The pattern is
+anchored to the candidate binary path, and the command excludes its own pid. Check both on
+the mini during the first shadow run:
+
+- [ ] `footprint <pid>` on the candidate server. Trimmed sample (the header and the total
+  line) pasted here: `____`
+- [ ] `pgrep -fl '^<candidate binary path>( |$)'` lists the candidate server and its runner
+  children and nothing else. Result: `____`
+
+The pattern has not been checked against a real process list. If `pgrep` finds the wrong
+set of processes, the memory figures are wrong. Do not count a shadow run until this check
+passes.
+
+### 6.8 Commit identity
+
+The pull request, the pushes and the merge are made as the token's account. The merge commit
+carries that account's public name and commit email. Local commits from the command use the
+`autobump` noreply identity.
+
+Before the shadow period ends, check the token account's GitHub email settings: "Keep my
+email addresses private" is on, and the commit email is the `users.noreply.github.com`
+address. Checked on `____`, result `____`.
+
+### 6.9 Manual commands
+
+- `sotto-autobump run --dry-run`: uses a stub engine and recorded reports. It makes no agent
+  change, no GitHub call and takes no lock. Run this first.
+- `sotto-autobump run --now`: the same as `run`. It opens a window at once. The window stops
+  the orchestrator and sidecar, so the phone has no brain while it runs. Run it only when the
+  phone is not in use.
+- `sotto-autobump run --version X --force`: retries a version that was already attempted. Both
+  flags are required.
+- `sotto-autobump recover`: repairs a window that crashed mid-run and restores the live set.
+  It runs at login and before every run, so run it by hand only after a crash. Then confirm
+  the orchestrator answers.
+- `sotto-autobump accept [--version X]`: run on a PR branch after its baselines are reviewed.
+  It writes `anchor.json` from the PR's baselines, commits it to the branch, and pushes. A
+  tripped PR needs this before a human merges it.
+- `sotto-autobump rollback`: repoints `~/.local/ollama` to the previous version, restarts
+  Ollama and the orchestrator, verifies both, and writes `paused` (`manual`). It does not
+  change `main`, so the pin still names the new version. Revert the pin PR or fix forward.
+- `sotto-autobump switch`: runs on the schedule. Run it by hand only when no lock or
+  `paused` file is in the way.
+
+### 6.10 Scratch-link switch rehearsal (once)
+
+The spec calls for one switch and one rollback on a scratch link before the shadow period. The
+command binds the live link (`~/.local/ollama`), so the scratch setup needs a manual step.
+How the scratch link is set up: `____`. Result of the switch and the rollback: `____`.
+
+### 6.11 Shadow period (owner only, not enabled by this repository)
+
+Nothing in this repository turns autobump on. These are the owner's steps (spec section 12):
+
+1. Keep `auto_merge` false in `server/orchestrator/eval/autobump/config.json`, set
+   `SOTTO_AUTOBUMP=1` in `sotto-mini.env`, and run `./install.sh` to load the weekly agent.
+2. For three weeks the weekly run opens PRs for review. Review each one, run `accept`, and
+   merge it by hand as usual. Each completed run counts toward the shadow count in the state
+   file.
+3. After three completed shadow runs, open a PR that sets `auto_merge` to true. The setting
+   is honored only once the state file records the completed shadow runs.
+4. Watch the first merge by hand. Confirm the merge commit shows the noreply email, and that
+   the `Version Bump` workflow fires.
 
 ## Acceptance checklist (issue #148)
 
