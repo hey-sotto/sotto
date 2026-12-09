@@ -175,7 +175,7 @@ def test_phase_rewrite_is_atomic(path: Path, monkeypatch: pytest.MonkeyPatch) ->
     info = lock.read(path)
     assert info is not None and info.phase == "installing" and info.pid == 100
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert [p.name for p in path.parent.iterdir()] == ["run.lock"]
+    assert sorted(p.name for p in path.parent.iterdir()) == [".run.lock.guard", "run.lock"]
 
 
 def test_set_phase_rejects_unknown_phase(path: Path) -> None:
@@ -242,17 +242,32 @@ class FakeRunner:
     def __init__(self, result: RunResult) -> None:
         self.result = result
         self.calls: list[list[str]] = []
+        self.envs: list[object] = []
 
     def __call__(self, argv, cwd=None, env=None) -> RunResult:  # type: ignore[no-untyped-def]
         self.calls.append(list(argv))
+        self.envs.append(env)
         return self.result
 
 
-def test_os_proc_info_start_time_uses_ps(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_os_proc_info_start_time_uses_ps() -> None:
     runner = FakeRunner(RunResult(0, "Sun Dec  6 23:00:00 2026\n"))
     proc = lock.OsProcInfo(runner)
-    assert proc.start_time(4321) == "Sun Dec  6 23:00:00 2026"
+    # Parsed as UTC and stored as epoch seconds, so spacing and locale cannot change it.
+    assert proc.start_time(4321) == str(int(datetime(2026, 12, 6, 23, tzinfo=UTC).timestamp()))
     assert runner.calls == [["ps", "-o", "lstart=", "-p", "4321"]]
+
+
+def test_os_proc_info_pins_locale_and_timezone() -> None:
+    runner = FakeRunner(RunResult(0, "Sun Dec  6 23:00:00 2026\n"))
+    lock.OsProcInfo(runner).start_time(1)
+    assert runner.envs[0] is not None
+    assert runner.envs[0]["LC_ALL"] == "C" and runner.envs[0]["TZ"] == "UTC"
+
+
+def test_os_proc_info_unparseable_start_time_is_whitespace_normalized() -> None:
+    proc = lock.OsProcInfo(FakeRunner(RunResult(0, "  odd   text \n")))
+    assert proc.start_time(1) == "odd text"
 
 
 @pytest.mark.parametrize("result", [RunResult(1, ""), RunResult(0, "  \n"), RunResult(127, "x")])
@@ -282,3 +297,151 @@ def test_os_proc_info_pid_alive(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_os_proc_info_own_pid() -> None:
     assert lock.OsProcInfo(FakeRunner(RunResult(0, ""))).own_pid() == os.getpid()
+
+
+class NoStartProc(FakeProc):
+    """A process table where `ps` cannot report a start time."""
+
+    def start_time(self, pid: int) -> str | None:
+        return None
+
+
+def test_unknown_start_time_is_recorded_as_null_not_empty(path: Path) -> None:
+    handle = lock.acquire(path, phase="window", deadline=DEADLINE, proc=NoStartProc())
+    assert json.loads(path.read_text())["start_time"] is None
+    info = lock.read(path)
+    assert info is not None and not info.corrupt and info.start_time is None
+    handle.release()
+    assert not path.exists()
+
+
+def test_unknown_recorded_start_time_never_means_reused_pid(path: Path) -> None:
+    lock.acquire(path, phase="window", deadline=DEADLINE, proc=NoStartProc(own=7, table={7: "x"}))
+    info = lock.read(path)
+    assert info is not None
+    # ps works later and reports a real string: still not a mismatch.
+    assert not lock.is_stale(info, now=NOW, proc=FakeProc(table={7: "t7"}))
+
+
+@pytest.mark.parametrize("phase", sorted(lock.PHASES))
+def test_every_phase_round_trips(path: Path, phase: str) -> None:
+    handle = lock.acquire(path, phase=phase, deadline=DEADLINE, proc=FakeProc())
+    info = lock.read(path)
+    assert info is not None and info.phase == phase
+    handle.release()
+
+
+def test_switch_lock_uses_switching_phase(path: Path) -> None:
+    handle = lock.acquire(path, phase="switching", deadline=DEADLINE, proc=FakeProc())
+    handle.set_phase("switching")
+    info = lock.read(path)
+    assert info is not None and info.phase == "switching"
+
+
+def test_take_over_stale_removes_a_stale_lock(path: Path) -> None:
+    _raw(path)
+    assert lock.take_over_stale(path, now=NOW, proc=FakeProc(table={})) is True
+    assert not path.exists()
+
+
+def test_take_over_stale_leaves_a_live_lock(path: Path) -> None:
+    _raw(path)
+    assert lock.take_over_stale(path, now=NOW, proc=FakeProc(table={7: "t7"})) is False
+    assert path.exists()
+
+
+def test_take_over_stale_with_no_lock_is_false(path: Path) -> None:
+    assert lock.take_over_stale(path, now=NOW, proc=FakeProc()) is False
+
+
+def test_take_over_rechecks_staleness_under_the_guard(path: Path) -> None:
+    """A holder that is replaced between the caller's look and the removal is not removed."""
+    _raw(path)
+
+    class Racy(FakeProc):
+        calls = 0
+
+        def pid_alive(self, pid: int) -> bool:
+            self.calls += 1
+            return self.calls > 1  # looks dead first, alive on a re-check
+
+    proc = Racy(table={7: "t7"})
+    seen = lock.read(path)
+    assert seen is not None and lock.is_stale(seen, now=NOW, proc=proc)
+    assert lock.take_over_stale(path, now=NOW, proc=proc) is False
+    assert path.exists()
+
+
+def test_past_deadline_owner_cannot_clobber_a_takeover(path: Path) -> None:
+    proc = FakeProc()
+    old = lock.acquire(path, phase="window", deadline=DEADLINE, proc=proc)
+    late = DEADLINE + timedelta(minutes=1)
+    assert lock.take_over_stale(path, now=late, proc=proc) is True
+    new = lock.acquire(
+        path, phase="restoring", deadline=late + timedelta(hours=1), proc=FakeProc(own=200)
+    )
+    with pytest.raises(lock.LockLost):
+        old.set_phase("finishing")
+    old.release()
+    info = lock.read(path)
+    assert info is not None and info.pid == 200 and info.phase == "restoring"
+    new.release()
+
+
+def test_take_over_serializes_with_set_phase(path: Path) -> None:
+    """The takeover waits for the guard; it cannot remove the file mid set_phase."""
+    import fcntl
+
+    handle = lock.acquire(path, phase="window", deadline=DEADLINE, proc=FakeProc())
+    order: list[str] = []
+    real_replace = os.replace
+
+    def spy(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        guard = os.open(path.parent / ".run.lock.guard", os.O_RDWR)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(guard)
+        order.append("replace under guard")
+        real_replace(src, dst)
+
+    import unittest.mock as mock
+
+    with mock.patch.object(lock.os, "replace", spy):
+        handle.set_phase("restoring")
+    assert order == ["replace under guard"]
+
+
+def test_unreadable_lock_is_reported_not_silently_held(path: Path) -> None:
+    path.write_text("{}")
+    path.chmod(0)
+    try:
+        with pytest.raises(lock.LockUnreadable):
+            lock.read(path)
+        with pytest.raises(lock.LockUnreadable):
+            lock.take_over_stale(path, now=NOW, proc=FakeProc())
+    finally:
+        path.chmod(0o600)
+    assert path.exists()
+
+
+def test_unreadable_lock_is_not_owned_by_a_handle(path: Path) -> None:
+    handle = lock.acquire(path, phase="window", deadline=DEADLINE, proc=FakeProc())
+    path.chmod(0)
+    try:
+        with pytest.raises(lock.LockLost):
+            handle.set_phase("restoring")
+        handle.release()
+    finally:
+        path.chmod(0o600)
+    assert path.exists()
+
+
+def test_corrupt_lock_take_over_follows_the_mtime_bound(path: Path) -> None:
+    path.write_text("")
+    os.utime(path, (NOW.timestamp(), NOW.timestamp()))
+    assert lock.take_over_stale(path, now=NOW + timedelta(hours=1), proc=FakeProc()) is False
+    later = NOW + lock.CORRUPT_STALE_AFTER + timedelta(seconds=1)
+    assert lock.take_over_stale(path, now=later, proc=FakeProc()) is True
+    assert not path.exists()

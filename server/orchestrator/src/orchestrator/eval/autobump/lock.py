@@ -9,8 +9,20 @@ owner's process `start_time` (so a reused pid is not mistaken for the owner), th
 hard `deadline`.
 
 This module only reads and writes lock files. It never kills a process and never deletes a lock
-it does not own; clearing a stale lock is `recover`'s job, and it takes the lock over by removing
-the stale file and calling `acquire`.
+it does not own. `recover` takes a stale lock over with `take_over_stale` and then `acquire`.
+
+Concurrency guarantee. Every mutation of an existing lock (`set_phase`, `release`,
+`take_over_stale`) runs under an exclusive advisory `flock` on a sidecar file
+`.<name>.guard` in the same directory (created on first use, never deleted). Under that guard each
+one re-reads the file and acts only if its precondition still holds: the owner still holds the
+lock (`set_phase`, `release`), or the lock is still stale by a fresh check (`take_over_stale`).
+So an owner that is past its deadline, and was therefore taken over, can never overwrite or
+delete its successor's lock: its next `set_phase` raises `LockLost` and its `release` does
+nothing. `acquire` needs no guard because `O_CREAT|O_EXCL` is atomic. The guard is advisory and
+covers cooperating processes of this module only, on a local filesystem.
+
+An unreadable lock file (a read error other than "missing") raises `LockUnreadable` from `read`
+and `take_over_stale`, so the caller can report it. It is never silently treated as stale.
 
 Staleness fails closed. A lock is stale only when its owner is provably gone (pid not alive, or
 alive with a different start time) or it is past its recorded deadline. A lock file that cannot
@@ -22,9 +34,11 @@ cannot tell. The bound is generous: longer than any run (the window is 6.5 hours
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,10 +49,15 @@ from orchestrator.eval.autobump.runner import Runner
 PHASES = frozenset({"discovering", "installing", "window", "restoring", "finishing", "switching"})
 CORRUPT_STALE_AFTER = timedelta(hours=24)
 _MODE = 0o600
+_PS_ENV = {"LC_ALL": "C", "TZ": "UTC", "PATH": "/bin:/usr/bin"}
 
 
 class LockHeld(Exception):
     """The lock file already exists, so another owner (or a crash) holds it."""
+
+
+class LockUnreadable(Exception):
+    """The lock file exists but cannot be read (a permission or I/O error)."""
 
 
 class LockLost(Exception):
@@ -53,7 +72,7 @@ class ProcInfo(Protocol):
         ...
 
     def start_time(self, pid: int) -> str | None:
-        """Return an opaque start-time string for the pid, or None when unknown."""
+        """Return a stable start-time string for the pid, or None when unknown."""
         ...
 
     def own_pid(self) -> int:
@@ -98,13 +117,20 @@ class OsProcInfo:
             pid: The process id.
 
         Returns:
-            The `lstart` text, or None when `ps` fails or prints nothing.
+            The start time as epoch seconds (text), from `ps` run with `LC_ALL=C` and
+            `TZ=UTC` so the string cannot vary with locale or zone. Text `ps` prints in an
+            unexpected shape is returned whitespace-normalized. None when `ps` fails or
+            prints nothing.
         """
-        result = self._runner(["ps", "-o", "lstart=", "-p", str(pid)])
-        text = result.output.strip()
+        result = self._runner(["ps", "-o", "lstart=", "-p", str(pid)], env=_PS_ENV)
+        text = " ".join(result.output.split())
         if result.returncode != 0 or not text:
             return None
-        return text
+        try:
+            parsed = datetime.strptime(text, "%a %b %d %H:%M:%S %Y").replace(tzinfo=UTC)
+        except ValueError:
+            return text
+        return str(int(parsed.timestamp()))
 
     def own_pid(self) -> int:
         """Return this process's pid."""
@@ -117,7 +143,8 @@ class LockInfo:
 
     Arguments:
         pid: The owner's pid (0 when the file is corrupt).
-        start_time: The owner's start time as recorded (empty when corrupt).
+        start_time: The owner's start time as recorded. None when it was unknown at acquire
+            time (then a start-time mismatch is never judged); empty when corrupt.
         phase: The recorded phase (empty when corrupt).
         deadline: The recorded hard deadline, timezone-aware (None when corrupt).
         corrupt: True when the file exists but is not a valid lock.
@@ -125,11 +152,23 @@ class LockInfo:
     """
 
     pid: int
-    start_time: str
+    start_time: str | None
     phase: str
     deadline: datetime | None
     corrupt: bool = False
     mtime: datetime | None = None
+
+
+@contextlib.contextmanager
+def _guard(path: Path) -> Iterator[None]:
+    """Hold the exclusive advisory guard for one lock file while mutating it."""
+    guard = path.parent / f".{path.name}.guard"
+    fd = os.open(guard, os.O_RDWR | os.O_CREAT, _MODE)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _check_phase(phase: str) -> None:
@@ -142,7 +181,7 @@ def _check_deadline(deadline: datetime) -> None:
         raise ValueError("lock deadline needs a timezone")
 
 
-def _encode(pid: int, start_time: str, phase: str, deadline: datetime) -> bytes:
+def _encode(pid: int, start_time: str | None, phase: str, deadline: datetime) -> bytes:
     body = {"pid": pid, "start_time": start_time, "phase": phase, "deadline": deadline.isoformat()}
     return (json.dumps(body) + "\n").encode()
 
@@ -156,14 +195,17 @@ def read(path: Path) -> LockInfo | None:
     Returns:
         None when there is no file. A `LockInfo` with `corrupt=True` when the file exists but
         is not a valid lock (so a caller treats it as held). Otherwise the parsed lock.
+
+    Raises:
+        LockUnreadable: If the file exists but cannot be read.
     """
     try:
         raw = path.read_bytes()
         mtime = datetime.fromtimestamp(path.stat().st_mtime, UTC)
     except FileNotFoundError:
         return None
-    except OSError:
-        return LockInfo(0, "", "", None, corrupt=True, mtime=None)
+    except OSError as exc:
+        raise LockUnreadable(f"{path.name} cannot be read: {exc.strerror}") from exc
     corrupt = LockInfo(0, "", "", None, corrupt=True, mtime=mtime)
     try:
         data = json.loads(raw)
@@ -174,7 +216,7 @@ def read(path: Path) -> LockInfo | None:
     if (
         isinstance(pid, bool)
         or not isinstance(pid, int)
-        or not isinstance(start, str)
+        or not (start is None or isinstance(start, str))
         or phase not in PHASES
         or deadline.tzinfo is None
     ):
@@ -193,16 +235,15 @@ def is_stale(info: LockInfo, *, now: datetime, proc: ProcInfo) -> bool:
     Returns:
         True when the owner is gone (pid dead, or alive with a different start time) or the
         lock is past its deadline. A corrupt lock is stale only once older than
-        `CORRUPT_STALE_AFTER` (an unreadable file stays held; with no mtime it is never stale).
-        A live owner with a matching start time inside its deadline is never stale. A live pid
-        whose start time cannot be read is not judged reused.
+        `CORRUPT_STALE_AFTER`. A live owner with a matching start time inside its deadline is
+        never stale. An unknown start time (recorded or current) is never judged a mismatch.
     """
     if info.corrupt:
         return info.mtime is not None and now - info.mtime > CORRUPT_STALE_AFTER
     if not proc.pid_alive(info.pid):
         return True
     current = proc.start_time(info.pid)
-    if current is not None and current != info.start_time:
+    if current is not None and info.start_time is not None and current != info.start_time:
         return True
     return info.deadline is not None and now > info.deadline
 
@@ -217,14 +258,17 @@ class LockHandle:
         deadline: The deadline recorded in the file.
     """
 
-    def __init__(self, path: Path, pid: int, start_time: str, deadline: datetime) -> None:
+    def __init__(self, path: Path, pid: int, start_time: str | None, deadline: datetime) -> None:
         self.path = path
         self.pid = pid
         self.start_time = start_time
         self.deadline = deadline
 
     def _owns(self) -> bool:
-        info = read(self.path)
+        try:
+            info = read(self.path)
+        except LockUnreadable:
+            return False
         return (
             info is not None
             and not info.corrupt
@@ -235,8 +279,8 @@ class LockHandle:
     def set_phase(self, phase: str) -> None:
         """Rewrite the phase atomically (temp file in the same directory, then `os.replace`).
 
-        The ownership check and the swap are not one atomic step. That is acceptable because
-        only a stale-lock takeover removes a lock, and a live owner is never stale.
+        Runs under the guard, so a takeover of a past-deadline lock cannot land between the
+        ownership check and the swap.
 
         Arguments:
             phase: The new phase.
@@ -246,29 +290,31 @@ class LockHandle:
             LockLost: If the file is gone, corrupt, or owned by someone else.
         """
         _check_phase(phase)
-        if not self._owns():
-            raise LockLost(f"{self.path.name} is no longer owned by this process")
-        fd, tmp = tempfile.mkstemp(
-            dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(_encode(self.pid, self.start_time, phase, self.deadline))
-            os.chmod(tmp, _MODE)
-            os.replace(tmp, self.path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+        with _guard(self.path):
+            if not self._owns():
+                raise LockLost(f"{self.path.name} is no longer owned by this process")
+            fd, tmp = tempfile.mkstemp(
+                dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(_encode(self.pid, self.start_time, phase, self.deadline))
+                os.chmod(tmp, _MODE)
+                os.replace(tmp, self.path)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
 
     def release(self) -> None:
         """Remove the lock file, only if it still holds this handle's pid and start time.
 
         Another owner's lock, a corrupt file and a missing file are all left alone.
         """
-        if self._owns():
-            with contextlib.suppress(FileNotFoundError):
-                self.path.unlink()
+        with _guard(self.path):
+            if self._owns():
+                with contextlib.suppress(FileNotFoundError):
+                    self.path.unlink()
 
 
 def acquire(path: Path, *, phase: str, deadline: datetime, proc: ProcInfo) -> LockHandle:
@@ -290,7 +336,7 @@ def acquire(path: Path, *, phase: str, deadline: datetime, proc: ProcInfo) -> Lo
     _check_phase(phase)
     _check_deadline(deadline)
     pid = proc.own_pid()
-    start_time = proc.start_time(pid) or ""
+    start_time = proc.start_time(pid)
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _MODE)
     except FileExistsError as exc:
@@ -299,3 +345,30 @@ def acquire(path: Path, *, phase: str, deadline: datetime, proc: ProcInfo) -> Lo
         os.fchmod(handle.fileno(), _MODE)
         handle.write(_encode(pid, start_time, phase, deadline))
     return LockHandle(path, pid, start_time, deadline)
+
+
+def take_over_stale(path: Path, *, now: datetime, proc: ProcInfo) -> bool:
+    """Remove a lock that is stale, so the caller can `acquire` it.
+
+    The check is repeated under the guard, so a lock that stopped being stale since the
+    caller last looked (its owner is alive again, or it was replaced) is left alone, and a
+    past-deadline owner's `set_phase` cannot interleave with the removal.
+
+    Arguments:
+        path: The lock file.
+        now: The current time (timezone-aware).
+        proc: Process facts.
+
+    Returns:
+        True if a stale lock was removed. False if there is no lock or it is not stale.
+
+    Raises:
+        LockUnreadable: If the file exists but cannot be read.
+    """
+    with _guard(path):
+        info = read(path)
+        if info is None or not is_stale(info, now=now, proc=proc):
+            return False
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+        return True
