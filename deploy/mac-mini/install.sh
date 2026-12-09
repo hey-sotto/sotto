@@ -20,6 +20,9 @@ set -a; source "$env_file"; set +a
 
 : "${SOTTO_HOME:?set SOTTO_HOME in sotto-mini.env}"
 : "${ORCH_BIN:?}" "${SIDECAR_BIN:?}" "${OLLAMA_BIN:?}"
+if [[ "${SOTTO_AUTOBUMP:-0}" == "1" ]]; then
+    : "${AUTOBUMP_BIN:?set AUTOBUMP_BIN in sotto-mini.env}" "${SOTTO_REPO:?set SOTTO_REPO in sotto-mini.env}"
+fi
 
 agents_dir="$HOME/Library/LaunchAgents"
 mkdir -p "$agents_dir" "$SOTTO_HOME/logs" "$SOTTO_HOME/run" "$SOTTO_HOME/config" \
@@ -32,6 +35,13 @@ source "$here/render.sh"
 domain="gui/$(id -u)"
 for template in "$here"/launchd/*.plist.template; do
     label="$(basename "$template" .plist.template)"
+    # The autobump agents are opt-in: only SOTTO_AUTOBUMP=1 loads them.
+    if [[ "$label" == com.doyled-it.sotto.autobump-* && "${SOTTO_AUTOBUMP:-0}" != "1" ]]; then
+        # Also unload a copy loaded earlier, so unsetting the flag turns the agents off.
+        launchctl bootout "$domain/$label" 2>/dev/null || true
+        echo "skipped $label (set SOTTO_AUTOBUMP=1 to load)"
+        continue
+    fi
     target="$agents_dir/$label.plist"
     render "$template" >"$target"
     plutil -lint "$target" >/dev/null

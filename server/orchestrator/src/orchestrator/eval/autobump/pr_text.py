@@ -47,11 +47,10 @@ _NOTICE_BAD = re.compile(
 )
 
 REVIEW_LABEL = "autobump:needs-review"
-# Built in two parts because `test_single_model_vocabulary` bans the router alias prefix
-# ("sotto", a hyphen, "auto"), which also starts this command's name. Once that pattern gains a
-# negative lookahead for "bump", write the name whole and delete this split. Other modules
-# import `CLI` from here.
-CLI = "sotto-" + "autobump"
+ATTENTION_TITLE = "Engine autobump needs attention"
+ATTENTION_LABEL = "autobump"
+# The command name, as an operator types it. Other modules import `CLI` from here.
+CLI = "sotto-autobump"
 
 
 @dataclass(frozen=True)
@@ -389,6 +388,10 @@ _EVENTS: dict[str, str] = {
     "was pushed.",
     "push_pending": "GitHub was unreachable at the end of the run for Ollama {version}. The "
     "result is kept and the next daily run retries the push.",
+    "push_rejected": "The push for Ollama {version} was refused by git or the remote, for "
+    "example because a branch with that name already exists with other commits. Nothing was "
+    "forced and no pull request was opened. The version is marked attempted. Remove or "
+    "reconcile the branch, then run again for this version.",
 }
 
 
@@ -430,6 +433,18 @@ def render_issue_comment(
     return text + "\n"
 
 
+def render_superseded_comment() -> str:
+    """Render the comment left on an older pull request that a newer candidate replaces.
+
+    Returns:
+        Fixed text. It takes no input, so nothing from a log can reach it.
+    """
+    return (
+        "A newer engine release was measured, so this pull request is closed and replaced by "
+        "a newer one.\n"
+    )
+
+
 def render_reminder(expiry: date) -> str:
     """Render the token expiry reminder comment, which holds only the date.
 
@@ -443,3 +458,81 @@ def render_reminder(expiry: date) -> str:
         f"The autobump token expires on {expiry.isoformat()}. "
         f"Run `{CLI} set-token` with a new token before then.\n"
     )
+
+
+def render_needs_review_comment() -> str:
+    """Render the comment left when `main` changed a measured file under an open pull request.
+
+    Returns:
+        Fixed text. It takes no input, so nothing from a log can reach it.
+    """
+    return (
+        "The main branch changed a file this pull request measured, so the measurements may no "
+        "longer match. The pending merge is cancelled and a person needs to review this pull "
+        "request.\n"
+    )
+
+
+def render_stale_comment() -> str:
+    """Render the comment left once on a pull request with failing or pending checks after 5 days.
+
+    Returns:
+        Fixed text. It takes no input, so nothing from a log can reach it.
+    """
+    return (
+        "This pull request has been open for more than 5 days with failing or pending checks. "
+        "It is listed in the attention issue.\n"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Typed notices for the attention issue (reason codes sent through `env.notify`)
+# ---------------------------------------------------------------------------
+
+_NOTICES: dict[str, str] = {
+    "needs_review": "An autobump pull request needs review: a guard tripped, or the main branch "
+    "changed a measured file under it. See the pull request.",
+    "stale_pr": "An autobump pull request has been open for more than 5 days with failing or "
+    "pending checks.",
+    "settings_mismatch": "The suite settings differ from the reference baselines, so the run "
+    "stopped before it touched any agent. Autobump is paused until a person clears the paused "
+    "file.",
+    "state_corrupt": "The autobump state file could not be read. Autobump is paused until a "
+    "person looks at it.",
+    "worktree_failed": "The clean worktree for the run could not be made. The version is marked "
+    "attempted and no agent was stopped.",
+    "lock_lost": "The run lost its lock while it was running. The version is marked attempted "
+    "and nothing more was touched.",
+    "engine_signature_changed": "The new engine's code signature state or team id differs from "
+    "the previous one. The run continued. Check the install notes before merging.",
+    "restore_failed": "URGENT: the live engine and agents could not be restored after a "
+    "measurement window. The phone has no brain until they are back. Autobump is paused.",
+    "restart_failed": "URGENT: the agents did not restart after a run. The phone has no brain "
+    "until they are back. Autobump is paused.",
+    "switch_failed": "The engine switch failed verification and was rolled back to the previous "
+    "version. Autobump is paused. Revert the pin pull request or fix forward, then clear the "
+    "paused file.",
+    "rollback_failed": "URGENT: the engine switch failed and the rollback did not verify. The "
+    "phone may have no brain. Autobump is paused.",
+    "token_failure": "GitHub rejected the token, or it has no readable expiry, or it has "
+    f"expired. Run `{CLI} set-token` with a new token, then clear the paused file.",
+    "manual": "Autobump was paused by hand, for example after a manual rollback. Clear the "
+    "paused file when ready.",
+}
+NOTICE_CODES: tuple[str, ...] = tuple(_NOTICES)
+GENERIC_NOTICE = (
+    "Autobump reported an event this version has no text for. Check the log on the mini.\n"
+)
+
+
+def render_notice(reason: str) -> str:
+    """Render the fixed comment for a reason code sent through `env.notify`.
+
+    Arguments:
+        reason: A reason code. An unknown code gets the generic notice, never its own text.
+
+    Returns:
+        The comment text.
+    """
+    text = _NOTICES.get(reason)
+    return GENERIC_NOTICE if text is None else text + "\n"

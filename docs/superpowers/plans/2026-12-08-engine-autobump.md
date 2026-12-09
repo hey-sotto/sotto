@@ -413,7 +413,7 @@ Depends on 25, 26.
 
 **Files:** Modify `deploy/mac-mini/README.md`.
 
-Content, no private paths or host names: what the three agents do; the dedicated clone is fetched and reset to `origin/main` each run, and its disk cost is stated next to the 5 GiB free-space check; `set-token` and the fine-grained token's exact permission table (spec 8) and 90 day lifetime; the `paused` file and how to clear it; the real archive's asset name and signature state, recorded once from the actual release before enabling (spec 3 step 5); the real `footprint` output sample; the noreply email check; manual `rollback`, `recover`, `run --now`, `--dry-run`; the one-time scratch-link switch rehearsal; and last, the manual shadow-period enablement steps from spec 12 (enable the weekly agent with `auto_merge: false`, three completed runs, then a PR setting `auto_merge: true`, watch the first merge by hand). That last item is a note only. Nothing in this plan enables it.
+Content, no private paths or host names: what the three agents do; the dedicated clone is fetched and reset to `origin/main` each run, and its disk cost is stated next to the 5 GiB free-space check; `set-token` and the fine-grained token's exact permission table (spec 8) and 90 day lifetime; the `paused` file and how to clear it; the real archive's asset name and signature state, recorded once from the actual release before enabling (spec 3 step 5); the real `footprint` output sample; the noreply email check; manual `rollback`, `recover`, `run --now`, `--dry-run`; the first supervised switch followed by one manual `rollback` as the switch rehearsal (the command binds only the live link and launchctl would act on the real agents, so there is no scratch-link rehearsal); and last, the manual shadow-period enablement steps from spec 12 (enable the weekly agent with `auto_merge: false`, three completed runs, then a PR setting `auto_merge: true`, watch the first merge by hand). That last item is a note only. Nothing in this plan enables it.
 
 - [ ] Write it, then a search for the em dash character in that file must find nothing. Commit `docs(deploy): autobump runbook (#53)`.
 
@@ -443,7 +443,7 @@ Depends on 25, 27.
 | Switcher and interlock cases | 23 |
 | GitHub: merge only on all guards and allowlist, trip does not merge, second run opens nothing, newer closes older, head gained commit, tend drops pending, expiry open/update/close, 401 and missing header fail closed, text scan | 19, 20, 21, 22, 12 |
 | CI invariants (hosted runners, license headers, manifest, CLAUDE.md check) | Gate G in every task, 4, 28 |
-| On the mini, once: dry run, shadow run, switch and rollback rehearsal | not testable in CI; runbook (27) and Task 24 `--dry-run` |
+| On the mini, once: dry run, shadow run, first supervised switch and one rollback | not testable in CI; runbook (27) and Task 24 `--dry-run` |
 
 Cases from spec 13 that I could not place in a CI test: none, apart from the three on-mini rehearsals above. Spec 4's "refuses to run if suite settings differ" (not listed in 13) is placed in Tasks 3 and 18.
 

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The weekly engine bump: Sunday 00:30, discover, measure, open the PR.
+  A scheduled one-shot (RunAtLoad false, no KeepAlive). install.sh loads it only when
+  SOTTO_AUTOBUMP=1 is set in sotto-mini.env. @TOKENS@ come from sotto-mini.env.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.doyled-it.sotto.autobump-weekly</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@AUTOBUMP_BIN@</string>
+		<string>run</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Weekday</key>
+		<integer>0</integer>
+		<key>Hour</key>
+		<integer>0</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>@SOTTO_HOME@/logs/autobump-weekly.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>@SOTTO_HOME@/logs/autobump-weekly.err.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SOTTO_REPO</key>
+		<string>@SOTTO_REPO@</string>
+	</dict>
+</dict>
+</plist>

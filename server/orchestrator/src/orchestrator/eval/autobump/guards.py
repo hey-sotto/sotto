@@ -216,7 +216,7 @@ class Attempt:
         report_complete: Whether the attempt produced a complete report.
         peak_footprint_bytes: Peak memory footprint seen, or None when not measured.
         swap_growth_bytes: Growth of swap in use over its value at the suite start.
-        memory_source: Where the footprint came from (`footprint` or `ps`).
+        memory_source: Where the footprint came from (`footprint`, `ps_rss` or `none`).
     """
 
     model: str

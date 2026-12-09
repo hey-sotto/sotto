@@ -29,8 +29,31 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
 - The sidecar is a separately built binary (`sidecar/target/release/sotto-sidecar`), while the
   orchestrator follows the main checkout's venv. **Rebuild and restart the sidecar before
   updating the orchestrator**, or the sync acceptor refuses to attach and logs one error.
-- The mini's Ollama is pinned to 0.40.21. Do not move it without re-measuring Gemma with thinking
-  off: 0.32.14 broke `think: false` (ollama/ollama#17823). An `*-mlx` model tag also needs an MLX-capable build (0.30.11 or later).
+- The mini's Ollama pin (0.40.21) moves only through the autobump tool, never by hand: a weekly
+  agent opens a PR, and the mini switches to the pin only after that PR merges. Do not move it
+  without re-measuring Gemma with thinking off: 0.32.14 broke `think: false`
+  (ollama/ollama#17823). An `*-mlx` model tag also needs an MLX-capable build (0.30.11 or later).
+- **Autobump (`sotto-autobump`, source in `src/orchestrator/eval/autobump/`, data in
+  `server/orchestrator/eval/autobump/`).** Three LaunchAgents (`autobump-weekly`, `autobump-tend`,
+  `autobump-switch`) load only when `SOTTO_AUTOBUMP=1` is set in `sotto-mini.env`. The live Ollama
+  agent must run the engine link, `~/.local/ollama/bin/ollama`. Autobump does not read `OLLAMA_BIN`.
+  Only the switcher and `sotto-autobump rollback` repoint the link. The switcher moves it only to a
+  version autobump installed and measured, and it rolls back on a failed check.
+- **The `paused` file** (`~/.local/state/sotto-autobump/paused`) is the kill switch. While it exists,
+  the weekly run, tend and switch all exit at once. It holds one reason code. Clearing it is a
+  procedure (runbook 6.5), and some reasons need `sotto-autobump recover` first.
+- **The GitHub token lives in the mini's login keychain** and nowhere else: never in a file, a plist,
+  an environment variable, an argument, or a log. It is set with `pbpaste | sotto-autobump set-token`.
+- **No workflow file runs autobump.** The agents run on the mini, so nothing in `.github/workflows`
+  may invoke `sotto-autobump`.
+- **The agents probe the orchestrator on port 8000.** `SOTTO_ORCH_PORT` does not reach them, so a
+  different orchestrator port is not supported by autobump today.
+- Logs go to `$SOTTO_HOME/logs/autobump-<weekly|tend|switch>.err.log` (read it first) and the matching
+  `.out.log`. Nothing rotates them.
+- There is no scratch-link rehearsal. The first supervised `sotto-autobump switch` that moves the pin,
+  followed by one `rollback`, is the rehearsal (runbook 6.10).
+- The operator steps, token scopes and checklists are in `mac-mini/README.md` section 6. Do not copy
+  them here.
 - The mini's local config and hand-patched plists are not in the repo. Check the mini's real state
   before assuming a plist here matches it.
 - Operator half is human and stays open (#148): `pmset` power settings, auto-login, the backup

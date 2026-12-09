@@ -49,6 +49,8 @@ render() {
         -e "s|@ORCH_BIN@|$(plist_value "${ORCH_BIN}")|g" \
         -e "s|@SIDECAR_BIN@|$(plist_value "${SIDECAR_BIN}")|g" \
         -e "s|@OLLAMA_BIN@|$(plist_value "${OLLAMA_BIN}")|g" \
+        -e "s|@AUTOBUMP_BIN@|$(plist_value "${AUTOBUMP_BIN:-}")|g" \
+        -e "s|@SOTTO_REPO@|$(plist_value "${SOTTO_REPO:-}")|g" \
         -e "s|@OLLAMA_KEEP_ALIVE@|$(plist_value "${OLLAMA_KEEP_ALIVE:--1}")|g" \
         -e "s|@SOTTO_ORCH_HOST@|$(plist_value "${SOTTO_ORCH_HOST:-127.0.0.1}")|g" \
         -e "s|@SOTTO_ORCH_PORT@|$(plist_value "${SOTTO_ORCH_PORT:-8000}")|g" \

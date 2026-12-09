@@ -48,6 +48,7 @@ class Runner(Protocol):
         argv: Sequence[str],
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
+        input: str | None = None,
     ) -> RunResult:
         """Run a command.
 
@@ -55,6 +56,8 @@ class Runner(Protocol):
             argv: The program and its arguments (no shell is involved).
             cwd: The working directory, or None for the current one.
             env: The full environment for the child, or None for `minimal_environment()`.
+            input: Text written to the child's standard input, or None to leave it inherited.
+                Used to hand a secret to a tool without putting it on a command line.
 
         Returns:
             The exit code and combined output.
@@ -111,6 +114,7 @@ class SubprocessRunner:
         argv: Sequence[str],
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
+        input: str | None = None,
     ) -> RunResult:
         """Run a command; see `Runner.__call__`.
 
@@ -118,6 +122,7 @@ class SubprocessRunner:
             argv: The program and its arguments.
             cwd: The working directory.
             env: The full child environment; defaults to `minimal_environment()`.
+            input: Text for the child's standard input (None leaves stdin inherited).
 
         Returns:
             The result. A timeout gives return code 124 and `timed_out` set, a missing
@@ -131,6 +136,7 @@ class SubprocessRunner:
                 list(argv),
                 cwd=cwd,
                 env=child_env,
+                stdin=subprocess.PIPE if input is not None else None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
@@ -138,7 +144,9 @@ class SubprocessRunner:
         except (OSError, ValueError) as exc:
             return RunResult(127, f"could not run {argv[0]}: {exc}")
         try:
-            out, _ = proc.communicate(timeout=self.timeout)
+            out, _ = proc.communicate(
+                input=input.encode() if input is not None else None, timeout=self.timeout
+            )
         except subprocess.TimeoutExpired as exc:
             partial = _decode(exc.output)
             out = self._stop(proc)
