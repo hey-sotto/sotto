@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.43.4] - 2026-12-09
+
+### Changed
+
+- docs(eval): design the weekly Ollama engine-pin bump (#60) (@doyled-it)
+
 ## [0.43.3] - 2026-12-09
 
 ### Changed
