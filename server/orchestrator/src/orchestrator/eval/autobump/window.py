@@ -12,15 +12,25 @@ model's suite and puts the live set back. Safety rules, in order of importance:
    retried three times. If it still fails, `paused` is written (`restart_failed`), the attention
    issue is requested, and the lock stays (phase `restoring`) so `recover` repairs it later.
 3. The lock is released only after the restore verified and the agents-stopped flag was cleared.
-4. The deadline is checked before every attempt and after every attempt. The lock's own deadline
-   carries a grace period so `recover` cannot take it over while this process is still restoring.
+4. The deadline and the per-attempt limit are enforced by the window itself: each suite attempt
+   runs on a worker thread and the window polls it on the injected clock every 2 seconds
+   (sampling memory each time). A stuck attempt is abandoned, never waited for; the restore stops
+   the candidate job, which makes the stuck call fail. The abandoned thread is a daemon, so it
+   cannot hold the process open. After an abandoned attempt nothing else runs, since the old call
+   may still be using the engine.
+5. Completeness is explicit: a PR is opened only when `missing_models` is empty and `aborted` is
+   None. The lock's own deadline carries a grace period so `recover` cannot take it over while
+   this process is still restoring.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
+import re
 import threading
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,17 +40,22 @@ from orchestrator.eval.autobump.config import Config, check_suite_settings
 from orchestrator.eval.autobump.env import AutobumpEnv
 from orchestrator.eval.autobump.guards import Attempt
 from orchestrator.eval.autobump.recover import _restore
-from orchestrator.eval.autobump.services import MemorySampler
+from orchestrator.eval.autobump.services import MemorySampler, filter_live_env
 from orchestrator.eval.autobump.state import State, StateCorruptError, set_paused
 from orchestrator.eval.baseline import SUITE_VERSION
 from orchestrator.eval.types import EvalReport
 
+# Runs one model's suite and returns its report: `(model tag, host label) -> EvalReport`.
+# The window cannot interrupt a blocking call, only abandon it. The production binding (Task 24)
+# must therefore honour a timeout itself where it can (a hard kill of the runner after the suite
+# timeout), and raise `SuiteFailed` on a crash, a timeout or an incomplete report.
 SuiteRunner = Callable[[str, str], EvalReport]
 
 ATTEMPTS_PER_MODEL = 2
 RESTORE_TRIES = 3
 RESTORE_RETRY_SECONDS = 5.0
 SAMPLE_SECONDS = 2.0
+START_GRACE_SECONDS = 0.2  # real time an attempt gets to finish before polling starts
 CANDIDATE_WAIT = timedelta(minutes=2)
 CANDIDATE_POLL_SECONDS = 2.0
 LOCK_GRACE = timedelta(minutes=30)
@@ -56,18 +71,30 @@ class SettingsMismatch(Exception):
 
 @dataclass
 class WindowResult:
-    """What the window produced.
+    """What the window produced. This is the completeness contract for the caller.
+
+    A PR may be opened only when `missing_models` is empty and `aborted` is None. Any other
+    result is reported, never turned into a PR, whatever the guards say about the reports.
 
     Arguments:
-        reports: The complete reports, in the order the models ran.
+        reports: The complete, valid reports, in the order the models ran.
         attempts: One entry per model that was started, including models that failed twice.
-        aborted: None for a run to the end; else `deadline`, `candidate_version`,
-            `candidate_lost` or `restart_failed` (the live set could not be restored).
+        aborted: None only when every model has a complete valid report and the live set was
+            restored. Otherwise a reason: `deadline`, `suite_timeout`, `candidate_version`,
+            `candidate_lost`, `models_failed` (a model failed twice) or `restart_failed` (the
+            live set could not be restored; the lock stays).
+        completed_models: Tags with a complete valid report.
+        missing_models: Every requested model with none, whatever the reason.
+        finished_late: True when the deadline passed after the last model completed. Not an
+            abort: the reports are complete.
     """
 
     reports: list[EvalReport] = field(default_factory=list)
     attempts: list[Attempt] = field(default_factory=list)
     aborted: str | None = None
+    completed_models: list[str] = field(default_factory=list)
+    missing_models: list[str] = field(default_factory=list)
+    finished_late: bool = False
 
 
 def _hard_deadline(started: datetime, hhmm: str) -> datetime:
@@ -88,37 +115,22 @@ def _hard_deadline(started: datetime, hhmm: str) -> datetime:
 
 
 def _tree_pids(env: AutobumpEnv, binary: str) -> list[int]:
-    """List the candidate server and runner pids (every process started from its binary)."""
-    out = env.run(["pgrep", "-f", binary]).output
-    return [int(tok) for tok in out.split() if tok.isdigit()]
+    """List the candidate server and runner pids.
 
+    The pattern is anchored: only a process whose command line starts with the candidate's
+    absolute binary path matches, never one that merely mentions it (this process included).
 
-class _Sampling:
-    """Sample memory on a thread while one attempt runs. One reading at each end as well."""
+    Arguments:
+        env: The run environment.
+        binary: The candidate's absolute `ollama` path.
 
-    def __init__(self, env: AutobumpEnv, sampler: MemorySampler, binary: str) -> None:
-        self._env = env
-        self._sampler = sampler
-        self._binary = binary
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-
-    def _take(self) -> None:
-        with contextlib.suppress(Exception):  # a failed reading never fails the suite
-            self._sampler.sample(_tree_pids(self._env, self._binary))
-
-    def _loop(self) -> None:
-        self._take()
-        while not self._stop.wait(SAMPLE_SECONDS):
-            self._take()
-
-    def __enter__(self) -> None:
-        self._thread.start()
-
-    def __exit__(self, *exc: object) -> None:
-        self._stop.set()
-        self._thread.join()
-        self._take()
+    Returns:
+        The matching pids, without this process.
+    """
+    pattern = f"^{re.escape(binary)}( |$)"
+    out = env.run(["pgrep", "-f", pattern]).output
+    own = env.proc.own_pid()
+    return [int(tok) for tok in out.split() if tok.isdigit() and int(tok) != own]
 
 
 def _check_references(references: Sequence[EvalReport]) -> None:
@@ -130,7 +142,10 @@ def _check_references(references: Sequence[EvalReport]) -> None:
 
 
 def _await_candidate(env: AutobumpEnv, version: str, now: Callable[[], datetime]) -> bool:
-    """Wait for `/api/version` to report the candidate. Returns whether it did."""
+    """Wait for `/api/version` to report the candidate. Returns whether it did.
+
+    `now` must read the same clock as `env.clock`, which does the sleeping.
+    """
     limit = now() + CANDIDATE_WAIT
     while True:
         try:
@@ -148,6 +163,63 @@ def _stop_live(env: AutobumpEnv) -> None:
         env.launchctl.stop(label)
 
 
+def _start_attempt(suite: SuiteRunner, model: str, host_label: str) -> Future[EvalReport]:
+    """Run one suite attempt on a daemon thread, so an abandoned one cannot hold the process."""
+    future: Future[EvalReport] = Future()
+
+    def work() -> None:
+        try:
+            future.set_result(suite(model, host_label))
+        except BaseException as exc:  # handed to the poller, which decides what it means
+            future.set_exception(exc)
+
+    threading.Thread(target=work, daemon=True).start()
+    return future
+
+
+def _take(env: AutobumpEnv, sampler: MemorySampler, binary: str) -> None:
+    with contextlib.suppress(Exception):  # a failed reading never fails the suite
+        sampler.sample(_tree_pids(env, binary))
+
+
+def _wait_for(
+    *,
+    env: AutobumpEnv,
+    future: Future[EvalReport],
+    sampler: MemorySampler,
+    binary: str,
+    now: Callable[[], datetime],
+    began: datetime,
+    limit: timedelta,
+    deadline: datetime,
+) -> str:
+    """Poll an attempt on the injected clock, sampling memory every `SAMPLE_SECONDS`.
+
+    Arguments:
+        env: The run environment (its clock does the sleeping).
+        future: The running attempt.
+        sampler: The model's memory sampler.
+        binary: The candidate binary, for the process tree.
+        now: The current instant (the same clock as `env.clock`).
+        began: When the attempt started.
+        limit: The per-attempt limit.
+        deadline: The hard deadline.
+
+    Returns:
+        `done`, `timeout` or `deadline`.
+    """
+    concurrent.futures.wait([future], timeout=START_GRACE_SECONDS)
+    while True:
+        _take(env, sampler, binary)
+        if future.done():
+            return "done"
+        if now() - began >= limit:
+            return "timeout"
+        if now() >= deadline:
+            return "deadline"
+        env.clock.sleep(SAMPLE_SECONDS)
+
+
 def _measure(
     *,
     env: AutobumpEnv,
@@ -155,7 +227,6 @@ def _measure(
     model: str,
     host_label: str,
     binary: str,
-    version: str,
     suite: SuiteRunner,
     now: Callable[[], datetime],
     deadline: datetime,
@@ -168,26 +239,41 @@ def _measure(
     report: EvalReport | None = None
     deadline_hit = False
     restarted = False
-    while tries < ATTEMPTS_PER_MODEL and report is None:
+    stuck: str | None = None
+    while tries < ATTEMPTS_PER_MODEL and report is None and stuck is None:
         if now() >= deadline:
             deadline_hit = True
             break
         tries += 1
         began = now()
-        try:
-            with _Sampling(env, sampler, binary):
-                candidate = suite(model, host_label)
-            if now() - began > limit:
-                raise SuiteFailed("attempt ran past the suite timeout")
-            if check_suite_settings(candidate):
-                raise SuiteFailed("report settings differ from the baselines")
-            report = candidate
-        except SuiteFailed:
-            pass
+        future = _start_attempt(suite, model, host_label)
+        outcome = _wait_for(
+            env=env,
+            future=future,
+            sampler=sampler,
+            binary=binary,
+            now=now,
+            began=began,
+            limit=limit,
+            deadline=deadline,
+        )
+        if outcome == "done":
+            try:
+                candidate = future.result()
+                if now() - began > limit:
+                    raise SuiteFailed("attempt ran past the suite timeout")
+                if check_suite_settings(candidate):
+                    raise SuiteFailed("report settings differ from the baselines")
+                report = candidate
+            except SuiteFailed:
+                pass  # a failed attempt; the loop retries once
+        else:
+            stuck = outcome  # abandoned: the restore stops the candidate and ends the call
+            deadline_hit = outcome == "deadline"
         restarted = restarted or not env.launchctl.is_loaded(env.candidate_label)
         if restarted:
             break
-        if report is None and now() >= deadline:
+        if report is None and stuck is None and now() >= deadline:
             deadline_hit = True
     if tries or deadline_hit:
         result.attempts.append(
@@ -207,7 +293,10 @@ def _measure(
     if restarted:
         result.aborted = "candidate_lost"
         return False
-    if deadline_hit or now() >= deadline:
+    if stuck is not None:
+        result.aborted = "deadline" if stuck == "deadline" else "suite_timeout"
+        return False
+    if deadline_hit:
         result.aborted = "deadline"
         return False
     return True
@@ -231,14 +320,12 @@ def _body(
     env.state.save(state)  # recover needs this flag if this process dies below
     _stop_live(env)
     binary = str(install_path / "bin" / "ollama")
-    env.launchctl.submit_candidate(env.candidate_label, binary, live_env)
+    env.launchctl.submit_candidate(env.candidate_label, binary, filter_live_env(live_env))
     if not _await_candidate(env, version, now):
         result.aborted = "candidate_version"
         return
     host_label = f"reference:mini-ollama-{version}"
-    recommended = env.recommended_model()
-    ordered = sorted(models, key=lambda m: m != recommended)  # stable: recommended first
-    for model in ordered:
+    for model in models:
         if now() >= deadline:
             result.aborted = "deadline"
             return
@@ -248,13 +335,13 @@ def _body(
             model=model,
             host_label=host_label,
             binary=binary,
-            version=version,
             suite=suite,
             now=now,
             deadline=deadline,
             result=result,
         ):
             return
+    result.finished_late = now() >= deadline
 
 
 def _restore_live(env: AutobumpEnv) -> bool:
@@ -303,11 +390,16 @@ def run_window(
         cfg: The autobump settings (deadline, per-attempt timeout).
         version: The candidate engine version (`/api/version` must report it).
         install_path: The candidate's install directory (holds `bin/ollama`).
-        models: The model tags to measure; the recommended one runs first.
-        suite: Runs one model's suite and returns its report. Raises `SuiteFailed` on a crash,
-            timeout or incomplete report.
-        now: The current timezone-aware instant.
-        live_env: The live Ollama plist environment for the candidate job.
+        models: The model tags to measure. The recommended one runs first; the rest keep order.
+        suite: Runs one model's suite and returns its report (see `SuiteRunner`). It raises
+            `SuiteFailed` on a crash, timeout or incomplete report. The window enforces the
+            per-attempt limit and the deadline by abandoning the call, so the binding should
+            also honour a timeout itself where it can.
+        now: The current timezone-aware instant. It must read the same clock as `env.clock`,
+            which does all the sleeping (polling, restore retries).
+        live_env: The live Ollama plist environment for the candidate job. It is filtered to
+            the allowlist again here (`services.filter_live_env`), so a secret never reaches the
+            candidate job even if the caller passes a raw environment.
         references: Reference baseline reports; their settings must match the suite's, checked
             before anything is stopped.
 
@@ -324,6 +416,8 @@ def run_window(
     handle = lock.acquire(
         env.lock_path, phase="window", deadline=deadline + LOCK_GRACE, proc=env.proc
     )
+    recommended = env.recommended_model()
+    ordered = sorted(models, key=lambda m: m != recommended)  # stable: recommended first
     result = WindowResult()
     restored = False
     try:
@@ -332,7 +426,7 @@ def run_window(
             cfg=cfg,
             version=version,
             install_path=install_path,
-            models=models,
+            models=ordered,
             suite=suite,
             now=now,
             deadline=deadline,
@@ -345,6 +439,10 @@ def run_window(
         restored = _restore_live(env)
         if restored:
             handle.release()
+    result.completed_models = [r.model_tag for r in result.reports]
+    result.missing_models = [m for m in ordered if m not in result.completed_models]
+    if result.missing_models and result.aborted is None:
+        result.aborted = "models_failed"
     if not restored:
         result.aborted = "restart_failed"
     return result

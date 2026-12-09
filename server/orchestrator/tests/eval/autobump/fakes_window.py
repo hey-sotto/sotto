@@ -74,6 +74,7 @@ class SamplerRunner:
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
+        self.pgrep_output = "4243\n"
 
     def __call__(
         self,
@@ -84,7 +85,7 @@ class SamplerRunner:
     ) -> RunResult:
         self.calls.append(list(argv))
         if argv[0] == "pgrep":
-            return RunResult(0, "4243\n")
+            return RunResult(0, self.pgrep_output)
         if argv[0] == "footprint":
             return RunResult(0, FOOTPRINT)
         if argv[0] == "sysctl":

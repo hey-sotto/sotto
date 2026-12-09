@@ -17,6 +17,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -238,19 +239,17 @@ class OllamaClient:
         return model in self.resident_models()
 
 
-def live_env_from_plist(path: Path) -> dict[str, str]:
-    """Read the environment a launchd agent plist sets.
+def filter_live_env(env: Mapping[str, object]) -> dict[str, str]:
+    """Keep only the variables a candidate job may inherit from the live agent.
 
     Arguments:
-        path: The plist file.
+        env: Variables read from the live plist (or any mapping).
 
     Returns:
         Only `OLLAMA_*` entries and `HOME`, `PATH`, `LANG`, with string values. Any name
         containing TOKEN, SECRET, KEY, PASSWORD or CREDENTIAL (any case) is dropped, so a
-        credential in the live plist never reaches the candidate job's argv.
+        credential never reaches the candidate job's argv.
     """
-    data = plistlib.loads(path.read_bytes())
-    env = data.get("EnvironmentVariables", {})
     return {
         k: v
         for k, v in env.items()
@@ -259,6 +258,19 @@ def live_env_from_plist(path: Path) -> dict[str, str]:
         and (k in _ENV_ALLOWED_EXACT or k.startswith(_ENV_ALLOWED_PREFIX))
         and not any(word in k.upper() for word in _SECRET_WORDS)
     }
+
+
+def live_env_from_plist(path: Path) -> dict[str, str]:
+    """Read the environment a launchd agent plist sets.
+
+    Arguments:
+        path: The plist file.
+
+    Returns:
+        The `filter_live_env` result for the plist's `EnvironmentVariables`.
+    """
+    data = plistlib.loads(path.read_bytes())
+    return filter_live_env(data.get("EnvironmentVariables", {}))
 
 
 def parse_footprint(output: str) -> int | None:

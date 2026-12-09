@@ -6,6 +6,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import threading
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -93,6 +96,7 @@ class Rig:
         models: list[str],
         **kwargs: object,
     ) -> window.WindowResult:
+        kwargs.setdefault("live_env", {"OLLAMA_KEEP_ALIVE": "-1"})
         return run_window(
             env=self.env(),
             cfg=make_cfg(),
@@ -101,7 +105,6 @@ class Rig:
             models=models,
             suite=suite,
             now=self.clock.now,
-            live_env={"OLLAMA_KEEP_ALIVE": "-1"},
             **kwargs,  # type: ignore[arg-type]
         )
 
@@ -177,7 +180,9 @@ def test_double_failure_stops_model_and_reports(rig: Rig, make_report: MakeRepor
     assert [r.model_tag for r in result.reports] == ["model-b:latest"]
     first = result.attempts[0]
     assert (first.model, first.attempts, first.report_complete) == (RECOMMENDED, 2, False)
-    assert result.aborted is None
+    assert result.aborted == "models_failed"
+    assert result.missing_models == [RECOMMENDED]
+    assert result.completed_models == ["model-b:latest"]
     assert not rig.lock_path.exists()
 
 
@@ -189,6 +194,8 @@ def test_deadline_aborts_and_restores(rig: Rig, make_report: MakeReport) -> None
     assert result.aborted == "deadline"
     assert [m for m, _ in suite.calls] == [RECOMMENDED]
     assert [r.model_tag for r in result.reports] == [RECOMMENDED]
+    assert result.missing_models == ["model-b:latest", "model-c:latest"]
+    assert not result.finished_late
     assert rig.launchctl.loaded == {OLLAMA, ORCH, SIDECAR}
     assert not rig.lock_path.exists()
 
@@ -216,6 +223,7 @@ def test_candidate_wrong_version_restores_and_aborts(rig: Rig, make_report: Make
     suite = Suite(make_report)
     result = rig.go(suite, [RECOMMENDED])
     assert result.aborted == "candidate_version"
+    assert result.missing_models == [RECOMMENDED]
     assert suite.calls == []
     assert rig.launchctl.loaded == {OLLAMA, ORCH, SIDECAR}
     assert not rig.lock_path.exists()
@@ -297,8 +305,8 @@ def test_lock_phase_is_window_during_the_run(rig: Rig, make_report: MakeReport) 
     assert seen == ["window"]
 
 
-class TestUnderScratchHome:
-    """The window never reads the real HOME: it is pinned to a scratch directory."""
+class TestInProcessScratchHome:
+    """In-process run with HOME monkeypatched to a scratch directory (no subprocess)."""
 
     def test_home_is_scratch_and_run_completes(
         self, rig: Rig, make_report: MakeReport, tmp_path: Path
@@ -308,3 +316,153 @@ class TestUnderScratchHome:
         result = rig.go(Suite(make_report), [RECOMMENDED])
         assert result.aborted is None
         assert all(call[0] in ("pgrep", "footprint", "sysctl", "ps") for call in rig.runner.calls)
+
+
+class SteppingClock(FakeClock):
+    """A `FakeClock` whose sleep also runs a hook, so a test can react to elapsed polls."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sleeps = 0
+        self.on_sleep: Callable[[int], None] | None = None
+
+    def sleep(self, seconds: float) -> None:
+        super().sleep(seconds)
+        self.sleeps += 1
+        if self.on_sleep:
+            self.on_sleep(self.sleeps)
+
+
+class Blocking:
+    """A suite that blocks until released (or 20 s of real time, so no thread outlives a test)."""
+
+    def __init__(self, make_report: MakeReport) -> None:
+        self.make_report = make_report
+        self.release = threading.Event()
+        self.calls = 0
+
+    def __call__(self, model: str, host_label: str) -> EvalReport:
+        self.calls += 1
+        self.release.wait(20)
+        return self.make_report(model, {"safety": 1.0}, host_label=host_label)
+
+
+def pgreps(rig: Rig) -> int:
+    return sum(1 for c in rig.runner.calls if c[0] == "pgrep")
+
+
+def test_sampling_cadence_follows_the_injected_clock(rig: Rig, make_report: MakeReport) -> None:
+    clock = SteppingClock()
+    rig.clock = clock
+    suite = Blocking(make_report)
+    clock.on_sleep = lambda n: suite.release.set() if n >= 6 else None
+    result = rig.go(suite, [RECOMMENDED])
+    assert result.aborted is None
+    assert pgreps(rig) >= 6
+    # one poll per 2 seconds on the injected clock (extra polls: the thread was waking up)
+    assert clock.sleeps >= 6
+
+
+def test_attempt_past_ninety_minutes_is_abandoned_and_the_window_ends(
+    rig: Rig, make_report: MakeReport
+) -> None:
+    rig.clock = SteppingClock()
+    suite = Blocking(make_report)
+    try:
+        result = rig.go(suite, [RECOMMENDED, "model-b:latest"])
+    finally:
+        suite.release.set()
+    assert suite.calls == 1  # a stuck call may still hold the engine: no retry, no next model
+    assert result.aborted == "suite_timeout"
+    assert result.attempts[0].attempts == 1
+    assert not result.attempts[0].report_complete
+    assert result.missing_models == [RECOMMENDED, "model-b:latest"]
+    assert rig.launchctl.loaded == {OLLAMA, ORCH, SIDECAR}
+    assert not rig.lock_path.exists()
+
+
+def test_deadline_during_an_attempt_abandons_it(rig: Rig, make_report: MakeReport) -> None:
+    clock = SteppingClock()
+    clock.advance(hours=5, minutes=50)  # 06:20: the 07:00 deadline is 40 minutes away
+    rig.clock = clock
+    suite = Blocking(make_report)
+    try:
+        result = rig.go(suite, [RECOMMENDED])
+    finally:
+        suite.release.set()
+    assert result.aborted == "deadline"
+    assert result.attempts[0].deadline_hit
+    assert not result.attempts[0].report_complete
+    assert result.missing_models == [RECOMMENDED]
+
+
+def test_deadline_after_the_last_model_is_finished_late_not_aborted(
+    rig: Rig, make_report: MakeReport
+) -> None:
+    rig.clock.advance(hours=5, minutes=20)
+    suite = Suite(make_report)
+    suite.on_call = lambda m: rig.clock.advance(minutes=80)
+    result = rig.go(suite, [RECOMMENDED])
+    assert result.aborted is None
+    assert result.finished_late
+    assert result.missing_models == []
+    assert result.completed_models == [RECOMMENDED]
+
+
+def test_complete_run_reports_nothing_missing(rig: Rig, make_report: MakeReport) -> None:
+    result = rig.go(Suite(make_report), [RECOMMENDED, "model-b:latest"])
+    assert result.missing_models == []
+    assert result.completed_models == [RECOMMENDED, "model-b:latest"]
+    assert not result.finished_late
+
+
+def test_live_env_is_filtered_at_the_boundary(rig: Rig, make_report: MakeReport) -> None:
+    rig.go(
+        Suite(make_report),
+        [RECOMMENDED],
+        live_env={
+            "OLLAMA_KEEP_ALIVE": "-1",
+            "OLLAMA_API_KEY": "x",
+            "GITHUB_TOKEN": "x",
+            "AWS_SECRET": "x",
+            "HOME": "/h",
+        },
+    )
+    assert rig.launchctl.submitted[0][2] == {"OLLAMA_KEEP_ALIVE": "-1", "HOME": "/h"}
+
+
+def test_tree_pids_match_the_exact_binary_and_skip_this_process(
+    rig: Rig, make_report: MakeReport
+) -> None:
+    rig.runner.pgrep_output = "100\n4243\n"  # 100 is this process in the rig
+    rig.go(Suite(make_report), [RECOMMENDED])
+    pg = next(c for c in rig.runner.calls if c[0] == "pgrep")
+    assert pg[1] == "-f"
+    assert pg[2].startswith("^") and "ollama" in pg[2]
+    fp = [c for c in rig.runner.calls if c[0] == "footprint"]
+    assert fp and all(c[2] == "4243" for c in fp)
+
+
+class TestRealSubprocessUnderScratchHome:
+    """A real child under `env -i HOME=<scratch>`: HOME is printed first and is the scratch."""
+
+    def test_child_sees_only_the_scratch_home(self, tmp_path: Path) -> None:
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        print("HOME", scratch)
+        out = subprocess.run(
+            [
+                "/usr/bin/env",
+                "-i",
+                f"HOME={scratch}",
+                sys.executable,
+                "-I",
+                "-c",
+                "import os; print(os.environ['HOME']); print(sorted(os.environ))",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+        assert out[0] == str(scratch)
+        assert "PATH" not in out[1] and "GITHUB_TOKEN" not in out[1]
