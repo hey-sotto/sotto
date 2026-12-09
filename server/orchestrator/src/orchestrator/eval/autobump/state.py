@@ -10,32 +10,48 @@ atomic (temp file in the same directory, then `os.replace`). The file holds no t
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 STATE_FILE = "state.json"
 PAUSED_FILE = "paused"
+
+
+PauseReason = Literal[
+    "manual",
+    "token_failure",
+    "restore_failed",
+    "restart_failed",
+    "switch_failed",
+    "rollback_failed",
+]
+PAUSE_REASONS: frozenset[str] = frozenset(get_args(PauseReason))
 
 
 class StateCorruptError(Exception):
     """The state file exists but cannot be read as autobump state."""
 
 
-def default_state_dir() -> Path:
-    """The default state directory on the mini. Tests never call this.
+def default_state_dir(name: str) -> Path:
+    """The default autobump state directory on the mini. Tests never call this.
+
+    Arguments:
+        name: The directory name under the XDG state home, chosen by the command line entry
+            point (the spec gives it in section 2).
 
     Returns:
-        The `autobump` directory under the XDG state home, which defaults to
-        `~/.local/state`.
+        The directory under the XDG state home, which defaults to `~/.local/state`.
     """
     base = os.environ.get("XDG_STATE_HOME")
     root = Path(base) if base else Path.home() / ".local" / "state"
-    return root / ("sotto" + "-autobump")
+    return root / name
 
 
 @dataclass
@@ -82,43 +98,95 @@ _STATE_KEYS = {
     "token_expiry",
     "unpushed_result",
 }
+_SECRET_NAME = re.compile(r"token|secret|key|password|credential", re.IGNORECASE)
+_PR_KEY = re.compile(r"[1-9][0-9]*")
 
 
 def _split(raw: dict[str, Any], known: set[str]) -> tuple[dict[str, Any], dict[str, Any]]:
-    return (
-        {k: v for k, v in raw.items() if k in known},
-        {k: v for k, v in raw.items() if k not in known},
-    )
+    """Split a mapping into known fields and extras, dropping secret-looking extra names."""
+    extra = {k: v for k, v in raw.items() if k not in known and not _SECRET_NAME.search(k)}
+    return {k: v for k, v in raw.items() if k in known}, extra
+
+
+def _get_dict(raw: dict[str, Any], name: str) -> dict[str, Any]:
+    value = raw.get(name, {})
+    if not isinstance(value, dict):
+        raise TypeError(f"field {name!r} must be an object")
+    return value
+
+
+def _get_bool(raw: dict[str, Any], name: str) -> bool:
+    value = raw.get(name, False)
+    if not isinstance(value, bool):
+        raise TypeError(f"field {name!r} must be a boolean")
+    return value
+
+
+def _get_int(raw: dict[str, Any], name: str, *, optional: bool = False) -> int | None:
+    value = raw.get(name, None if optional else 0)
+    if value is None and optional:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"field {name!r} must be an integer")
+    return value
+
+
+def _get_str(raw: dict[str, Any], name: str) -> str:
+    value = raw.get(name, "")
+    if not isinstance(value, str):
+        raise TypeError(f"field {name!r} must be a string")
+    return value
 
 
 def _decode(raw: dict[str, Any]) -> State:
     known, extra = _split(raw, _STATE_KEYS)
+    attempted = _get_dict(known, "attempted")
+    for version, outcome in attempted.items():
+        if not isinstance(outcome, str):
+            raise TypeError(f"field 'attempted' value for {version!r} must be a string")
     installed: dict[str, InstalledInfo] = {}
-    for version, entry in known.get("installed", {}).items():
+    for version, entry in _get_dict(known, "installed").items():
+        if not isinstance(entry, dict):
+            raise TypeError(f"field 'installed' entry {version!r} must be an object")
         k, e = _split(entry, _INSTALLED_KEYS)
         installed[version] = InstalledInfo(
-            checksum_ok=bool(k.get("checksum_ok", False)),
-            evaluated=bool(k.get("evaluated", False)),
-            pr=k.get("pr"),
+            checksum_ok=_get_bool(k, "checksum_ok"),
+            evaluated=_get_bool(k, "evaluated"),
+            pr=_get_int(k, "pr", optional=True),
             extra=e,
         )
     pending: dict[int, PendingMerge] = {}
-    for number, entry in known.get("pending_merge", {}).items():
+    for number, entry in _get_dict(known, "pending_merge").items():
+        if not _PR_KEY.fullmatch(number):
+            raise ValueError(f"field 'pending_merge' key {number!r} is not a PR number")
+        if not isinstance(entry, dict):
+            raise TypeError(f"field 'pending_merge' entry {number!r} must be an object")
         k, e = _split(entry, _PENDING_KEYS)
         pending[int(number)] = PendingMerge(
-            guards_json=str(k.get("guards_json", "")),
-            content_hash=str(k.get("content_hash", "")),
+            guards_json=_get_str(k, "guards_json"),
+            content_hash=_get_str(k, "content_hash"),
             extra=e,
         )
     expiry = known.get("token_expiry")
+    if expiry is not None and not isinstance(expiry, str):
+        raise TypeError("field 'token_expiry' must be an ISO date string or null")
+    try:
+        token_expiry = date.fromisoformat(expiry) if expiry is not None else None
+    except ValueError as exc:
+        raise ValueError(f"field 'token_expiry' is not an ISO date: {exc}") from exc
+    unpushed = known.get("unpushed_result")
+    if unpushed is not None and not isinstance(unpushed, dict):
+        raise TypeError("field 'unpushed_result' must be an object or null")
+    shadow = _get_int(known, "shadow_completed")
+    assert shadow is not None
     return State(
-        attempted={str(k): str(v) for k, v in known.get("attempted", {}).items()},
+        attempted=dict(attempted),
         installed=installed,
         pending_merge=pending,
-        agents_stopped=bool(known.get("agents_stopped", False)),
-        shadow_completed=int(known.get("shadow_completed", 0)),
-        token_expiry=date.fromisoformat(expiry) if expiry else None,
-        unpushed_result=known.get("unpushed_result"),
+        agents_stopped=_get_bool(known, "agents_stopped"),
+        shadow_completed=shadow,
+        token_expiry=token_expiry,
+        unpushed_result=unpushed,
         extra=extra,
     )
 
@@ -144,8 +212,13 @@ def _encode(state: State) -> dict[str, Any]:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    """Write text to path atomically. A directory this call creates is mode 0700."""
+    parent = path.parent
+    if not parent.exists():
+        parent.parent.mkdir(parents=True, exist_ok=True)
+        parent.mkdir(mode=0o700, exist_ok=True)
+        parent.chmod(0o700)  # the umask may have narrowed the mode, never widened it
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
@@ -153,6 +226,8 @@ def _atomic_write(path: Path, text: str) -> None:
             os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
         Path(tmp).unlink(missing_ok=True)
         raise
 
@@ -183,15 +258,15 @@ class StateStore:
             StateCorruptError: The file is not valid autobump state. The message names it.
         """
         try:
-            text = self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return State()
-        try:
+            try:
+                text = self.path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return State()
             raw = json.loads(text)
             if not isinstance(raw, dict):
                 raise TypeError("top level is not an object")
             return _decode(raw)
-        except (ValueError, TypeError, AttributeError) as exc:
+        except (ValueError, TypeError, OSError) as exc:
             raise StateCorruptError(f"autobump state file {self.path} is corrupt: {exc}") from exc
 
     def save(self, state: State) -> None:
@@ -215,13 +290,18 @@ def paused(dir: Path) -> bool:
     return (Path(dir) / PAUSED_FILE).exists()
 
 
-def set_paused(dir: Path, reason: str) -> None:
-    """Write the `paused` file with a reason.
+def set_paused(dir: Path, reason: PauseReason) -> None:
+    """Write the `paused` file with a fixed reason code.
 
     Arguments:
         dir: The state directory.
-        reason: Why the tool paused itself. Must not contain a secret.
+        reason: One of `PAUSE_REASONS`. Free text is refused so the file never carries a secret.
+
+    Raises:
+        ValueError: The reason is not a known code.
     """
+    if reason not in PAUSE_REASONS:
+        raise ValueError(f"unknown pause reason {reason!r}")
     _atomic_write(Path(dir) / PAUSED_FILE, reason + "\n")
 
 

@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from datetime import date
 from pathlib import Path
 
 import pytest
 
-from orchestrator.eval.autobump import state as state_mod
 from orchestrator.eval.autobump.state import (
     InstalledInfo,
     PendingMerge,
@@ -65,24 +65,39 @@ def test_unknown_keys_survive_roundtrip(tmp_state_dir: Path) -> None:
     assert raw["shadow_completed"] == 2
 
 
+@pytest.mark.parametrize("step", ["fdopen", "fsync", "replace"])
 def test_atomic_save_survives_interrupted_write(
-    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
     store = StateStore(tmp_state_dir)
     store.save(State(shadow_completed=1))
-    before = (tmp_state_dir / "state.json").read_text()
+    before = (tmp_state_dir / "state.json").read_bytes()
 
-    def boom(src: object, dst: object) -> None:
+    def boom(*_a: object, **_k: object) -> None:
         raise OSError("interrupted")
 
-    monkeypatch.setattr(os, "replace", boom)
+    monkeypatch.setattr(os, step, boom)
     with pytest.raises(OSError):
         store.save(State(shadow_completed=5))
     monkeypatch.undo()
 
-    assert (tmp_state_dir / "state.json").read_text() == before
-    assert store.load().shadow_completed == 1
+    assert (tmp_state_dir / "state.json").read_bytes() == before
     assert [p.name for p in tmp_state_dir.iterdir()] == ["state.json"]
+
+
+@pytest.mark.parametrize("step", ["fdopen", "fsync", "replace"])
+def test_interrupted_set_paused_leaves_no_partial_file(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(os, step, boom)
+    with pytest.raises(OSError):
+        set_paused(tmp_state_dir, "manual")
+    monkeypatch.undo()
+    assert list(tmp_state_dir.iterdir()) == []
+    assert paused(tmp_state_dir) is False
 
 
 def test_corrupt_file_raises_clear_error(tmp_state_dir: Path) -> None:
@@ -94,19 +109,114 @@ def test_corrupt_file_raises_clear_error(tmp_state_dir: Path) -> None:
     path.write_text("[1, 2]")
     with pytest.raises(StateCorruptError):
         StateStore(tmp_state_dir).load()
-    path.write_text(json.dumps({"token_expiry": "not-a-date"}))
+
+
+def test_non_utf8_file_raises_corrupt_error(tmp_state_dir: Path) -> None:
+    path = tmp_state_dir / "state.json"
+    path.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(StateCorruptError) as info:
+        StateStore(tmp_state_dir).load()
+    assert str(path) in str(info.value)
+
+
+_ENTRY_OK = {"checksum_ok": True, "evaluated": True, "pr": 1}
+
+
+@pytest.mark.parametrize(
+    ("raw", "field"),
+    [
+        ({"token_expiry": "not-a-date"}, "token_expiry"),
+        ({"token_expiry": ""}, "token_expiry"),
+        ({"token_expiry": 20270301}, "token_expiry"),
+        ({"agents_stopped": "false"}, "agents_stopped"),
+        ({"agents_stopped": 0}, "agents_stopped"),
+        ({"shadow_completed": True}, "shadow_completed"),
+        ({"shadow_completed": "3"}, "shadow_completed"),
+        ({"shadow_completed": 3.9}, "shadow_completed"),
+        ({"attempted": []}, "attempted"),
+        ({"attempted": {"0.1.0": {"a": 1}}}, "attempted"),
+        ({"attempted": {"0.1.0": 5}}, "attempted"),
+        ({"installed": []}, "installed"),
+        ({"installed": {"0.1.0": "x"}}, "installed"),
+        ({"installed": {"0.1.0": {**_ENTRY_OK, "checksum_ok": "no"}}}, "checksum_ok"),
+        ({"installed": {"0.1.0": {**_ENTRY_OK, "evaluated": 1}}}, "evaluated"),
+        ({"installed": {"0.1.0": {**_ENTRY_OK, "pr": "7"}}}, "pr"),
+        ({"installed": {"0.1.0": {**_ENTRY_OK, "pr": True}}}, "pr"),
+        ({"pending_merge": []}, "pending_merge"),
+        ({"pending_merge": {"7": "x"}}, "pending_merge"),
+        ({"pending_merge": {"7": {"guards_json": 5, "content_hash": "a"}}}, "guards_json"),
+        ({"pending_merge": {"7": {"guards_json": "{}", "content_hash": None}}}, "content_hash"),
+        ({"unpushed_result": [1]}, "unpushed_result"),
+        ({"unpushed_result": "x"}, "unpushed_result"),
+    ],
+)
+def test_wrong_types_raise_naming_the_field(
+    tmp_state_dir: Path, raw: dict[str, object], field: str
+) -> None:
+    (tmp_state_dir / "state.json").write_text(json.dumps(raw))
+    with pytest.raises(StateCorruptError) as info:
+        StateStore(tmp_state_dir).load()
+    assert field in str(info.value)
+    assert str(tmp_state_dir / "state.json") in str(info.value)
+
+
+@pytest.mark.parametrize("key", ["07", " 7", "-1", "+7", "0", "7.0", "", "x", "\u0667"])
+def test_bad_pending_merge_keys_raise(tmp_state_dir: Path, key: str) -> None:
+    entry = {"guards_json": "{}", "content_hash": "h"}
+    (tmp_state_dir / "state.json").write_text(json.dumps({"pending_merge": {key: entry}}))
     with pytest.raises(StateCorruptError):
         StateStore(tmp_state_dir).load()
 
 
 def test_paused_file_semantics(tmp_state_dir: Path) -> None:
     assert paused(tmp_state_dir) is False
-    set_paused(tmp_state_dir, "engine switch failed")
+    set_paused(tmp_state_dir, "switch_failed")
     assert paused(tmp_state_dir) is True
-    assert "engine switch failed" in (tmp_state_dir / "paused").read_text()
+    assert (tmp_state_dir / "paused").read_text() == "switch_failed\n"
     clear_paused(tmp_state_dir)
     assert paused(tmp_state_dir) is False
     clear_paused(tmp_state_dir)  # idempotent
+
+
+def test_set_paused_rejects_unknown_reason(tmp_state_dir: Path) -> None:
+    for bad in ["because", "manual\nextra", "", "token=abc"]:
+        with pytest.raises(ValueError):
+            set_paused(tmp_state_dir, bad)  # type: ignore[arg-type]
+    assert paused(tmp_state_dir) is False
+
+
+def test_secret_like_extra_keys_are_dropped_on_load(tmp_state_dir: Path) -> None:
+    path = tmp_state_dir / "state.json"
+    path.write_text(
+        json.dumps(
+            {
+                "api_Token": "x",
+                "client_SECRET": "x",
+                "ssh_key": "x",
+                "Password": "x",
+                "credentials": "x",
+                "harmless": 1,
+                "installed": {"0.1.0": {**_ENTRY_OK, "auth_token": "x", "note": "n"}},
+                "pending_merge": {"7": {"guards_json": "{}", "content_hash": "h", "secret": "x"}},
+            }
+        )
+    )
+    store = StateStore(tmp_state_dir)
+    store.save(store.load())
+    text = path.read_text()
+    for needle in [
+        "api_Token",
+        "client_SECRET",
+        "ssh_key",
+        "Password",
+        "credentials",
+        "auth_token",
+    ]:
+        assert needle not in text
+    raw = json.loads(text)
+    assert raw["harmless"] == 1
+    assert raw["installed"]["0.1.0"]["note"] == "n"
+    assert "secret" not in raw["pending_merge"]["7"]
 
 
 def test_state_dir_is_created_under_given_home_only(
@@ -120,6 +230,23 @@ def test_state_dir_is_created_under_given_home_only(
     assert not target.exists()  # constructing writes nothing
     store.save(State())
     assert (target / "state.json").is_file()
-    set_paused(tmp_path / "other", "why")
-    assert list(fake_home.iterdir()) == []
-    assert callable(state_mod.default_state_dir)  # documented default, never called here
+    set_paused(tmp_path / "other", "manual")
+    assert (tmp_path / "other" / "paused").is_file()
+    assert list(fake_home.iterdir()) == []  # nothing leaked into HOME
+
+
+def test_created_dir_and_files_are_private(tmp_path: Path) -> None:
+    target = tmp_path / "fresh" / "state"
+    StateStore(target).save(State())
+    set_paused(target, "manual")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o700
+    assert stat.S_IMODE((target / "state.json").stat().st_mode) == 0o600
+    assert stat.S_IMODE((target / "paused").stat().st_mode) == 0o600
+
+
+def test_existing_dir_mode_is_left_alone(tmp_path: Path) -> None:
+    target = tmp_path / "existing"
+    target.mkdir()
+    target.chmod(0o755)
+    StateStore(target).save(State())
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
