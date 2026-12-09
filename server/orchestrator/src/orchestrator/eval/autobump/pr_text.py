@@ -455,3 +455,28 @@ def render_reminder(expiry: date) -> str:
         f"The autobump token expires on {expiry.isoformat()}. "
         f"Run `{CLI} set-token` with a new token before then.\n"
     )
+
+
+def render_needs_review_comment() -> str:
+    """Render the comment left when `main` changed a measured file under an open pull request.
+
+    Returns:
+        Fixed text. It takes no input, so nothing from a log can reach it.
+    """
+    return (
+        "The main branch changed a file this pull request measured, so the measurements may no "
+        "longer match. The pending merge is cancelled and a person needs to review this pull "
+        "request.\n"
+    )
+
+
+def render_stale_comment() -> str:
+    """Render the comment left once on a pull request with failing or pending checks after 5 days.
+
+    Returns:
+        Fixed text. It takes no input, so nothing from a log can reach it.
+    """
+    return (
+        "This pull request has been open for more than 5 days with failing or pending checks. "
+        "It is listed in the attention issue.\n"
+    )

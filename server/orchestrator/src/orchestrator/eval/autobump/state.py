@@ -71,6 +71,7 @@ class PendingMerge:
 
     guards_json: str = ""
     content_hash: str = ""
+    base_sha: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -89,7 +90,7 @@ class State:
 
 
 _INSTALLED_KEYS = {"checksum_ok", "evaluated", "pr"}
-_PENDING_KEYS = {"guards_json", "content_hash"}
+_PENDING_KEYS = {"guards_json", "content_hash", "base_sha"}
 _STATE_KEYS = {
     "attempted",
     "installed",
@@ -157,6 +158,13 @@ def _get_str(raw: dict[str, Any], name: str) -> str:
     return value
 
 
+def _get_optional_str(raw: dict[str, Any], name: str) -> str | None:
+    value = raw.get(name)
+    if value is not None and not isinstance(value, str):
+        raise TypeError(f"field {name!r} must be a string or null")
+    return value
+
+
 def _decode(raw: dict[str, Any]) -> State:
     known, extra = _split(raw, _STATE_KEYS)
     attempted = _get_dict(known, "attempted")
@@ -184,6 +192,7 @@ def _decode(raw: dict[str, Any]) -> State:
         pending[int(number)] = PendingMerge(
             guards_json=_get_str(k, "guards_json"),
             content_hash=_get_str(k, "content_hash"),
+            base_sha=_get_optional_str(k, "base_sha"),
             extra=e,
         )
     expiry = known.get("token_expiry")
@@ -217,7 +226,12 @@ def _encode(state: State) -> dict[str, Any]:
             for v, i in state.installed.items()
         },
         pending_merge={
-            str(n): {**p.extra, "guards_json": p.guards_json, "content_hash": p.content_hash}
+            str(n): {
+                **p.extra,
+                "guards_json": p.guards_json,
+                "content_hash": p.content_hash,
+                "base_sha": p.base_sha,
+            }
             for n, p in state.pending_merge.items()
         },
         agents_stopped=state.agents_stopped,

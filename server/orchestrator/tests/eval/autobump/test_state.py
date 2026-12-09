@@ -31,7 +31,9 @@ def _full_state() -> State:
     return State(
         attempted={"0.39.5": "merged", "0.41.0": "tripped"},
         installed={"0.41.0": InstalledInfo(checksum_ok=True, evaluated=True, pr=70)},
-        pending_merge={70: PendingMerge(guards_json='{"ok": true}', content_hash="abc123")},
+        pending_merge={
+            70: PendingMerge(guards_json='{"ok": true}', content_hash="abc123", base_sha="f" * 40)
+        },
         agents_stopped=True,
         shadow_completed=2,
         token_expiry=date(2027, 3, 1),
@@ -148,6 +150,10 @@ _ENTRY_OK = {"checksum_ok": True, "evaluated": True, "pr": 1}
         ({"pending_merge": {"7": "x"}}, "pending_merge"),
         ({"pending_merge": {"7": {"guards_json": 5, "content_hash": "a"}}}, "guards_json"),
         ({"pending_merge": {"7": {"guards_json": "{}", "content_hash": None}}}, "content_hash"),
+        (
+            {"pending_merge": {"7": {"guards_json": "{}", "content_hash": "a", "base_sha": 5}}},
+            "base_sha",
+        ),
         ({"unpushed_result": [1]}, "unpushed_result"),
         ({"unpushed_result": "x"}, "unpushed_result"),
     ],
@@ -317,3 +323,10 @@ def test_secret_filter_matches_whole_words_only(tmp_state_dir: Path) -> None:
     raw = json.loads(path.read_text())
     assert {"key_version", "monkey"} <= raw.keys()
     assert not {"api_key", "apikey", "private-key", "auth_token"} & raw.keys()
+
+
+def test_pending_base_sha_defaults_to_none(tmp_state_dir: Path) -> None:
+    (tmp_state_dir / "state.json").write_text(
+        json.dumps({"pending_merge": {"7": {"guards_json": "{}", "content_hash": "h"}}})
+    )
+    assert StateStore(tmp_state_dir).load().pending_merge[7].base_sha is None

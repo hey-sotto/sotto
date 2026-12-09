@@ -602,3 +602,21 @@ def test_a_write_first_records_expiry_automatically() -> None:
     assert [m for m, _ in t.paths] == ["GET", "POST"]
     gh.post(f"{REPO}/issues/1/comments", {"body": "x"})
     assert [m for m, _ in t.paths] == ["GET", "POST", "POST"]
+
+
+def test_pass_records_the_fork_point_in_the_pending_entry() -> None:
+    gh, _ = make()
+    state = State()
+    open_pr(
+        gh,
+        version="0.41.7",
+        body="b",
+        guards=PASSED,
+        content_hash="abc",
+        state=state,
+        base_sha="c" * 40,
+    )
+    assert state.pending_merge[101].base_sha == "c" * 40
+    other = State()
+    open_pr(gh, version="0.41.8", body="b", guards=PASSED, content_hash="abc", state=other)
+    assert other.pending_merge[102].base_sha is None

@@ -20,8 +20,10 @@ from orchestrator.eval.autobump.pr_text import (
     ModelRow,
     render_commit_message,
     render_issue_comment,
+    render_needs_review_comment,
     render_pr_body,
     render_reminder,
+    render_stale_comment,
     render_superseded_comment,
     render_tripped_comment,
 )
@@ -226,6 +228,7 @@ def test_no_bare_at_login_in_any_output() -> None:
 
 def test_fixed_templates_hold_no_forbidden_text() -> None:
     outputs = [render_reminder(date(2027, 1, 2))]
+    outputs += [render_needs_review_comment(), render_stale_comment()]
     outputs += [render_issue_comment(e, version="0.40.22", model="m", check="c") for e in EVENTS]
     outputs.append(render_commit_message("0.40.22", ROWS))
     outputs.append(render_pr_body("0.40.22", ROWS, GuardResult(True, [], []), MEMORY, TEMPLATE))
@@ -377,3 +380,11 @@ def test_superseded_comment_is_fixed_public_safe_text() -> None:
     assert text == render_superseded_comment()
     assert text.endswith("\n") and "closed" in text
     assert "\u2014" not in text and "/Users" not in text and "token" not in text.lower()
+
+
+def test_needs_review_and_stale_comments_are_fixed_public_safe_text() -> None:
+    for text in (render_needs_review_comment(), render_stale_comment()):
+        assert text.endswith("\n") and text.strip()
+        assert not FORBIDDEN.search(text) and "token" not in text.lower()
+    assert "main" in render_needs_review_comment()
+    assert "5 days" in render_stale_comment()

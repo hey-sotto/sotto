@@ -96,6 +96,7 @@ def open_pr(
     guards: GuardResult,
     content_hash: str,
     state: State,
+    base_sha: str | None = None,
 ) -> PrResult:
     """Open the pull request against `main` and label it.
 
@@ -111,6 +112,9 @@ def open_pr(
         guards: The guard outcome.
         content_hash: Hash of the allowlisted files the guards judged.
         state: The autobump state; updated in memory.
+        base_sha: The tip of `main` the branch was cut from (the fork point). Recorded in the
+            pending-merge entry so `tend` can tell whether `main` changed a measured path since.
+            A missing value makes `tend` send the pull request to review when it falls behind.
 
     Returns:
         The result. `skipped` is set, and nothing is sent, when this module already opened a
@@ -133,7 +137,7 @@ def open_pr(
     gh.post(f"{issue}/labels", {"labels": [VERSION_LABEL]})
     if guards.passed:
         gh.post(f"{issue}/labels", {"labels": [PASSED_LABEL]})
-        state.pending_merge[number] = PendingMerge(_guards_json(guards), content_hash)
+        state.pending_merge[number] = PendingMerge(_guards_json(guards), content_hash, base_sha)
         state.attempted[version] = OUTCOME_PASSED
         return PrResult(True, number=number, url=url, pending_merge=True)
     gh.post(f"{issue}/labels", {"labels": [REVIEW_LABEL]})

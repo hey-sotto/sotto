@@ -59,6 +59,9 @@ class World:
         self.extra_prs: list[dict[str, Any]] = []
         self.expiry_header = EXPIRY["github-authentication-token-expiration"]
         self.fail_status: int | None = None
+        self.fail_label = False
+        self.oversize = False
+        self.page_one: list[dict[str, Any]] = []
         self.transport = RecordingTransport(self.handle)
         self.gh = GitHub(self.transport, Secret(TOKEN_VALUE), run=FakeRun(), repo_dir=Path("/w"))
 
@@ -73,7 +76,8 @@ class World:
                 "ref": "autobump/ollama-0.41.7",
                 "repo": {"full_name": "hey-sotto/sotto"},
             },
-            "base": {"sha": BASE, "ref": "main"},
+            # GitHub reports the current tip of the base branch here, not the fork point.
+            "base": {"sha": self.main_commits[0], "ref": "main"},
         }
 
     @staticmethod
@@ -85,13 +89,16 @@ class World:
     def handle(self, method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
         if self.fail_status is not None:
             return self.fail_status, {}
+        if method == "POST" and path.endswith("/labels") and self.fail_label:
+            return 500, {}
         if method != "GET":
             return (202 if path.endswith("update-branch") else 200), {"number": 99}
         if path.startswith(f"{REPO}/issues?"):
             return 200, self.issues
         if path.startswith(f"{REPO}/pulls?"):
             other = {"number": 8, "head": {"ref": "feat/other", "repo": {"full_name": "x/y"}}}
-            return 200, [self.pr_info(), other, *self.extra_prs]
+            everything = [*self.page_one, self.pr_info(), other, *self.extra_prs]
+            return 200, self.page(everything, path)
         if path.startswith(f"{REPO}/pulls/{PR}/files"):
             return 200, self.page(self.pr_files, path)
         if path.startswith(f"{REPO}/pulls/{PR}"):
@@ -103,6 +110,8 @@ class World:
             return 200, {"files": [{"filename": f} for f in self.commit_files.get(sha, [])]}
         if path.startswith(f"{REPO}/contents/"):
             name = path.split("?")[0].removeprefix(f"{REPO}/contents/")
+            if self.oversize:
+                return 200, {"encoding": "none", "content": "", "size": 5_000_000}
             data = FILES[name]
             return 200, {"encoding": "base64", "content": base64.b64encode(data).decode()}
         if path.startswith(f"{REPO}/actions/runs?"):
@@ -135,8 +144,9 @@ def world(rig: Rig) -> World:
     return World(rig)
 
 
-def pending(rig: Rig) -> None:
-    rig.store.save(State(shadow_completed=3, pending_merge={PR: PendingMerge("{}", GOOD_HASH)}))
+def pending(rig: Rig, base_sha: str | None = BASE) -> None:
+    entry = PendingMerge("{}", GOOD_HASH, base_sha)
+    rig.store.save(State(shadow_completed=3, pending_merge={PR: entry}))
 
 
 def run(rig: Rig, world: World, config: Config | None = None, **kw: Any):
@@ -187,9 +197,64 @@ def test_tend_updates_branch_when_main_did_not(rig: Rig, world: World) -> None:
 def test_behind_fails_safe_when_base_not_found_in_main_history(rig: Rig, world: World) -> None:
     pending(rig)
     world.mergeable_state = "behind"
-    world.main_commits = [MAIN_NEW]  # the base never shows up
+    world.main_commits = [MAIN_NEW]  # the recorded fork point never shows up
     run(rig, world)
     assert PR not in rig.store.load().pending_merge
+
+
+def test_behind_without_a_recorded_fork_point_goes_to_review(rig: Rig, world: World) -> None:
+    pending(rig, base_sha=None)
+    world.mergeable_state = "behind"
+    run(rig, world)
+    assert PR not in rig.store.load().pending_merge
+    assert not any(w[1].endswith("update-branch") for w in world.writes())
+
+
+def test_needs_review_label_and_comment_post_once(rig: Rig, world: World) -> None:
+    pending(rig)
+    world.mergeable_state = "behind"
+    world.commit_files[MAIN_NEW] = [CHANGED]
+    run(rig, world)
+    run(rig, world)
+    again = [w for w in world.writes() if w[1].endswith(("/labels", "/comments"))]
+    assert len(again) == 2
+
+
+def test_label_failure_after_the_drop_is_retried(rig: Rig, world: World) -> None:
+    pending(rig)
+    world.mergeable_state = "behind"
+    world.commit_files[MAIN_NEW] = [CHANGED]
+    world.fail_label = True
+    run(rig, world)
+    assert PR in rig.store.load().pending_merge
+    world.fail_label = False
+    run(rig, world)
+    assert PR not in rig.store.load().pending_merge
+    assert any(w[1].endswith("/labels") for w in world.writes())
+
+
+def test_oversize_file_never_matches_the_hash(rig: Rig, world: World) -> None:
+    pending(rig)
+    world.oversize = True
+    run(rig, world)
+    assert not any(w[1].endswith("/merge") for w in world.writes())
+
+
+def test_listings_page_past_the_first_hundred(rig: Rig, world: World) -> None:
+    pending(rig)
+    filler = [
+        {"number": 1000 + i, "head": {"ref": "feat/x", "repo": {"full_name": "x/y"}}}
+        for i in range(100)
+    ]
+    world.page_one = filler  # the autobump PR is on page two
+    run(rig, world)
+    assert [m for m in world.writes() if m[1].endswith("/merge")]
+
+
+def test_stale_prune_is_persisted_on_its_own(rig: Rig, world: World) -> None:
+    rig.store.save(State(extra={"stale_commented": [PR, 999]}))
+    run(rig, world)
+    assert rig.store.load().extra["stale_commented"] == [PR]
 
 
 def test_only_autobump_branches_are_touched(rig: Rig, world: World) -> None:

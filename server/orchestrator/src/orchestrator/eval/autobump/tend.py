@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import base64
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from orchestrator.eval.autobump.apply import ALLOWED_PATHS
 from orchestrator.eval.autobump.config import Config
@@ -38,7 +38,12 @@ from orchestrator.eval.autobump.github import (
 from orchestrator.eval.autobump.guards import GuardResult, Tripped
 from orchestrator.eval.autobump.merge import MergeOutcome, required_checks_green, try_merge
 from orchestrator.eval.autobump.pr import branch_name, open_pr
-from orchestrator.eval.autobump.pr_text import REVIEW_LABEL, render_reminder
+from orchestrator.eval.autobump.pr_text import (
+    REVIEW_LABEL,
+    render_needs_review_comment,
+    render_reminder,
+    render_stale_comment,
+)
 from orchestrator.eval.autobump.recover import recover
 from orchestrator.eval.autobump.state import State, StateCorruptError, paused
 from orchestrator.eval.autobump.token import (
@@ -59,20 +64,12 @@ REMINDER_LABEL = "autobump"
 STALE_REASON = "stale_pr"
 STALE_KEY = "stale_commented"
 MAX_COMMITS = 60
+OVERSIZE = b"\x00oversize\x00"
 MAX_PAGES = 3
 PER_PAGE = 100
-# Fixed public text with no interpolation, so nothing from a log or a response can reach it.
-# TODO(#53): move both into pr_text.py with the other templates (that module was frozen for
-# this task by an in-flight review).
-NEEDS_REVIEW_COMMENT = (
-    "The main branch changed a file this pull request measured, so the measurements may no "
-    "longer match. The pending merge is cancelled and a person needs to review this pull "
-    "request.\n"
-)
-STALE_COMMENT = (
-    "This pull request has been open for more than 5 days with failing or pending checks. It "
-    "is listed in the attention issue.\n"
-)
+LABELED_KEY = "review_labeled"
+COMMENTED_KEY = "review_commented"
+MARKER_KEYS = (STALE_KEY, LABELED_KEY, COMMENTED_KEY)
 
 Status = Literal[
     "done",
@@ -111,14 +108,46 @@ class TendResult:
     retried: bool = False
 
 
-def _pr_files(gh: GitHub, number: int) -> list[dict[str, Any]]:
-    """List the files of a pull request, up to `MAX_PAGES` pages."""
-    files: list[dict[str, Any]] = []
+class _Listing(NamedTuple):
+    items: list[dict[str, Any]]
+    truncated: bool
+    headers: Mapping[str, str]
+
+
+def _paged(gh: GitHub, path: str) -> _Listing:
+    """Read a paged list up to `MAX_PAGES` pages.
+
+    Arguments:
+        gh: The GitHub client.
+        path: A repository path, with or without a query string.
+
+    Returns:
+        The items, whether the listing was cut short (the last page was still full) and the
+        first response's headers.
+    """
+    items: list[dict[str, Any]] = []
+    headers: Mapping[str, str] = {}
+    joiner = "&" if "?" in path else "?"
     for page in range(1, MAX_PAGES + 1):
-        batch = gh.get(f"{REPO_PREFIX}pulls/{number}/files?per_page={PER_PAGE}&page={page}").body
-        files += batch or []
-        if len(batch or []) < PER_PAGE:
-            break
+        response = gh.get(f"{path}{joiner}per_page={PER_PAGE}&page={page}")
+        headers = headers or response.headers
+        batch = response.body or []
+        items += batch
+        if len(batch) < PER_PAGE:
+            return _Listing(items, False, headers)
+    return _Listing(items, True, headers)
+
+
+def _pr_files(gh: GitHub, number: int) -> list[dict[str, Any]]:
+    """List the files of a pull request.
+
+    Raises:
+        ValueError: The listing is longer than `MAX_PAGES` pages, so it cannot be trusted.
+    """
+    files, truncated, _ = _paged(gh, f"{REPO_PREFIX}pulls/{number}/files")
+    if truncated:
+        log.warning("tend: pull request %d has too many files to list", number)
+        raise ValueError("too many files")
     return files
 
 
@@ -157,6 +186,11 @@ def default_allowlisted_files(gh: GitHub) -> FilesFn:
                 continue
             name = str(item["filename"])
             body = gh.get(f"{REPO_PREFIX}contents/{name}?ref={sha}").body or {}
+            if body.get("encoding") != "base64":
+                # Too large for the contents API (over 1 MB): no bytes, so it can never match
+                # the recorded hash and the merge gate stays closed.
+                out[name] = OVERSIZE + name.encode()
+                continue
             out[name] = base64.b64decode(body.get("content", ""))
         return out
 
@@ -164,19 +198,27 @@ def default_allowlisted_files(gh: GitHub) -> FilesFn:
 
 
 def _main_touched(gh: GitHub, base_sha: str, allowed: frozenset[str]) -> bool:
-    """Whether `main` changed an allowed path since `base_sha`. Unsure counts as yes."""
+    """Whether `main` changed an allowed path since `base_sha`. Unsure counts as yes.
+
+    Arguments:
+        gh: The GitHub client.
+        base_sha: The tip of `main` the branch was cut from, recorded when the PR opened.
+        allowed: The paths that matter.
+
+    Returns:
+        True when a newer commit on `main` touched an allowed path, or when the history could
+        not be read back to `base_sha` within the page and commit limits.
+    """
+    commits = _paged(gh, f"{REPO_PREFIX}commits?sha=main")
     newer: list[str] = []
-    found = False
-    for page in range(1, MAX_PAGES + 1):
-        batch = gh.get(f"{REPO_PREFIX}commits?sha=main&per_page={PER_PAGE}&page={page}").body or []
-        for commit in batch:
-            if commit["sha"] == base_sha:
-                found = True
-                break
-            newer.append(str(commit["sha"]))
-        if found or len(batch) < PER_PAGE:
+    for commit in commits.items:
+        if commit["sha"] == base_sha:
             break
-    if not found or len(newer) > MAX_COMMITS:
+        newer.append(str(commit["sha"]))
+    else:
+        log.warning("tend: the fork point is not in the recent history of main")
+        return True
+    if len(newer) > MAX_COMMITS:
         return True
     for sha in newer:
         detail = gh.get(f"{REPO_PREFIX}commits/{sha}").body or {}
@@ -187,17 +229,22 @@ def _main_touched(gh: GitHub, base_sha: str, allowed: frozenset[str]) -> bool:
 
 def _reminder(env: AutobumpEnv, gh: GitHub, state: State) -> None:
     """Open, update or close the token expiry reminder issue."""
-    listing = gh.get(f"{REPO_PREFIX}issues?state=open&labels={REMINDER_LABEL}&per_page={PER_PAGE}")
-    expiry = require_unexpired(env, require_expiry(env, listing.headers), env.clock.now().date())
+    issues, truncated, headers = _paged(
+        gh, f"{REPO_PREFIX}issues?state=open&labels={REMINDER_LABEL}"
+    )
+    expiry = require_unexpired(env, require_expiry(env, headers), env.clock.now().date())
     existing = next(
         (
             i
-            for i in listing.body or []
+            for i in issues
             if "pull_request" not in i and str(i.get("title", "")).startswith(REMINDER_TITLE)
         ),
         None,
     )
     action = expiry_action(expiry, env.clock.now().date(), existing is not None)
+    if truncated and existing is None:
+        log.warning("tend: too many open issues to find the reminder; not opening another")
+        action = "none"
     if action == "open":
         gh.post(
             f"{REPO_PREFIX}issues",
@@ -260,6 +307,31 @@ def _is_stale(info: dict[str, Any], now: datetime) -> bool:
     return now - created > STALE_AFTER
 
 
+def _marked(state: State, key: str, number: int) -> bool:
+    return number in state.extra.get(key, [])
+
+
+def _mark(env: AutobumpEnv, state: State, key: str, number: int) -> None:
+    state.extra.setdefault(key, []).append(number)
+    env.state.save(state)
+
+
+def _flag_for_review(env: AutobumpEnv, gh: GitHub, state: State, number: int) -> None:
+    """Label and comment once, then drop the pending entry.
+
+    The entry is dropped last, so a failed call leaves it in place and the next run retries.
+    The markers keep a retry from posting the label or the comment twice.
+    """
+    if not _marked(state, LABELED_KEY, number):
+        gh.post(f"{REPO_PREFIX}issues/{number}/labels", {"labels": [REVIEW_LABEL]})
+        _mark(env, state, LABELED_KEY, number)
+    if not _marked(state, COMMENTED_KEY, number):
+        gh.post(f"{REPO_PREFIX}issues/{number}/comments", {"body": render_needs_review_comment()})
+        _mark(env, state, COMMENTED_KEY, number)
+    state.pending_merge.pop(number, None)
+    env.state.save(state)
+
+
 def _tend_pr(
     env: AutobumpEnv,
     gh: GitHub,
@@ -288,14 +360,15 @@ def _tend_pr(
             env.state.save(state)
             result.merged.append(number)
             return
-    if info.get("mergeable_state") == "behind":
-        base_sha = str((info.get("base") or {}).get("sha", ""))
+    entry = state.pending_merge.get(number)
+    if info.get("mergeable_state") == "behind" and entry is not None:
         head_sha = str((info.get("head") or {}).get("sha", ""))
-        if _main_touched(gh, base_sha, paths_fn(number)):
-            state.pending_merge.pop(number, None)
-            env.state.save(state)
-            gh.post(f"{REPO_PREFIX}issues/{number}/labels", {"labels": [REVIEW_LABEL]})
-            gh.post(f"{REPO_PREFIX}issues/{number}/comments", {"body": NEEDS_REVIEW_COMMENT})
+        try:
+            touched = entry.base_sha is None or _main_touched(gh, entry.base_sha, paths_fn(number))
+        except ValueError:
+            touched = True  # the file list is too long to trust
+        if touched:
+            _flag_for_review(env, gh, state, number)
             result.needs_review.append(number)
             return
         gh.put(f"{REPO_PREFIX}pulls/{number}/update-branch", {"expected_head_sha": head_sha})
@@ -307,7 +380,7 @@ def _tend_pr(
         and _is_stale(info, env.clock.now())
         and not required_checks_green(gh, str((info.get("head") or {}).get("sha", "")))
     ):
-        gh.post(f"{REPO_PREFIX}issues/{number}/comments", {"body": STALE_COMMENT})
+        gh.post(f"{REPO_PREFIX}issues/{number}/comments", {"body": render_stale_comment()})
         done.append(number)
         env.state.save(state)
         env.notify(STALE_REASON)
@@ -315,9 +388,11 @@ def _tend_pr(
 
 
 def _open_autobump_prs(gh: GitHub) -> list[int]:
-    listing = gh.get(f"{REPO_PREFIX}pulls?state=open&base=main&per_page={PER_PAGE}").body or []
+    listing = _paged(gh, f"{REPO_PREFIX}pulls?state=open&base=main")
+    if listing.truncated:
+        log.warning("tend: more open pull requests than were read; some may be skipped")
     out: list[int] = []
-    for item in listing:
+    for item in listing.items:
         head = item.get("head") or {}
         if (
             BRANCH_RE.fullmatch(str(head.get("ref", "")))
@@ -343,9 +418,14 @@ def _work(
     _reminder(env, gh, state)
     result.retried = _retry_unpushed(env, gh, state)
     numbers = _open_autobump_prs(gh)
-    done = state.extra.get(STALE_KEY)
-    if isinstance(done, list):
-        done[:] = [n for n in done if n in numbers]  # forget pull requests that are gone
+    pruned = False
+    for key in MARKER_KEYS:  # forget pull requests that are gone
+        kept = [n for n in state.extra.get(key, []) if n in numbers]
+        if kept != state.extra.get(key, []):
+            state.extra[key] = kept
+            pruned = True
+    if pruned:
+        env.state.save(state)
     for number in numbers:
         try:
             _tend_pr(env, gh, cfg, state, number, files_fn, paths_fn, result)
