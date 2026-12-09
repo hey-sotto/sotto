@@ -133,20 +133,22 @@ def load_manifest(path: Path) -> dict[str, int]:
 
 
 def find_pin_hits(root: Path, pin: str) -> dict[str, int]:
-    """Count the pin literal in every tracked file outside the exempt paths.
+    """Count the occurrences of the pin literal in every tracked file outside the exempt paths.
 
     Arguments:
         root: The repository root (a git work tree).
         pin: The engine version string to look for.
 
     Returns:
-        Repo-relative file path to the number of lines containing the pin.
+        Repo-relative file path to the number of pin occurrences in it (a line holding
+        the pin twice counts twice, matching an exact-string replace).
     """
     result = subprocess.run(
         [
             "git",
             "grep",
-            "-c",
+            "-l",
+            "-z",
             "-F",
             "-e",
             pin,
@@ -162,7 +164,7 @@ def find_pin_hits(root: Path, pin: str) -> dict[str, int]:
     if result.returncode not in (0, 1):
         raise RuntimeError(f"git grep failed: {result.stderr.strip()}")
     hits: dict[str, int] = {}
-    for line in result.stdout.splitlines():
-        file, _, count = line.rpartition(":")
-        hits[file] = int(count)
+    for file in result.stdout.split("\0"):
+        if file:
+            hits[file] = (root / file).read_text(encoding="utf-8").count(pin)
     return dict(sorted(hits.items()))

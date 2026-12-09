@@ -56,10 +56,22 @@ def test_manifest_lists_both_pinned_engine_constants() -> None:
     manifest = load_manifest(MANIFEST)
     assert "server/orchestrator/src/orchestrator/eval/comparison_build.py" in manifest
     assert "scripts/prompt_notes_tune.py" in manifest
+    for file in (
+        "server/orchestrator/src/orchestrator/eval/comparison_build.py",
+        "scripts/prompt_notes_tune.py",
+    ):
+        assert PINNED_ENGINE in (REPO_ROOT / file).read_text(encoding="utf-8")
 
 
 def test_find_pin_hits_counts_and_skips_exempt_paths(temp_repo: Path) -> None:
     assert find_pin_hits(temp_repo, "9.9.9") == {"a.md": 2}
+
+
+def test_find_pin_hits_counts_occurrences_not_lines(temp_repo: Path) -> None:
+    (temp_repo / "one line.md").write_text("9.9.9 and 9.9.9\n")
+    _git(temp_repo, "add", "one line.md")
+    _git(temp_repo, "commit", "-q", "-m", "more")
+    assert find_pin_hits(temp_repo, "9.9.9") == {"a.md": 2, "one line.md": 2}
 
 
 def test_new_mention_is_caught(temp_repo: Path) -> None:
