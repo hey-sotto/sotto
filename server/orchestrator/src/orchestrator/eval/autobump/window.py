@@ -14,13 +14,13 @@ model's suite and puts the live set back. Safety rules, in order of importance:
 3. The lock is released only after the restore verified and the agents-stopped flag was cleared.
 4. The deadline and the per-attempt limit are enforced by the window itself: each suite attempt
    runs on a worker thread and the window polls it on the injected clock every 2 seconds
-   (sampling memory each time). A stuck attempt is abandoned, never waited for; the restore stops
-   the candidate job, which makes the stuck call fail. The abandoned thread is a daemon, so it
-   cannot hold the process open. After an abandoned attempt nothing else runs, since the old call
-   may still be using the engine.
-5. Completeness is explicit: a PR is opened only when `missing_models` is empty and `aborted` is
-   None. The lock's own deadline carries a grace period so `recover` cannot take it over while
-   this process is still restoring.
+   (sampling memory each time). A stuck attempt is abandoned, never waited for, and the caller's
+   `abandon` hook is called at once (before the restore) so the binding can kill the suite
+   runner: nothing here guarantees the stuck call ends, and the restore starts the live engine on
+   the same port, so an unkilled call could reach it. The abandoned thread is a daemon, so it
+   cannot hold the process open. After an abandoned attempt nothing else runs.
+5. Completeness is explicit: a PR is opened only when `WindowResult.usable` is True.
+   The lock's own deadline carries a grace period so `recover` cannot take it over while this process is still restoring.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from orchestrator.eval.autobump import lock
 from orchestrator.eval.autobump.config import Config, check_suite_settings
 from orchestrator.eval.autobump.env import AutobumpEnv
 from orchestrator.eval.autobump.guards import Attempt
-from orchestrator.eval.autobump.recover import _restore
+from orchestrator.eval.autobump.recover import restore_live_set
 from orchestrator.eval.autobump.services import MemorySampler, filter_live_env
 from orchestrator.eval.autobump.state import State, StateCorruptError, set_paused
 from orchestrator.eval.baseline import SUITE_VERSION
@@ -55,7 +55,7 @@ ATTEMPTS_PER_MODEL = 2
 RESTORE_TRIES = 3
 RESTORE_RETRY_SECONDS = 5.0
 SAMPLE_SECONDS = 2.0
-START_GRACE_SECONDS = 0.2  # real time an attempt gets to finish before polling starts
+START_GRACE_SECONDS = 2.0  # real time bound on the first wait; it ends when the attempt does
 CANDIDATE_WAIT = timedelta(minutes=2)
 CANDIDATE_POLL_SECONDS = 2.0
 LOCK_GRACE = timedelta(minutes=30)
@@ -73,8 +73,8 @@ class SettingsMismatch(Exception):
 class WindowResult:
     """What the window produced. This is the completeness contract for the caller.
 
-    A PR may be opened only when `missing_models` is empty and `aborted` is None. Any other
-    result is reported, never turned into a PR, whatever the guards say about the reports.
+    A PR may be opened only when `usable` is True. Any other result is reported, never turned
+    into a PR, whatever the guards say about the reports.
 
     Arguments:
         reports: The complete, valid reports, in the order the models ran.
@@ -86,7 +86,7 @@ class WindowResult:
         completed_models: Tags with a complete valid report.
         missing_models: Every requested model with none, whatever the reason.
         finished_late: True when the deadline passed after the last model completed. Not an
-            abort: the reports are complete.
+            abort: the reports are complete, but spec section 10 allows no PR after the deadline.
     """
 
     reports: list[EvalReport] = field(default_factory=list)
@@ -95,6 +95,16 @@ class WindowResult:
     completed_models: list[str] = field(default_factory=list)
     missing_models: list[str] = field(default_factory=list)
     finished_late: bool = False
+
+    @property
+    def usable(self) -> bool:
+        """The single gate for opening a PR: complete, not aborted and not past the deadline."""
+        return (
+            self.aborted is None
+            and not self.missing_models
+            and not self.finished_late
+            and bool(self.reports)
+        )
 
 
 def _hard_deadline(started: datetime, hhmm: str) -> datetime:
@@ -170,8 +180,10 @@ def _start_attempt(suite: SuiteRunner, model: str, host_label: str) -> Future[Ev
     def work() -> None:
         try:
             future.set_result(suite(model, host_label))
-        except BaseException as exc:  # handed to the poller, which decides what it means
+        except Exception as exc:  # handed to the poller, which decides what it means
             future.set_exception(exc)
+        except BaseException:  # SystemExit and the like end only this attempt
+            future.set_exception(SuiteFailed("the suite worker exited"))
 
     threading.Thread(target=work, daemon=True).start()
     return future
@@ -231,6 +243,7 @@ def _measure(
     now: Callable[[], datetime],
     deadline: datetime,
     result: WindowResult,
+    abandon: Callable[[], None] | None,
 ) -> bool:
     """Run one model (one retry) and record it. Returns False when the window must end."""
     sampler = MemorySampler(env.run)
@@ -268,7 +281,10 @@ def _measure(
             except SuiteFailed:
                 pass  # a failed attempt; the loop retries once
         else:
-            stuck = outcome  # abandoned: the restore stops the candidate and ends the call
+            stuck = outcome  # abandoned: the hook must stop the call before the restore runs
+            if abandon is not None:
+                with contextlib.suppress(Exception):  # a broken hook never blocks the restore
+                    abandon()
             deadline_hit = outcome == "deadline"
         restarted = restarted or not env.launchctl.is_loaded(env.candidate_label)
         if restarted:
@@ -314,6 +330,7 @@ def _body(
     deadline: datetime,
     live_env: dict[str, str],
     result: WindowResult,
+    abandon: Callable[[], None] | None,
 ) -> None:
     state = env.state.load()
     state.agents_stopped = True
@@ -339,6 +356,7 @@ def _body(
             now=now,
             deadline=deadline,
             result=result,
+            abandon=abandon,
         ):
             return
     result.finished_late = now() >= deadline
@@ -352,7 +370,7 @@ def _restore_live(env: AutobumpEnv) -> bool:
     """
     for attempt in range(RESTORE_TRIES):
         try:
-            _restore(env)
+            restore_live_set(env)
             break
         except Exception:  # RestoreError or a launchctl failure: try again, then give up
             if attempt + 1 < RESTORE_TRIES:
@@ -382,6 +400,7 @@ def run_window(
     now: Callable[[], datetime],
     live_env: dict[str, str] | None = None,
     references: Sequence[EvalReport] = (),
+    abandon: Callable[[], None] | None = None,
 ) -> WindowResult:
     """Measure the models on the candidate engine, then restore the live set.
 
@@ -402,6 +421,10 @@ def run_window(
             candidate job even if the caller passes a raw environment.
         references: Reference baseline reports; their settings must match the suite's, checked
             before anything is stopped.
+        abandon: Called once, before the restore, when an attempt is abandoned (timeout or
+            deadline). The production binding supplies a hook that kills or cancels the suite
+            runner, since the restore brings the live engine up on the same port. An exception
+            in the hook is ignored.
 
     Returns:
         The reports, the per-model attempts and why the run aborted, if it did.
@@ -432,6 +455,7 @@ def run_window(
             deadline=deadline,
             live_env=dict(live_env or {}),
             result=result,
+            abandon=abandon,
         )
     finally:
         with contextlib.suppress(lock.LockError, lock.LockLost):

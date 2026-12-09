@@ -129,6 +129,10 @@ def _restore(env: AutobumpEnv) -> None:
     _verify(env, version, env.recommended_model())
 
 
+# Public name for the restore, used by the measurement window: every step verifies or raises.
+restore_live_set = _restore
+
+
 def _fail(env: AutobumpEnv) -> RecoverResult:
     """Pause, then request the attention issue. A failing notification never undoes the pause.
 

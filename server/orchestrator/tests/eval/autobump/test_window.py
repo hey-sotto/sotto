@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -351,6 +352,13 @@ def pgreps(rig: Rig) -> int:
     return sum(1 for c in rig.runner.calls if c[0] == "pgrep")
 
 
+@pytest.fixture
+def no_grace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A blocking suite needs no real-time grace for its thread to start."""
+    monkeypatch.setattr(window, "START_GRACE_SECONDS", 0.0)
+
+
+@pytest.mark.usefixtures("no_grace")
 def test_sampling_cadence_follows_the_injected_clock(rig: Rig, make_report: MakeReport) -> None:
     clock = SteppingClock()
     rig.clock = clock
@@ -363,6 +371,7 @@ def test_sampling_cadence_follows_the_injected_clock(rig: Rig, make_report: Make
     assert clock.sleeps >= 6
 
 
+@pytest.mark.usefixtures("no_grace")
 def test_attempt_past_ninety_minutes_is_abandoned_and_the_window_ends(
     rig: Rig, make_report: MakeReport
 ) -> None:
@@ -381,6 +390,7 @@ def test_attempt_past_ninety_minutes_is_abandoned_and_the_window_ends(
     assert not rig.lock_path.exists()
 
 
+@pytest.mark.usefixtures("no_grace")
 def test_deadline_during_an_attempt_abandons_it(rig: Rig, make_report: MakeReport) -> None:
     clock = SteppingClock()
     clock.advance(hours=5, minutes=50)  # 06:20: the 07:00 deadline is 40 minutes away
@@ -438,7 +448,7 @@ def test_tree_pids_match_the_exact_binary_and_skip_this_process(
     rig.go(Suite(make_report), [RECOMMENDED])
     pg = next(c for c in rig.runner.calls if c[0] == "pgrep")
     assert pg[1] == "-f"
-    assert pg[2].startswith("^") and "ollama" in pg[2]
+    assert pg[2] == f"^{re.escape(str(rig.install / 'bin' / 'ollama'))}( |$)"
     fp = [c for c in rig.runner.calls if c[0] == "footprint"]
     assert fp and all(c[2] == "4243" for c in fp)
 
@@ -465,4 +475,95 @@ class TestRealSubprocessUnderScratchHome:
             check=True,
         ).stdout.splitlines()
         assert out[0] == str(scratch)
-        assert "PATH" not in out[1] and "GITHUB_TOKEN" not in out[1]
+        assert "PATH" not in out[1]
+
+    def test_window_env_filter_runs_under_the_scratch_environment(self, tmp_path: Path) -> None:
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        code = (
+            "import os; "
+            "from orchestrator.eval.autobump.services import filter_live_env; "
+            "os.environ['OLLAMA_API_KEY']='x'; os.environ['OLLAMA_HOST']='h'; "
+            "print(os.environ['HOME']); print(sorted(filter_live_env(os.environ)))"
+        )
+        out = subprocess.run(
+            ["/usr/bin/env", "-i", f"HOME={scratch}", sys.executable, "-I", "-c", code],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+        assert out[0] == str(scratch)
+        assert out[1] == "['HOME', 'OLLAMA_HOST']"
+
+
+@pytest.mark.usefixtures("no_grace")
+@pytest.mark.parametrize("stuck", ["timeout", "deadline"])
+def test_abandon_hook_runs_before_the_restore(
+    rig: Rig, make_report: MakeReport, stuck: str
+) -> None:
+    clock = SteppingClock()
+    if stuck == "deadline":
+        clock.advance(hours=5, minutes=50)
+    rig.clock = clock
+    suite = Blocking(make_report)
+    try:
+        result = rig.go(suite, [RECOMMENDED], abandon=lambda: rig.events.append("abandon"))
+    finally:
+        suite.release.set()
+    assert result.aborted == ("suite_timeout" if stuck == "timeout" else "deadline")
+    assert rig.events.count("abandon") == 1
+    assert rig.events.index("abandon") < rig.events.index(f"remove:{CAND}")
+    assert rig.events.index("abandon") < rig.events.index(f"start:{OLLAMA}")
+
+
+@pytest.mark.usefixtures("no_grace")
+def test_abandon_hook_exception_does_not_stop_the_restore(
+    rig: Rig, make_report: MakeReport
+) -> None:
+    rig.clock = SteppingClock()
+    suite = Blocking(make_report)
+
+    def broken() -> None:
+        raise RuntimeError("cannot kill")
+
+    try:
+        result = rig.go(suite, [RECOMMENDED], abandon=broken)
+    finally:
+        suite.release.set()
+    assert result.aborted == "suite_timeout"
+    assert rig.launchctl.loaded == {OLLAMA, ORCH, SIDECAR}
+    assert not rig.lock_path.exists()
+
+
+def test_abandon_hook_is_not_called_on_a_normal_run(rig: Rig, make_report: MakeReport) -> None:
+    rig.go(Suite(make_report), [RECOMMENDED], abandon=lambda: rig.events.append("abandon"))
+    assert "abandon" not in rig.events
+
+
+def test_usable_is_the_single_gate(rig: Rig, make_report: MakeReport) -> None:
+    assert rig.go(Suite(make_report), [RECOMMENDED]).usable
+    assert not rig.go(Suite(make_report, {RECOMMENDED: 5}), [RECOMMENDED]).usable
+    rig.clock.advance(hours=5, minutes=20)
+    suite = Suite(make_report)
+    suite.on_call = lambda m: rig.clock.advance(minutes=80)
+    late = rig.go(suite, [RECOMMENDED])
+    assert late.aborted is None and late.missing_models == [] and late.finished_late
+    assert not late.usable
+    assert not window.WindowResult().usable
+
+
+def test_system_exit_in_the_worker_is_a_failed_attempt_and_restore_runs(
+    rig: Rig, make_report: MakeReport
+) -> None:
+    calls = {"n": 0}
+
+    def exits(model: str, host_label: str) -> EvalReport:
+        calls["n"] += 1
+        raise SystemExit(3)
+
+    result = rig.go(exits, [RECOMMENDED])
+    assert calls["n"] == 2
+    assert result.attempts[0].attempts == 2 and not result.attempts[0].report_complete
+    assert result.aborted == "models_failed"
+    assert rig.launchctl.loaded == {OLLAMA, ORCH, SIDECAR}
+    assert not rig.lock_path.exists()
