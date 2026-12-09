@@ -35,7 +35,8 @@ from orchestrator.eval.autobump.token import Secret, parse_expiry
 
 API_HOST = "api.github.com"
 API_BASE = f"https://{API_HOST}"
-REPO_PREFIX = "/repos/hey-sotto/sotto/"
+REPO_SLUG = "hey-sotto/sotto"
+REPO_PREFIX = f"/repos/{REPO_SLUG}/"
 BRANCH_RE = re.compile(r"^autobump/ollama-\d+\.\d+\.\d+$")
 _PATH_RE = re.compile(r"^/repos/hey-sotto/sotto/[A-Za-z0-9._/\-]+(\?[A-Za-z0-9._=&,\-]*)?$")
 _GIT_HEADER_KEY = "http.https://github.com/.extraheader"
@@ -45,6 +46,8 @@ MIN_GIT = (2, 31)
 _GIT_VERSION_RE = re.compile(r"^git version (\d+)\.(\d+)")
 _REMOTE_RE = re.compile(r"^https://github\.com/hey-sotto/sotto(\.git)?$")
 _PROBE_PATH = f"{REPO_PREFIX}pulls?state=open&per_page=1"
+PROBE_PATH = _PROBE_PATH  # the first call of a run: cheap, and it carries the expiry header
+REMOTE_RE = _REMOTE_RE
 
 
 class GitHubError(Exception):

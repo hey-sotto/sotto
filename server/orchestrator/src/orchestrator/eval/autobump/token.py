@@ -210,7 +210,7 @@ def expiry_action(
     return "close" if open_reminder else "none"
 
 
-def _notify(run: Runner, title: str, message: str) -> None:
+def notify_local(run: Runner, title: str, message: str) -> None:
     """Show a macOS notification. The text goes in as script arguments, never into the script."""
     run(
         [
@@ -228,9 +228,6 @@ def _notify(run: Runner, title: str, message: str) -> None:
     )
 
 
-notify_local = _notify  # public name for the entry point
-
-
 def fail_closed(env: FailClosedEnv, reason: PauseReason) -> NoReturn:
     """Pause autobump, tell the owner locally and stop the run.
 
@@ -245,7 +242,7 @@ def fail_closed(env: FailClosedEnv, reason: PauseReason) -> NoReturn:
     """
     set_paused(env.state_dir, reason)
     with contextlib.suppress(Exception):  # a failed notification must not stop the pause
-        _notify(
+        notify_local(
             env.run,
             "autobump paused",
             f"autobump stopped ({reason}). Run set-token if the token is bad, then remove the "

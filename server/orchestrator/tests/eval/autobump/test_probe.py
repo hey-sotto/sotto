@@ -11,7 +11,7 @@ import pytest
 
 from orchestrator.eval.autobump.probe import LoopbackProbe, post_json
 
-ORCH, OLLAMA = "http://127.0.0.1:8000", "http://127.0.0.1:11434"
+ORCH = "http://127.0.0.1:8000"
 READY = {"status": "ready", "model": {"name": "m-a:latest", "state": "loaded", "ready": True}}
 
 
@@ -26,8 +26,8 @@ class FakeHttp:
         return self.data
 
 
-def probe(http: FakeHttp, post: Any = None) -> LoopbackProbe:
-    return LoopbackProbe(ORCH, OLLAMA, http=http, post=post or (lambda *a: {}))  # type: ignore[arg-type]
+def probe(http: FakeHttp) -> LoopbackProbe:
+    return LoopbackProbe(ORCH, http=http, post=lambda *a: {}, peer_id=lambda: "ab")  # type: ignore[arg-type]
 
 
 def test_health_loaded_reads_the_ready_route() -> None:
@@ -53,29 +53,52 @@ def test_health_loaded_is_false_on_error() -> None:
     assert probe(FakeHttp(error=OSError("down"))).health_loaded("m-a") is False
 
 
-def test_one_token_completion_asks_for_one_token() -> None:
-    seen: list[tuple[str, dict[str, Any]]] = []
+def test_one_token_completion_goes_through_the_orchestrator_route() -> None:
+    seen: list[tuple[str, dict[str, str], dict[str, Any]]] = []
 
-    def post(url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
-        seen.append((url, payload))
-        return {"response": "x", "done": True}
+    def post(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float
+    ) -> dict[str, Any]:
+        seen.append((url, headers, payload))
+        return {"choices": [{"message": {"content": "x"}}]}
 
-    assert probe(FakeHttp(), post).complete_one_token("m-a:latest") is True
-    url, payload = seen[0]
-    assert url == f"{OLLAMA}/api/generate"
-    assert payload["options"] == {"num_predict": 1} and payload["model"] == "m-a:latest"
+    p = LoopbackProbe(ORCH, http=FakeHttp(), post=post, peer_id=lambda: "ab" * 32)
+    assert p.complete_one_token("m-a:latest") is True
+    url, headers, payload = seen[0]
+    assert url == f"{ORCH}/v1/chat/completions"
+    assert headers["X-Sotto-Peer"] == "ab" * 32  # the Mac's own endpoint id, as the mac-app does
+    assert payload["model"] == "sotto" and payload["max_tokens"] == 1
+    assert payload["store"] is False and payload["stream"] is False
 
 
-def test_one_token_completion_is_false_on_error_or_odd_answer() -> None:
+@pytest.mark.parametrize("answer", [{}, {"choices": []}, {"error": {"message": "x"}}])
+def test_one_token_completion_is_false_on_an_odd_answer(answer: dict[str, Any]) -> None:
+    p = LoopbackProbe(ORCH, http=FakeHttp(), post=lambda *a: answer, peer_id=lambda: "ab")
+    assert p.complete_one_token("m") is False
+
+
+def test_one_token_completion_is_false_when_the_peer_or_the_call_fails() -> None:
+    def no_peer() -> str:
+        raise OSError("no sidecar")
+
     def bad(*a: Any) -> dict[str, Any]:
         raise OSError("down")
 
-    assert probe(FakeHttp(), bad).complete_one_token("m") is False
-    assert probe(FakeHttp(), lambda *a: {"error": "x"}).complete_one_token("m") is False
+    ok = {"choices": [{}]}
+    assert (
+        LoopbackProbe(
+            ORCH, http=FakeHttp(), post=lambda *a: ok, peer_id=no_peer
+        ).complete_one_token("m")
+        is False
+    )
+    assert (
+        LoopbackProbe(ORCH, http=FakeHttp(), post=bad, peer_id=lambda: "ab").complete_one_token("m")
+        is False
+    )
 
 
 def test_non_loopback_urls_are_refused() -> None:
     with pytest.raises(ValueError):
-        LoopbackProbe("http://example.invalid:8000", OLLAMA)
+        LoopbackProbe("http://example.invalid:8000", peer_id=lambda: "ab")
     with pytest.raises(ValueError):
-        post_json("https://127.0.0.1/x", {}, 1.0)
+        post_json("https://127.0.0.1/x", {}, {}, 1.0)

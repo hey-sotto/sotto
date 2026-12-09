@@ -3,52 +3,46 @@
 
 """The production switcher probe (#53, spec section 11 step 4).
 
-`health_loaded` reads the orchestrator's peer-exempt `/health/ready` on loopback. The one-token
-completion goes to Ollama's own loopback `/api/generate` with `num_predict: 1`, not through the
-orchestrator: the orchestrator's completion route needs the `X-Sotto-Peer` header that only the
-sidecar stamps, and forging one from a local process would defeat the check that route exists to
-make. The engine answering a one-token generation for the recommended model is the part of the
-spec's check that the swap can break. Both calls are loopback-only, never follow a redirect and
-return False on any error, so the switcher reads a failure as "not verified".
+`health_loaded` reads the orchestrator's peer-exempt `/health/ready` on loopback.
+`complete_one_token` sends a one-token chat completion through the orchestrator's own route
+(`POST /v1/chat/completions`, `model: "sotto"`, `max_tokens: 1`, `store: false`), so an
+orchestrator that is up but cannot serve a turn fails the check. The route refuses a request with
+no `X-Sotto-Peer` header, so the probe stamps the Mac's own endpoint id, read from the local
+sidecar's `hello` exactly as the mac-app does (`SidecarPeerIdentity`). That keeps the peer check
+armed; `SOTTO_ALLOW_MISSING_PEER` is never needed. Both calls are loopback-only, never follow a
+redirect and return False on any error, so the switcher reads a failure as "not verified".
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-import urllib.error
-import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
-from orchestrator.eval.autobump.services import Http, UrllibHttp
+from orchestrator.eval.autobump.services import Http, UrllibHttp, _NoRedirect, _require_loopback
 from orchestrator.model.tags import canonical_tag
+from orchestrator.sidecar.client import SidecarClient
 
 log = logging.getLogger(__name__)
 
-_LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
-DEFAULT_TIMEOUT = 60.0
+DEFAULT_TIMEOUT = 120.0
+SOCKET_TIMEOUT = 5.0
 
-PostJson = Callable[[str, dict[str, Any], float], dict[str, Any]]
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+PostJson = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
 
 
-def _require_loopback(url: str) -> None:
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme != "http" or parts.hostname not in _LOOPBACK:
-        raise ValueError("only loopback http URLs are allowed")
-
-
-def post_json(url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+def post_json(
+    url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float
+) -> dict[str, Any]:
     """POST JSON to a loopback URL and decode the JSON object that comes back.
 
     Arguments:
         url: An http URL whose host is loopback.
+        headers: Extra request headers.
         payload: The JSON body.
         timeout: Seconds to wait.
 
@@ -63,7 +57,7 @@ def post_json(url: str, payload: dict[str, Any], timeout: float) -> dict[str, An
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
     with opener.open(request, timeout=timeout) as response:
@@ -73,32 +67,51 @@ def post_json(url: str, payload: dict[str, Any], timeout: float) -> dict[str, An
     return data
 
 
+def sidecar_peer_id(socket_path: Path) -> Callable[[], str]:
+    """Build a function that reads the Mac's own endpoint id from the local sidecar.
+
+    Arguments:
+        socket_path: The sidecar's control socket.
+
+    Returns:
+        A function returning the lowercase hex node id (it connects on each call).
+    """
+
+    async def read() -> str:
+        client = SidecarClient(socket_path, connect_timeout=SOCKET_TIMEOUT, reconnect=False)
+        try:
+            return await client.own_device_id()
+        finally:
+            await client.aclose()
+
+    return lambda: asyncio.run(read())
+
+
 class LoopbackProbe:
-    """The switcher's `Probe`, over the local orchestrator and Ollama.
+    """The switcher's `Probe`, over the local orchestrator.
 
     Arguments:
         orchestrator_url: The orchestrator base URL, for example `http://127.0.0.1:8000`.
-        ollama_url: The Ollama base URL.
         http: The JSON GET client.
         post: The JSON POST function.
+        peer_id: Returns the peer id to stamp (the Mac's own endpoint id).
         timeout: Seconds to wait for each call.
     """
 
     def __init__(
         self,
         orchestrator_url: str,
-        ollama_url: str,
         *,
         http: Http | None = None,
         post: PostJson = post_json,
+        peer_id: Callable[[], str],
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
         _require_loopback(orchestrator_url)
-        _require_loopback(ollama_url)
         self._orch = orchestrator_url.rstrip("/")
-        self._ollama = ollama_url.rstrip("/")
         self._http = http or UrllibHttp()
         self._post = post
+        self._peer_id = peer_id
         self._timeout = timeout
 
     def health_loaded(self, model: str) -> bool:
@@ -118,20 +131,30 @@ class LoopbackProbe:
             return False
 
     def complete_one_token(self, model: str) -> bool:
-        """Report whether Ollama answers a one-token generation for `model`."""
+        """Report whether the orchestrator answers a one-token completion.
+
+        Arguments:
+            model: The model the switch verified (the orchestrator picks its own selected model;
+                a mismatch is caught by `health_loaded`).
+
+        Returns:
+            True when the route answers with at least one choice.
+        """
         try:
             data = self._post(
-                f"{self._ollama}/api/generate",
+                f"{self._orch}/v1/chat/completions",
+                {"X-Sotto-Peer": self._peer_id()},
                 {
-                    "model": model,
-                    "prompt": "ok",
+                    "model": "sotto",
+                    "messages": [{"role": "user", "content": "ok"}],
+                    "max_tokens": 1,
                     "stream": False,
-                    "think": False,
-                    "options": {"num_predict": 1},
+                    "store": False,
                 },
                 self._timeout,
             )
-            return isinstance(data.get("response"), str) and data.get("done") is True
+            choices = data.get("choices")
+            return isinstance(choices, list) and len(choices) > 0
         except Exception:
             log.info("probe: the one-token completion failed")
             return False

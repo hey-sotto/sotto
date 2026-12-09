@@ -15,26 +15,26 @@ import json
 import re
 import tomllib
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from orchestrator.eval.autobump import cli
+from orchestrator.eval.autobump import cli, lock
 from orchestrator.eval.autobump import pr_text as pt
 from orchestrator.eval.autobump.anchor import build_anchor
 from orchestrator.eval.autobump.config import Config
 from orchestrator.eval.autobump.github import GitHub, GitHubError, RawResponse
-from orchestrator.eval.autobump.pinsites import COMPARISON_PATH
-from orchestrator.eval.autobump.recover import recover as real_recover  # noqa: F401
 from orchestrator.eval.autobump.runner import RunResult
 from orchestrator.eval.autobump.state import PAUSE_REASON_CODES, set_paused
 from orchestrator.eval.autobump.switcher import SwitchResult
 from orchestrator.eval.autobump.tend import TendResult
 from orchestrator.eval.autobump.token import KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE, Secret, TokenError
 from orchestrator.eval.autobump.weekly import ANCHOR_PATH, WeeklyResult
-from orchestrator.eval.packaged import load_comparison, recommended_tag
+from orchestrator.eval.packaged import recommended_tag
 
+from .fakes import FakeProc
 from .fakes_weekly import NEW, RECOMMENDED, GitRunner, MakeReport, WeeklyRig, make_cfg
 from .shim import TOKEN_VALUE, FakeRun
 
@@ -130,13 +130,13 @@ def test_force_requires_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert "--version" in capsys.readouterr().err
 
 
-def test_version_requires_force(capsys: pytest.CaptureFixture[str]) -> None:
+def test_version_requires_force() -> None:
     with pytest.raises(SystemExit) as stop:
         cli.main(["run", "--version", "0.41.2"])
     assert stop.value.code == 2
 
 
-def test_version_must_be_plain(capsys: pytest.CaptureFixture[str]) -> None:
+def test_version_must_be_plain() -> None:
     with pytest.raises(SystemExit) as stop:
         cli.main(["run", "--version", "../x", "--force"])
     assert stop.value.code == 2
@@ -247,7 +247,7 @@ def test_a_token_error_while_already_paused_does_not_notify_again(
 ) -> None:
     set_paused(rig.dir, "manual")
     monkeypatch.setattr(cli, "run_weekly", boom)
-    assert cli.main(["run"], runtime=runtime(rig, read_token=_bad_token)) == 1
+    assert cli.main(["run"], runtime=runtime(rig, read_token=_bad_token)) == 0
     assert (rig.dir / "paused").read_text() == "manual\n"
     assert not any(c[0] == "osascript" for c in rig.git.calls)
 
@@ -377,6 +377,46 @@ def test_rollback_wires_the_probe_and_runs_with_a_dead_token(
     assert seen["probe"] is probe
 
 
+def test_run_accepts_now_with_dry_run(rig: WeeklyRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(cli, "run_weekly", lambda **kw: seen.update(kw) or WeeklyResult("dry_run"))
+    assert cli.main(["run", "--now", "--dry-run"], runtime=runtime(rig)) == 0
+    assert seen["dry_run"] is True
+
+
+def test_switch_records_the_token_expiry_under_the_run_lock(
+    rig: WeeklyRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[bool] = []
+
+    def fake(**kw: Any) -> SwitchResult:
+        held.append((rig.dir / "run.lock").exists())
+        return SwitchResult("noop", "up_to_date")
+
+    monkeypatch.setattr(cli, "switch", fake)
+    assert cli.main(["switch"], runtime=runtime(rig)) == 0
+    assert held == [False]  # the lock is released before the switcher takes its own
+    assert rig.store.load().token_expiry is not None
+    assert not (rig.dir / "run.lock").exists()
+
+
+def test_switch_leaves_the_state_alone_while_a_run_holds_the_lock(
+    rig: WeeklyRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "switch", lambda **kw: SwitchResult("noop", "weekly_lock"))
+    env = rig.env()
+    rig.proc.table[200] = "t200"
+    lock.acquire(
+        env.lock_path,
+        phase="window",
+        deadline=env.clock.now() + timedelta(hours=2),
+        proc=FakeProc(own=200, table=rig.proc.table),
+    )
+    assert cli.main(["switch"], runtime=runtime(rig, env=env)) == 0
+    assert rig.store.load().token_expiry is None
+    assert env.lock_path.exists()
+
+
 # --- set-token --------------------------------------------------------------------------------
 
 
@@ -418,11 +458,29 @@ def test_set_token_reads_stdin_only(
     assert TOKEN_VALUE not in seen.out + seen.err
 
 
-def test_set_token_has_no_token_argument(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["set-token", TOKEN_VALUE],
+        ["set-token", f"--x={TOKEN_VALUE}"],
+        [TOKEN_VALUE],
+        ["run", f"--dry-run={TOKEN_VALUE}"],
+        ["run", f"--force={TOKEN_VALUE}"],
+        ["run", f"--now={TOKEN_VALUE}"],
+        ["run", "--version", TOKEN_VALUE, "--force"],
+        ["accept", "--version", TOKEN_VALUE],
+        ["run", TOKEN_VALUE],
+    ],
+)
+def test_the_parser_never_echoes_an_argument(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
     with pytest.raises(SystemExit) as stop:
-        cli.main(["set-token", TOKEN_VALUE])
+        cli.main(argv)
     assert stop.value.code == 2
-    assert TOKEN_VALUE not in capsys.readouterr().err
+    seen = capsys.readouterr()
+    assert TOKEN_VALUE not in seen.out + seen.err
+    assert "usage:" in seen.err
 
 
 def test_set_token_refuses_a_terminal(rig: WeeklyRig, capsys: pytest.CaptureFixture[str]) -> None:
@@ -456,12 +514,26 @@ def test_set_token_with_empty_input_fails(rig: WeeklyRig) -> None:
 
 
 class AcceptRunner(GitRunner):
-    """Captures the anchor file as it stands when `git add` runs."""
+    """Captures the anchor file as it stands when `git add` runs.
 
-    def __init__(self, make_report: MakeReport) -> None:
+    Arguments:
+        make_report: The report builder.
+        staged: What `git diff --cached --name-only` lists after the add.
+        head: The branch name `git rev-parse --abbrev-ref HEAD` reports in the worktree.
+    """
+
+    def __init__(
+        self,
+        make_report: MakeReport,
+        *,
+        staged: str = ANCHOR_PATH + "\n",
+        head: str = BRANCH,
+    ) -> None:
         super().__init__(make_report)
         self.anchors: list[dict[str, Any]] = []
         self.inputs_by_call: list[tuple[list[str], str | None]] = []
+        self.staged = staged
+        self.head = head
 
     def __call__(
         self,
@@ -474,7 +546,14 @@ class AcceptRunner(GitRunner):
         if args[:2] == ["git", "add"] and cwd is not None:
             self.anchors.append(json.loads((cwd / ANCHOR_PATH).read_text(encoding="utf-8")))
         self.inputs_by_call.append((args, input))
+        if args[:3] == ["git", "diff", "--cached"]:
+            return RunResult(0, self.staged)
+        if args[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+            return RunResult(0, self.head + "\n")
         return super().__call__(argv, cwd, env, input)
+
+    def ran(self, *prefix: str) -> list[list[str]]:
+        return [a for a, _ in self.inputs_by_call if a[: len(prefix)] == list(prefix)]
 
 
 def _pr_listing(*refs: str) -> Any:
@@ -510,7 +589,7 @@ def test_accept_writes_anchor_from_pr_baselines(
     assert "--no-verify" in commit_call[0]
     subject = (commit_call[1] or "").splitlines()[0]
     assert subject.startswith("chore(eval): ") and NEW in subject
-    assert not re.search(r"claude|co-authored|—", commit_call[1] or "", re.IGNORECASE)
+    assert not re.search(r"claude|co-authored|\u2014", commit_call[1] or "", re.IGNORECASE)
     pushes = rig.push_run.pushes
     assert len(pushes) == 1
     assert f"refs/heads/{BRANCH}:refs/heads/{BRANCH}" in pushes[0][0]
@@ -575,6 +654,149 @@ def test_accept_stops_when_a_baseline_is_missing(rig: WeeklyRig, make_report: Ma
     rig.transport.handler = _pr_listing(BRANCH)
     assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 1
     assert rig.git.anchors == [] and rig.push_run.pushes == []
+
+
+def _fork_listing(head: Any) -> Any:
+    def handler(method: str, path: str, body: Any) -> tuple[int, Any]:
+        if method == "GET" and "pulls?state=open" in path:
+            return 200, [{"number": 5, "head": head}]
+        return 200, {}
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        {"ref": BRANCH, "repo": {"full_name": "someone-else/sotto"}},
+        {"ref": BRANCH, "repo": None},
+        {"ref": BRANCH},
+        {"ref": "autobump/ollama-0.41.2/../x", "repo": {"full_name": "hey-sotto/sotto"}},
+    ],
+)
+def test_accept_ignores_a_fork_or_a_foreign_branch(
+    rig: WeeklyRig, make_report: MakeReport, head: Any
+) -> None:
+    rig.git = AcceptRunner(make_report)
+    rig.transport.handler = _fork_listing(head)
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 1
+    assert rig.git.ran("git", "worktree", "add") == [] and rig.push_run.pushes == []
+
+
+def test_accept_stages_only_the_anchor_and_removes_the_local_branch(
+    rig: WeeklyRig, make_report: MakeReport
+) -> None:
+    rig.git = AcceptRunner(make_report)
+    rig.transport.handler = _pr_listing(BRANCH)
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 0
+    assert rig.git.ran("git", "add") == [["git", "add", "--", ANCHOR_PATH]]
+    assert rig.git.ran("git", "branch", "-D") == [["git", "branch", "-D", BRANCH]]
+
+
+@pytest.mark.parametrize("staged", [ANCHOR_PATH + "\nCLAUDE.md\n", "CLAUDE.md\n"])
+def test_accept_refuses_to_commit_anything_but_the_anchor(
+    rig: WeeklyRig, make_report: MakeReport, staged: str
+) -> None:
+    rig.git = AcceptRunner(make_report, staged=staged)
+    rig.transport.handler = _pr_listing(BRANCH)
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 1
+    assert not [a for a, _ in rig.git.inputs_by_call if "commit" in a]
+    assert rig.push_run.pushes == []
+
+
+def test_accept_is_idempotent_when_the_anchor_is_already_committed(
+    rig: WeeklyRig, make_report: MakeReport
+) -> None:
+    rig.git = AcceptRunner(make_report, staged="")
+    rig.transport.handler = _pr_listing(BRANCH)
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 0
+    assert not [a for a, _ in rig.git.inputs_by_call if "commit" in a]
+    assert rig.push_run.pushes == []
+
+
+def test_accept_refuses_a_worktree_that_is_not_on_the_autobump_branch(
+    rig: WeeklyRig, make_report: MakeReport
+) -> None:
+    rig.git = AcceptRunner(make_report, head="main")
+    rig.transport.handler = _pr_listing(BRANCH)
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 1
+    assert rig.git.anchors == [] and rig.push_run.pushes == []
+
+
+def test_accept_refuses_a_symlinked_anchor(rig: WeeklyRig, make_report: MakeReport) -> None:
+    class Linked(AcceptRunner):
+        def _build_tree(self, root: Path) -> None:
+            super()._build_tree(root)
+            target = root.parent / "outside.json"
+            target.write_text("{}")
+            (root / ANCHOR_PATH).unlink()
+            (root / ANCHOR_PATH).symlink_to(target)
+
+    rig.git = Linked(make_report)
+    rig.transport.handler = _pr_listing(BRANCH)
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 1
+    assert (rig.tmp / "state" / "accept" / "outside.json").read_text() == "{}"
+    assert rig.push_run.pushes == []
+
+
+def test_accept_refuses_a_baseline_that_resolves_outside_the_worktree(
+    rig: WeeklyRig, make_report: MakeReport
+) -> None:
+    class Linked(AcceptRunner):
+        def _build_tree(self, root: Path) -> None:
+            super()._build_tree(root)
+            path = next((root / "server/orchestrator/eval/baselines").rglob("*.json"))
+            outside = root.parent / "baseline.json"
+            outside.write_text(path.read_text())
+            path.unlink()
+            path.symlink_to(outside)
+
+    rig.git = Linked(make_report)
+    rig.transport.handler = _pr_listing(BRANCH)
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 1
+    assert rig.git.anchors == []
+
+
+def test_accept_reports_a_push_the_client_refuses(rig: WeeklyRig, make_report: MakeReport) -> None:
+    rig.git = AcceptRunner(make_report)
+    rig.transport.handler = _pr_listing(BRANCH)
+    rig.push_run = FakeRun(remote="https://example.invalid/x.git")
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 1
+
+
+def test_accept_takes_the_run_lock_and_releases_it(rig: WeeklyRig, make_report: MakeReport) -> None:
+    seen: list[bool] = []
+
+    class Watching(AcceptRunner):
+        def __call__(self, argv: Sequence[str], *a: Any, **k: Any) -> RunResult:
+            if list(argv)[:3] == ["git", "worktree", "add"]:
+                seen.append((rig.dir / "run.lock").exists())
+            return super().__call__(argv, *a, **k)
+
+    rig.git = Watching(make_report)
+    rig.transport.handler = _pr_listing(BRANCH)
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=rig.env())) == 0
+    assert seen == [True]
+    assert not (rig.dir / "run.lock").exists()
+
+
+def test_accept_stands_down_while_another_run_holds_the_lock(
+    rig: WeeklyRig, make_report: MakeReport, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.git = AcceptRunner(make_report)
+    rig.transport.handler = _pr_listing(BRANCH)
+    env = rig.env()
+    rig.proc.table[200] = "t200"
+    lock.acquire(
+        env.lock_path,
+        phase="window",
+        deadline=env.clock.now() + timedelta(hours=2),
+        proc=FakeProc(own=200, table=rig.proc.table),
+    )
+    assert cli.main(["accept", "--version", NEW], runtime=runtime(rig, env=env)) == 1
+    assert "lock" in capsys.readouterr().err
+    assert rig.git.ran("git", "worktree") == [] and rig.push_run.pushes == []
+    assert env.lock_path.exists()  # the other run's lock is untouched
 
 
 # --- attention issue binding ------------------------------------------------------------------
@@ -704,7 +926,7 @@ def test_every_code_the_modules_send_has_a_notice() -> None:
 
 
 def test_notices_hold_no_private_text() -> None:
-    forbidden = re.compile(r"/Users/|/home/|\.local\b|localhost|ghp_|github_pat_|Claude|—")
+    forbidden = re.compile(r"/Users/|/home/|\.local\b|localhost|ghp_|github_pat_|Claude|\u2014")
     for reason in [*pt.NOTICE_CODES, "unknown"]:
         text = pt.render_notice(reason)
         assert not forbidden.search(text), text
@@ -714,12 +936,21 @@ def test_notices_hold_no_private_text() -> None:
 # --- production construction ------------------------------------------------------------------
 
 
+def _data_dir(root: Path, recommended: str) -> Path:
+    """A data dir holding a comparison file that recommends `recommended`."""
+    path = root / "comparison" / "v1"
+    path.mkdir(parents=True)
+    (path / "comparison.json").write_text(json.dumps({"recommended": recommended, "rows": []}))
+    return root
+
+
 def test_the_production_runtime_lives_under_the_user_state_area(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.setenv("SOTTO_EVAL_DATA_DIR", str(_data_dir(tmp_path / "data", "m-data:1")))
     rt = cli.build_runtime({})
     env = rt.env
     assert env.state_dir == home / ".local" / "state" / "sotto-autobump"
@@ -727,48 +958,131 @@ def test_the_production_runtime_lives_under_the_user_state_area(
     assert env.link_path == home / ".local" / "ollama"
     assert rt.repo_dir == env.state_dir / "clone"
     assert not env.state_dir.exists()  # nothing is created by construction
-    expected = recommended_tag(load_comparison())
-    assert env.recommended_model() == expected
+    assert env.recommended_model() == "m-data:1"  # the data-dir override, not the source tree
 
 
-def test_config_prefers_the_clone_then_the_packaged_copy(
+def test_the_engine_address_follows_the_live_agent_plist(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import plistlib
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    label = rig_label = "com.doyled-it.sotto.ollama"
+    (agents / f"{label}.plist").write_bytes(
+        plistlib.dumps({"EnvironmentVariables": {"OLLAMA_HOST": "127.0.0.1:12345"}})
+    )
+    assert rig_label
+    assert cli.engine_url(home) == "http://127.0.0.1:12345"
+    (agents / f"{label}.plist").write_bytes(
+        plistlib.dumps({"EnvironmentVariables": {"OLLAMA_HOST": "http://example.invalid:1"}})
+    )
+    assert cli.engine_url(home) == cli.OLLAMA_URL  # a non-loopback host is ignored
+    assert cli.engine_url(tmp_path / "nobody") == cli.OLLAMA_URL
+
+
+def test_recommended_model_comes_from_origin_main_then_the_data_dir_then_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    clone = tmp_path / "clone"
+    (clone / ".git").mkdir(parents=True)
+    shown = json.dumps({"recommended": "m-clone:2", "rows": []})
+
+    def run(argv: Sequence[str], cwd: Path | None = None, **_k: Any) -> RunResult:
+        assert argv[:2] == ["git", "show"] and argv[2].startswith("origin/main:")
+        return RunResult(0, shown)
+
+    monkeypatch.setenv("SOTTO_EVAL_DATA_DIR", str(_data_dir(tmp_path / "data", "m-data:1")))
+    assert cli.recommended_from(clone, run) == "m-clone:2"
+    # No readable clone data: the packaged data dir answers.
+    assert cli.recommended_from(clone, lambda *a, **k: RunResult(128, "")) == "m-data:1"
+    assert cli.recommended_from(tmp_path / "no-clone", run) == "m-data:1"
+    # Nothing readable anywhere: the documented default, with one fixed log line.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("SOTTO_EVAL_DATA_DIR", str(empty))
+    with caplog.at_level("WARNING"):
+        got = cli.recommended_from(tmp_path / "no-clone", run)
+    assert got == recommended_tag(None)
+    assert any("default recommended model" in r.getMessage() for r in caplog.records)
+
+
+def test_config_is_read_from_origin_main_after_a_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_text = (ORCH_ROOT / "eval" / "autobump" / "config.json").read_text(encoding="utf-8")
     packaged = tmp_path / "data" / "autobump"
     packaged.mkdir(parents=True)
-    cfg_text = (ORCH_ROOT / "eval" / "autobump" / "config.json").read_text(encoding="utf-8")
     (packaged / "config.json").write_text(cfg_text.replace('"enabled": true', '"enabled": false'))
     monkeypatch.setenv("SOTTO_EVAL_DATA_DIR", str(tmp_path / "data"))
     clone = tmp_path / "clone"
-    assert cli.config_path(clone) == packaged / "config.json"
-    in_clone = clone / "server" / "orchestrator" / "eval" / "autobump"
-    in_clone.mkdir(parents=True)
-    (in_clone / "config.json").write_text(cfg_text)
-    assert cli.config_path(clone) == in_clone / "config.json"
-    assert cli.load_config_from(clone).enabled is True
-
-
-def test_ensure_clone_clones_once(tmp_path: Path) -> None:
+    (clone / ".git").mkdir(parents=True)
     calls: list[list[str]] = []
 
     def run(argv: Sequence[str], cwd: Path | None = None, **_k: Any) -> RunResult:
         calls.append(list(argv))
+        return RunResult(0, cfg_text if argv[1] == "show" else "")
+
+    assert cli.load_config_from(clone, run).enabled is True
+    assert [c[1] for c in calls] == ["fetch", "show"]
+    # No clone, or origin/main unreadable: the packaged copy.
+    assert cli.load_config_from(tmp_path / "none", run).enabled is False
+    assert cli.load_config_from(clone, lambda *a, **k: RunResult(1, "")).enabled is False
+
+
+def test_ensure_clone_clones_once_with_a_safe_command(tmp_path: Path) -> None:
+    calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+    def run(
+        argv: Sequence[str],
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        input: str | None = None,
+    ) -> RunResult:
+        calls.append((list(argv), None if env is None else dict(env)))
         (tmp_path / "clone" / ".git").mkdir(parents=True, exist_ok=True)
         return RunResult(0, "")
 
     remote = "https://github.com/hey-sotto/sotto.git"
     assert cli.ensure_clone(run, tmp_path / "clone", remote) is True
-    assert calls == [["git", "clone", "--quiet", remote, str(tmp_path / "clone")]]
+    argv, env = calls[0]
+    assert argv == ["git", "clone", "--quiet", "--", remote, str(tmp_path / "clone")]
+    assert env is not None and env["GIT_TERMINAL_PROMPT"] == "0"
     assert cli.ensure_clone(run, tmp_path / "clone", remote) is True
     assert len(calls) == 1
 
 
-def test_ensure_clone_needs_a_remote_and_reports_failure(tmp_path: Path) -> None:
-    def run(argv: Sequence[str], cwd: Path | None = None, **_k: Any) -> RunResult:
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "",
+        "--upload-pack=touch /tmp/x",
+        "-c",
+        "https://example.invalid/x.git",
+        "https://github.com/someone-else/sotto.git",
+        "https://user:pw@github.com/hey-sotto/sotto.git",
+        "http://github.com/hey-sotto/sotto.git",
+        "/tmp/some/local/path",
+    ],
+)
+def test_ensure_clone_refuses_any_remote_but_the_project(
+    tmp_path: Path, remote: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(*a: Any, **k: Any) -> RunResult:
+        raise AssertionError("git must not run")
+
+    assert cli.ensure_clone(run, tmp_path / "clone", remote) is False
+    seen = capsys.readouterr()
+    assert ("pw" not in seen.out + seen.err and remote not in seen.out + seen.err) or not remote
+
+
+def test_ensure_clone_reports_a_failed_clone(tmp_path: Path) -> None:
+    def run(*a: Any, **k: Any) -> RunResult:
         return RunResult(128, "fatal")
 
-    assert cli.ensure_clone(run, tmp_path / "clone", "") is False
-    assert cli.ensure_clone(run, tmp_path / "clone", "https://example.invalid/x.git") is False
+    assert cli.ensure_clone(run, tmp_path / "clone", "https://github.com/hey-sotto/sotto") is False
 
 
 def test_ollama_releases_are_read_anonymously() -> None:
@@ -831,8 +1145,3 @@ def test_the_env_example_names_the_installed_command() -> None:
     text = (REPO_ROOT / "deploy" / "mac-mini" / "sotto-mini.env.example").read_text()
     found = re.search(r"^AUTOBUMP_BIN=(.+)$", text, flags=re.MULTILINE)
     assert found and found.group(1) == "/Users/<you>/.local/bin/sotto-autobump"
-
-
-def test_comparison_path_is_readable_for_the_pin(rig: WeeklyRig) -> None:
-    # The switcher's pin reader shows the data file it reads, so a rename is caught here.
-    assert COMPARISON_PATH.endswith("comparison.json")
