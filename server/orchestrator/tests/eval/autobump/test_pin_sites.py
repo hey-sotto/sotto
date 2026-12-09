@@ -93,3 +93,10 @@ def test_exempt_paths_include_later_artifacts() -> None:
     joined = " ".join(EXEMPT_PATHSPECS)
     for needle in ("anchor.json", "memory.json", "tests/eval/autobump/fixtures", "CHANGELOG.md"):
         assert needle in joined
+
+
+def test_find_pin_hits_tolerates_non_utf8_files(temp_repo: Path) -> None:
+    (temp_repo / "bin.dat").write_bytes(b"\xff\xfe 9.9.9 \x80 9.9.9")
+    _git(temp_repo, "add", "bin.dat")
+    _git(temp_repo, "commit", "-q", "-m", "binary")
+    assert find_pin_hits(temp_repo, "9.9.9")["bin.dat"] == 2

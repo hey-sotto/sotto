@@ -11,7 +11,10 @@ finds every tracked place the pin version is written.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -141,7 +144,8 @@ def find_pin_hits(root: Path, pin: str) -> dict[str, int]:
 
     Returns:
         Repo-relative file path to the number of pin occurrences in it (a line holding
-        the pin twice counts twice, matching an exact-string replace).
+        the pin twice counts twice, matching an exact-string replace). Files are read as
+        bytes, so a non-UTF-8 file cannot raise.
     """
     result = subprocess.run(
         [
@@ -166,7 +170,7 @@ def find_pin_hits(root: Path, pin: str) -> dict[str, int]:
     hits: dict[str, int] = {}
     for file in result.stdout.split("\0"):
         if file:
-            hits[file] = (root / file).read_text(encoding="utf-8").count(pin)
+            hits[file] = (root / file).read_bytes().count(pin.encode("utf-8"))
     return dict(sorted(hits.items()))
 
 
@@ -179,11 +183,55 @@ class PinSiteError(Exception):
     """A manifest site does not hold the expected pin occurrences."""
 
 
+def _site_state(text: str, old: str, new: str, expected: int) -> str | None:
+    """Classify one file as `"todo"` (holds the old pin), `"done"` (holds the new one) or None.
+
+    When one pin contains the other (`1.2` and `1.21`) a raw count is ambiguous, so the
+    longer pin is counted first and removed before the shorter one is looked for. A file that
+    already holds the new pin is therefore never mistaken for one that still needs the rewrite.
+    """
+    if old in new:
+        if text.count(new) == 0 and text.count(old) == expected:
+            return "todo"
+        if text.count(new) == expected and text.replace(new, "").count(old) == 0:
+            return "done"
+        return None
+    if new in old:
+        if text.count(old) == expected and text.replace(old, "").count(new) == 0:
+            return "todo"
+        if text.count(new) == expected and text.count(old) == 0:
+            return "done"
+        return None
+    if text.count(old) == expected and text.count(new) == 0:
+        return "todo"
+    if text.count(new) == expected and text.count(old) == 0:
+        return "done"
+    return None
+
+
+def _resolve_site(root: Path, file: str) -> Path:
+    """Resolve a manifest key inside `root`, refusing absolute, `..` and symlink escapes."""
+    base = root.resolve()
+    path = (base / file).resolve()
+    if Path(file).is_absolute() or not path.is_relative_to(base):
+        raise PinSiteError(f"{file}: pin site is outside the repository root")
+    return path
+
+
 def rewrite_pin(root: Path, old: str, new: str, manifest: dict[str, int]) -> list[str]:
     """Replace the old pin with the new one at every manifest site, all or nothing.
 
-    Every file is checked first. If any file is missing or holds a different number of
-    occurrences than the manifest expects, nothing is written.
+    Every file is checked first. The rewrite is idempotent: when every site already holds
+    the new pin exactly the manifest count of times and none holds the old one, nothing is
+    written and the result is empty. A mixed tree, a missing file, a count mismatch or a
+    manifest key outside `root` raises and writes nothing. Files are handled as bytes, so line
+    endings survive. New contents are staged as temp files beside their targets and then
+    swapped in with `os.replace`; a failure while staging removes every temp file and leaves
+    the tree untouched. A failure during the swap itself (very unlikely) can leave a partial
+    tree, which a git reset repairs.
+
+    When one pin contains the other, a file counts as already done only if the new pin
+    appears the expected number of times and the old pin appears nowhere outside those.
 
     Arguments:
         root: The repository root.
@@ -192,37 +240,66 @@ def rewrite_pin(root: Path, old: str, new: str, manifest: dict[str, int]) -> lis
         manifest: Repo-relative file path to the expected number of `old` occurrences.
 
     Returns:
-        The repo-relative paths that changed (empty when `old` equals `new`).
+        The repo-relative paths that changed (empty when `old` equals `new` or the tree is
+        already rewritten).
 
     Raises:
-        PinSiteError: If a manifest file is missing or its occurrence count differs.
+        PinSiteError: If a manifest key escapes `root`, a file is missing, or the sites are
+            neither all old nor all new.
     """
     if old == new:
         return []
-    updates: dict[str, str] = {}
+    texts: dict[str, str] = {}
+    states: dict[str, str] = {}
+    paths: dict[str, Path] = {}
     for file, expected in manifest.items():
-        path = root / file
+        path = _resolve_site(root, file)
         if not path.is_file():
             raise PinSiteError(f"{file}: pin site file is missing")
-        text = path.read_text(encoding="utf-8")
-        found = text.count(old)
-        if found != expected:
-            raise PinSiteError(f"{file}: expected {expected} occurrences of {old}, found {found}")
-        updates[file] = text.replace(old, new)
-    for file, text in updates.items():
-        (root / file).write_text(text, encoding="utf-8")
-    return sorted(updates)
+        text = path.read_bytes().decode("utf-8")
+        state = _site_state(text, old, new, expected)
+        if state is None:
+            raise PinSiteError(
+                f"{file}: expected {expected} occurrences of {old} (or of {new} once rewritten), "
+                f"found {text.count(old)} and {text.count(new)}"
+            )
+        paths[file], texts[file], states[file] = path, text, state
+    if set(states.values()) <= {"done"}:
+        return []
+    if "done" in states.values():
+        done = sorted(f for f, st in states.items() if st == "done")
+        raise PinSiteError(f"mixed pin sites: {', '.join(done)} already hold {new}")
+    staged: dict[str, Path] = {}
+    try:
+        for file, text in texts.items():
+            fd, tmp = tempfile.mkstemp(dir=paths[file].parent, prefix=".pin-", suffix=".tmp")
+            staged[file] = Path(tmp)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(text.replace(old, new).encode("utf-8"))
+            shutil.copymode(paths[file], tmp)
+    except BaseException:
+        for tmp_path in staged.values():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    for file, tmp_path in staged.items():
+        os.replace(tmp_path, paths[file])
+    return sorted(staged)
 
 
 def refresh_published_state(root: Path) -> None:
     """Rewrite the generated published-state block from the rebuilt `comparison.json`.
 
+    Run this after `comparison.json` has been rebuilt. The guide is only written once the
+    new text is built, so a missing marker or file leaves it untouched.
+
     Arguments:
         root: The repository root.
+
+    Raises:
+        ValueError: If the guide lacks the block markers.
+        FileNotFoundError: If `comparison.json` or the guide is missing.
     """
-    comparison = json.loads((root / COMPARISON_PATH).read_text(encoding="utf-8"))
+    comparison = json.loads((root / COMPARISON_PATH).read_bytes().decode("utf-8"))
     guide = root / GUIDE_PATH
-    guide.write_text(
-        replace_block(guide.read_text(encoding="utf-8"), render_published_state(comparison)),
-        encoding="utf-8",
-    )
+    text = replace_block(guide.read_bytes().decode("utf-8"), render_published_state(comparison))
+    guide.write_bytes(text.encode("utf-8"))

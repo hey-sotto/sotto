@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from orchestrator.eval.autobump import pinsites
 from orchestrator.eval.autobump.pinsites import (
     BLOCK_END,
     BLOCK_START,
@@ -40,10 +42,12 @@ def _snapshot(root: Path) -> dict[str, bytes]:
 
 
 def test_rewrite_changes_exactly_manifest_files(tree: Path) -> None:
+    (tree / "decoy.txt").write_text(f"not listed {OLD}\n", encoding="utf-8")
     changed = rewrite_pin(tree, OLD, NEW, MANIFEST)
     assert sorted(changed) == ["a/one.py", "b/two.md"]
     assert (tree / "a/one.py").read_text() == f'PIN = "{NEW}"\n'
     assert (tree / "b/two.md").read_text() == f"pin {NEW} and again {NEW}\n"
+    assert (tree / "decoy.txt").read_text() == f"not listed {OLD}\n"
 
 
 def test_count_mismatch_raises_and_leaves_tree_untouched(tree: Path) -> None:
@@ -65,11 +69,71 @@ def test_missing_file_raises_and_leaves_tree_untouched(tree: Path) -> None:
 def test_idempotent_on_new_pin(tree: Path) -> None:
     rewrite_pin(tree, OLD, NEW, MANIFEST)
     after = _snapshot(tree)
-    # A second run finds no old pin where the manifest expects it, so it must refuse
-    # rather than silently pass; the tree stays as the first run left it.
-    with pytest.raises(PinSiteError):
-        rewrite_pin(tree, OLD, NEW, MANIFEST)
+    assert rewrite_pin(tree, OLD, NEW, MANIFEST) == []
     assert _snapshot(tree) == after
+
+
+def test_mixed_tree_raises_and_leaves_tree_untouched(tree: Path) -> None:
+    (tree / "a/one.py").write_text(f'PIN = "{NEW}"\n', encoding="utf-8")
+    before = _snapshot(tree)
+    with pytest.raises(PinSiteError, match="mixed"):
+        rewrite_pin(tree, OLD, NEW, MANIFEST)
+    assert _snapshot(tree) == before
+
+
+def test_crlf_and_missing_trailing_newline_survive(tree: Path) -> None:
+    (tree / "a/one.py").write_bytes(f"x\r\nPIN {OLD}\r\ny\rz".encode())
+    (tree / "b/two.md").write_bytes(f"{OLD} {OLD}".encode())
+    rewrite_pin(tree, OLD, NEW, MANIFEST)
+    assert (tree / "a/one.py").read_bytes() == f"x\r\nPIN {NEW}\r\ny\rz".encode()
+    assert (tree / "b/two.md").read_bytes() == f"{NEW} {NEW}".encode()
+
+
+@pytest.mark.parametrize("key", ["../outside.txt", "/etc/hosts", "a/../../outside.txt"])
+def test_manifest_key_outside_root_is_refused(tree: Path, key: str) -> None:
+    before = _snapshot(tree)
+    with pytest.raises(PinSiteError, match="outside"):
+        rewrite_pin(tree, OLD, NEW, {**MANIFEST, key: 1})
+    assert _snapshot(tree) == before
+
+
+def test_staging_failure_leaves_tree_untouched_and_no_temp_files(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = pinsites.tempfile.mkstemp
+    calls = {"n": 0}
+
+    def flaky(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("disk full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pinsites.tempfile, "mkstemp", flaky)
+    before = _snapshot(tree)
+    with pytest.raises(OSError, match="disk full"):
+        rewrite_pin(tree, OLD, NEW, MANIFEST)
+    assert _snapshot(tree) == before
+    assert list(tree.rglob(".pin-*")) == []
+
+
+def test_new_pin_containing_old_is_not_fooled(tree: Path) -> None:
+    old, new = "9.1.2", "9.1.21"
+    (tree / "a/one.py").write_text(f"{old}\n", encoding="utf-8")
+    (tree / "b/two.md").write_text(f"{old} {old}\n", encoding="utf-8")
+    assert sorted(rewrite_pin(tree, old, new, MANIFEST)) == ["a/one.py", "b/two.md"]
+    assert (tree / "b/two.md").read_text() == f"{new} {new}\n"
+    assert rewrite_pin(tree, old, new, MANIFEST) == []
+    assert (tree / "b/two.md").read_text() == f"{new} {new}\n"
+
+
+def test_old_pin_containing_new_is_not_fooled(tree: Path) -> None:
+    old, new = "9.1.21", "9.1.2"
+    (tree / "a/one.py").write_text(f"{old}\n", encoding="utf-8")
+    (tree / "b/two.md").write_text(f"{old} {old}\n", encoding="utf-8")
+    rewrite_pin(tree, old, new, MANIFEST)
+    assert (tree / "a/one.py").read_text() == f"{new}\n"
+    assert rewrite_pin(tree, old, new, MANIFEST) == []
 
 
 def test_same_pin_is_a_noop(tree: Path) -> None:
@@ -78,7 +142,7 @@ def test_same_pin_is_a_noop(tree: Path) -> None:
     assert _snapshot(tree) == before
 
 
-def _comparison(pin: str) -> dict:
+def _comparison(pin: str) -> dict[str, Any]:
     return {
         "pinned_engine": pin,
         "recommended": "m:a",
@@ -107,3 +171,23 @@ def test_refresh_agrees_with_rewrite(tree: Path) -> None:
         text
         == f"intro\n{BLOCK_START}{render_published_state(_comparison(NEW))}{BLOCK_END}\noutro\n"
     )
+
+
+def test_refresh_without_markers_raises_and_leaves_guide(tree: Path) -> None:
+    guide = tree / GUIDE_PATH
+    guide.parent.mkdir(parents=True)
+    comp = tree / COMPARISON_PATH
+    comp.parent.mkdir(parents=True)
+    guide.write_bytes(b"no markers\r\n")
+    comp.write_text(json.dumps(_comparison(NEW)), encoding="utf-8")
+    with pytest.raises(ValueError, match="marker"):
+        refresh_published_state(tree)
+    assert guide.read_bytes() == b"no markers\r\n"
+
+
+def test_refresh_without_comparison_raises(tree: Path) -> None:
+    guide = tree / GUIDE_PATH
+    guide.parent.mkdir(parents=True)
+    guide.write_text(f"{BLOCK_START}\n{BLOCK_END}\n", encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        refresh_published_state(tree)
