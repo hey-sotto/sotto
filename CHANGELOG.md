@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.3] - 2026-12-09
+
+### Changed
+
+- fix(eval): run autobump on a Mac the sotto app manages (#65) (@doyled-it)
+
 ## [0.45.2] - 2026-12-09
 
 ### Changed
