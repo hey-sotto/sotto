@@ -20,7 +20,8 @@ model's suite and puts the live set back. Safety rules, in order of importance:
    the same port, so an unkilled call could reach it. The abandoned thread is a daemon, so it
    cannot hold the process open. After an abandoned attempt nothing else runs.
 5. Completeness is explicit: a PR is opened only when `WindowResult.usable` is True.
-   The lock's own deadline carries a grace period so `recover` cannot take it over while this process is still restoring.
+   The lock's own deadline carries a grace period so `recover` cannot take it over while this
+   process is still restoring.
 """
 
 from __future__ import annotations
