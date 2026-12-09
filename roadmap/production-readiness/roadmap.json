@@ -1813,6 +1813,22 @@
           "draft": false,
           "pipeline": null,
           "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#62",
+          "url": "https://github.com/hey-sotto/sotto/pull/62",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#63",
+          "url": "https://github.com/hey-sotto/sotto/pull/63",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
         }
       ]
     }
