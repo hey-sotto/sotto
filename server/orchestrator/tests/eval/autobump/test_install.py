@@ -419,6 +419,17 @@ def test_duplicate_member_names_rejected(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("alias", ["bin/./ollama", "bin//ollama", "./bin/ollama", "./ollama"])
+def test_duplicate_names_are_compared_after_normalising(tmp_path: Path, alias: str) -> None:
+    def build(tf: tarfile.TarFile) -> None:
+        _add_file(tf, "ollama" if "bin" in alias else "bin/ollama", _stub(VERSION))
+        _add_file(tf, alias, _stub("9.9.9"))
+
+    with pytest.raises(UnsafeArchive):
+        _install(tmp_path, _tgz(build))
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_extracted_size_cap(tmp_path: Path) -> None:
     with pytest.raises(UnsafeArchive):
         _install(tmp_path, max_extracted_bytes=10)
@@ -523,3 +534,23 @@ def test_fetcher_maps_os_errors(tmp_path: Path) -> None:
 
     with pytest.raises(InstallError):
         urllib_fetcher(URL, tmp_path / "a", opener=Boom())
+
+
+@pytest.mark.parametrize("fail", ["cap", "oserror"])
+def test_fetcher_removes_partial_file_on_failure(tmp_path: Path, fail: str) -> None:
+    dest = tmp_path / "a"
+    if fail == "cap":
+        opener = FakeOpener(FakeResponse(b"x" * 100, {}, URL))
+        with pytest.raises(InstallError):
+            urllib_fetcher(URL, dest, opener=opener, max_bytes=10)
+    else:
+
+        class Dies(FakeResponse):
+            def read(self, n: int = -1) -> bytes:
+                if self._body.tell():
+                    raise OSError("reset")
+                return self._body.read(3)
+
+        with pytest.raises(InstallError):
+            urllib_fetcher(URL, dest, opener=FakeOpener(Dies(b"abcdef", {}, URL)))
+    assert not dest.exists()

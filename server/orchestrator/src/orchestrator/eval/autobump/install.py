@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import http.client
+import posixpath
 import re
 import shutil
 import tarfile
@@ -24,7 +25,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Literal, Protocol
+from typing import IO, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 from .release import Candidate
@@ -137,15 +138,31 @@ class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(
         self,
         req: urllib.request.Request,
-        fp: IO[bytes] | None,
+        fp: IO[bytes],
         code: int,
         msg: str,
-        headers: object,
+        headers: http.client.HTTPMessage,
         newurl: str,
     ) -> urllib.request.Request | None:
+        """Allow a redirect only to https.
+
+        Arguments:
+            req: The request that was redirected.
+            fp: The redirect response body.
+            code: The HTTP status code.
+            msg: The HTTP status message.
+            headers: The response headers.
+            newurl: The redirect target.
+
+        Returns:
+            The follow-up request.
+
+        Raises:
+            InstallError: When the target is not https.
+        """
         if urlsplit(newurl).scheme.lower() != "https":
             raise InstallError("download redirected away from https")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)  # type: ignore[arg-type]
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def https_only_redirects() -> urllib.request.HTTPRedirectHandler:
@@ -159,11 +176,12 @@ def https_only_redirects() -> urllib.request.HTTPRedirectHandler:
 
 def _build_opener() -> Opener:
     """An opener with https only, no proxies, no auth or cookie handlers."""
-    return urllib.request.build_opener(  # type: ignore[return-value]
+    director = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(),
         https_only_redirects(),
     )
+    return cast(Opener, director)
 
 
 def urllib_fetcher(
@@ -212,7 +230,11 @@ def urllib_fetcher(
                     out.write(chunk)
         finally:
             response.close()
+    except InstallError:
+        dest.unlink(missing_ok=True)
+        raise
     except (OSError, http.client.HTTPException, ValueError) as exc:
+        dest.unlink(missing_ok=True)
         raise InstallError(f"download failed: {type(exc).__name__}") from exc
 
 
@@ -226,7 +248,7 @@ def _sha256(path: Path) -> str:
 
 def _target_name(name: str) -> str:
     """Map an archive path to its place in the install (top-level `ollama` goes to `bin/`)."""
-    name = name.removeprefix("./")
+    name = posixpath.normpath(name)
     return "bin/ollama" if name == "ollama" else name
 
 
@@ -247,10 +269,9 @@ def _member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None
     name = member.name.removeprefix("./")
     if name.startswith("/") or ".." in Path(name).parts:
         raise tarfile.OutsideDestinationError(member, dest)
-    changes: dict[str, str] = {"name": _target_name(name)}
-    if member.islnk():
-        changes["linkname"] = _target_name(member.linkname)
-    return tarfile.data_filter(member.replace(deep=False, **changes), dest)
+    linkname = _target_name(member.linkname) if member.islnk() else member.linkname
+    renamed = member.replace(name=_target_name(name), linkname=linkname, deep=False)
+    return tarfile.data_filter(renamed, dest)
 
 
 def _check_limits(tf: tarfile.TarFile, max_bytes: int, max_members: int) -> None:
