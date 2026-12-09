@@ -15,23 +15,30 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import re
 import shutil
 import tarfile
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import IO, Literal, Protocol
+from urllib.parse import urlsplit
 
 from .release import Candidate
 from .runner import Runner
 
 MIN_FREE_BYTES = 5 * 1024**3
-_FETCH_TIMEOUT_SECONDS = 300
+MAX_DOWNLOAD_BYTES = 2 * 1024**3
+MAX_EXTRACTED_BYTES = 6 * 1024**3
+MAX_MEMBERS = 20000
+_FETCH_TIMEOUT_SECONDS = 60.0
+_FETCH_DEADLINE_SECONDS = 1800.0
 _CHUNK = 1024 * 1024
 
-SignatureState = Literal["unsigned", "ad-hoc", "developer-id"]
+SignatureState = Literal["unsigned", "ad-hoc", "developer-id", "unknown"]
 
 
 class InstallError(Exception):
@@ -101,26 +108,111 @@ class InstallResult:
     notes: list[str] = field(default_factory=list)
 
 
-def urllib_fetcher(url: str, dest: Path) -> None:
-    """Download over https with a timeout and no credentials.
+class _Response(Protocol):
+    headers: object
+
+    def read(self, n: int = -1, /) -> bytes: ...
+
+    def geturl(self) -> str: ...
+
+    def close(self) -> None: ...
+
+
+class Opener(Protocol):
+    """Opens a request (the seam tests replace)."""
+
+    def open(self, request: urllib.request.Request, timeout: float) -> _Response:
+        """Open a request.
+
+        Arguments:
+            request: The request to send.
+            timeout: Per-socket timeout in seconds.
+        """
+        ...
+
+
+class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only when it stays on https."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes] | None,
+        code: int,
+        msg: str,
+        headers: object,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if urlsplit(newurl).scheme.lower() != "https":
+            raise InstallError("download redirected away from https")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)  # type: ignore[arg-type]
+
+
+def https_only_redirects() -> urllib.request.HTTPRedirectHandler:
+    """Build the redirect handler that refuses any non-https target.
+
+    Returns:
+        A redirect handler for `urllib.request.build_opener`.
+    """
+    return _HttpsOnlyRedirect()
+
+
+def _build_opener() -> Opener:
+    """An opener with https only, no proxies, no auth or cookie handlers."""
+    return urllib.request.build_opener(  # type: ignore[return-value]
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(),
+        https_only_redirects(),
+    )
+
+
+def urllib_fetcher(
+    url: str,
+    dest: Path,
+    *,
+    opener: Opener | None = None,
+    max_bytes: int = MAX_DOWNLOAD_BYTES,
+    deadline_seconds: float = _FETCH_DEADLINE_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Download over https, bounded in size and total time, with no credentials.
 
     Arguments:
         url: The https URL to fetch.
         dest: The file to write.
+        opener: The opener to use (tests inject one); defaults to an https-only, proxy-free one.
+        max_bytes: Refuse a download larger than this (by Content-Length or streamed size).
+        deadline_seconds: Total wall-clock budget for the whole download.
+        clock: Monotonic clock in seconds.
 
     Raises:
-        InstallError: When the URL is not https or the download fails.
+        InstallError: When the URL or a redirect is not https, the size or time limit is hit, or
+            the download fails.
     """
-    if not url.startswith("https://"):
+    if urlsplit(url).scheme.lower() != "https":
         raise InstallError("the engine archive URL must be https")
+    started = clock()
     request = urllib.request.Request(url, headers={"User-Agent": "autobump"})
     try:
-        with (
-            urllib.request.urlopen(request, timeout=_FETCH_TIMEOUT_SECONDS) as response,
-            dest.open("wb") as out,
-        ):
-            shutil.copyfileobj(response, out, _CHUNK)
-    except OSError as exc:
+        response = (opener or _build_opener()).open(request, _FETCH_TIMEOUT_SECONDS)
+        try:
+            if urlsplit(response.geturl() or url).scheme.lower() != "https":
+                raise InstallError("download ended on a non-https URL")
+            declared = getattr(response.headers, "get", lambda _k: None)("Content-Length")
+            if declared is not None and int(declared) > max_bytes:
+                raise InstallError("download is larger than the size cap")
+            total = 0
+            with dest.open("wb") as out:
+                while chunk := response.read(_CHUNK):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise InstallError("download is larger than the size cap")
+                    if clock() - started > deadline_seconds:
+                        raise InstallError("download exceeded its time limit")
+                    out.write(chunk)
+        finally:
+            response.close()
+    except (OSError, http.client.HTTPException, ValueError) as exc:
         raise InstallError(f"download failed: {type(exc).__name__}") from exc
 
 
@@ -132,22 +224,59 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
-    """Move a top-level `ollama` into `bin/`, then apply the strict `data` filter.
+def _target_name(name: str) -> str:
+    """Map an archive path to its place in the install (top-level `ollama` goes to `bin/`)."""
+    name = name.removeprefix("./")
+    return "bin/ollama" if name == "ollama" else name
 
-    The `data` filter rejects absolute names, `..`, links leaving the destination and device
-    files, and clears setuid, setgid and sticky bits.
+
+def _member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
+    """Remap the top-level binary, then apply the strict `data` filter.
+
+    The `data` filter rejects names that leave the destination, links that leave it and device
+    files, and clears setuid, setgid and sticky bits. Absolute names and `..` are rejected here
+    first because the filter would silently strip a leading slash.
+
+    Arguments:
+        member: The archive member.
+        dest: The extraction directory.
+
+    Returns:
+        The member to extract, renamed where needed.
     """
     name = member.name.removeprefix("./")
     if name.startswith("/") or ".." in Path(name).parts:
         raise tarfile.OutsideDestinationError(member, dest)
-    if name == "ollama":
-        member = member.replace(name="bin/ollama", deep=False)
-    return tarfile.data_filter(member, dest)
+    changes: dict[str, str] = {"name": _target_name(name)}
+    if member.islnk():
+        changes["linkname"] = _target_name(member.linkname)
+    return tarfile.data_filter(member.replace(deep=False, **changes), dest)
 
 
-def _extract(archive: Path, staging: Path) -> None:
+def _check_limits(tf: tarfile.TarFile, max_bytes: int, max_members: int) -> None:
+    """Refuse an archive that is too large, too many members, or names a file twice."""
+    seen: set[str] = set()
+    count = 0
+    total = 0
+    for member in tf:
+        count += 1
+        if count > max_members:
+            raise UnsafeArchive("archive has too many members")
+        total += max(member.size, 0)
+        if total > max_bytes:
+            raise UnsafeArchive("archive expands past the size cap")
+        if member.isdir():
+            continue
+        target = _target_name(member.name)
+        if target in seen:
+            raise UnsafeArchive("archive names a member twice")
+        seen.add(target)
+
+
+def _extract(archive: Path, staging: Path, max_bytes: int, max_members: int) -> None:
     try:
+        with tarfile.open(archive, mode="r:gz") as tf:
+            _check_limits(tf, max_bytes, max_members)
         with tarfile.open(archive, mode="r:gz") as tf:
             tf.extractall(staging, filter=_member_filter)
     except tarfile.FilterError as exc:
@@ -162,30 +291,36 @@ def _prints_version(run: Runner, binary: Path, version: str) -> bool:
     result = run([str(binary), "--version"])
     if result.returncode != 0:
         return False
-    tokens = re.split(r"[\s,;()]+", result.output)
-    return any(token.removeprefix("v") == version for token in tokens)
+    pattern = rf"(?<![0-9.]){re.escape(version)}(?![0-9A-Za-z_-]|\.[0-9A-Za-z])"
+    return re.search(pattern, result.output) is not None
 
 
 def _signature(run: Runner, binary: Path) -> tuple[SignatureState, str | None]:
     result = run(["codesign", "-dv", "--verbose=2", str(binary)])
     text = result.output
-    if result.returncode != 0 or "not signed at all" in text:
+    if "not signed at all" in text:
         return "unsigned", None
     team = re.search(r"^TeamIdentifier=(\S.*)$", text, re.MULTILINE)
     team_id = team.group(1).strip() if team else None
     if team_id == "not set":
         team_id = None
-    if "Developer ID" in text or (team_id and "Signature=adhoc" not in text):
+    if "Authority=Developer ID" in text or (
+        result.returncode == 0 and team_id and "Signature=adhoc" not in text
+    ):
         return "developer-id", team_id
+    if result.returncode != 0:
+        return "unknown", None
     return "ad-hoc", None
 
 
 def _notes(
     state: SignatureState, team_id: str | None, previous: PreviousSignature | None
 ) -> list[str]:
-    if previous is None:
-        return []
     notes: list[str] = []
+    if state == "unknown":
+        notes.append("Engine signature state is unknown: codesign -dv failed with other output.")
+    if previous is None:
+        return notes
     if previous.signature_state != state:
         notes.append(f"Engine signature state changed from {previous.signature_state} to {state}.")
     if previous.team_id != team_id:
@@ -197,13 +332,22 @@ def _notes(
 
 
 def _inspect(
-    final_or_staging: Path,
+    directory: Path,
     version: str,
     run: Runner,
     previous: PreviousSignature | None,
-    result_path: Path,
+    final_path: Path,
 ) -> InstallResult:
-    binary = final_or_staging / "bin" / "ollama"
+    """Check an install directory's version and signature.
+
+    Arguments:
+        directory: The directory holding `bin/ollama` (staging or final).
+        version: The version it must print.
+        run: The command runner.
+        previous: The previous install's signature record.
+        final_path: The path to report in the result.
+    """
+    binary = directory / "bin" / "ollama"
     if not _prints_version(run, binary, version):
         raise WrongVersion(f"bin/ollama did not print version {version}")
     state, team_id = _signature(run, binary)
@@ -212,7 +356,15 @@ def _inspect(
         and run(["codesign", "--verify", "--strict", str(binary)]).returncode
     ):
         raise SignatureInvalid("codesign --verify failed for a Developer ID binary")
-    return InstallResult(result_path, state, team_id, _notes(state, team_id, previous))
+    return InstallResult(final_path, state, team_id, _notes(state, team_id, previous))
+
+
+def _clear(path: Path) -> None:
+    """Remove a file, symlink or directory at `path` without following a symlink."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
 
 
 def install_engine(
@@ -223,6 +375,8 @@ def install_engine(
     run: Runner,
     free_bytes: Callable[[Path], int],
     previous: PreviousSignature | None = None,
+    max_extracted_bytes: int = MAX_EXTRACTED_BYTES,
+    max_members: int = MAX_MEMBERS,
 ) -> InstallResult:
     """Install the candidate engine into `local_dir/ollama-<version>`.
 
@@ -233,6 +387,8 @@ def install_engine(
         run: Runs `bin/ollama --version` and `codesign`.
         free_bytes: Reports free disk bytes for a path.
         previous: The previous install's signature record, to note a change.
+        max_extracted_bytes: Refuse an archive whose members total more than this.
+        max_members: Refuse an archive with more members than this.
 
     Returns:
         The final path, the recorded signature state and team id, and any notes.
@@ -246,27 +402,31 @@ def install_engine(
         InstallError: For any other failed download or extraction.
     """
     final = local_dir / f"ollama-{cand.version}"
+    if final.is_symlink() or (final.exists() and not final.is_dir()):
+        raise InstallError("the install path exists and is not a plain directory")
     if final.is_dir():
         return _inspect(final, cand.version, run, previous, final)
     if free_bytes(local_dir) < MIN_FREE_BYTES:
         raise LowDisk("less than 5 GiB of free disk")
     staging = local_dir / f"ollama-staging-{cand.version}"
-    shutil.rmtree(staging, ignore_errors=True)
+    archive = staging.with_name(staging.name + ".tgz")
+    _clear(staging)
+    _clear(archive)
     staging.mkdir(parents=True)
     try:
-        archive = staging.with_name(staging.name + ".tgz")
         try:
             fetch(cand.asset_url, archive)
             if _sha256(archive) != cand.sha256.lower():
                 raise ChecksumMismatch("archive sha256 differs from the release digest")
-            _extract(archive, staging)
+            _extract(archive, staging, max_extracted_bytes, max_members)
         finally:
             archive.unlink(missing_ok=True)
         result = _inspect(staging, cand.version, run, previous, final)
         staging.rename(final)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
         with contextlib.suppress(OSError):
-            staging.with_name(staging.name + ".tgz").unlink()
+            _clear(staging)
+        with contextlib.suppress(OSError):
+            _clear(archive)
         raise
     return result

@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import io
 import tarfile
+import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,7 +24,9 @@ from orchestrator.eval.autobump.install import (
     SignatureInvalid,
     UnsafeArchive,
     WrongVersion,
+    https_only_redirects,
     install_engine,
+    urllib_fetcher,
 )
 from orchestrator.eval.autobump.release import Candidate
 from orchestrator.eval.autobump.runner import RunResult
@@ -129,17 +132,24 @@ def _install(
     tmp_path: Path,
     data: bytes | None = None,
     run: FakeRunner | None = None,
-    **kw: object,
+    *,
+    cand: Candidate | None = None,
+    fetch: Callable[[str, Path], None] | None = None,
+    free_bytes: Callable[[Path], int] = _roomy,
+    previous: PreviousSignature | None = None,
+    max_extracted_bytes: int = 6 * GIB,
+    max_members: int = 20000,
 ) -> InstallResult:
     data = good_archive() if data is None else data
-    cand = kw.pop("cand", None) or _cand(data)
     return install_engine(
-        cand,  # type: ignore[arg-type]
+        cand or _cand(data),
         local_dir=tmp_path,
-        fetch=kw.pop("fetch", None) or _fetcher(data),  # type: ignore[arg-type]
+        fetch=fetch or _fetcher(data),
         run=run or FakeRunner(),
-        free_bytes=kw.pop("free_bytes", _roomy),  # type: ignore[arg-type]
-        **kw,  # type: ignore[arg-type]
+        free_bytes=free_bytes,
+        previous=previous,
+        max_extracted_bytes=max_extracted_bytes,
+        max_members=max_members,
     )
 
 
@@ -168,10 +178,33 @@ def test_wrong_version_printed_aborts(tmp_path: Path) -> None:
     assert not (tmp_path / f"ollama-staging-{VERSION}").exists()
 
 
-def test_version_must_be_whole_token(tmp_path: Path) -> None:
-    run = FakeRunner(version_output="ollama version is 0.41.01\n")
+@pytest.mark.parametrize(
+    "output",
+    [
+        "ollama version is 0.41.01",
+        "ollama version is 0.41",
+        "version 10.41.0",
+        "0.41.0.1",
+        "0.41.0-rc1",
+    ],
+)
+def test_version_must_be_whole_token(tmp_path: Path, output: str) -> None:
     with pytest.raises(WrongVersion):
-        _install(tmp_path, run=run)
+        _install(tmp_path, run=FakeRunner(version_output=output + "\n"))
+
+
+def test_shorter_installed_version_does_not_satisfy_longer_candidate(tmp_path: Path) -> None:
+    data = good_archive("0.40.2")
+    with pytest.raises(WrongVersion):
+        _install(tmp_path, data, cand=_cand(data, "0.40.21"))
+
+
+@pytest.mark.parametrize(
+    "output", ["ollama version is v0.41.0", "ollama version is 0.41.0.", "version: 0.41.0,"]
+)
+def test_version_tolerates_prefix_and_trailing_punctuation(tmp_path: Path, output: str) -> None:
+    result = _install(tmp_path, run=FakeRunner(version_output=output + "\n"))
+    assert result.path.name == f"ollama-{VERSION}"
 
 
 def test_interrupted_extraction_leaves_no_final_dir(tmp_path: Path) -> None:
@@ -187,9 +220,12 @@ def test_interrupted_extraction_leaves_no_final_dir(tmp_path: Path) -> None:
 def test_existing_directory_reused_after_version_check(tmp_path: Path) -> None:
     _install(tmp_path)
     calls: list[str] = []
-    result = _install(tmp_path, fetch=_fetcher(b"", calls))
+    run = FakeRunner()
+    result = _install(tmp_path, run=run, fetch=_fetcher(b"", calls))
     assert calls == []
     assert result.path == tmp_path / f"ollama-{VERSION}"
+    binary = str(result.path / "bin" / "ollama")
+    assert run.calls.count([binary, "--version"]) == 1
 
 
 def test_existing_directory_with_wrong_version_aborts(tmp_path: Path) -> None:
@@ -232,6 +268,21 @@ def test_unsigned_recorded_not_aborted(tmp_path: Path) -> None:
     result = _install(tmp_path, run=FakeRunner(dv=UNSIGNED))
     assert result.signature_state == "unsigned"
     assert result.notes == []
+
+
+def test_codesign_failure_is_unknown_not_unsigned(tmp_path: Path) -> None:
+    result = _install(tmp_path, run=FakeRunner(dv=RunResult(127, "codesign: command not found")))
+    assert result.signature_state == "unknown"
+    assert any("unknown" in n for n in result.notes)
+
+
+def test_failed_dv_with_developer_id_line_still_verifies(tmp_path: Path) -> None:
+    bad = RunResult(
+        1, "Authority=Developer ID Application: X (ABCDE12345)\nTeamIdentifier=ABCDE12345"
+    )
+    run = FakeRunner(dv=bad, verify=RunResult(1, "bad"))
+    with pytest.raises(SignatureInvalid):
+        _install(tmp_path, run=run)
 
 
 def test_signature_change_adds_note(tmp_path: Path) -> None:
@@ -321,3 +372,154 @@ def test_stale_staging_is_replaced(tmp_path: Path) -> None:
     (stale / "junk").write_text("x")
     result = _install(tmp_path)
     assert not (result.path / "junk").exists()
+
+
+def test_symlinked_final_directory_refused(tmp_path: Path) -> None:
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (tmp_path / "local").mkdir()
+    (tmp_path / "local" / f"ollama-{VERSION}").symlink_to(real)
+    with pytest.raises(InstallError):
+        _install(tmp_path / "local")
+
+
+def test_final_path_that_is_a_file_refused(tmp_path: Path) -> None:
+    (tmp_path / f"ollama-{VERSION}").write_text("x")
+    with pytest.raises(InstallError):
+        _install(tmp_path)
+
+
+def test_symlinked_staging_path_is_replaced(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / f"ollama-staging-{VERSION}").symlink_to(elsewhere)
+    result = _install(local)
+    assert result.path.is_dir() and not result.path.is_symlink()
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_hardlink_to_toplevel_ollama_is_remapped(tmp_path: Path) -> None:
+    def build(tf: tarfile.TarFile) -> None:
+        _add_file(tf, "ollama", _stub(VERSION))
+        _link(tf, "lib/ollama-copy", "ollama", tarfile.LNKTYPE)
+
+    result = _install(tmp_path, _tgz(build))
+    assert (result.path / "lib" / "ollama-copy").read_bytes() == _stub(VERSION)
+
+
+def test_duplicate_member_names_rejected(tmp_path: Path) -> None:
+    def build(tf: tarfile.TarFile) -> None:
+        _add_file(tf, "ollama", _stub(VERSION))
+        _add_file(tf, "bin/ollama", _stub("9.9.9"))
+
+    with pytest.raises(UnsafeArchive):
+        _install(tmp_path, _tgz(build))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_extracted_size_cap(tmp_path: Path) -> None:
+    with pytest.raises(UnsafeArchive):
+        _install(tmp_path, max_extracted_bytes=10)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_member_count_cap(tmp_path: Path) -> None:
+    with pytest.raises(UnsafeArchive):
+        _install(tmp_path, max_members=1)
+    assert list(tmp_path.iterdir()) == []
+
+
+class FakeResponse:
+    def __init__(self, body: bytes, headers: dict[str, str] | None = None, url: str = "") -> None:
+        self._body = io.BytesIO(body)
+        self.headers = headers or {}
+        self._url = url
+
+    def read(self, n: int = -1) -> bytes:
+        return self._body.read(n)
+
+    def geturl(self) -> str:
+        return self._url
+
+    def close(self) -> None:
+        pass
+
+
+class FakeOpener:
+    def __init__(self, response: FakeResponse) -> None:
+        self.response = response
+        self.requests: list[urllib.request.Request] = []
+
+    def open(self, request: urllib.request.Request, timeout: float) -> FakeResponse:
+        self.requests.append(request)
+        return self.response
+
+
+URL = "https://example.invalid/a.tgz"
+
+
+def test_fetcher_downloads_over_https(tmp_path: Path) -> None:
+    opener = FakeOpener(FakeResponse(b"abc", url=URL))
+    urllib_fetcher(URL, tmp_path / "a", opener=opener)
+    assert (tmp_path / "a").read_bytes() == b"abc"
+    sent = {k.lower() for k in opener.requests[0].headers}
+    assert "authorization" not in sent and "cookie" not in sent
+
+
+@pytest.mark.parametrize(
+    "url", ["http://example.invalid/a", "HTTP://example.invalid/a", "file:///etc/passwd"]
+)
+def test_fetcher_refuses_non_https(tmp_path: Path, url: str) -> None:
+    opener = FakeOpener(FakeResponse(b"abc"))
+    with pytest.raises(InstallError):
+        urllib_fetcher(url, tmp_path / "a", opener=opener)
+    assert opener.requests == []
+
+
+def test_fetcher_refuses_final_url_that_left_https(tmp_path: Path) -> None:
+    opener = FakeOpener(FakeResponse(b"abc", url="http://example.invalid/a"))
+    with pytest.raises(InstallError):
+        urllib_fetcher(URL, tmp_path / "a", opener=opener)
+
+
+def test_redirect_handler_refuses_http_target() -> None:
+    handler = https_only_redirects()
+    request = urllib.request.Request(URL)
+    with pytest.raises(InstallError):
+        handler.redirect_request(request, None, 302, "Found", {}, "http://example.invalid/b")
+    followed = handler.redirect_request(
+        request, None, 302, "Found", {}, "https://example.invalid/b"
+    )
+    assert followed is not None and followed.full_url == "https://example.invalid/b"
+
+
+def test_fetcher_size_cap_from_content_length(tmp_path: Path) -> None:
+    opener = FakeOpener(FakeResponse(b"abc", {"Content-Length": "999"}, URL))
+    with pytest.raises(InstallError):
+        urllib_fetcher(URL, tmp_path / "a", opener=opener, max_bytes=10)
+
+
+def test_fetcher_size_cap_on_stream(tmp_path: Path) -> None:
+    opener = FakeOpener(FakeResponse(b"x" * 100, {}, URL))
+    with pytest.raises(InstallError):
+        urllib_fetcher(URL, tmp_path / "a", opener=opener, max_bytes=10)
+
+
+def test_fetcher_wall_clock_deadline(tmp_path: Path) -> None:
+    ticks = iter([0.0, 100.0, 200.0])
+    opener = FakeOpener(FakeResponse(b"x" * 100, {}, URL))
+    with pytest.raises(InstallError):
+        urllib_fetcher(
+            URL, tmp_path / "a", opener=opener, deadline_seconds=50, clock=lambda: next(ticks)
+        )
+
+
+def test_fetcher_maps_os_errors(tmp_path: Path) -> None:
+    class Boom:
+        def open(self, request: urllib.request.Request, timeout: float) -> FakeResponse:
+            raise OSError("down")
+
+    with pytest.raises(InstallError):
+        urllib_fetcher(URL, tmp_path / "a", opener=Boom())
