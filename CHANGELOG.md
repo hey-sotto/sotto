@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.0] - 2026-12-09
+
+### Changed
+
+- feat(eval): engine autobump on the mini (#53) (#63) (@doyled-it)
+
 ## [0.44.0] - 2026-12-09
 
 ### Changed
