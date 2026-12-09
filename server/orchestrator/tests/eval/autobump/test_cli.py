@@ -673,9 +673,11 @@ def test_the_version_hint_holds_no_number(capsys: pytest.CaptureFixture[str]) ->
     assert not re.search(r"\d+\.\d+\.\d+", capsys.readouterr().err)
 
 
-def test_the_env_example_says_when_to_set_the_sidecar_socket() -> None:
+def test_the_env_example_states_the_probe_socket_and_port_limits() -> None:
     text = (REPO_ROOT / "deploy" / "mac-mini" / "sotto-mini.env.example").read_text()
-    assert "SOTTO_SIDECAR_SOCKET" in text
+    assert "run/iroh.sock" in text
+    assert "port 8000" in text
+    assert "not supported today" in text
 
 
 def _fork_listing(head: Any) -> Any:
