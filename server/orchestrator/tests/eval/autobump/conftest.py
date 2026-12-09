@@ -8,37 +8,11 @@ Nothing here reads or writes the real HOME, launchd, the network, Ollama or GitH
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-
-class FakeClock:
-    """A settable clock. Later tasks extend it with sleep and deadline helpers.
-
-    Arguments:
-        now: The starting instant. Defaults to a fixed Monday 00:30 UTC.
-    """
-
-    def __init__(self, now: datetime | None = None) -> None:
-        self._now = now or datetime(2026, 12, 7, 0, 30, tzinfo=UTC)
-
-    def now(self) -> datetime:
-        """Return the current fake instant."""
-        return self._now
-
-    def advance(self, **kwargs: float) -> datetime:
-        """Move the clock forward and return the new instant.
-
-        Arguments:
-            **kwargs: `timedelta` fields (`seconds`, `minutes`, `hours`, `days`).
-
-        Returns:
-            The instant after advancing.
-        """
-        self._now += timedelta(**kwargs)
-        return self._now
+from .fakes import FakeClock
 
 
 @pytest.fixture

@@ -21,7 +21,7 @@ from orchestrator.eval.autobump.config import (
 )
 from orchestrator.eval.types import EvalReport
 
-from .conftest import FakeClock
+from .fakes import FakeClock
 
 ORCH = Path(__file__).resolve().parents[3]
 CONFIG = ORCH / "eval" / "autobump" / "config.json"
