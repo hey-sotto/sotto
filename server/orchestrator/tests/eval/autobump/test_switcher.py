@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 from datetime import timedelta
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import pytest
 
 from orchestrator.eval.autobump import lock, switcher
 from orchestrator.eval.autobump.runner import RunResult
-from orchestrator.eval.autobump.state import InstalledInfo, State, set_paused
+from orchestrator.eval.autobump.state import InstalledInfo, State, clear_paused, set_paused
 from orchestrator.eval.comparison_build import PINNED_ENGINE
 
 from .fakes_switch import (
@@ -470,8 +471,16 @@ def test_unremovable_swap_temp_is_a_typed_failure(
     assert paused_text(rig) == "switch_failed"
 
 
-def seed_crashed_switch(rig: SwitchRig, *, link_on: str, previous: str = OLD) -> None:
-    """A dead owner's switch.lock in phase switching, with `previous_engine` recorded."""
+def seed_crashed_switch(
+    rig: SwitchRig,
+    *,
+    link_on: str,
+    previous: str | None = OLD,
+    op: str | None = "switch",
+    frm: str = OLD,
+    to: str = NEW,
+) -> None:
+    """A dead owner's switch.lock in phase switching, with the in-flight record `op` (or none)."""
     deadline = rig.clock.now() + timedelta(hours=1)
     (rig.dir / "switch.lock").write_text(
         json.dumps(
@@ -479,10 +488,19 @@ def seed_crashed_switch(rig: SwitchRig, *, link_on: str, previous: str = OLD) ->
         )
     )
     state = rig.store.load()
-    state.extra["previous_engine"] = previous
+    if previous is not None:
+        state.extra["previous_engine"] = previous
+    if op is not None:
+        state.extra["switch_op"] = {"op": op, "from": frm, "to": to}
     rig.store.save(state)
     rig.link.unlink()
     rig.link.symlink_to(rig.root / f"ollama-{link_on}")
+
+
+def new_process(rig: SwitchRig) -> None:
+    """The first process is gone: later locks it left behind are stale."""
+    rig.proc.own = 101
+    rig.proc.table = {101: "t101"}
 
 
 def test_crash_after_temp_link_created_cleans_up_and_confirms(rig: SwitchRig) -> None:
@@ -565,3 +583,145 @@ def test_live_switch_lock_is_not_treated_as_crashed(rig: SwitchRig) -> None:
     result = run_switch(rig)
     assert (result.outcome, result.reason) == ("noop", "switch_lock")
     assert rig.launchctl.calls == []
+
+
+def lock_after_weekly_race(rig: SwitchRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter([False, True])
+    monkeypatch.setattr(switcher, "_weekly_lock_live", lambda env: next(answers, False))
+
+
+def test_weekly_lock_recheck_exit_keeps_the_crash_for_the_next_run(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_crashed_switch(rig, link_on=NEW)
+    rig.health_for[NEW] = False
+    lock_after_weekly_race(rig, monkeypatch)
+    first = run_switch(rig)
+    assert (first.outcome, first.reason) == ("noop", "weekly_lock")
+    assert (rig.dir / "switch.lock").exists()
+    new_process(rig)
+    second = run_switch(rig)
+    assert (second.outcome, second.version) == ("rolled_back", OLD)
+    assert rig.link_version() == OLD
+
+
+def test_exception_loading_state_during_heal_keeps_lock_and_next_run_heals(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_crashed_switch(rig, link_on=NEW)
+    rig.health_for[NEW] = False
+    real = switcher._load_op
+    calls: list[int] = []
+
+    def flaky(env):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk")
+        return real(env)
+
+    monkeypatch.setattr(switcher, "_load_op", flaky)
+    first = run_switch(rig)
+    assert (first.outcome, first.reason) == ("failed", "settle_error")
+    assert paused_text(rig) == "rollback_failed"
+    assert (rig.dir / "switch.lock").exists()
+    new_process(rig)
+    clear_paused(rig.dir)
+    second = run_switch(rig)
+    assert (second.outcome, second.version) == ("rolled_back", OLD)
+
+
+def test_exception_in_set_paused_keeps_lock_and_next_run_still_heals(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_crashed_switch(rig, link_on=NEW)
+    rig.health_for[NEW] = False
+    real = switcher.set_paused
+    monkeypatch.setattr(
+        switcher, "set_paused", lambda *a, **k: (_ for _ in ()).throw(OSError("ro"))
+    )
+    first = run_switch(rig)
+    assert (first.outcome, first.reason) == ("failed", "settle_error")
+    assert (rig.dir / "switch.lock").exists()
+    assert rig.link_version() == OLD  # the rollback itself had already happened
+    monkeypatch.setattr(switcher, "set_paused", real)
+    new_process(rig)
+    second = run_switch(rig)
+    assert paused_text(rig) == "switch_failed"
+    assert second.outcome == "rolled_back"
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_crash_without_in_flight_record_never_rolls_back_on_stale_previous(
+    rig: SwitchRig,
+) -> None:
+    seed_crashed_switch(rig, link_on=NEW, previous=OLD, op=None)
+    rig.health_for[NEW] = False
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("failed", "rollback_failed")
+    assert rig.link_version() == NEW
+    assert paused_text(rig) == "rollback_failed"
+    assert len([c for c in rig.launchctl.calls if c[0] == "kickstart"]) == 2  # one restart
+
+
+def test_crash_without_record_and_healthy_engine_is_not_restarted(rig: SwitchRig) -> None:
+    seed_crashed_switch(rig, link_on=OLD, previous=None, op=None)
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "crashed_switch_confirmed")
+    assert rig.launchctl.calls == []
+
+
+def test_previous_directory_pruned_while_link_on_new_fails_safe(rig: SwitchRig) -> None:
+    seed_crashed_switch(rig, link_on=NEW)
+    shutil.rmtree(rig.root / f"ollama-{OLD}")
+    rig.health_for[NEW] = False
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("failed", "rollback_failed")
+    assert rig.link_version() == NEW
+    assert paused_text(rig) == "rollback_failed"
+
+
+def test_crash_during_automatic_rollback_settles_as_paused(rig: SwitchRig) -> None:
+    seed_crashed_switch(rig, link_on=OLD, op="rolling_back")
+    result = run_switch(rig)
+    assert (result.outcome, result.version) == ("rolled_back", OLD)
+    assert paused_text(rig) == "switch_failed"
+    assert rig.notes.reasons == ["switch_failed"]
+
+
+def test_crash_during_manual_rollback_settles_as_manual_pause(rig: SwitchRig) -> None:
+    seed_crashed_switch(rig, link_on=OLD, op="rollback", frm=NEW, to=OLD)
+    result = run_switch(rig)
+    assert (result.outcome, result.version) == ("rolled_back", OLD)
+    assert paused_text(rig) == "manual"
+    assert rig.notes.reasons == []
+
+
+@pytest.mark.parametrize("how", ["paused", "disabled"])
+def test_paused_or_disabled_run_leaves_a_crashed_lock_for_a_later_run(
+    rig: SwitchRig, how: str
+) -> None:
+    seed_crashed_switch(rig, link_on=NEW)
+    rig.health_for[NEW] = False
+    before = (rig.dir / "switch.lock").read_text()
+    if how == "paused":
+        set_paused(rig.dir, "manual")
+    result = run_switch(rig, enabled=how != "disabled")
+    assert result.outcome == "noop"
+    assert (rig.dir / "switch.lock").read_text() == before
+    assert rig.launchctl.calls == []
+    clear_paused(rig.dir)
+    assert run_switch(rig).outcome == "rolled_back"
+
+
+def test_a_hung_step_does_not_make_a_live_switch_lock_stale(rig: SwitchRig) -> None:
+    seen: list[bool] = []
+
+    def slow_launchctl(op: str, label: str) -> None:
+        if op == "kickstart" and not seen:
+            rig.clock.advance(minutes=90)
+            info = lock.read(rig.dir / "switch.lock")
+            seen.append(lock.is_stale(info, now=rig.clock.now(), proc=rig.proc))
+
+    rig.hook_extra = slow_launchctl
+    assert run_switch(rig).outcome == "switched"
+    assert seen == [False]

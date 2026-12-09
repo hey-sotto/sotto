@@ -59,7 +59,10 @@ Outcome = Literal["switched", "noop", "rolled_back", "failed"]
 SWITCH_LOCK = "switch.lock"
 PREVIOUS_KEY = "previous_engine"
 VERIFY_TIMEOUT = timedelta(minutes=10)
-LOCK_DEADLINE = timedelta(minutes=30)
+# Must exceed the longest a switch can legitimately take (two 10 minute verifications plus
+# launchctl waits and a settlement), or a live owner would read as a crashed one.
+LOCK_DEADLINE = timedelta(hours=2)
+OP_KEY = "switch_op"
 POLL_SECONDS = 5.0
 _PREFIX = "ollama-"
 _VERSION = re.compile(r"\d+(?:\.\d+)+")
@@ -183,7 +186,9 @@ def _restart(env: AutobumpEnv) -> None:
     env.launchctl.kickstart(env.orchestrator_label)
 
 
-def _verify(env: AutobumpEnv, clock: Clock, version: str, probe: Probe) -> bool:
+def _verify(
+    env: AutobumpEnv, clock: Clock, version: str, probe: Probe, *, wait: bool = True
+) -> bool:
     """Wait up to `VERIFY_TIMEOUT` for the engine to pass every check.
 
     Arguments:
@@ -191,6 +196,7 @@ def _verify(env: AutobumpEnv, clock: Clock, version: str, probe: Probe) -> bool:
         clock: Time for the deadline and the waits.
         version: The version `/api/version` must report.
         probe: The orchestrator checks.
+        wait: False makes one check and returns at once.
 
     Returns:
         True when the version matches, the recommended model is resident and, with a probe,
@@ -207,7 +213,7 @@ def _verify(env: AutobumpEnv, clock: Clock, version: str, probe: Probe) -> bool:
             ok = False
         if ok:
             return True
-        if clock.now() >= deadline:
+        if not wait or clock.now() >= deadline:
             return False
         clock.sleep(POLL_SECONDS)
 
@@ -235,6 +241,10 @@ def _roll_back(
     """
     log.warning("autobump switch rolls back: %s", cause)
     try:
+        try:
+            _record_op(env, "rolling_back", previous, _link_version(env))
+        except Exception:  # the rollback matters more than its record
+            log.warning("autobump could not record the rollback")
         _point_link(env, previous)
         _restart(env)
         verified = _verify(env, clock, previous, probe)
@@ -243,9 +253,11 @@ def _roll_back(
     if verified:
         set_paused(env.state_dir, "switch_failed")
         _notify(env, "switch_failed")
+        _clear_op(env)
         return SwitchResult("rolled_back", cause, previous)
     set_paused(env.state_dir, "rollback_failed")
     _notify(env, "rollback_failed")
+    _clear_op(env)
     return SwitchResult("failed", "rollback_failed", previous)
 
 
@@ -286,14 +298,35 @@ def _take_switch_lock(env: AutobumpEnv, clock: Clock) -> tuple[lock.LockHandle, 
     return None
 
 
-def _heal_crashed_switch(env: AutobumpEnv, clock: Clock, probe: Probe) -> SwitchResult:
-    """Settle a switch whose owner died, before anything else is decided.
+def _settle_failed(env: AutobumpEnv, version: str | None) -> SwitchResult:
+    set_paused(env.state_dir, "rollback_failed")
+    _notify(env, "rollback_failed")
+    _clear_op(env)
+    return SwitchResult("failed", "rollback_failed", version)
 
-    The link may sit on a version nobody verified (the crash came after the swap). The temporary
-    link name is cleared. With the link on a version other than `previous`, both agents are
-    restarted and the link version is verified: success confirms it, failure rolls back to
-    `previous`. With the link on `previous` (or no usable previous) the engine is verified as it
-    stands, and restarted once if it is not healthy.
+
+def _verified_after_restart(env: AutobumpEnv, clock: Clock, version: str, probe: Probe) -> bool:
+    try:
+        _restart(env)
+        return _verify(env, clock, version, probe)
+    except Exception:
+        return False
+
+
+def _verified_as_is_then_restart(
+    env: AutobumpEnv, clock: Clock, version: str, probe: Probe
+) -> bool:
+    """Verify the engine as it stands; restart both agents only when it is not healthy."""
+    if _verify(env, clock, version, probe, wait=False):
+        return True
+    return _verified_after_restart(env, clock, version, probe)
+
+
+def _heal_crashed_switch(env: AutobumpEnv, clock: Clock, probe: Probe) -> SwitchResult:
+    """Settle a switch whose owner died. Never raises and never releases anything.
+
+    A caller keeps `switch.lock` when the result reason is `settle_error`, so the next run still
+    sees the crash. Any exception here pauses (best effort) and reports `settle_error`.
 
     Arguments:
         env: The run environment.
@@ -301,40 +334,70 @@ def _heal_crashed_switch(env: AutobumpEnv, clock: Clock, probe: Probe) -> Switch
         probe: The orchestrator checks.
 
     Returns:
-        `noop` (`crashed_switch_confirmed`) when the live link verified, `rolled_back` when it
-        failed and the previous version verified, else `failed`. A failure pauses.
+        See `_settle`; `failed` with reason `settle_error` when settlement itself broke.
+    """
+    try:
+        return _settle(env, clock, probe)
+    except Exception:
+        log.error("autobump could not settle a crashed switch")
+        with contextlib.suppress(Exception):
+            set_paused(env.state_dir, "rollback_failed")
+        with contextlib.suppress(Exception):
+            _notify(env, "rollback_failed")
+        return SwitchResult("failed", "settle_error")
+
+
+def _settle(env: AutobumpEnv, clock: Clock, probe: Probe) -> SwitchResult:
+    """Decide from the in-flight record what the crashed owner was doing, and finish it.
+
+    - `switch`, link on the new version: restart both agents and verify it. Confirmed, or rolled
+      back to the recorded `from` version (paused `switch_failed`).
+    - `switch`, link on `from`: the swap never happened. Verify as it stands.
+    - `rolling_back`: the failed switch was being undone. Put the link on `from`, restart,
+      verify, pause `switch_failed`.
+    - `rollback` (manual): the link is on `from` (nothing happened) or `to` (verify, pause
+      `manual`).
+    - No record: nothing is known to have changed, so verify as it stands (no rollback).
     """
     log.warning("autobump found a crashed switch")
-    try:
-        _clear_temp(_temp_link(env))
-        current = _link_version(env)
-    except _Failure:
-        set_paused(env.state_dir, "rollback_failed")
-        _notify(env, "rollback_failed")
-        return SwitchResult("failed", "rollback_failed")
-    previous = env.state.load().extra.get(PREVIOUS_KEY)
-    usable = (
-        isinstance(previous, str)
-        and previous != current
-        and _VERSION.fullmatch(previous) is not None
-        and (_version_dir(env, previous) / "bin" / "ollama").is_file()
-    )
-    try:
-        if usable:
-            _restart(env)
-        verified = _verify(env, clock, current, probe)
-        if not verified and not usable:
-            _restart(env)
-            verified = _verify(env, clock, current, probe)
-    except Exception:
-        verified = False
-    if verified:
+    _clear_temp(_temp_link(env))
+    current = _link_version(env)
+    record = _load_op(env)
+    if record is None:
+        if _verified_as_is_then_restart(env, clock, current, probe):
+            return _noop("crashed_switch_confirmed")
+        return _settle_failed(env, current)
+
+    frm, to, op = record["from"], record["to"], record["op"]
+    frm_ok = (_version_dir(env, frm) / "bin" / "ollama").is_file()
+    if op == "switch":
+        if current != to:
+            if _verified_as_is_then_restart(env, clock, current, probe):
+                _clear_op(env)
+                return _noop("crashed_switch_confirmed")
+            return _settle_failed(env, current)
+        if _verified_after_restart(env, clock, to, probe):
+            _clear_op(env)
+            return _noop("crashed_switch_confirmed")
+        if frm_ok:
+            return _roll_back(env, clock, frm, probe, cause="crashed_switch")
+        return _settle_failed(env, current)
+    if op == "rolling_back":
+        if frm_ok:
+            return _roll_back(env, clock, frm, probe, cause="crashed_rollback")
+        return _settle_failed(env, current)
+    # a manual rollback
+    if current != to:
+        _clear_op(env)
         return _noop("crashed_switch_confirmed")
-    if usable:
-        return _roll_back(env, clock, str(previous), probe, cause="crashed_switch")
-    set_paused(env.state_dir, "rollback_failed")
-    _notify(env, "rollback_failed")
-    return SwitchResult("failed", "rollback_failed", current)
+    if not _verified_as_is_then_restart(env, clock, to, probe):
+        return _settle_failed(env, to)
+    state = env.state.load()
+    state.extra[PREVIOUS_KEY] = frm
+    state.extra.pop(OP_KEY, None)
+    env.state.save(state)
+    set_paused(env.state_dir, "manual")
+    return SwitchResult("rolled_back", None, to)
 
 
 def _prune(env: AutobumpEnv, target: str, previous: str) -> None:
@@ -363,10 +426,39 @@ def _prune(env: AutobumpEnv, target: str, previous: str) -> None:
             shutil.rmtree(path, ignore_errors=True)
 
 
-def _remember_previous(env: AutobumpEnv, previous: str) -> None:
+def _load_op(env: AutobumpEnv) -> dict[str, str] | None:
+    """Return the in-flight operation record (`op`, `from`, `to`), or None when there is none."""
+    raw = env.state.load().extra.get(OP_KEY)
+    if not isinstance(raw, dict):
+        return None
+    op, frm, to = raw.get("op"), raw.get("from"), raw.get("to")
+    ok = op in ("switch", "rolling_back", "rollback")
+    if not (ok and all(isinstance(v, str) and _VERSION.fullmatch(v) for v in (frm, to))):
+        return None
+    return {"op": op, "from": frm, "to": to}
+
+
+def _record_op(
+    env: AutobumpEnv, op: str, frm: str, to: str, *, previous: str | None = None
+) -> None:
+    """Persist the in-flight record, and the previous version with it, in one save.
+
+    Called before the first link change of each step, so a crash after it always finds the
+    record, and one before it finds no record (it is cleared when an operation settles).
+    """
     state = env.state.load()
-    state.extra[PREVIOUS_KEY] = previous
+    state.extra[OP_KEY] = {"op": op, "from": frm, "to": to}
+    if previous is not None:
+        state.extra[PREVIOUS_KEY] = previous
     env.state.save(state)
+
+
+def _clear_op(env: AutobumpEnv) -> None:
+    """Drop the in-flight record once the operation is settled. Best effort."""
+    with contextlib.suppress(Exception):
+        state = env.state.load()
+        if state.extra.pop(OP_KEY, None) is not None:
+            env.state.save(state)
 
 
 def _interlock(env: AutobumpEnv, cfg: Config) -> SwitchResult | None:
@@ -429,14 +521,19 @@ def switch(
     if taken is None:
         return _noop("switch_lock")
     handle, crashed = taken
+    settled = True
     try:
         if _weekly_lock_live(env):  # a run began between the first check and our lock
+            settled = not crashed  # a crash is not yet settled: keep the lock as evidence
             return _noop("weekly_lock")
         if crashed:
-            return _heal_crashed_switch(env, clock, probe)
+            result = _heal_crashed_switch(env, clock, probe)
+            settled = result.reason != "settle_error"
+            return result
         return _decide_and_switch(env, clock, pin_reader, probe)
     finally:
-        handle.release()
+        if settled:
+            handle.release()
 
 
 def _decide_and_switch(
@@ -481,7 +578,7 @@ def _do_switch(
 ) -> SwitchResult:
     """Swap, restart and verify, rolling back on any failure. Holds `switch.lock` already."""
     try:
-        _remember_previous(env, previous)
+        _record_op(env, "switch", previous, pin, previous=previous)
         _point_link(env, pin)
     except Exception:
         set_paused(env.state_dir, "switch_failed")
@@ -494,6 +591,7 @@ def _do_switch(
         verified = False
     if not verified:
         return _roll_back(env, clock, previous, probe, cause="verify_failed")
+    _clear_op(env)
     with contextlib.suppress(Exception):
         _prune(env, pin, previous)
     with contextlib.suppress(Exception):
@@ -531,9 +629,15 @@ def rollback(
     if taken is None:
         return _noop("switch_lock")
     handle, crashed = taken
+    settled = True
     try:
+        if _weekly_lock_live(env):
+            settled = not crashed
+            return _noop("weekly_lock")
         if crashed:
-            return _heal_crashed_switch(env, clock, probe)
+            result = _heal_crashed_switch(env, clock, probe)
+            settled = result.reason != "settle_error"
+            return result
         try:
             current = _link_version(env)
         except _Failure:
@@ -546,6 +650,7 @@ def rollback(
         if not (_version_dir(env, previous) / "bin" / "ollama").is_file():
             return _noop("previous_missing")
         try:
+            _record_op(env, "rollback", current, previous)
             _point_link(env, previous)
             _restart(env)
             verified = _verify(env, clock, previous, probe)
@@ -554,9 +659,14 @@ def rollback(
         if not verified:
             set_paused(env.state_dir, "rollback_failed")
             _notify(env, "rollback_failed")
+            _clear_op(env)
             return SwitchResult("failed", "rollback_failed", previous)
-        _remember_previous(env, current)
+        state = env.state.load()
+        state.extra[PREVIOUS_KEY] = current
+        state.extra.pop(OP_KEY, None)
+        env.state.save(state)
         set_paused(env.state_dir, "manual")
         return SwitchResult("rolled_back", None, previous)
     finally:
-        handle.release()
+        if settled:
+            handle.release()
