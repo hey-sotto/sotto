@@ -29,8 +29,23 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
 - The sidecar is a separately built binary (`sidecar/target/release/sotto-sidecar`), while the
   orchestrator follows the main checkout's venv. **Rebuild and restart the sidecar before
   updating the orchestrator**, or the sync acceptor refuses to attach and logs one error.
-- The mini's Ollama is pinned to 0.40.21. Do not move it without re-measuring Gemma with thinking
-  off: 0.32.14 broke `think: false` (ollama/ollama#17823). An `*-mlx` model tag also needs an MLX-capable build (0.30.11 or later).
+- The mini's Ollama pin (0.40.21) moves only through the autobump tool, never by hand. A weekly
+  agent opens a PR that moves it; the pin changes on the mini only after that PR merges. Do not
+  move it without re-measuring Gemma with thinking off: 0.32.14 broke `think: false`
+  (ollama/ollama#17823). An `*-mlx` model tag also needs an MLX-capable build (0.30.11 or later).
+- **Autobump (`sotto-autobump`, `eval/autobump/`).** Three opt-in LaunchAgents (`autobump-weekly`,
+  `autobump-tend`, `autobump-switch`), loaded only when `SOTTO_AUTOBUMP=1` in `sotto-mini.env`. Set
+  `OLLAMA_BIN` to the engine link's `bin/ollama` (`~/.local/ollama/bin/ollama`), never a versioned or
+  Homebrew path, so only the switcher and `sotto-autobump rollback` repoint the engine. The
+  switcher moves the link only to a version autobump installed and measured, and rolls back on a
+  failed check. The kill switch is `~/.local/state/sotto-autobump/paused`: while it exists, every autobump agent exits
+  at once. The file names a reason code; fix the cause and delete it to resume.
+- **The GitHub token lives in the mini's login keychain** and nowhere else: never in a file, a plist,
+  an environment variable, an argument, or a log. Set it with `pbpaste | sotto-autobump set-token`.
+- **No workflow file runs autobump.** The weekly run, the tend and the switch are launchd agents on
+  the mini, so nothing in `.github/workflows` may invoke `sotto-autobump`.
+- The operator steps, the token scopes and the rehearsal checklist are in `mac-mini/README.md`
+  section 6. Do not copy them here.
 - The mini's local config and hand-patched plists are not in the repo. Check the mini's real state
   before assuming a plist here matches it.
 - Operator half is human and stays open (#148): `pmset` power settings, auto-login, the backup
