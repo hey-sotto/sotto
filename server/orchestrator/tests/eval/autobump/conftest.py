@@ -29,7 +29,14 @@ class FakeClock:
         return self._now
 
     def advance(self, **kwargs: float) -> datetime:
-        """Move the clock forward by a `timedelta` and return the new instant."""
+        """Move the clock forward and return the new instant.
+
+        Arguments:
+            **kwargs: `timedelta` fields (`seconds`, `minutes`, `hours`, `days`).
+
+        Returns:
+            The instant after advancing.
+        """
         self._now += timedelta(**kwargs)
         return self._now
 

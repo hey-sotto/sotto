@@ -14,7 +14,7 @@ import json
 from dataclasses import dataclass, fields
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, get_type_hints
 
 from ..baseline import SUITE_VERSION
 from ..types import EvalReport
@@ -68,6 +68,19 @@ def exact(value: float | int) -> Fraction:
     return Fraction(str(value))
 
 
+def _type_ok(want: type, value: object) -> bool:
+    """Return whether a JSON value fits a config field type (a bool is never a number)."""
+    if want is bool:
+        return isinstance(value, bool)
+    if isinstance(value, bool):
+        return False
+    if want is int:
+        return isinstance(value, int)
+    if want is float:
+        return isinstance(value, int | float)
+    return isinstance(value, want)
+
+
 def load_config(path: Path) -> Config:
     """Read and validate a config file.
 
@@ -90,19 +103,12 @@ def load_config(path: Path) -> Config:
     missing = sorted(set(known) - set(data))
     if missing:
         raise ValueError(f"{path}: missing config key(s): {', '.join(missing)}")
+    hints = get_type_hints(Config)
     for name, value in data.items():
-        want = known[name].type
-        ok = (
-            isinstance(value, bool)
-            if want == "bool"
-            else isinstance(value, str)
-            if want == "str"
-            else isinstance(value, int | float)
-            and not isinstance(value, bool)
-            and (want != "int" or isinstance(value, int))
-        )
-        if not ok:
-            raise ValueError(f"{path}: config key {name!r} must be {want}, got {value!r}")
+        if not _type_ok(hints[name], value):
+            raise ValueError(
+                f"{path}: config key {name!r} must be {hints[name].__name__}, got {value!r}"
+            )
     return Config(**data)
 
 
@@ -117,7 +123,8 @@ def weekly_models(comparison: dict[str, Any]) -> list[str]:
         first and the rest in file order.
     """
     pin = comparison["pinned_engine"]
-    tags = [r["model_tag"] for r in comparison["rows"] if r.get("engine_version") == pin]
+    on_pin = (r["model_tag"] for r in comparison["rows"] if r.get("engine_version") == pin)
+    tags = list(dict.fromkeys(on_pin))
     recommended = comparison.get("recommended")
     if recommended in tags:
         tags.remove(recommended)
@@ -133,14 +140,16 @@ def check_suite_settings(report: EvalReport, *, suite_version: str = SUITE_VERSI
         suite_version: The suite version the repository expects.
 
     Returns:
-        One message per mismatch; empty when the report matches (8 draws per task, think
-        off only, the repository's suite version, no judge).
+        One message per mismatch; empty when the report matches (at least one task, 8 draws
+        per task, think off only, the repository's suite version, no judge).
     """
     problems: list[str] = []
     if report.suite_version != suite_version:
         problems.append(f"suite version {report.suite_version!r} is not {suite_version!r}")
     if list(report.think_modes) != THINK_MODES:
         problems.append(f"think modes {list(report.think_modes)!r} are not {THINK_MODES!r}")
+    if not any(d.tasks for d in report.dimensions):
+        problems.append("report has no tasks")
     bad = sorted(
         {t.stats.n for d in report.dimensions for t in d.tasks if t.stats.n != DRAWS_PER_TASK}
     )

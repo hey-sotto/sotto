@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -97,11 +98,8 @@ def test_check_suite_settings_flags_think_on_and_wrong_draws(
 ) -> None:
     report = make_report("m", {"safety": 1.0})
     report.think_modes = ["off", "on"]
-    report.dimensions[0].tasks[0].stats = (
-        report.dimensions[0]
-        .tasks[0]
-        .stats.__class__(n=4, passes=4, rate=1.0, ci_low=0.0, ci_high=1.0, unstable=False)
-    )
+    task = report.dimensions[0].tasks[0]
+    task.stats = replace(task.stats, n=4)
     report.judge_model = "judge:1"
     report.suite_version = "v0"
     problems = check_suite_settings(report)
@@ -115,6 +113,40 @@ def test_check_suite_settings_flags_think_on_and_wrong_draws(
 
 def test_fakes_do_not_touch_real_home(tmp_state_dir: Path, fake_clock) -> None:
     assert Path(os.environ["HOME"]).is_relative_to(tmp_state_dir.parent)
+    assert Path(os.environ["XDG_STATE_HOME"]).is_relative_to(tmp_state_dir.parent)
     assert tmp_state_dir.is_dir()
     start = fake_clock.now()
     assert fake_clock.advance(minutes=5) > start
+
+
+def test_check_suite_settings_flags_report_with_no_tasks(
+    make_report: Callable[..., EvalReport],
+) -> None:
+    report = make_report("m", {"safety": 1.0})
+    report.dimensions = []
+    assert check_suite_settings(report) == ["report has no tasks"]
+    report = make_report("m", {"safety": 1.0})
+    report.dimensions[0].tasks = []
+    assert check_suite_settings(report) == ["report has no tasks"]
+
+
+def test_weekly_models_drops_duplicate_tags() -> None:
+    comparison = {
+        "pinned_engine": "1.0",
+        "recommended": "b",
+        "rows": [
+            {"model_tag": "a", "engine_version": "1.0"},
+            {"model_tag": "b", "engine_version": "1.0"},
+            {"model_tag": "a", "engine_version": "1.0"},
+        ],
+    }
+    assert weekly_models(comparison) == ["b", "a"]
+
+
+def test_load_config_rejects_wrong_types(tmp_path: Path) -> None:
+    base = json.loads(CONFIG.read_text())
+    for key, bad in [("enabled", 1), ("shadow_runs_required", 2.5), ("memory_ratio", True)]:
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({**base, key: bad}))
+        with pytest.raises(ValueError, match=key):
+            load_config(path)
