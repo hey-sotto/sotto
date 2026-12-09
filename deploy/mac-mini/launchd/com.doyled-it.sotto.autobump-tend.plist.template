@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   The daily tend step: merge a guarded PR once green, keep PRs mergeable, check token expiry.
+  Daily at 09:00 on purpose: after the Sunday 00:30 run and the 03:30 switcher have
+  finished, in waking hours, so a merge or an expiry notice is seen the same morning.
   A scheduled one-shot (RunAtLoad false, no KeepAlive). install.sh loads it only when
   SOTTO_AUTOBUMP=1 is set in sotto-mini.env. @TOKENS@ come from sotto-mini.env.
 -->

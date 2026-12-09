@@ -197,3 +197,18 @@ def test_rendered_ollama_plist_invokes_the_link_path() -> None:
     plist = _render_plist(template, OLLAMA_BIN=ollama_bin)
     assert plist["ProgramArguments"][0] == "/Users/tester/.local/ollama/bin/ollama"
     assert "homebrew" not in ollama_bin.lower()
+
+
+def test_install_boots_out_autobump_agents_when_disabled() -> None:
+    script = (MAC_MINI / "install.sh").read_text()
+    skip = script.index('"${SOTTO_AUTOBUMP:-0}" != "1"')
+    block = script[skip : script.index("continue", skip)]
+    assert 'launchctl bootout "$domain/$label"' in block
+    assert "|| true" in block
+
+
+def test_tend_hour_is_documented() -> None:
+    template = _autobump_template("tend").read_text()
+    assert "09:00" in re.search(r"<!--.*?-->", template, flags=re.DOTALL).group(0)
+    env = (MAC_MINI / "sotto-mini.env.example").read_text()
+    assert "tend" in env and "09:00" in env

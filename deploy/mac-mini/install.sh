@@ -37,6 +37,8 @@ for template in "$here"/launchd/*.plist.template; do
     label="$(basename "$template" .plist.template)"
     # The autobump agents are opt-in: only SOTTO_AUTOBUMP=1 loads them.
     if [[ "$label" == com.doyled-it.sotto.autobump-* && "${SOTTO_AUTOBUMP:-0}" != "1" ]]; then
+        # Also unload a copy loaded earlier, so unsetting the flag turns the agents off.
+        launchctl bootout "$domain/$label" 2>/dev/null || true
         echo "skipped $label (set SOTTO_AUTOBUMP=1 to load)"
         continue
     fi
