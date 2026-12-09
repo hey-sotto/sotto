@@ -337,12 +337,18 @@ class GitHub:
     def _preflight(self, run: Runner) -> None:
         """Check git is 2.31 or newer and `origin` is this repository over https."""
         env = minimal_environment()
-        found = _GIT_VERSION_RE.match(run(["git", "--version"], cwd=self._repo_dir, env=env).output)
+        version = run(["git", "--version"], cwd=self._repo_dir, env=env)
+        found = _GIT_VERSION_RE.match(version.output) if version.returncode == 0 else None
         if found is None or (int(found.group(1)), int(found.group(2))) < MIN_GIT:
             raise GitVersionError("git 2.31 or newer is required to push")
-        remote = run(["git", "remote", "get-url", "origin"], cwd=self._repo_dir, env=env)
-        if remote.returncode != 0 or not _REMOTE_RE.fullmatch(remote.output.strip()):
-            raise RemoteError("origin is not the https github.com remote of hey-sotto/sotto")
+        # `git push origin` uses remote.origin.pushurl when set, so check both URLs.
+        for argv in (
+            ["git", "remote", "get-url", "origin"],
+            ["git", "remote", "get-url", "--push", "origin"],
+        ):
+            remote = run(argv, cwd=self._repo_dir, env=env)
+            if remote.returncode != 0 or not _REMOTE_RE.fullmatch(remote.output.strip()):
+                raise RemoteError("origin is not the https github.com remote of hey-sotto/sotto")
 
     def push_branch(self, branch: str) -> PushOutcome:
         """Push one autobump branch to origin. Nothing else can be pushed.
@@ -360,7 +366,7 @@ class GitHub:
             ValueError: The name does not match (checked before anything runs).
             RuntimeError: The client was built without a command runner.
             GitVersionError: git is older than 2.31 or its version is unreadable.
-            RemoteError: `origin` is not `https://github.com/hey-sotto/sotto(.git)`.
+            RemoteError: `origin` (fetch or push URL) is not `https://github.com/hey-sotto/sotto(.git)`.
         """
         if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch):
             raise ValueError("refusing to push a branch outside autobump/ollama-X.Y.Z")

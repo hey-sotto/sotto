@@ -79,10 +79,13 @@ class FakeRun:
         result: RunResult | None = None,
         version: str = "git version 2.39.5 (Apple Git-154)",
         remote: str = "https://github.com/hey-sotto/sotto.git",
+        push_remote: str | None = None,
+        version_rc: int = 0,
     ) -> None:
         self.result = result or RunResult(0, "")
-        self.version = RunResult(0, version)
+        self.version = RunResult(version_rc, version)
         self.remote = RunResult(0, remote)
+        self.push_remote = RunResult(0, remote if push_remote is None else push_remote)
         self.calls: list[tuple[list[str], Path | None, dict[str, str] | None, str | None]] = []
 
     def __call__(
@@ -95,6 +98,8 @@ class FakeRun:
         self.calls.append((list(argv), cwd, None if env is None else dict(env), input))
         if list(argv)[1:2] == ["--version"]:
             return self.version
+        if list(argv)[1:4] == ["remote", "get-url", "--push"]:
+            return self.push_remote
         if list(argv)[1:3] == ["remote", "get-url"]:
             return self.remote
         return self.result
@@ -405,6 +410,32 @@ def test_push_refused_for_a_non_github_https_remote() -> None:
             gh.push_branch("autobump/ollama-0.41.7")
         assert run.pushes == []
         assert all(TOKEN_VALUE not in " ".join(c[0]) for c in run.calls)
+
+
+def test_push_checks_both_fetch_and_push_urls() -> None:
+    run = FakeRun()
+    gh, _ = make(run=run)
+    assert gh.push_branch("autobump/ollama-0.41.7").ok
+    argvs = [c[0] for c in run.calls]
+    assert ["git", "remote", "get-url", "origin"] in argvs
+    assert ["git", "remote", "get-url", "--push", "origin"] in argvs
+
+
+def test_push_refused_when_only_the_push_url_differs() -> None:
+    for other in ("git@github.com:hey-sotto/sotto.git", "https://evil.example/x/y.git", ""):
+        run = FakeRun(push_remote=other)
+        gh, _ = make(run=run)
+        with pytest.raises(RemoteError):
+            gh.push_branch("autobump/ollama-0.41.7")
+        assert run.pushes == []
+
+
+def test_push_refused_when_git_version_command_fails() -> None:
+    run = FakeRun(version="git version 2.39.5", version_rc=1)
+    gh, _ = make(run=run)
+    with pytest.raises(GitVersionError):
+        gh.push_branch("autobump/ollama-0.41.7")
+    assert run.pushes == []
 
 
 def test_push_accepts_the_https_remote_without_dot_git() -> None:
