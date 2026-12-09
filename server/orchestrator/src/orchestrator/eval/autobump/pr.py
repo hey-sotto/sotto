@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 SOTTO contributors
+
+"""Open, label and supersede the autobump pull request (#53).
+
+All public text comes from `pr_text`. Nothing here merges a pull request or turns on
+auto-merge; the merge gate is a separate step (Task 21).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass
+
+from orchestrator.eval.autobump.github import REPO_PREFIX, GitHub
+from orchestrator.eval.autobump.guards import GuardResult
+from orchestrator.eval.autobump.pr_text import (
+    REVIEW_LABEL,
+    render_commit_message,
+    render_tripped_comment,
+)
+from orchestrator.eval.autobump.state import PendingMerge, State
+
+VERSION_LABEL = "version:patch"
+PASSED_LABEL = "autobump:guards-passed"
+BASE = "main"
+OUTCOME_PASSED = "pr_guards_passed"
+OUTCOME_TRIPPED = "pr_needs_review"
+_PR_OUTCOMES = frozenset({OUTCOME_PASSED, OUTCOME_TRIPPED})
+_VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+_BRANCH = re.compile(r"^autobump/ollama-(\d+)\.(\d+)\.(\d+)$")
+_REPO_FULL = "hey-sotto/sotto"
+# Fixed text with no inputs, so nothing from a log can reach it. `pr_text` has no template for
+# this event; TODO(#53): move it there when that module is next touched.
+SUPERSEDED_COMMENT = (
+    "A newer engine release was measured, so this pull request is closed and replaced by a "
+    "newer one.\n"
+)
+
+
+@dataclass(frozen=True)
+class PrResult:
+    """The outcome of `open_pr`.
+
+    Arguments:
+        opened: True when a pull request was created.
+        skipped: True when the version already had a pull request and nothing was sent.
+        number: The pull request number, when opened.
+        url: The pull request page, when opened.
+        pending_merge: True when a pending-merge entry was recorded.
+    """
+
+    opened: bool
+    skipped: bool = False
+    number: int | None = None
+    url: str | None = None
+    pending_merge: bool = False
+
+
+def branch_name(version: str) -> str:
+    """The branch for a candidate version.
+
+    Arguments:
+        version: `X.Y.Z`.
+
+    Returns:
+        `autobump/ollama-X.Y.Z`.
+
+    Raises:
+        ValueError: The version is not `X.Y.Z`.
+    """
+    if not _VERSION.fullmatch(version):
+        raise ValueError("version must look like X.Y.Z")
+    return f"autobump/ollama-{version}"
+
+
+def already_attempted(state: State, version: str) -> bool:
+    """Whether the state records any attempt for this version.
+
+    Arguments:
+        state: The autobump state.
+        version: The candidate version.
+
+    Returns:
+        True when `state.attempted` has the version.
+    """
+    return version in state.attempted
+
+
+def _guards_json(guards: GuardResult) -> str:
+    """Serialize the typed guard outcome for the pending-merge entry."""
+    return json.dumps(asdict(guards), sort_keys=True)
+
+
+def open_pr(
+    gh: GitHub,
+    *,
+    version: str,
+    body: str,
+    guards: GuardResult,
+    content_hash: str,
+    state: State,
+) -> PrResult:
+    """Open the pull request against `main` and label it.
+
+    A full pass gets `version:patch`, then `autobump:guards-passed` and a pending-merge entry
+    (written only after both labels are on). A trip gets `version:patch`, then
+    `autobump:needs-review` and the tripped-guards comment, and no pending-merge entry. The
+    caller saves `state`.
+
+    Arguments:
+        gh: The GitHub client.
+        version: The candidate engine version (`X.Y.Z`); the branch must already be pushed.
+        body: The pull request body, from `pr_text.render_pr_body`.
+        guards: The guard outcome.
+        content_hash: Hash of the allowlisted files the guards judged.
+        state: The autobump state; updated in memory.
+
+    Returns:
+        The result. `skipped` is set, and nothing is sent, when this module already opened a
+        pull request for the version.
+
+    Raises:
+        ValueError: The version is not `X.Y.Z` (checked before any call).
+        GitHubError: A call failed.
+    """
+    branch = branch_name(version)
+    if state.attempted.get(version) in _PR_OUTCOMES:
+        return PrResult(opened=False, skipped=True)
+    title = render_commit_message(version, []).splitlines()[0]
+    created = gh.post(
+        f"{REPO_PREFIX}pulls", {"title": title, "head": branch, "base": BASE, "body": body}
+    ).body
+    number = int(created["number"])
+    url = created.get("html_url")
+    issue = f"{REPO_PREFIX}issues/{number}"
+    gh.post(f"{issue}/labels", {"labels": [VERSION_LABEL]})
+    if guards.passed:
+        gh.post(f"{issue}/labels", {"labels": [PASSED_LABEL]})
+        state.pending_merge[number] = PendingMerge(_guards_json(guards), content_hash)
+        state.attempted[version] = OUTCOME_PASSED
+        return PrResult(True, number=number, url=url, pending_merge=True)
+    gh.post(f"{issue}/labels", {"labels": [REVIEW_LABEL]})
+    gh.post(f"{issue}/comments", {"body": render_tripped_comment(guards)})
+    state.attempted[version] = OUTCOME_TRIPPED
+    return PrResult(True, number=number, url=url)
+
+
+def supersede(gh: GitHub, state: State, new_version: str) -> list[int]:
+    """Close open autobump pull requests for an older version, each with a comment.
+
+    Only pull requests from a branch in this repository named `autobump/ollama-X.Y.Z` with a
+    version below `new_version` are closed. Their pending-merge entries are dropped.
+
+    Arguments:
+        gh: The GitHub client.
+        state: The autobump state; updated in memory.
+        new_version: The new candidate version (`X.Y.Z`).
+
+    Returns:
+        The numbers of the closed pull requests.
+
+    Raises:
+        ValueError: The version is not `X.Y.Z`.
+        GitHubError: A call failed.
+    """
+    match = _VERSION.fullmatch(new_version)
+    if not match:
+        raise ValueError("version must look like X.Y.Z")
+    newest = tuple(int(p) for p in match.groups())
+    listing = gh.get(f"{REPO_PREFIX}pulls?state=open&base={BASE}&per_page=100").body or []
+    closed: list[int] = []
+    for item in listing:
+        head = item.get("head") or {}
+        found = _BRANCH.fullmatch(str(head.get("ref", "")))
+        if not found or (head.get("repo") or {}).get("full_name") != _REPO_FULL:
+            continue
+        if tuple(int(p) for p in found.groups()) >= newest:
+            continue
+        number = int(item["number"])
+        gh.post(f"{REPO_PREFIX}issues/{number}/comments", {"body": SUPERSEDED_COMMENT})
+        gh.patch(f"{REPO_PREFIX}pulls/{number}", {"state": "closed"})
+        state.pending_merge.pop(number, None)
+        closed.append(number)
+    return closed
