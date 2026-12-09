@@ -509,6 +509,22 @@ def fresh_process(rig: SwitchRig, pid: int) -> None:
     rig.proc.table = {pid: f"t{pid}"}
 
 
+def seed_finishing_lock(rig: SwitchRig, *, link_on: str, previous: str = OLD) -> None:
+    """A dead owner's switch.lock in phase finishing, with `previous_engine` and the link set."""
+    deadline = rig.clock.now() + timedelta(hours=1)
+    (rig.dir / "switch.lock").write_text(
+        json.dumps(
+            {"pid": 7, "start_time": "t7", "phase": "finishing", "deadline": deadline.isoformat()}
+        )
+    )
+    state = rig.store.load()
+    state.extra["previous_engine"] = previous
+    rig.store.save(state)
+    rig.link.unlink()
+    rig.link.symlink_to(rig.root / f"ollama-{link_on}")
+    rig.ollama._version = link_on
+
+
 def test_crash_after_temp_link_created_cleans_up_and_confirms(rig: SwitchRig) -> None:
     seed_crashed_switch(rig, link_on=OLD)
     (rig.root / ".ollama.switch-tmp").symlink_to(rig.root / f"ollama-{NEW}")
@@ -896,16 +912,19 @@ def test_a_finishing_lock_keeps_watching_an_unhealthy_engine_until_it_is_paused(
     first = run_switch(rig)
     assert first.reason == "settle_error_unpaused"
     assert paused_text(rig) is None
+    assert rig.notes.reasons == ["rollback_failed"]  # notified once
     kicks = len([c for c in rig.launchctl.calls if c[0] == "kickstart"])
     assert kicks == 2  # one restart during the heal
     info = lock.read(rig.dir / "switch.lock")
     assert info is not None and info.phase == "finishing"
 
     # A later run cannot write the pause either: it re-verifies cheaply (no restart), keeps the
-    # lock as finishing and does NOT forget the engine by returning up_to_date.
+    # lock as finishing and does NOT forget the engine by returning up_to_date. It does not
+    # notify again while the pause stays unwritable.
     fresh_process(rig, 101)
     again = run_switch(rig)
     assert (again.outcome, again.reason) == ("failed", "settle_error_unpaused")
+    assert rig.notes.reasons == ["rollback_failed"]  # still one: the notice is deduped
     assert len([c for c in rig.launchctl.calls if c[0] == "kickstart"]) == kicks
     info = lock.read(rig.dir / "switch.lock")
     assert info is not None and info.phase == "finishing"
@@ -916,6 +935,7 @@ def test_a_finishing_lock_keeps_watching_an_unhealthy_engine_until_it_is_paused(
     paused_run = run_switch(rig)
     assert (paused_run.outcome, paused_run.reason) == ("failed", "settle_error")
     assert paused_text(rig) == "rollback_failed"
+    assert rig.notes.reasons == ["rollback_failed", "rollback_failed"]
     assert len([c for c in rig.launchctl.calls if c[0] == "kickstart"]) == kicks
     info = lock.read(rig.dir / "switch.lock")
     assert info is not None and info.phase == "finishing"
@@ -947,4 +967,64 @@ def test_manual_rollback_pause_write_failure_reports_and_does_not_propagate(
     assert paused_text(rig) is None  # the manual pause could not be written
     assert rig.notes.reasons == ["rollback_failed"]  # the operator was notified
     assert op_record(rig) is None
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_rollback_runs_even_with_a_finishing_lock_on_an_unhealthy_engine(rig: SwitchRig) -> None:
+    # A finishing lock on an unhealthy engine is exactly when the operator needs rollback. One
+    # call must move the link to the previous version rather than returning a settle result.
+    seed_finishing_lock(rig, link_on=NEW, previous=OLD)
+    rig.health_for[NEW] = False
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.version) == ("rolled_back", OLD)
+    assert rig.link_version() == OLD
+    assert paused_text(rig) == "manual"
+    assert rig.store.load().extra["previous_engine"] == NEW
+    assert op_record(rig) is None
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_rollback_runs_once_with_a_finishing_lock_on_a_healthy_engine(rig: SwitchRig) -> None:
+    # Even when the engine on the link is healthy, one rollback call performs the move; the
+    # operator never has to run it twice.
+    seed_finishing_lock(rig, link_on=NEW, previous=OLD)
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.version) == ("rolled_back", OLD)
+    assert rig.link_version() == OLD
+    assert paused_text(rig) == "manual"
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_an_exception_before_the_link_moves_releases_the_lock(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An unexpected error during the trigger checks (before any link change and before the record
+    # is written) must release the lock, so the next run does not heal a crash that never was.
+    monkeypatch.setattr(
+        switcher, "_version_dir", lambda *a, **k: (_ for _ in ()).throw(OSError("probe down"))
+    )
+    with pytest.raises(OSError):
+        run_switch(rig)
+    assert op_record(rig) is None
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_a_transient_verify_failure_in_a_finishing_lock_does_not_pause(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The engine is mid-reload: the first cheap check fails, the retry after a short wait passes,
+    # so the finishing lock stands down instead of pausing a healthy engine.
+    seed_finishing_lock(rig, link_on=NEW, previous=OLD)
+    rig.pin = NEW
+    calls = {"n": 0}
+
+    def flaky_health(model: str) -> bool:
+        calls["n"] += 1
+        return calls["n"] > 1
+
+    monkeypatch.setattr(rig, "health_loaded", flaky_health)
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "finishing_confirmed")
+    assert paused_text(rig) is None
+    assert calls["n"] >= 2  # the first check failed, the retry ran
     assert not (rig.dir / "switch.lock").exists()
