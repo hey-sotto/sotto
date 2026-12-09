@@ -122,7 +122,10 @@ Autobump data files live in `server/orchestrator/eval/autobump/`. The package is
   its raw occurrence count. `tests/eval/autobump/test_pin_sites.py` fails when a file's count differs
   from the scan. To add a site, add the file and its count to the manifest, then run that test.
   Exempt paths are in `pinsites.EXEMPT_PATHSPECS`: baselines, `comparison/`, the generated pages, the
-  anchor and memory files, recorded test fixtures, and history and planning documents.
+  anchor and memory files, recorded test fixtures, and history and planning documents. A file that
+  records a pin as a fact fences it with `<!-- pin-scan: off -->` and `<!-- pin-scan: on -->` (the
+  runbook's 6.6 record): the scan and the rewrite skip the lines between them, a pin literal outside
+  them is still tracked, and unbalanced markers raise `PinSiteError`.
 - **Tests read the pin, never the literal.** A test imports `PINNED_ENGINE` (or reads `pinned_engine`).
   `tests/eval/test_pin_literals.py` fails when a test file carries the version string.
 - A baseline's host label carries its engine (`reference:mini-ollama-X.Y.Z`); `models.json`

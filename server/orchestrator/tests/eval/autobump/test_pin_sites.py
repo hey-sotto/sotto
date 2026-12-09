@@ -12,7 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.eval.autobump.pinsites import EXEMPT_PATHSPECS, find_pin_hits, load_manifest
+from orchestrator.eval.autobump.pinsites import (
+    EXEMPT_PATHSPECS,
+    PinSiteError,
+    find_pin_hits,
+    load_manifest,
+    rewrite_pin,
+)
 from orchestrator.eval.comparison_build import PINNED_ENGINE
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
@@ -100,3 +106,36 @@ def test_find_pin_hits_tolerates_non_utf8_files(temp_repo: Path) -> None:
     _git(temp_repo, "add", "bin.dat")
     _git(temp_repo, "commit", "-q", "-m", "binary")
     assert find_pin_hits(temp_repo, "9.9.9")["bin.dat"] == 2
+
+
+def _fenced(pin: str, extra: str = "") -> str:
+    return f"top\n<!-- pin-scan: off -->\nchecked {pin}\n<!-- pin-scan: on -->\n{extra}tail\n"
+
+
+def test_text_between_the_markers_is_not_a_pin_hit(temp_repo: Path) -> None:
+    (temp_repo / "fact.md").write_text(_fenced("9.9.9"))
+    _git(temp_repo, "add", "fact.md")
+    _git(temp_repo, "commit", "-q", "-m", "fact")
+    assert find_pin_hits(temp_repo, "9.9.9") == {"a.md": 2}
+
+
+def test_a_pin_literal_outside_the_markers_is_still_caught(temp_repo: Path) -> None:
+    (temp_repo / "fact.md").write_text(_fenced("9.9.9", extra="live 9.9.9\n"))
+    _git(temp_repo, "add", "fact.md")
+    _git(temp_repo, "commit", "-q", "-m", "fact")
+    assert find_pin_hits(temp_repo, "9.9.9") == {"a.md": 2, "fact.md": 1}
+
+
+def test_the_rewrite_skips_the_fenced_text_only(temp_repo: Path) -> None:
+    (temp_repo / "fact.md").write_text(_fenced("9.9.9", extra="live 9.9.9\n"))
+    changed = rewrite_pin(temp_repo, "9.9.9", "9.9.10", {"fact.md": 1})
+    assert changed == ["fact.md"]
+    assert (temp_repo / "fact.md").read_text() == _fenced("9.9.9", extra="live 9.9.10\n")
+
+
+def test_unbalanced_markers_are_refused(temp_repo: Path) -> None:
+    (temp_repo / "bad.md").write_text("<!-- pin-scan: off -->\n9.9.9\n")
+    _git(temp_repo, "add", "bad.md")
+    _git(temp_repo, "commit", "-q", "-m", "bad")
+    with pytest.raises(PinSiteError):
+        find_pin_hits(temp_repo, "9.9.9")

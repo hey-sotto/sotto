@@ -221,3 +221,57 @@ def test_tend_hour_is_documented() -> None:
     assert "09:00" in re.search(r"<!--.*?-->", template, flags=re.DOTALL).group(0)
     env = (MAC_MINI / "sotto-mini.env.example").read_text()
     assert "tend" in env and "09:00" in env
+
+
+def _run_install(tmp_path: Path, *args: str, autobump: str = "1") -> tuple[int, list[str], Path]:
+    """Run a copy of install.sh under a scratch HOME with stubbed launchctl and plutil."""
+    shutil.copytree(MAC_MINI, tmp_path / "mini", ignore=shutil.ignore_patterns("sotto-mini.env"))
+    mini = tmp_path / "mini"
+    home = tmp_path / "home"
+    home.mkdir()
+    (mini / "sotto-mini.env").write_text(
+        f"SOTTO_HOME={home}/data\nSOTTO_AUTOBUMP={autobump}\n"
+        "AUTOBUMP_BIN=/bin/autobump\nSOTTO_REPO=https://example.test/o/r.git\n"
+    )
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    log = tmp_path / "launchctl.log"
+    (stubs / "launchctl").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n')
+    (stubs / "plutil").write_text("#!/bin/sh\nexit 0\n")
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
+    env = {"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"}
+    result = subprocess.run(
+        ["bash", str(mini / "install.sh"), *args], env=env, capture_output=True, text=True
+    )
+    calls = log.read_text().splitlines() if log.exists() else []
+    return result.returncode, calls, home
+
+
+def test_autobump_only_touches_only_the_autobump_agents(tmp_path: Path) -> None:
+    code, calls, home = _run_install(tmp_path, "--autobump-only")
+    assert code == 0
+    assert calls, "launchctl was never called"
+    assert all("autobump-" in call for call in calls)
+    assert not any(
+        label in call for call in calls for label in ("orchestrator", "sidecar", "ollama")
+    )
+    written = sorted(p.name for p in (home / "Library" / "LaunchAgents").iterdir())
+    assert written == [
+        "com.doyled-it.sotto.autobump-switch.plist",
+        "com.doyled-it.sotto.autobump-tend.plist",
+        "com.doyled-it.sotto.autobump-weekly.plist",
+    ]
+    assert not (home / "data" / "secrets").exists()
+
+
+def test_autobump_only_requires_the_autobump_flag(tmp_path: Path) -> None:
+    code, calls, _ = _run_install(tmp_path, "--autobump-only", autobump="0")
+    assert code == 1
+    assert calls == []
+
+
+def test_install_rejects_an_unknown_argument(tmp_path: Path) -> None:
+    code, calls, _ = _run_install(tmp_path, "--bogus")
+    assert code == 2
+    assert calls == []

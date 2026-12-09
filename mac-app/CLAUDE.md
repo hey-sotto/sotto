@@ -69,7 +69,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   `PATCH`; only Keep (`"hidden": false`) promotes. Pin on a hidden chat sends `pinned: true` and
   `hidden: false` in one patch, since a pin on a hidden chat shows nowhere.
 - `OrchestratorClient.updateChat` hand-encodes a presence body (`ChatUpdateBody`) and reads the
-  chat instead of sending `{}` when nothing changed, because a pre-PR-4 brain reads `{}` as a
+  chat instead of sending `{}` when nothing changed, because an older brain reads `{}` as a
   title clear. `renameChat` always sends the `title` key (a clear is `"title": null`).
 - Selecting a chat fires `POST /v1/chats/{id}/warm`; failures are only logged.
 - `requestReveal(chatID:)` lets other panes open a chat. The Chats `load()` consumes the request
@@ -220,12 +220,18 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   (`manageModelEngine`, off by default) turns adoption off; it needs no competing Ollama on the
   port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a proxy. Bundled
   services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to restart.
+- **The supervisor stands back from Ollama while an autobump lock is live** (`AutobumpLock`, injected
+  into `Supervisor`): `~/.local/state/sotto-autobump/{run,switch}.lock` (names and JSON format from
+  `eval/autobump/lock.py`), held while the `pid` is alive, its real start time equals `start_time`
+  (a recycled pid is stale) and the `deadline` has not passed nor lies over 24 h away. Held means
+  state `.heldByAutobump`, no restart, no bootout, no plist rewrite, and `start`, `stop` and `restart`
+  refuse (the UI disables the controls), budget untouched. On release a start made during the hold is
+  honored (adopt or launch). An unreadable or malformed lock is not held (logged). Only `.ollama`.
 - Engine check: `EngineChecker` compares the engine with the pin and yields an
   `EngineStatus` (`matches`, `differs`, `differsInstalled`, `absent`, `unknown`, `unpinned`). The
   pin is only `pinned_engine` in the bundled `comparison.json` (`EnginePin`, the suite named by
   `suite_version`, read through the same helper as `ModelRecommendation`); never write a version
-  into Swift, tests (use a fake like `9.9.9`), or docs. A dev
-  build has no pin and shows nothing. An adopted engine is read from `GET /api/version`, one sotto
+  into Swift, tests (use a fake like `9.9.9`), or docs. A dev build has no pin and shows nothing. An adopted engine is read from `GET /api/version`, one sotto
   launches from `ollama --version` run with `OLLAMA_HOST` set to sotto's authority (the command
   asks a server, so without it a foreign Ollama answers; the `client version is` line wins), first
   run tries the API then the binary. No model route is ever called, and unreadable is `unknown`,
@@ -252,8 +258,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   "Lock now", a locked banner with a re-unlock key field, and an indicator. The system-wide chord
   Control-Option-Command-L (Carbon `GlobalHotKey`, `PanicHotKey.swift`) locks even when sotto is
   not frontmost. A `409 key_mismatch` from unlock shows a Restore-the-key message
-  (`LockController.describe`). The Mac does not
-  unmount volumes; an external script does that after the lock.
+  (`LockController.describe`). The Mac does not unmount volumes; an external script does that.
 
 ## Accessibility
 

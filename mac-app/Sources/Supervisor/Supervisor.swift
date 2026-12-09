@@ -27,6 +27,7 @@ public actor Supervisor {
     private let readinessAttempts: Int
     private let readinessDelayNanoseconds: UInt64
     private let now: @Sendable () -> Date
+    private let autobumpLock: AutobumpLock?
 
     private var states: [ManagedService: ServiceState] = [:]
     private var processes: [ManagedService: RunningService] = [:]
@@ -72,6 +73,9 @@ public actor Supervisor {
     ///   - readinessDelayNanoseconds: Delay between readiness polls. Defaults to
     ///     250 ms.
     ///   - now: The clock, injectable so uptime and CPU rates are assertable.
+    ///   - autobumpLock: When set, Ollama is left alone (never restarted, booted out or
+    ///     relaunched, so its plist is never rewritten) while an autobump lock is live. The
+    ///     app passes the real one; nil (the default) never stands back.
     public init(
         specs: [ServiceSpec] = ServiceSpec.defaults,
         runner: ServiceRunner = ProcessServiceRunner(),
@@ -80,7 +84,8 @@ public actor Supervisor {
         maxRestarts: Int = 3,
         readinessAttempts: Int = 20,
         readinessDelayNanoseconds: UInt64 = 250_000_000,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        autobumpLock: AutobumpLock? = nil
     ) {
         services = specs.map(\.service)
         self.specs = Dictionary(specs.map { ($0.service, $0) }) { first, _ in first }
@@ -91,6 +96,7 @@ public actor Supervisor {
         self.readinessAttempts = readinessAttempts
         self.readinessDelayNanoseconds = readinessDelayNanoseconds
         self.now = now
+        self.autobumpLock = autobumpLock
     }
 
     /// The current lifecycle state of a service (`.stopped` if unmanaged).
@@ -171,6 +177,11 @@ public actor Supervisor {
     ///
     /// - Parameter service: The service to stop.
     public func stop(_ service: ManagedService) {
+        // A held service is autobump's: no terminate, no bootout. The state says why.
+        if isHeldByAutobump(service) {
+            states[service] = .heldByAutobump
+            return
+        }
         processes[service]?.terminate()
         processes[service] = nil
         // An adopted external service has no process here to terminate; dropping the
@@ -193,6 +204,11 @@ public actor Supervisor {
     ///
     /// - Parameter service: The service to restart.
     public func restart(_ service: ManagedService) async {
+        // Held: stop() would boot the agent out and start() would not bring it back.
+        if isHeldByAutobump(service) {
+            states[service] = .heldByAutobump
+            return
+        }
         stop(service)
         await start(service)
     }
@@ -216,7 +232,10 @@ public actor Supervisor {
     /// A service that exhausts its restart budget is left `failed` and no longer
     /// retried by this tick.
     public func checkHealth() async {
-        for service in services where states[service] == .running {
+        for service in services where states[service] == .running || states[service] == .heldByAutobump {
+            if await standBackForAutobump(service) {
+                continue
+            }
             // An adopted external service owns no process: re-probe its endpoint
             // instead of a process, and flip it to stopped if the external instance
             // went away (its own supervisor will bring it back; this one does not own
@@ -272,6 +291,10 @@ public actor Supervisor {
             surfacedRestarts[service] = 0
         }
         if states[service] == .running || states[service] == .starting {
+            return
+        }
+        if isHeldByAutobump(service) {
+            states[service] = .heldByAutobump
             return
         }
 
@@ -394,6 +417,35 @@ public actor Supervisor {
             return readinessAttempts
         }
         return max(1, Int((spec.readinessTimeout / pollSeconds).rounded(.up)))
+    }
+
+    /// Autobump owns Ollama while its lock is live: it stops the agent for a measurement window
+    /// and kickstarts it to switch versions. Restarting here would bootout and rewrite the plist
+    /// under it, so the tick stands back without spending restart budget. Returns true when the
+    /// tick should skip this service.
+    private func standBackForAutobump(_ service: ManagedService) async -> Bool {
+        if isHeldByAutobump(service) {
+            states[service] = .heldByAutobump
+            return true
+        }
+        guard states[service] == .heldByAutobump else {
+            return false
+        }
+        // The lock is gone or stale: the normal path resumes with a fresh budget.
+        restartCounts[service] = 0
+        if processes[service] == nil, !external.contains(service) {
+            // Held before it ever launched (an operator start during the hold): honor that
+            // start now, which adopts an Ollama autobump left running or launches one.
+            states[service] = .stopped
+            await start(service, resetBudget: false)
+            return true
+        }
+        states[service] = .running
+        return false
+    }
+
+    private func isHeldByAutobump(_ service: ManagedService) -> Bool {
+        service == .ollama && autobumpLock?.isHeld() == true
     }
 
     private func isHealthy(_ service: ManagedService) async -> Bool {

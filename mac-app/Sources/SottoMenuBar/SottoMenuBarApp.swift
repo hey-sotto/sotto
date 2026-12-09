@@ -85,7 +85,8 @@ struct SottoMenuBarApp: App {
     /// snapshot of it.
     private static let supervisor = Supervisor(
         specs: ServiceSpec.defaults(configuration: settingsStore.load().serviceConfiguration),
-        runner: LaunchdServiceRunner() // durable launchd agents; app is their controller
+        runner: LaunchdServiceRunner(), // durable launchd agents; app is their controller
+        autobumpLock: AutobumpLock() // stand back from Ollama while engine autobump holds a lock
     )
 
     /// Compares the model engine with the version sotto is tested with. The pin comes from

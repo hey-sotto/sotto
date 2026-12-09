@@ -105,6 +105,10 @@ public struct MeterAppearance: Equatable, Sendable {
         case .failed:
             color = SottoColor.peach
             isAnimated = false
+        case .heldByAutobump:
+            // Waiting on purpose, not in trouble: amber without motion.
+            color = SottoColor.amber
+            isAnimated = false
         }
         load = cpuPercent.map { min(1, max(0, $0 / 100)) }
     }

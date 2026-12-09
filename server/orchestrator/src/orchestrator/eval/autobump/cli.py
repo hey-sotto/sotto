@@ -66,7 +66,11 @@ from orchestrator.eval.autobump.lock import OsProcInfo
 from orchestrator.eval.autobump.pinsites import COMPARISON_PATH
 from orchestrator.eval.autobump.pr import branch_name
 from orchestrator.eval.autobump.pr_text import NOTICE_CODES, render_notice
-from orchestrator.eval.autobump.probe import LoopbackProbe, sidecar_peer_id
+from orchestrator.eval.autobump.probe import (
+    LoopbackProbe,
+    resolve_orchestrator_endpoint,
+    sidecar_peer_id,
+)
 from orchestrator.eval.autobump.recover import recover
 from orchestrator.eval.autobump.runner import Runner, SubprocessRunner, minimal_environment
 from orchestrator.eval.autobump.services import (
@@ -120,7 +124,6 @@ EXIT_USAGE = 2
 
 STATE_DIR_NAME = "sotto-autobump"
 OLLAMA_URL = "http://127.0.0.1:11434"
-DEFAULT_ORCH_PORT = "8000"
 _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 OLLAMA_RELEASES = "https://api.github.com/repos/ollama/ollama/releases?per_page=50"
 RESOLVE_REASONS = frozenset({"switched", "weekly_clean"})
@@ -470,8 +473,6 @@ def build_runtime(environ: Mapping[str, str] | None = None) -> Runtime:
         run=run,
         recommended_model=lambda: recommended_from(repo_dir, run),
     )
-    port = environ.get("SOTTO_ORCH_PORT", DEFAULT_ORCH_PORT)
-    port = port if port.isdigit() else DEFAULT_ORCH_PORT
 
     def make_github(token: Secret | None) -> GitHub:
         if token is None:
@@ -502,9 +503,7 @@ def build_runtime(environ: Mapping[str, str] | None = None) -> Runtime:
             python=_uv_command(),
         )
 
-    socket = environ.get("SOTTO_SIDECAR_SOCKET") or str(
-        home / "Library" / "Application Support" / "SOTTO" / "run" / "iroh.sock"
-    )
+    port, socket = resolve_orchestrator_endpoint(home, environ)
     return Runtime(
         env=env,
         repo_dir=repo_dir,
@@ -512,7 +511,7 @@ def build_runtime(environ: Mapping[str, str] | None = None) -> Runtime:
         read_token=lambda: read_token(run),
         make_github=make_github,
         weekly_deps=weekly_deps,
-        probe=LoopbackProbe(f"http://127.0.0.1:{port}", peer_id=sidecar_peer_id(Path(socket))),
+        probe=LoopbackProbe(f"http://127.0.0.1:{port}", peer_id=sidecar_peer_id(socket)),
         ensure_clone=lambda: ensure_clone(run, repo_dir, environ.get("SOTTO_REPO", "")),
         bind_attention=attention.bind,
     )

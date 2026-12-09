@@ -8,6 +8,10 @@ Two lock files share one format: `run.lock` (taken by `run` and by `recover`) an
 owner's process `start_time` (so a reused pid is not mistaken for the owner), the `phase` and the
 hard `deadline`.
 
+The sotto Mac app reads both files to stand back from Ollama while one is live
+(`mac-app/Sources/Supervisor/AutobumpLock.swift`). Keep the file names, the directory
+(`state.default_state_dir`) and this format in step with that reader.
+
 This module only reads and writes lock files. It never kills a process and never deletes a lock
 it does not own. `recover` takes a stale lock over with `take_over_stale` and then `acquire`.
 
