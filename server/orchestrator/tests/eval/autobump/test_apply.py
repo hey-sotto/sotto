@@ -15,7 +15,8 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -23,14 +24,22 @@ import pytest
 from orchestrator.eval.autobump.anchor import load_memory
 from orchestrator.eval.autobump.apply import (
     ALLOWED_PATHS,
+    BASELINES_DIR,
     FOCUSED_TESTS,
     MEMORY_PATH,
+    ApplyResult,
+    _changed,
     apply_candidate,
     baseline_path,
 )
 from orchestrator.eval.autobump.config import weekly_models
 from orchestrator.eval.autobump.pinsites import COMPARISON_PATH, find_pin_hits, load_manifest
-from orchestrator.eval.autobump.runner import Runner, RunResult, SubprocessRunner
+from orchestrator.eval.autobump.runner import (
+    Runner,
+    RunResult,
+    SubprocessRunner,
+    minimal_environment,
+)
 from orchestrator.eval.baseline import from_json
 from orchestrator.eval.comparison_build import PINNED_ENGINE
 from orchestrator.eval.types import EvalReport
@@ -52,7 +61,8 @@ COPY_PREFIXES = (
     "scripts/eval_convert_reports.py",
     "scripts/prompt_notes_tune.py",
     "scripts/README-prompt-notes.md",
-    "docs/evaluations",
+    "docs/evaluations.html",
+    "docs/evaluations-methodology.html",
     ".gitignore",
     "CLAUDE.md",
     "deploy/CLAUDE.md",
@@ -69,12 +79,19 @@ CANDIDATE = _bump_patch(PINNED_ENGINE)
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-    )
+    """Run git with no global or system config and a fixed author (never the real HOME)."""
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(cwd),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
 
 
 @pytest.fixture(scope="module")
@@ -116,12 +133,26 @@ def child_env(checkout: Path, tmp_path: Path) -> dict[str, str]:
     }
 
 
-class _SkipPytest:
-    """Wrap a runner and pretend the focused tests passed (the real run has its own test)."""
+class _Wrapped:
+    """A runner over the real one with three hooks.
 
-    def __init__(self, inner: Runner) -> None:
-        self.inner = inner
-        self.calls: list[list[str]] = []
+    Arguments:
+        stub_pytest: Pretend the focused tests passed (the real run has its own test).
+        override: Return a result for an argv to replace the command, or None to run it.
+        after: Called with the argv once the real command has run.
+    """
+
+    def __init__(
+        self,
+        *,
+        stub_pytest: bool = True,
+        override: Callable[[Sequence[str]], RunResult | None] | None = None,
+        after: Callable[[Sequence[str]], None] | None = None,
+    ) -> None:
+        self.inner = SubprocessRunner(timeout=300)
+        self.stub_pytest = stub_pytest
+        self.override = override
+        self.after = after
 
     def __call__(
         self,
@@ -129,10 +160,14 @@ class _SkipPytest:
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
     ) -> RunResult:
-        self.calls.append(list(argv))
-        if "pytest" in argv:
+        if self.override is not None and (forced := self.override(argv)) is not None:
+            return forced
+        if self.stub_pytest and "pytest" in argv:
             return RunResult(0, "stubbed")
-        return self.inner(argv, cwd, env)
+        result = self.inner(argv, cwd, env)
+        if self.after is not None:
+            self.after(argv)
+        return result
 
 
 def _candidate(checkout: Path) -> tuple[dict[str, EvalReport], dict[str, int], dict[str, int]]:
@@ -146,28 +181,36 @@ def _candidate(checkout: Path) -> tuple[dict[str, EvalReport], dict[str, int], d
     return reports, peaks, manifest
 
 
-def _apply(checkout: Path, env: dict[str, str], run: Runner) -> tuple[object, dict, dict]:
-    reports, peaks, manifest = _candidate(checkout)
-    result = _apply_with(checkout, env, run, reports, peaks, manifest)
-    return result, peaks, manifest
-
-
-def _apply_with(checkout, env, run, reports, peaks, manifest):  # type: ignore[no-untyped-def]
-    return apply_candidate(
+def _apply(
+    checkout: Path,
+    env: Mapping[str, str] | None,
+    run: Runner,
+    *,
+    manifest: dict[str, int] | None = None,
+) -> tuple[ApplyResult, dict[str, int], dict[str, int]]:
+    reports, peaks, full_manifest = _candidate(checkout)
+    used = full_manifest if manifest is None else manifest
+    result = apply_candidate(
         checkout,
         version=CANDIDATE,
         reports=reports,
         peaks=peaks,
-        manifest=manifest,
+        manifest=used,
         run=run,
         python=(sys.executable,),
         env=env,
     )
+    return result, peaks, used
+
+
+def _porcelain(checkout: Path) -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain"], cwd=checkout, capture_output=True, text=True, check=True
+    ).stdout
 
 
 def test_changed_set_equals_allowlist(checkout: Path, child_env: dict[str, str]) -> None:
-    run = _SkipPytest(SubprocessRunner(timeout=300))
-    result, _peaks, manifest = _apply(checkout, child_env, run)
+    result, _peaks, manifest = _apply(checkout, child_env, _Wrapped())
     reports, _, _ = _candidate(checkout)
     assert result.build_error is None, result.failure
     assert result.verified, result.failure
@@ -176,61 +219,161 @@ def test_changed_set_equals_allowlist(checkout: Path, child_env: dict[str, str])
 
 
 def test_no_stale_pin_outside_exempt_paths(checkout: Path, child_env: dict[str, str]) -> None:
-    run = _SkipPytest(SubprocessRunner(timeout=300))
-    result, _peaks, _manifest = _apply(checkout, child_env, run)
+    result, _peaks, _manifest = _apply(checkout, child_env, _Wrapped())
     assert result.verified, result.failure
     assert find_pin_hits(checkout, PINNED_ENGINE) == {}
     comparison = json.loads((checkout / COMPARISON_PATH).read_text())
     assert comparison["pinned_engine"] == CANDIDATE
 
 
+def test_stale_pin_left_behind_fails_verification(
+    checkout: Path, child_env: dict[str, str]
+) -> None:
+    _, _, manifest = _candidate(checkout)
+    short = {k: v for k, v in manifest.items() if k != "CLAUDE.md"}
+    result, _peaks, _manifest = _apply(checkout, child_env, _Wrapped(), manifest=short)
+    assert not result.verified
+    assert result.failure is not None
+    assert "stale pin" in result.failure
+    assert "CLAUDE.md" in result.failure
+
+
 def test_results_pass_the_five_focused_tests(checkout: Path, child_env: dict[str, str]) -> None:
-    runner = SubprocessRunner(timeout=900)
-    result, _peaks, _manifest = _apply(checkout, child_env, runner)
+    result, _peaks, _manifest = _apply(checkout, child_env, SubprocessRunner(timeout=300))
     assert result.failure is None, result.failure
     assert result.verified
 
 
-def test_stray_edit_outside_allowlist_fails_verification(
+def test_failing_focused_tests_fail_verification_with_the_output(
     checkout: Path, child_env: dict[str, str]
 ) -> None:
-    inner = SubprocessRunner(timeout=300)
+    def fail_tests(argv: Sequence[str]) -> RunResult | None:
+        return RunResult(1, "FAILED test_drift.py::test_x") if "pytest" in argv else None
 
-    def sneaky(argv, cwd=None, env=None):  # type: ignore[no-untyped-def]
-        out = inner(argv, cwd, env)
+    result, _peaks, _manifest = _apply(checkout, child_env, _Wrapped(override=fail_tests))
+    assert not result.verified
+    assert result.failure is not None
+    assert "focused eval tests failed" in result.failure
+    assert "test_drift.py::test_x" in result.failure
+    assert result.changed
+
+
+def test_new_file_outside_allowlist_fails_verification(
+    checkout: Path, child_env: dict[str, str]
+) -> None:
+    def stray(argv: Sequence[str]) -> None:
         if "orchestrator.eval.pagegen" in argv:
             (checkout / "README.md").write_text("stray\n")
-        if "pytest" in argv:
-            return RunResult(0, "stubbed")
-        return out
 
-    result, _peaks, _manifest = _apply(checkout, child_env, sneaky)
+    result, _peaks, _manifest = _apply(checkout, child_env, _Wrapped(after=stray))
     assert not result.verified
     assert result.failure is not None
     assert "README.md" in result.failure
 
 
-def test_build_failure_is_reported_not_raised(checkout: Path, child_env: dict[str, str]) -> None:
-    inner = SubprocessRunner(timeout=300)
+def test_edit_to_tracked_file_outside_allowlist_fails_verification(
+    checkout: Path, child_env: dict[str, str]
+) -> None:
+    def stray(argv: Sequence[str]) -> None:
+        if "orchestrator.eval.pagegen" in argv:
+            with (checkout / "server/orchestrator/pyproject.toml").open("a") as handle:
+                handle.write("\n# stray\n")
 
-    def broken(argv, cwd=None, env=None):  # type: ignore[no-untyped-def]
-        if "orchestrator.eval.comparison_build" in argv:
-            return RunResult(1, "boom: no model can be recommended")
-        return inner(argv, cwd, env)
+    result, _peaks, _manifest = _apply(checkout, child_env, _Wrapped(after=stray))
+    assert not result.verified
+    assert result.failure is not None
+    assert "server/orchestrator/pyproject.toml" in result.failure
 
-    result, _peaks, _manifest = _apply(checkout, child_env, broken)
+
+@pytest.mark.parametrize(
+    "marker",
+    ["comparison_build", "eval_convert_reports", "orchestrator.eval.pagegen"],
+)
+def test_a_failing_build_step_is_reported_not_raised(
+    checkout: Path, child_env: dict[str, str], marker: str
+) -> None:
+    def broken(argv: Sequence[str]) -> RunResult | None:
+        return RunResult(1, "boom: step broke") if any(marker in a for a in argv) else None
+
+    result, _peaks, _manifest = _apply(checkout, child_env, _Wrapped(override=broken))
     assert not result.verified
     assert result.build_error is not None
     assert "boom" in result.build_error
-    assert result.rebuilt_recommended is None
+    assert result.failure == result.build_error
+    assert "server/orchestrator/eval/autobump/memory.json" not in result.changed
+    assert result.changed
+    if marker == "comparison_build":
+        assert result.rebuilt_recommended is None
+    else:
+        assert result.rebuilt_recommended is not None
+
+
+def test_a_guide_without_the_published_state_markers_is_reported(
+    checkout: Path, child_env: dict[str, str]
+) -> None:
+    guide = checkout / "server/orchestrator/src/orchestrator/eval/CLAUDE.md"
+    text = guide.read_text(encoding="utf-8")
+    guide.write_text(text.replace("<!-- autobump:published-state -->", ""), encoding="utf-8")
+    result, _peaks, _manifest = _apply(checkout, child_env, _Wrapped())
+    assert not result.verified
+    assert result.build_error is not None
+    assert "published state refresh failed" in result.build_error
+
+
+def test_unreadable_comparison_is_reported_not_raised(
+    checkout: Path, child_env: dict[str, str]
+) -> None:
+    comparison = checkout / COMPARISON_PATH
+    reports, peaks, manifest = _candidate(checkout)
+
+    def attempt() -> ApplyResult:
+        return apply_candidate(
+            checkout,
+            version=CANDIDATE,
+            reports=reports,
+            peaks=peaks,
+            manifest=manifest,
+            run=_Wrapped(),
+            python=(sys.executable,),
+            env=child_env,
+        )
+
+    comparison.write_text("{not json", encoding="utf-8")
+    result = attempt()
+    assert not result.verified
+    assert result.failure is not None
+    assert result.build_error is None
+    comparison.unlink()
+    result = attempt()
+    assert not result.verified
+    assert result.failure is not None
+
+
+def test_unwritable_baseline_directory_is_reported_not_raised(
+    checkout: Path, child_env: dict[str, str]
+) -> None:
+    reports, peaks, manifest = _candidate(checkout)
+    shutil.rmtree(checkout / BASELINES_DIR)
+    result = apply_candidate(
+        checkout,
+        version=CANDIDATE,
+        reports=reports,
+        peaks=peaks,
+        manifest=manifest,
+        run=_Wrapped(),
+        python=(sys.executable,),
+        env=child_env,
+    )
+    assert not result.verified
+    assert result.failure is not None
+    assert result.build_error is None
 
 
 def test_empty_memory_json_is_seeded_with_every_measured_peak(
     checkout: Path, child_env: dict[str, str]
 ) -> None:
     assert load_memory(checkout / MEMORY_PATH) == {}
-    run = _SkipPytest(SubprocessRunner(timeout=300))
-    result, peaks, _manifest = _apply(checkout, child_env, run)
+    result, peaks, _manifest = _apply(checkout, child_env, _Wrapped())
     assert result.verified, result.failure
     memory = json.loads((checkout / MEMORY_PATH).read_text())
     assert memory["engine"] == CANDIDATE
@@ -238,9 +381,130 @@ def test_empty_memory_json_is_seeded_with_every_measured_peak(
     assert load_memory(checkout / MEMORY_PATH) == peaks
 
 
-def test_subprocess_runner_reports_timeout_and_missing_program(tmp_path: Path) -> None:
-    runner = SubprocessRunner(timeout=0.5)
-    slow = runner([sys.executable, "-c", "import time; time.sleep(5)"], tmp_path, {"PATH": ""})
-    assert slow.returncode == 124
-    missing = runner(["definitely-not-a-program"], tmp_path, {"PATH": ""})
-    assert missing.returncode == 127
+@pytest.mark.parametrize("seed", ["{}", '{"engine": "0.1.0"}'])
+def test_memory_without_models_is_a_valid_seed(
+    checkout: Path, child_env: dict[str, str], seed: str
+) -> None:
+    (checkout / MEMORY_PATH).write_text(seed, encoding="utf-8")
+    _git(checkout, "commit", "-q", "-am", "seed")
+    result, peaks, _manifest = _apply(checkout, child_env, _Wrapped())
+    assert result.verified, result.failure
+    assert load_memory(checkout / MEMORY_PATH) == peaks
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["{not json", "[]", '{"models": []}', '{"models": {"a": -1}}', '{"models": {"a": true}}'],
+)
+def test_corrupt_memory_json_fails_loudly_and_leaves_the_tree_alone(
+    checkout: Path, child_env: dict[str, str], bad: str
+) -> None:
+    (checkout / MEMORY_PATH).write_text(bad, encoding="utf-8")
+    _git(checkout, "commit", "-q", "-am", "corrupt")
+    result, _peaks, _manifest = _apply(checkout, child_env, _Wrapped())
+    assert not result.verified
+    assert result.failure is not None
+    assert "memory.json" in result.failure
+    assert (checkout / MEMORY_PATH).read_text(encoding="utf-8") == bad
+    assert _porcelain(checkout) == ""
+
+
+def test_existing_memory_entries_are_kept_and_updated(
+    checkout: Path, child_env: dict[str, str]
+) -> None:
+    reports, _, _ = _candidate(checkout)
+    first = sorted(reports)[0]
+    (checkout / MEMORY_PATH).write_text(
+        json.dumps({"engine": "0.1.0", "models": {first: 1, "other:tag": 7}}), encoding="utf-8"
+    )
+    _git(checkout, "commit", "-q", "-am", "memory")
+    result, peaks, _manifest = _apply(checkout, child_env, _Wrapped())
+    assert result.verified, result.failure
+    assert load_memory(checkout / MEMORY_PATH) == {**peaks, "other:tag": 7}
+
+
+def test_env_none_does_not_leak_the_process_environment(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOTTO_TEST_SECRET_TOKEN", "hunter2")
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    seen: list[Mapping[str, str] | None] = []
+
+    def spy(argv: Sequence[str], cwd: Path | None = None, env: Mapping[str, str] | None = None):
+        seen.append(env)
+        return RunResult(1, "stop")
+
+    apply_candidate(
+        checkout,
+        version=CANDIDATE,
+        reports=_candidate(checkout)[0],
+        peaks={},
+        manifest=_candidate(checkout)[2],
+        run=spy,
+        python=(sys.executable,),
+    )
+    assert seen
+    for env in seen:
+        assert env is not None
+        assert "SOTTO_TEST_SECRET_TOKEN" not in env
+        assert env.get("UV_OFFLINE") == "1"
+        assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
+def test_changed_handles_renames_and_untracked_files(tmp_path: Path) -> None:
+    porcelain = "R  new.txt\0old.txt\0 M edited.txt\0?? fresh.txt\0"
+
+    def fake(argv: Sequence[str], cwd: Path | None = None, env: Mapping[str, str] | None = None):
+        return RunResult(0, porcelain)
+
+    assert _changed(tmp_path, fake, {}) == ["edited.txt", "fresh.txt", "new.txt"]
+
+
+def test_changed_raises_when_git_status_fails(tmp_path: Path) -> None:
+    def fake(argv: Sequence[str], cwd: Path | None = None, env: Mapping[str, str] | None = None):
+        return RunResult(128, "fatal: not a git repository")
+
+    with pytest.raises(RuntimeError, match="git status failed"):
+        _changed(tmp_path, fake, {})
+
+
+def test_subprocess_runner_reports_missing_program_and_bad_argv(tmp_path: Path) -> None:
+    runner = SubprocessRunner(timeout=5)
+    assert runner(["definitely-not-a-program"], tmp_path, {"PATH": ""}).returncode == 127
+    assert runner([], tmp_path, {}).returncode == 127
+    assert runner(["bad\0arg"], tmp_path, {"PATH": os.environ["PATH"]}).returncode == 127
+
+
+def test_subprocess_runner_timeout_kills_a_grandchild_holding_the_pipe(tmp_path: Path) -> None:
+    runner = SubprocessRunner(timeout=1.0, kill_grace=1.0)
+    script = "echo started; (sleep 30; echo late) & wait"
+    started = time.monotonic()
+    result = runner(["/bin/sh", "-c", script], tmp_path, {"PATH": os.environ["PATH"]})
+    elapsed = time.monotonic() - started
+    assert result.timed_out
+    assert result.returncode == 124
+    assert "started" in result.output
+    assert "late" not in result.output
+    assert elapsed < 10
+
+
+def test_subprocess_runner_normal_run_is_not_timed_out(tmp_path: Path) -> None:
+    result = SubprocessRunner(timeout=10)(
+        ["/bin/sh", "-c", "echo out; echo err >&2; exit 3"], tmp_path, {"PATH": os.environ["PATH"]}
+    )
+    assert (result.returncode, result.timed_out) == (3, False)
+    assert "out" in result.output
+    assert "err" in result.output
+
+
+def test_subprocess_runner_does_not_inherit_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOTTO_TEST_SECRET_TOKEN", "hunter2")
+    runner = SubprocessRunner(timeout=10)
+    probe = ["/bin/sh", "-c", "echo token=${SOTTO_TEST_SECRET_TOKEN-unset}"]
+    explicit = runner(probe, tmp_path, {"PATH": os.environ["PATH"]})
+    assert "token=unset" in explicit.output
+    default = runner(probe, tmp_path)
+    assert "token=unset" in default.output
+    assert "SOTTO_TEST_SECRET_TOKEN" not in minimal_environment()
