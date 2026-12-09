@@ -12,6 +12,7 @@ Free text from logs is never accepted.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -20,16 +21,32 @@ from .guards import CODES, GuardResult, Tripped
 
 WITHHELD = "[withheld]"
 
-_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
-_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+\-]{0,79}$")
-_FRACTION = re.compile(r"^\d+/\d+$")
-_HOSTISH = re.compile(r"\.(local|lan|internal|home|corp)(\b|$)", re.IGNORECASE)
-_NOTICE = re.compile(r"^[A-Za-z0-9 ._:/>+\-]{1,200}$")
-_NOTICE_BAD = re.compile(r"/Users/|/home/|\.\./|localhost|://", re.IGNORECASE)
+_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+_SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._:+\-]*"
+# A model tag or identifier: up to three segments joined by single slashes (for example
+# `hf.co/org/name`). No leading slash, no `..`, no `//`, no `~`, no whitespace, no `@`.
+_TOKEN = re.compile(rf"{_SEGMENT}(?:/{_SEGMENT}){{0,2}}")
+_TOKEN_MAX = 80
+_FRACTION = re.compile(r"[0-9]+/[0-9]+")
+_HOSTISH = re.compile(
+    r"\blocalhost\b|\.(local|lan|internal|home|corp|com|net|org|io|dev|app|ts\.net)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_NOTICE = re.compile(r"[A-Za-z0-9 ._:/>+\-]{1,200}")
+# A notice may hold a slash only inside a name (`hf.co/org/m`, `dim/task`), never at a word
+# start (an absolute path), and never as a known top-level directory name.
+_NOTICE_BAD = re.compile(
+    r"(?:^|\s)/"
+    r"|(?:^|[\s:])(?:Users|home|Volumes|private|tmp|var|etc|opt|usr|Library|root|mnt|srv)/"
+    r"|\.\.|//|~|localhost|://",
+    re.IGNORECASE,
+)
 
 REVIEW_LABEL = "autobump:needs-review"
-# Built in two parts because `test_single_model_vocabulary` bans the substring of the removed
-# router alias, which is a prefix of this command's name.
+# Built in two parts because `test_single_model_vocabulary` bans the router alias prefix
+# ("sotto", a hyphen, "auto"), which also starts this command's name. Once that pattern gains a
+# negative lookahead for "bump", write the name whole and delete this split. Other modules
+# import `CLI` from here.
 CLI = "sotto-" + "autobump"
 
 
@@ -66,34 +83,72 @@ class MemoryRow:
 
 
 def _version(value: str) -> str:
-    if not _VERSION.match(value):
+    """Return `value` when it is a plain `X.Y.Z` version, else raise.
+
+    Arguments:
+        value: The candidate version string.
+
+    Returns:
+        The same string.
+
+    Raises:
+        ValueError: If it is anything but three dot-separated digit groups.
+    """
+    if not _VERSION.fullmatch(value):
         raise ValueError(f"not a plain version: {value!r}")
     return value
 
 
 def _token(value: object) -> str:
-    """Return a string value only when it is a plain token, else the withheld marker."""
+    """Return a value as public text only when it is plain, else the withheld marker.
+
+    Strings pass only as a model-tag style token or a digit fraction. Host names are caught
+    best effort (known suffixes and `localhost`); a bare single-label host cannot be told apart
+    from a tag, so callers must pass typed values, never log text. Dimension names and tags
+    contain no spaces.
+
+    Arguments:
+        value: A typed value from a guard detail or a row.
+
+    Returns:
+        The text to place in the output.
+    """
     if isinstance(value, bool):
         return "yes" if value else "no"
     if isinstance(value, int | float):
         return _number(value)
     text = str(value)
-    if (_TOKEN.match(text) and not _HOSTISH.search(text)) or _FRACTION.match(text):
+    plain = len(text) <= _TOKEN_MAX and not _HOSTISH.search(text) and ".." not in text
+    if plain and (_TOKEN.fullmatch(text) or _FRACTION.fullmatch(text)):
         return text
     return WITHHELD
 
 
 def _number(value: float) -> str:
+    """Format a number, withholding a non-finite one.
+
+    Arguments:
+        value: An int or float.
+
+    Returns:
+        Its text, or the withheld marker for nan and infinity.
+    """
     if isinstance(value, int):
         return str(value)
+    if not math.isfinite(value):
+        return WITHHELD
     return repr(round(value, 4))
 
 
 def _percent(rate: float | None) -> str:
-    return "none" if rate is None else f"{rate * 100:.1f}%"
+    """Format a 0 to 1 rate as a percentage, or `none`."""
+    if rate is None:
+        return "none"
+    return f"{rate * 100:.1f}%" if math.isfinite(rate) else WITHHELD
 
 
 def _gib(value: int | None) -> str:
+    """Format a byte count as GiB, or `none`."""
     return "none" if value is None else f"{value / 2**30:.2f} GiB"
 
 
@@ -135,11 +190,13 @@ if set(REASONS) != set(CODES):  # pragma: no cover - import-time guard against d
 
 
 def _detail_text(trip: Tripped) -> str:
+    """Render a trip's typed detail as `key=value` pairs."""
     parts = [f"{_token(k)}={_token(v)}" for k, v in sorted(trip.detail.items())]
     return ", ".join(parts)
 
 
 def _trip_line(trip: Tripped) -> str:
+    """Render one tripped guard as a list line with its reason and typed figures."""
     code = trip.code if trip.code in REASONS else WITHHELD
     reason = REASONS.get(trip.code, "A guard tripped for a reason this template does not know.")
     model = _token(trip.model) if trip.model else "(none)"
@@ -149,10 +206,14 @@ def _trip_line(trip: Tripped) -> str:
 
 
 def _notice_lines(notices: list[str]) -> list[str]:
+    """Render typed notices as list lines, withholding any that is not plain text."""
     lines = []
     for notice in notices:
         ok = (
-            _NOTICE.match(notice) and not _NOTICE_BAD.search(notice) and not _HOSTISH.search(notice)
+            _NOTICE.fullmatch(notice)
+            and not _NOTICE_BAD.search(notice)
+            and not _HOSTISH.search(notice)
+            and ">" not in notice.replace("->", "")
         )
         lines.append(f"- {notice if ok else WITHHELD}")
     return lines
@@ -184,6 +245,7 @@ def render_tripped_comment(guards: GuardResult) -> str:
 
 
 def _results_table(results: list[ModelRow]) -> list[str]:
+    """Render the results as a markdown table."""
     lines = ["| model | pass rate | previous | verdict |", "|---|---|---|---|"]
     for r in results:
         lines.append(
@@ -194,6 +256,7 @@ def _results_table(results: list[ModelRow]) -> list[str]:
 
 
 def _memory_table(memory: list[MemoryRow]) -> list[str]:
+    """Render peak memory as a markdown table."""
     lines = ["| model | peak | reference |", "|---|---|---|"]
     for m in memory:
         lines.append(f"| {_token(m.model)} | {_gib(m.peak_bytes)} | {_gib(m.reference_bytes)} |")
@@ -202,6 +265,10 @@ def _memory_table(memory: list[MemoryRow]) -> list[str]:
 
 def _fill_template(template: str, bodies: dict[str, list[str]]) -> str:
     """Replace each `## Heading` section's content, keeping headings and the checklist."""
+    present = {ln[3:].strip() for ln in template.splitlines() if ln.startswith("## ")}
+    missing = set(bodies) - present
+    if missing:
+        raise ValueError(f"template has no section: {sorted(missing)}")
     out: list[str] = []
     heading = ""
     for line in template.splitlines():
@@ -247,7 +314,7 @@ def render_pr_body(
         *_results_table(results),
     ]
     if guards.passed:
-        summary += ["", "All four guards passed."]
+        summary += ["", "All guards passed."]
     else:
         summary += [
             "",

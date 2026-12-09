@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 from datetime import date
 from pathlib import Path
@@ -29,7 +30,7 @@ TEMPLATE = (REPO_ROOT / ".github" / "pull_request_template.md").read_text(encodi
 
 FORBIDDEN = re.compile(
     r"/Users/|/home/|\.local\b|localhost|\.lan\b|://[^ ]*@|ghp_|github_pat_|Co-Authored|"
-    r"Claude|Generated with|—",
+    r"Claude|Generated with|\u2014",
     re.IGNORECASE,
 )
 
@@ -47,14 +48,20 @@ def _codes_in_guards_source() -> set[str]:
     tree = ast.parse(Path(guards_module.__file__).read_text(encoding="utf-8"))
     found: set[str] = set()
     for node in ast.walk(tree):
-        if (
+        if not (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "Tripped"
-            and len(node.args) >= 3
-            and isinstance(node.args[2], ast.Constant)
         ):
-            found.add(node.args[2].value)
+            continue
+        code = node.args[2] if len(node.args) >= 3 else None
+        for kw in node.keywords:
+            if kw.arg == "code":
+                code = kw.value
+        assert isinstance(code, ast.Constant) and isinstance(code.value, str), (
+            f"Tripped call at line {node.lineno} must pass its code as a string literal"
+        )
+        found.add(code.value)
     return found
 
 
@@ -69,7 +76,7 @@ def test_every_guard_failure_has_a_rendered_reason() -> None:
         text = render_tripped_comment(GuardResult(False, [trip], []))
         assert "gemma4:e4b" in text
         assert code in text
-        assert "no reason" not in text.lower()
+        assert "does not know" not in text
         # A real sentence follows the code, not just the bare code.
         line = next(ln for ln in text.splitlines() if code in ln)
         assert len(line.split()) > 6, line
@@ -124,45 +131,213 @@ def test_version_must_be_typed() -> None:
         render_pr_body("../x", ROWS, GuardResult(True, [], []), MEMORY, TEMPLATE)
 
 
-def test_no_home_path_or_host_name_in_any_template() -> None:
-    evil = "/Users/someone/secret.local"
-    trips = [
-        Tripped(
-            1,
-            evil,
-            code,
-            {"dimension": evil, "against": "http://user:pw@localhost/x", "n": 3, "r": 0.5},
-        )
-        for code in CODES
-    ]
-    result = GuardResult(False, trips, [f"verdict changed: {evil}", "task down 4 draws: a b/c"])
-    rows = [ModelRow(model=evil, pass_rate=0.5, previous=0.6, verdict=evil)]
-    mem = [MemoryRow(model=evil, peak_bytes=1, reference_bytes=2)]
+EVENTS = (
+    "download_failed",
+    "engine_start_failed",
+    "suite_failed",
+    "deadline",
+    "restart_failed",
+    "verification_failed",
+    "push_pending",
+)
+
+ADVERSARIAL = {
+    "mention": "@octocat",
+    "mention_inline": "gemma4@octocat",
+    "backtick": "a`b",
+    "html": "<img src=x onerror=alert(1)>",
+    "markdown_link": "[x](http://evil.example)",
+    "pipe": "a | b",
+    "newline": "tag\nInjected line",
+    "trailing_newline": "tag\n",
+    "hostname": "mac-mini.example.com",
+    "dot_local": "mac-mini.local",
+    "localhost": "localhost",
+    "home_path": "/Users/someone/secret",
+    "linux_home": "/home/someone/x",
+    "tilde": "~/secret",
+    "windows_path": "C:\\Users\\someone\\x",
+    "url_creds": "https://user:pw@host/x",
+    "dotdot": "a/../b",
+}
+
+# Pieces of the adversarial values that must never appear in any output.
+LEAKS = (
+    "octocat",
+    "onerror",
+    "evil.example",
+    "Injected",
+    "example.com",
+    ".local",
+    "localhost",
+    "someone",
+    "C:\\",
+    "~/",
+    "://",
+    "../",
+    "pw@",
+    "](",
+)
+# Characters the fixed templates already use; an adversarial value must not add any.
+STRUCTURAL = "@`<>|"
+
+
+def _render_all(value: str) -> list[str]:
+    """Render every public template that takes a string, with `value` in each string slot."""
+    trip = Tripped(1, value, "overall_drop", {value: value, "dimension": value, "against": value})
+    result = GuardResult(False, [trip], [value, f"verdict changed: {value}"])
+    rows = [ModelRow(model=value, pass_rate=0.5, previous=0.6, verdict=value)]
+    mem = [MemoryRow(model=value, peak_bytes=1, reference_bytes=2)]
     outputs = [
         render_pr_body("0.40.22", rows, result, mem, TEMPLATE),
         render_commit_message("0.40.22", rows),
         render_tripped_comment(result),
-        render_reminder(date(2027, 1, 2)),
     ]
     outputs += [
-        render_issue_comment(
-            event, version="0.40.22", model=evil, check=evil, attempts=2, urgent=True
-        )
-        for event in (
-            "download_failed",
-            "engine_start_failed",
-            "suite_failed",
-            "deadline",
-            "restart_failed",
-            "verification_failed",
-            "push_pending",
-        )
+        render_issue_comment(e, version="0.40.22", model=value, check=value, attempts=2)
+        for e in EVENTS
     ]
+    return outputs
+
+
+@pytest.mark.parametrize("name", sorted(ADVERSARIAL))
+def test_adversarial_value_never_reaches_public_text(name: str) -> None:
+    value = ADVERSARIAL[name]
+    baseline = _render_all("m")
+    outputs = _render_all(value)
+    for text, plain in zip(outputs, baseline, strict=True):
+        for leak in LEAKS:
+            assert leak not in text, (name, leak, text)
+        for ch in STRUCTURAL:
+            assert text.count(ch) <= plain.count(ch), (name, ch, text)
+        assert text.count("\n") <= plain.count("\n"), (name, text)
+        assert not FORBIDDEN.search(text), (name, text)
+
+
+def test_no_bare_at_login_in_any_output() -> None:
+    for text in _render_all("@octocat") + _render_all("x @octocat"):
+        assert "@" not in text
+
+
+def test_fixed_templates_hold_no_forbidden_text() -> None:
+    outputs = [render_reminder(date(2027, 1, 2))]
+    outputs += [render_issue_comment(e, version="0.40.22", model="m", check="c") for e in EVENTS]
+    outputs.append(render_commit_message("0.40.22", ROWS))
+    outputs.append(render_pr_body("0.40.22", ROWS, GuardResult(True, [], []), MEMORY, TEMPLATE))
     for text in outputs:
         assert not FORBIDDEN.search(text), text
-        assert "someone" not in text
-    # Safe values still appear.
-    assert "0.40.22" in outputs[1]
+        assert "@" not in text
+
+
+def _committed_tags() -> list[str]:
+    path = REPO_ROOT / "server/orchestrator/eval/comparison/v1/comparison.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    tags: list[str] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("model_tag"), str):
+                tags.append(node["model_tag"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(data)
+    return sorted(set(tags))
+
+
+def test_every_committed_model_tag_renders_unwithheld() -> None:
+    tags = _committed_tags()
+    assert "hf.co/badtheorylabs/BTL-4-Compact" in tags
+    assert len(tags) > 10
+    rows = [ModelRow(model=t, pass_rate=0.9, previous=0.9, verdict="ok") for t in tags]
+    mem = [MemoryRow(model=t, peak_bytes=1, reference_bytes=1) for t in tags]
+    trips = [Tripped(1, t, "overall_drop", {"dimension": "safety"}) for t in tags]
+    result = GuardResult(False, trips, [f"verdict missing: {t} candidate" for t in tags])
+    outputs = [
+        render_pr_body("0.40.22", rows, result, mem, TEMPLATE),
+        render_commit_message("0.40.22", rows),
+        render_tripped_comment(result),
+    ]
+    for text in outputs:
+        assert "[withheld]" not in text
+        for t in tags:
+            assert t in text
+
+
+@pytest.mark.parametrize(
+    "bad", ["/lead", "a//b", "a/../b", "~x", "a b", "a@b", "a|b", "a<b", "a:/b//c"]
+)
+def test_token_refuses_unsafe_shapes(bad: str) -> None:
+    rows = [ModelRow(model=bad, pass_rate=0.5, previous=None, verdict="ok")]
+    assert bad not in render_commit_message("0.40.22", rows)
+
+
+def test_trailing_newline_cannot_slip_through() -> None:
+    with pytest.raises(ValueError):
+        render_commit_message("0.40.22\n", ROWS)
+    with pytest.raises(ValueError):
+        render_pr_body("0.40.22\n", ROWS, GuardResult(True, [], []), MEMORY, TEMPLATE)
+    with pytest.raises(ValueError):
+        render_issue_comment("deadline", version="0.40.22\n")
+    # Unicode digits are not digits.
+    with pytest.raises(ValueError):
+        render_commit_message("\u0664.0.0", ROWS)
+    row = [ModelRow(model="gemma4:e4b\n", pass_rate=0.5, previous=None, verdict="ok")]
+    assert "gemma4:e4b\n" not in render_commit_message("0.40.22", row)
+    trip = Tripped(1, "m", "model_missing", {"missing": "3/4\n"})
+    assert "3/4\n" not in render_tripped_comment(GuardResult(False, [trip], ["task down 4\n"]))
+    text = render_tripped_comment(GuardResult(False, [trip], ["task down 4\n"]))
+    assert "[withheld]" in text
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "/opt/homebrew/bin/ollama",
+        "failed at /Volumes/x/y",
+        "see /private/tmp/z",
+        "in /tmp/x",
+        "at /var/folders/a",
+        "/etc/passwd",
+        "/Library/Caches",
+        "~/Library/Logs",
+        "path ~/x",
+        "dir opt/homebrew/bin",
+        "x: Users/someone/y",
+    ],
+)
+def test_notices_refuse_absolute_paths(notice: str) -> None:
+    text = render_tripped_comment(GuardResult(False, [], [notice]))
+    assert notice not in text
+    assert "[withheld]" in text
+
+
+def test_notices_keep_the_shapes_guards_emit() -> None:
+    notices = [
+        "verdict changed: hf.co/badtheorylabs/BTL-4-Compact ok -> weaker",
+        "task down 4 draws: gemma4:e4b safety/consent_x",
+        "task newly unstable: gemma4:e4b tool_args/t1",
+    ]
+    text = render_tripped_comment(GuardResult(False, [], notices))
+    assert "[withheld]" not in text
+    for n in notices:
+        assert n in text
+
+
+def test_non_finite_numbers_are_withheld() -> None:
+    row = [ModelRow(model="m", pass_rate=float("nan"), previous=float("inf"), verdict="ok")]
+    assert "nan" not in render_commit_message("0.40.22", row)
+    assert "inf" not in render_commit_message("0.40.22", row)
+    trip = Tripped(1, "m", "overall_drop", {"drop_points": float("nan")})
+    assert "nan" not in render_tripped_comment(GuardResult(False, [trip], []))
+
+
+def test_fill_template_requires_every_section() -> None:
+    with pytest.raises(ValueError):
+        render_pr_body("0.40.22", ROWS, GuardResult(True, [], []), MEMORY, "## Other\n\nx\n")
 
 
 def test_issue_comment_rejects_unknown_event_and_free_text() -> None:
