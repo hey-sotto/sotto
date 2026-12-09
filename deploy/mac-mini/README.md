@@ -127,7 +127,11 @@ it removes them when that is not set.
 
 The schedule keeps the switch out of the Sunday window. A manual `run --now` can open a
 window at any hour, so the switch also checks a lock that the window holds. The lock is
-the real safeguard.
+the real safeguard. It lives at `~/.local/state/sotto-autobump/run.lock`.
+
+Logs: each agent writes to `$SOTTO_HOME/logs/autobump-<weekly|tend|switch>.out.log` and
+`$SOTTO_HOME/logs/autobump-<weekly|tend|switch>.err.log`. The command logs to stderr, so read
+the `.err.log` first. launchd appends to these files and nothing rotates them.
 
 ### 6.2 The dedicated clone and disk use
 
@@ -137,29 +141,39 @@ clone is created on the first run from `SOTTO_REPO`. The run reads `config.json`
 clone once it exists, so a config change (including the kill switch) takes effect after the
 next fetch.
 
-Disk: discovery refuses to install below 5 GiB free (spec section 3, step 1). Each installed
-engine version takes its own copy of the binary and libraries, and the run keeps the live
-version, the previous one, and the newest candidate.
+Disk: the install step refuses to start below 5 GiB free. Each installed engine version takes
+its own copy of the binary and libraries, and the run keeps the live version, the previous one,
+and the newest candidate. The code caps one download at 2 GiB and the extracted tree at 6 GiB,
+so a first estimate is up to three versions at 6 GiB each, plus the staging download while it
+installs.
 
 - Clone and build output size: `____` (not measured yet). Measure once after the first run
   with `du -sh ~/.local/state/sotto-autobump`, and record the figure here.
 
 ### 6.3 Install the command
 
-1. Install the command from a checkout of the repository. The package declares the
+1. Check `git --version` on the mini. The command needs git 2.31 or newer and fails at the
+   push on an older one. The Xcode command line git is often older, so install a newer git
+   if the check fails.
+2. Install the command from a checkout of the repository. The package declares the
    `sotto-autobump` script, so `uv tool install` puts it in `~/.local/bin`. Confirm with
-   `sotto-autobump --help` (it exits 0).
-2. Put `uv` in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. The command looks for
+   `sotto-autobump --help` (it exits 0). The exact install command is not yet verified on the mini.
+3. Put `uv` in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. The command looks for
    `uv` at those absolute paths, because launchd agents run with a PATH that lacks them.
-3. In `sotto-mini.env`, set:
+4. In `sotto-mini.env`, set:
    - `SOTTO_AUTOBUMP=1`
    - `AUTOBUMP_BIN`, the absolute path from `command -v sotto-autobump`
    - `SOTTO_REPO`, the clone's source remote
-   - `SOTTO_ORCH_PORT`, only when the orchestrator is not on 8000
-   - `OLLAMA_BIN`, the engine link's `bin/ollama` (`~/.local/ollama/bin/ollama`), not a
-     versioned or Homebrew path
-4. Run `./install.sh` again.
-5. The live Ollama agent must exist at `~/Library/LaunchAgents/com.doyled-it.sotto.ollama.plist`.
+
+   Limitation: the autobump agents probe the orchestrator on port 8000. The plists pass only
+   `SOTTO_REPO` to the command, so setting `SOTTO_ORCH_PORT` in `sotto-mini.env` does not reach
+   them. A different orchestrator port is not supported by the agents today.
+
+   `OLLAMA_BIN` is not an autobump setting. The command does not read it. It matters here only
+   because the live Ollama agent must run the engine link (`~/.local/ollama/bin/ollama`), not a
+   versioned or Homebrew path.
+5. Run `./install.sh` again.
+6. The live Ollama agent must exist at `~/Library/LaunchAgents/com.doyled-it.sotto.ollama.plist`.
    Without it, a run exits 1 early.
 
 Exit codes for every subcommand: 0 for success and for quiet stand-downs (disabled, paused,
@@ -214,20 +228,37 @@ by putting the token on a command line.
 ### 6.5 The `paused` file
 
 The kill switch is `~/.local/state/sotto-autobump/paused`. While it exists, the weekly run,
-`tend` and the switch all exit at once and log why. The file records a reason code. These
-paths write it:
+`tend` and the switch all exit at once and log why. The file holds one reason code. These are
+all the codes, and what each one means:
 
-- `token_failure`: a 401, an expired token, or a missing expiry header.
-- `switch_failed` and `rollback_failed`: a switch that did not verify, or a rollback that
-  failed.
-- `manual`: a manual `sotto-autobump rollback`.
-- `restart_failed`: the agents would not restart after a measurement window.
-- `settings_mismatch` and `state_corrupt`: the weekly run refused to start.
+- `token_failure`: a 401, an expired token, a missing expiry header, or an unreadable keychain
+  item. Set the token (6.4) before clearing.
+- `manual`: a manual `sotto-autobump rollback`. The switch would otherwise move the link forward
+  again.
+- `restore_failed`: `recover` could not restore the live set. The orchestrator and sidecar may be
+  down, so the phone has no brain. The run lock stays in place.
+- `restart_failed`: the agents would not restart after a measurement window. The run lock stays
+  in place, in phase `restoring`.
+- `switch_failed`: a switch did not verify, and the switch rolled back or could not settle.
+- `rollback_failed`: a rollback did not verify.
+- `settings_mismatch`: the weekly run's suite settings differ from the reference baselines. Nothing
+  was stopped. Fix the settings or the baselines first.
+- `state_corrupt`: `state.json` cannot be read. Nothing was stopped. Check that the file parses as
+  JSON. It holds the shadow count and any pending merge, so do not delete it to clear the pause.
 
-To clear it, read the reason (`cat ~/.local/state/sotto-autobump/paused`), fix the cause, and
-delete the file. For a token failure, set the token first. After a manual rollback, clearing
-the file lets the switch move the link forward to the pin on `main` again, so decide what the
-pin should be before you clear it.
+To clear it:
+
+1. Read the reason: `cat ~/.local/state/sotto-autobump/paused`.
+2. Fix the cause.
+3. If the reason is `restore_failed` or `restart_failed`, or `run.lock` exists in
+   `~/.local/state/sotto-autobump/`, run `sotto-autobump recover` first. Check that the
+   orchestrator answers on port 8000 and that `/api/version` on port 11434 reports the link's
+   version. Do not clear `paused` before this, because the next run would start on a broken set.
+4. For `token_failure`, set the token first (6.4).
+5. Delete the file: `rm ~/.local/state/sotto-autobump/paused`.
+
+After a manual rollback, clearing the file lets the switch move the link forward to the pin on
+`main` again, so decide what the pin should be before you clear it.
 
 ### 6.6 Record the real release once, before enabling
 
@@ -283,20 +314,44 @@ address. Checked on `____`, result `____`.
 - `sotto-autobump recover`: repairs a window that crashed mid-run and restores the live set.
   It runs at login and before every run, so run it by hand only after a crash. Then confirm
   the orchestrator answers.
-- `sotto-autobump accept [--version X]`: run on a PR branch after its baselines are reviewed.
-  It writes `anchor.json` from the PR's baselines, commits it to the branch, and pushes. A
-  tripped PR needs this before a human merges it.
+- `sotto-autobump accept [--version X]`: run with exactly one open autobump PR (or name the
+  version with `--version`). It checks the branch out in its own worktree, so the current
+  directory does not matter. It writes `anchor.json` from the PR's baselines, commits it to the
+  branch, and pushes. A tripped PR needs this before a human merges it.
 - `sotto-autobump rollback`: repoints `~/.local/ollama` to the previous version, restarts
   Ollama and the orchestrator, verifies both, and writes `paused` (`manual`). It does not
   change `main`, so the pin still names the new version. Revert the pin PR or fix forward.
 - `sotto-autobump switch`: runs on the schedule. Run it by hand only when no lock or
   `paused` file is in the way.
 
-### 6.10 Scratch-link switch rehearsal (once)
+### 6.10 The first switch is the rehearsal
 
-The spec calls for one switch and one rollback on a scratch link before the shadow period. The
-command binds the live link (`~/.local/ollama`), so the scratch setup needs a manual step.
-How the scratch link is set up: `____`. Result of the switch and the rollback: `____`.
+There is no isolated rehearsal. The command binds the live link (`~/.local/ollama`), and launchctl
+acts on the real agents in the owner's GUI session. A scratch `HOME` would not help: it moves the
+link and state, but it still stops and restarts the real orchestrator and Ollama agents, and it
+lacks the keychain item.
+
+So the first switch that actually moves the pin is the rehearsal, and it runs under your
+supervision, on a quiet hour when the phone is not in use:
+
+1. Confirm the pin on `origin/main` is installed and measured. Check that `~/.local/ollama-<pin>/bin/ollama`
+   exists and that `state.json` records it as evaluated.
+2. Confirm no lock or pause is in the way: `ls ~/.local/state/sotto-autobump/` should show no
+   `run.lock`, `switch.lock` or `paused`.
+3. Run `sotto-autobump switch` by hand. Exit 0 means it switched and verified. Exit 0 with a
+   no-op reason means nothing was due. Exit 1 means it rolled back or failed.
+4. Watch these while it runs and after it finishes:
+   - `curl -s http://127.0.0.1:11434/api/version` reports the pin.
+   - `curl -s http://127.0.0.1:8000/health/ready` reports the recommended model `loaded`.
+   - `ls -l ~/.local/ollama` points at `ollama-<pin>`.
+   - The `.err.log` for the switch agent has no error lines.
+5. Then run `sotto-autobump rollback` once, to prove the way back. It exits 0 when it moved the
+   link and verified it. Repeat the same four checks, pointing at the previous version.
+6. `rollback` writes `paused` (`manual`). Clear it (6.5) only after you decide which version
+   the mini should run. Then run `sotto-autobump switch` again to get back to the pin.
+
+Record the result: date `____`, switch exit code `____`, rollback exit code `____`, anything
+unexpected `____`.
 
 ### 6.11 Shadow period (owner only, not enabled by this repository)
 
