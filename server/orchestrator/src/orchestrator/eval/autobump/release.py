@@ -18,7 +18,7 @@ from typing import Any
 # Confirm against the current release at build time (spec section 2).
 ASSET_NAME = "ollama-darwin.tgz"
 
-_TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+_TAG = re.compile(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", re.ASCII)
 _DIGEST = re.compile(r"sha256:([0-9a-fA-F]{64})")
 
 
@@ -52,28 +52,48 @@ def parse_version(tag: str) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
-def _candidate(release: dict[str, Any]) -> tuple[tuple[int, int, int], Candidate] | None:
+def _parse_published(value: object) -> datetime | None:
+    """Parse an ISO timestamp with an explicit offset to UTC, or None if absent or unusable."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None
+    return when.astimezone(UTC)
+
+
+def _candidate(release: object) -> tuple[tuple[int, int, int], Candidate] | None:
+    """Return the sort key and candidate for a qualifying release, or None.
+
+    A release that is malformed in any way (not a dict, bad timestamp, bad digest) is skipped.
+    """
+    if not isinstance(release, dict):
+        return None
     if release.get("draft") or release.get("prerelease"):
         return None
-    tag = str(release.get("tag_name", ""))
-    parsed = parse_version(tag)
-    published = release.get("published_at")
-    if parsed is None or not published:
+    tag = release.get("tag_name")
+    parsed = parse_version(tag) if isinstance(tag, str) else None
+    when = _parse_published(release.get("published_at"))
+    if parsed is None or when is None:
         return None
-    for asset in release.get("assets") or []:
-        if asset.get("name") != ASSET_NAME:
+    assets = release.get("assets")
+    for asset in assets if isinstance(assets, list) else []:
+        if not isinstance(asset, dict) or asset.get("name") != ASSET_NAME:
             continue
-        digest = _DIGEST.fullmatch(str(asset.get("digest") or ""))
+        digest = asset.get("digest")
+        match = _DIGEST.fullmatch(digest) if isinstance(digest, str) else None
         url = asset.get("browser_download_url")
-        if digest is None or not url:
+        if match is None or not isinstance(url, str) or not url:
             return None
-        when = datetime.fromisoformat(str(published).replace("Z", "+00:00")).astimezone(UTC)
-        return parsed, Candidate(tag[1:], when, str(url), digest.group(1).lower())
+        return parsed, Candidate(tag[1:], when, url, match.group(1).lower())
     return None
 
 
 def select_candidate(
-    releases: list[dict[str, Any]],
+    releases: list[Any],
     *,
     pin: str,
     now: datetime,
@@ -88,7 +108,12 @@ def select_candidate(
         now: The run time (timezone aware).
         min_age_days: Minimum days since publication.
         attempted: Versions already tried, which are skipped.
+
+    Raises:
+        ValueError: If `now` is timezone naive or `pin` is not `X.Y.Z`.
     """
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone aware")
     pinned = parse_version(f"v{pin}")
     if pinned is None:
         raise ValueError(f"pin is not X.Y.Z: {pin!r}")
