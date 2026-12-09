@@ -32,7 +32,8 @@ PauseReason = Literal[
     "switch_failed",
     "rollback_failed",
 ]
-PAUSE_REASONS: frozenset[str] = frozenset(get_args(PauseReason))
+PAUSE_REASON_CODES: tuple[str, ...] = get_args(PauseReason)
+PAUSE_REASONS: frozenset[str] = frozenset(PAUSE_REASON_CODES)
 
 
 class StateCorruptError(Exception):
@@ -98,13 +99,27 @@ _STATE_KEYS = {
     "token_expiry",
     "unpushed_result",
 }
-_SECRET_NAME = re.compile(r"token|secret|key|password|credential", re.IGNORECASE)
+_SECRET_WORDS = frozenset({"token", "secret", "password", "credential", "credentials", "apikey"})
+_KEY_QUALIFIERS = frozenset({"api", "private", "ssh", "secret", "access"})
+_WORD_SPLIT = re.compile(r"[_\-\s]+")
+
+
+def _secret_like(name: str) -> bool:
+    """Whether an unknown field name looks like it holds a secret (whole words only)."""
+    words = [w for w in _WORD_SPLIT.split(name.lower()) if w]
+    if _SECRET_WORDS.intersection(words):
+        return True
+    return any(
+        w == "key" and i > 0 and words[i - 1] in _KEY_QUALIFIERS for i, w in enumerate(words)
+    )
+
+
 _PR_KEY = re.compile(r"[1-9][0-9]*")
 
 
 def _split(raw: dict[str, Any], known: set[str]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Split a mapping into known fields and extras, dropping secret-looking extra names."""
-    extra = {k: v for k, v in raw.items() if k not in known and not _SECRET_NAME.search(k)}
+    extra = {k: v for k, v in raw.items() if k not in known and not _secret_like(k)}
     return {k: v for k, v in raw.items() if k in known}, extra
 
 
@@ -122,13 +137,17 @@ def _get_bool(raw: dict[str, Any], name: str) -> bool:
     return value
 
 
-def _get_int(raw: dict[str, Any], name: str, *, optional: bool = False) -> int | None:
-    value = raw.get(name, None if optional else 0)
-    if value is None and optional:
-        return None
+def _get_int(raw: dict[str, Any], name: str) -> int:
+    value = raw.get(name, 0)
     if not isinstance(value, int) or isinstance(value, bool):
         raise TypeError(f"field {name!r} must be an integer")
     return value
+
+
+def _get_optional_int(raw: dict[str, Any], name: str) -> int | None:
+    if raw.get(name) is None:
+        return None
+    return _get_int(raw, name)
 
 
 def _get_str(raw: dict[str, Any], name: str) -> str:
@@ -152,7 +171,7 @@ def _decode(raw: dict[str, Any]) -> State:
         installed[version] = InstalledInfo(
             checksum_ok=_get_bool(k, "checksum_ok"),
             evaluated=_get_bool(k, "evaluated"),
-            pr=_get_int(k, "pr", optional=True),
+            pr=_get_optional_int(k, "pr"),
             extra=e,
         )
     pending: dict[int, PendingMerge] = {}
@@ -177,14 +196,12 @@ def _decode(raw: dict[str, Any]) -> State:
     unpushed = known.get("unpushed_result")
     if unpushed is not None and not isinstance(unpushed, dict):
         raise TypeError("field 'unpushed_result' must be an object or null")
-    shadow = _get_int(known, "shadow_completed")
-    assert shadow is not None
     return State(
         attempted=dict(attempted),
         installed=installed,
         pending_merge=pending,
         agents_stopped=_get_bool(known, "agents_stopped"),
-        shadow_completed=shadow,
+        shadow_completed=_get_int(known, "shadow_completed"),
         token_expiry=token_expiry,
         unpushed_result=unpushed,
         extra=extra,
@@ -220,14 +237,17 @@ def _atomic_write(path: Path, text: str) -> None:
         parent.chmod(0o700)  # the umask may have narrowed the mode, never widened it
     fd, tmp = tempfile.mkstemp(dir=parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+        fd = -1  # the file object owns the descriptor now
+        with handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException:
-        with contextlib.suppress(OSError):
-            os.close(fd)
+        if fd >= 0:  # fdopen itself failed, so nothing else will close it
+            with contextlib.suppress(OSError):
+                os.close(fd)
         Path(tmp).unlink(missing_ok=True)
         raise
 

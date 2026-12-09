@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import stat
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator.eval.autobump.state import (
+    PAUSE_REASON_CODES,
     InstalledInfo,
     PendingMerge,
     State,
@@ -156,7 +158,7 @@ def test_wrong_types_raise_naming_the_field(
     (tmp_state_dir / "state.json").write_text(json.dumps(raw))
     with pytest.raises(StateCorruptError) as info:
         StateStore(tmp_state_dir).load()
-    assert field in str(info.value)
+    assert f"'{field}'" in str(info.value)
     assert str(tmp_state_dir / "state.json") in str(info.value)
 
 
@@ -250,3 +252,68 @@ def test_existing_dir_mode_is_left_alone(tmp_path: Path) -> None:
     target.chmod(0o755)
     StateStore(target).save(State())
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+
+def test_state_path_that_is_a_directory_raises_corrupt_error(tmp_state_dir: Path) -> None:
+    (tmp_state_dir / "state.json").mkdir()
+    with pytest.raises(StateCorruptError) as info:
+        StateStore(tmp_state_dir).load()
+    assert str(tmp_state_dir / "state.json") in str(info.value)
+
+
+@pytest.mark.parametrize("step", [None, "fsync", "replace"])
+def test_atomic_write_never_closes_a_descriptor_fdopen_already_closed(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, step: str | None
+) -> None:
+    closed: list[int] = []
+    real_close = os.close
+
+    def record(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(os, "close", record)
+    if step:
+        monkeypatch.setattr(os, step, boom)
+    with contextlib.suppress(OSError):
+        StateStore(tmp_state_dir).save(State())
+    assert closed == []
+
+
+def test_fdopen_failure_closes_the_descriptor_once(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[int] = []
+    real_close = os.close
+
+    def record(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(os, "close", record)
+    monkeypatch.setattr(os, "fdopen", boom)
+    with pytest.raises(OSError):
+        StateStore(tmp_state_dir).save(State())
+    assert len(closed) == 1
+
+
+def test_pause_reason_codes_are_exported() -> None:
+    assert "token_failure" in PAUSE_REASON_CODES
+    assert isinstance(PAUSE_REASON_CODES, tuple)
+
+
+def test_secret_filter_matches_whole_words_only(tmp_state_dir: Path) -> None:
+    path = tmp_state_dir / "state.json"
+    names = ["key_version", "monkey", "api_key", "apikey", "private-key", "auth_token"]
+    path.write_text(json.dumps(dict.fromkeys(names, 1)))
+    store = StateStore(tmp_state_dir)
+    store.save(store.load())
+    raw = json.loads(path.read_text())
+    assert {"key_version", "monkey"} <= raw.keys()
+    assert not {"api_key", "apikey", "private-key", "auth_token"} & raw.keys()
