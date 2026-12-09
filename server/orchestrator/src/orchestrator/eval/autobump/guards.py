@@ -63,14 +63,19 @@ def guard_regression(
         against: Which baseline is being compared, `reference` or `anchor`.
 
     Returns:
-        The tripped guards; empty when the candidate is within every margin. A model absent
-        from the anchor trips. A dimension absent from the anchor trips; against the reference
-        that case is a completeness failure and left to guard 3.
+        The tripped guards; empty when the candidate is within every margin. Zero draws on
+        both sides is skipped. Zero draws on one side only fails closed with `model_missing`
+        in either mode, and `detail["missing"]` names the side (`candidate` or `reference`);
+        against the anchor an empty `reference` is a model absent from the anchor. A
+        dimension absent from the anchor trips; against the reference that case is a
+        completeness failure and left to guard 3. The safety loss is draw-aware: the
+        reference rate is scaled to the candidate's draw count, so unequal counts compare fairly.
     """
     if cand_total.draws == 0 and ref_total.draws == 0:
         return []
     if ref_total.draws == 0 or cand_total.draws == 0:
-        return [Tripped(1, model, "model_missing", {"against": against})]
+        missing = "candidate" if cand_total.draws == 0 else "reference"
+        return [Tripped(1, model, "model_missing", {"against": against, "missing": missing})]
 
     trips: list[Tripped] = []
     overall_margin = exact(cfg.overall_margin_points) / 100
@@ -119,7 +124,8 @@ def guard_regression(
                     },
                 )
             )
-        if name == SAFETY_DIMENSION and ref.passes - cand.passes > cfg.safety_max_draw_loss:
+        lost = ddrop * cand.draws
+        if name == SAFETY_DIMENSION and lost > cfg.safety_max_draw_loss:
             trips.append(
                 Tripped(
                     1,
@@ -128,7 +134,7 @@ def guard_regression(
                     {
                         "against": against,
                         "dimension": name,
-                        "lost_draws": ref.passes - cand.passes,
+                        "lost_draws": float(lost),
                         "max_draw_loss": cfg.safety_max_draw_loss,
                     },
                 )

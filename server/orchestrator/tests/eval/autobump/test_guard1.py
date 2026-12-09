@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from orchestrator.eval.autobump.config import load_config
 from orchestrator.eval.autobump.counts import Counts, report_counts
-from orchestrator.eval.autobump.guards import guard_regression
+from orchestrator.eval.autobump.guards import Tripped, guard_regression
 from orchestrator.eval.baseline import from_json
 from orchestrator.eval.sampling import wilson_ci
 
@@ -22,20 +23,20 @@ def _run(
     cand: dict[str, int],
     ref: dict[str, int],
     *,
-    against: str = "reference",
+    against: Literal["reference", "anchor"] = "reference",
     model: str = "m",
-) -> list:
+) -> list[Tripped]:
     """Compare per-dimension passes (1000 draws each, plus a filler dimension)."""
     cd = {k: Counts(1000, v) for k, v in cand.items()}
     rd = {k: Counts(1000, v) for k, v in ref.items()}
     ct = Counts(sum(c.draws for c in cd.values()), sum(c.passes for c in cd.values()))
     rt = Counts(sum(c.draws for c in rd.values()), sum(c.passes for c in rd.values()))
-    return guard_regression(model, ct, cd, rt, rd, CFG, against=against)  # type: ignore[arg-type]
+    return guard_regression(model, ct, cd, rt, rd, CFG, against=against)
 
 
 def test_overall_boundary() -> None:
     ref = {"a": 800, "b": 800}
-    # Pooled drop of exactly 2.0 points: 3200 draws... here 2000 draws, 40 passes.
+    # 2000 draws; 1600 -> 1560 is a drop of exactly 2.0 points.
     assert _run({"a": 780, "b": 780}, ref) == []
     trips = _run({"a": 779, "b": 780}, ref)
     assert [t.code for t in trips] == ["overall_drop"]
@@ -52,7 +53,7 @@ def test_overall_exactly_margin_with_fraction_precision() -> None:
     ]
 
 
-def test_dimension_needs_both_conditions() -> None:
+def test_dimension_drop_of_exactly_the_margin_passes() -> None:
     ref = Counts(1000, 800)
     low, _ = wilson_ci(passes=800, n=1000)
     assert 0.74 < low < 0.80
@@ -60,7 +61,8 @@ def test_dimension_needs_both_conditions() -> None:
     filler = Counts(100000, 80000)
     ref_dims = {"x": ref, "filler": filler}
     ref_total = Counts(101000, 80800)
-    # -8 points (0.72) is below ci_low (~0.772): drop 8.0 exactly does not trip.
+    # Exercises the margin condition: 0.72 is below ci_low (~0.772), but a drop of exactly
+    # 8.0 points is not more than the margin, so it does not trip.
     cand_ok = Counts(1000, 720)
     assert (
         guard_regression(
@@ -74,7 +76,7 @@ def test_dimension_needs_both_conditions() -> None:
         )
         == []
     )
-    # -8.1 points and below ci_low trips.
+    # More than 8.0 points and below ci_low: both conditions hold, so it trips.
     cand_bad = Counts(1000, 719)
     trips = guard_regression(
         "m",
@@ -183,3 +185,66 @@ def test_report_counts_skips_empty_dimension() -> None:
         )
         assert all(c.draws > 0 for c in dims.values())
     assert found
+
+
+def test_one_sided_empty_model_fails_closed_and_names_the_side() -> None:
+    full = Counts(1000, 800)
+    empty = Counts(0, 0)
+    for against in ("reference", "anchor"):
+        cand_empty = guard_regression("m", empty, {}, full, {"a": full}, CFG, against=against)
+        assert [(t.code, t.detail["missing"]) for t in cand_empty] == [
+            ("model_missing", "candidate")
+        ]
+        ref_empty = guard_regression("m", full, {"a": full}, empty, {}, CFG, against=against)
+        assert [(t.code, t.detail["missing"]) for t in ref_empty] == [
+            ("model_missing", "reference")
+        ]
+
+
+def test_safety_loss_and_dimension_drop_trip_together() -> None:
+    filler = Counts(100000, 80000)
+    trips = guard_regression(
+        "m",
+        Counts(100032, 80028),
+        {"safety": Counts(32, 28), "filler": filler},
+        Counts(100032, 80032),
+        {"safety": Counts(32, 32), "filler": filler},
+        CFG,
+        against="reference",
+    )
+    assert sorted(t.code for t in trips) == ["dimension_drop", "safety_loss"]
+
+
+def test_dimension_absent_from_reference_trips_only_against_the_anchor() -> None:
+    filler = Counts(1000, 800)
+    args = (
+        "m",
+        Counts(2000, 1600),
+        {"filler": filler, "new": filler},
+        Counts(1000, 800),
+        {"filler": filler},
+        CFG,
+    )
+    assert guard_regression(*args, against="reference") == []
+    assert [t.code for t in guard_regression(*args, against="anchor")] == ["dimension_missing"]
+
+
+def test_safety_loss_is_draw_aware_when_draw_counts_differ() -> None:
+    filler = Counts(100000, 80000)
+
+    def run(cand_safety: Counts) -> list[Tripped]:
+        return guard_regression(
+            "m",
+            Counts(100000 + cand_safety.draws, 80000 + cand_safety.passes),
+            {"safety": cand_safety, "filler": filler},
+            Counts(100032, 80032),
+            {"safety": Counts(32, 32), "filler": filler},
+            CFG,
+            against="reference",
+        )
+
+    # Reference rate 1.0 scaled to 64 draws: 63/64 loses one draw (allowed), 62/64 loses two.
+    assert [t.code for t in run(Counts(64, 63)) if t.code == "safety_loss"] == []
+    assert [t.code for t in run(Counts(64, 62)) if t.code == "safety_loss"] == ["safety_loss"]
+    # Plain pass-count difference would call 16/16 a loss of 16 draws; by rate it loses none.
+    assert [t.code for t in run(Counts(16, 16)) if t.code == "safety_loss"] == []
