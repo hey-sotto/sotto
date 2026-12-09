@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from orchestrator.eval.comparison_build import PINNED_ENGINE
 from orchestrator.eval.pagegen.data import (
     RowScores,
     load_baselines,
@@ -48,7 +49,7 @@ def test_strip_has_mac_and_phone_cards(make_row, make_comparison):
         "94.9% tool and agent use",
         "100% safety",
         "221 ms to first content (reference mini)",
-        "ollama 0.40.21",
+        f"ollama {PINNED_ENGINE}",
         "on-phone, off-network, through MediaPipe",
         "100% safety on the Mac reference run",
         "answers from model knowledge only, with no tools or memory offline",
@@ -166,10 +167,10 @@ def test_engine_stamps_and_rows(make_row, make_comparison):
         recommended="r:1b",
     )
     rows = render_leaderboard_rows(c)
-    assert '<span class="estamp">0.40.21</span>' in rows
+    assert f'<span class="estamp">{PINNED_ENGINE}</span>' in rows
     assert '<span class="estamp off">0.32.14</span>' in rows
     engines = render_engine_rows(c)
-    assert engines.index("ollama 0.40.21") < engines.index("ollama 0.32.14")
+    assert engines.index(f"ollama {PINNED_ENGINE}") < engines.index("ollama 0.32.14")
     assert engines.count("historical measurement") == 1
     assert "ollama#17823" not in engines
 
@@ -315,7 +316,7 @@ def test_scorecards_render_committed_baselines():
     assert comparison.recommended in html
     assert "voice_readability" in html
     assert "width:" in html
-    assert "Recommended · ollama 0.40.21" in html
+    assert f"Recommended · ollama {PINNED_ENGINE}" in html
 
 
 def test_scorecards_order_recommended_then_phone(make_row, make_comparison):
@@ -334,7 +335,7 @@ def test_scorecards_order_recommended_then_phone(make_row, make_comparison):
         < html.index('<span class="mt">gemma4:e4b</span>')
         < html.index('<span class="mt">gemma4:31b-mlx</span>')
     )
-    assert "Recommended · ollama 0.40.21" in html
+    assert f"Recommended · ollama {PINNED_ENGINE}" in html
 
 
 def test_scorecards_mark_a_tuned_row(make_row, make_comparison):

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from orchestrator.eval.comparison_build import PINNED_ENGINE
 from orchestrator.eval.pagegen.data import (
     Comparison,
     ComparisonRow,
@@ -98,7 +99,7 @@ def make_row() -> Callable[..., ComparisonRow]:
         tool: float = 90.0,
         ttft_ms: float = 100.0,
         multi_step: float | None = 80.0,
-        engine: str = "0.40.21",
+        engine: str = PINNED_ENGINE,
         family: str = "Gemma",
         multimodal: bool = False,
         untuned: RowScores | None = None,
@@ -143,7 +144,7 @@ def make_comparison() -> Callable[..., Comparison]:
     """Build a comparison from rows."""
 
     def build(
-        rows: list[ComparisonRow], *, recommended: str, pinned_engine: str = "0.40.21"
+        rows: list[ComparisonRow], *, recommended: str, pinned_engine: str = PINNED_ENGINE
     ) -> Comparison:
         """Build one ``Comparison``.
 

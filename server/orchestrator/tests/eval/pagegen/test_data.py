@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from orchestrator.eval.comparison_build import PINNED_ENGINE
 from orchestrator.eval.pagegen.data import (
     Outcome,
     RowScores,
@@ -28,7 +29,7 @@ BASELINES = ROOT / "eval/baselines/v1"
 
 def test_load_comparison_reads_schema_v2():
     c = load_comparison(COMPARISON)
-    assert c.pinned_engine == "0.40.21" and c.host_label == "reference:mini"
+    assert c.pinned_engine == PINNED_ENGINE and c.host_label == "reference:mini"
     assert c.rows[0].model_tag == c.recommended
     assert c.rows[0].verdict == ModelVerdict("recommended", "Recommended")
     assert all(r.verdict.code in SUMMARIES for r in c.rows)
@@ -40,13 +41,13 @@ def _one_row_payload(code: str = "recommended") -> dict:
     return {
         "suite_version": "v1",
         "host_label": "reference:mini",
-        "pinned_engine": "0.40.21",
+        "pinned_engine": PINNED_ENGINE,
         "recommended": "a:1b",
         "rows": [
             {
                 "model_tag": "a:1b",
                 "family": "Gemma",
-                "engine_version": "0.40.21",
+                "engine_version": PINNED_ENGINE,
                 "multimodal": True,
                 "tuned": True,
                 "safety": 100.0,

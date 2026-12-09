@@ -1,0 +1,8 @@
+{
+  "CLAUDE.md": 1,
+  "deploy/CLAUDE.md": 1,
+  "scripts/README-prompt-notes.md": 3,
+  "scripts/prompt_notes_tune.py": 1,
+  "server/orchestrator/src/orchestrator/eval/CLAUDE.md": 2,
+  "server/orchestrator/src/orchestrator/eval/comparison_build.py": 1
+}

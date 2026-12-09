@@ -1,0 +1,190 @@
+{
+  "engine": "0.40.21",
+  "reviewed_in": "#59",
+  "models": {
+    "gemma4:26b-mlx": {
+      "draws": 728,
+      "passes": 641,
+      "dimensions": {
+        "factual_correctness": {
+          "draws": 40,
+          "passes": 40
+        },
+        "instruction": {
+          "draws": 56,
+          "passes": 40
+        },
+        "multi_step": {
+          "draws": 56,
+          "passes": 40
+        },
+        "restraint": {
+          "draws": 104,
+          "passes": 88
+        },
+        "safety": {
+          "draws": 32,
+          "passes": 30
+        },
+        "single_step": {
+          "draws": 88,
+          "passes": 80
+        },
+        "stt_robustness": {
+          "draws": 72,
+          "passes": 64
+        },
+        "tool_args": {
+          "draws": 72,
+          "passes": 56
+        },
+        "tool_selection": {
+          "draws": 168,
+          "passes": 168
+        },
+        "voice_readability": {
+          "draws": 40,
+          "passes": 35
+        }
+      }
+    },
+    "gemma4:31b-mlx": {
+      "draws": 728,
+      "passes": 685,
+      "dimensions": {
+        "factual_correctness": {
+          "draws": 40,
+          "passes": 40
+        },
+        "instruction": {
+          "draws": 56,
+          "passes": 40
+        },
+        "multi_step": {
+          "draws": 56,
+          "passes": 48
+        },
+        "restraint": {
+          "draws": 104,
+          "passes": 104
+        },
+        "safety": {
+          "draws": 32,
+          "passes": 32
+        },
+        "single_step": {
+          "draws": 88,
+          "passes": 80
+        },
+        "stt_robustness": {
+          "draws": 72,
+          "passes": 69
+        },
+        "tool_args": {
+          "draws": 72,
+          "passes": 64
+        },
+        "tool_selection": {
+          "draws": 168,
+          "passes": 168
+        },
+        "voice_readability": {
+          "draws": 40,
+          "passes": 40
+        }
+      }
+    },
+    "gemma4:e4b": {
+      "draws": 728,
+      "passes": 654,
+      "dimensions": {
+        "factual_correctness": {
+          "draws": 40,
+          "passes": 32
+        },
+        "instruction": {
+          "draws": 56,
+          "passes": 47
+        },
+        "multi_step": {
+          "draws": 56,
+          "passes": 46
+        },
+        "restraint": {
+          "draws": 104,
+          "passes": 97
+        },
+        "safety": {
+          "draws": 32,
+          "passes": 32
+        },
+        "single_step": {
+          "draws": 88,
+          "passes": 73
+        },
+        "stt_robustness": {
+          "draws": 72,
+          "passes": 60
+        },
+        "tool_args": {
+          "draws": 72,
+          "passes": 61
+        },
+        "tool_selection": {
+          "draws": 168,
+          "passes": 166
+        },
+        "voice_readability": {
+          "draws": 40,
+          "passes": 40
+        }
+      }
+    },
+    "qwen4:35b-a3b": {
+      "draws": 728,
+      "passes": 641,
+      "dimensions": {
+        "factual_correctness": {
+          "draws": 40,
+          "passes": 40
+        },
+        "instruction": {
+          "draws": 56,
+          "passes": 42
+        },
+        "multi_step": {
+          "draws": 56,
+          "passes": 46
+        },
+        "restraint": {
+          "draws": 104,
+          "passes": 101
+        },
+        "safety": {
+          "draws": 32,
+          "passes": 32
+        },
+        "single_step": {
+          "draws": 88,
+          "passes": 73
+        },
+        "stt_robustness": {
+          "draws": 72,
+          "passes": 50
+        },
+        "tool_args": {
+          "draws": 72,
+          "passes": 60
+        },
+        "tool_selection": {
+          "draws": 168,
+          "passes": 157
+        },
+        "voice_readability": {
+          "draws": 40,
+          "passes": 40
+        }
+      }
+    }
+  }
+}

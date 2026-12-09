@@ -9,11 +9,13 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from orchestrator.eval.baseline import to_json
+from orchestrator.eval.comparison_build import PINNED_ENGINE
 from orchestrator.eval.separation import load_scored_entities
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.types import (
@@ -41,7 +43,7 @@ def _load(name: str):
 def _initialized(tmp_path, monkeypatch):
     mod = _load("prompt_notes_tune")
     monkeypatch.setattr(
-        mod, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": "0.40.21"}
+        mod, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": mod.PINNED_ENGINE}
     )
     mod.main(["init", "--model", "m:1", "--runs-root", str(tmp_path)])
     return mod, tmp_path / "m_1"
@@ -112,16 +114,21 @@ def _write_canned_round(
 def test_init_creates_layout(tmp_path, monkeypatch):
     mod = _load("prompt_notes_tune")
     monkeypatch.setattr(
-        mod, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": "0.40.21"}
+        mod, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": mod.PINNED_ENGINE}
     )
     mod.main(["init", "--model", "m:1", "--runs-root", str(tmp_path)])
     run = tmp_path / "m_1"
     assert (run / "round-0" / "notes.txt").read_text() == ""
     model = json.loads((run / "model.json").read_text())
     assert model["digest"] == "d1"
-    assert model["engine"] == "0.40.21"
+    assert model["engine"] == mod.PINNED_ENGINE
     assert model["canonical_tag"] == "m:1"
     assert "## Current context" in (run / "core_prompt.md").read_text()
+
+
+def test_script_pin_matches_the_comparison_pin():
+    """The script keeps its own pin copy; a bump must move both (#53)."""
+    assert _load("prompt_notes_tune").PINNED_ENGINE == PINNED_ENGINE
 
 
 def test_init_refuses_an_unpinned_engine(tmp_path, monkeypatch):
@@ -129,10 +136,10 @@ def test_init_refuses_an_unpinned_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(
         mod, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": "0.32.14"}
     )
-    with pytest.raises(SystemExit, match=r"0\.40\.21"):
+    with pytest.raises(SystemExit, match=re.escape(mod.PINNED_ENGINE)):
         mod.main(["init", "--model", "m:1", "--runs-root", str(tmp_path)])
     assert not (tmp_path / "m_1").exists()
-    with pytest.raises(SystemExit, match=r"0\.40\.21"):
+    with pytest.raises(SystemExit, match=re.escape(mod.PINNED_ENGINE)):
         mod.main(
             ["init", "--model", "m:1", "--runs-root", str(tmp_path), "--allow-engine", "0.33.0"]
         )
@@ -178,7 +185,7 @@ def test_run_never_names_a_scored_entity(tmp_path, monkeypatch):
 def test_run_refuses_a_changed_digest(tmp_path, monkeypatch):
     mod, _ = _initialized(tmp_path, monkeypatch)
     monkeypatch.setattr(
-        mod, "fetch_model_facts", lambda host, tag: {"digest": "d2", "engine": "0.40.21"}
+        mod, "fetch_model_facts", lambda host, tag: {"digest": "d2", "engine": mod.PINNED_ENGINE}
     )
     monkeypatch.setattr(mod.cli, "run", lambda *a, **k: pytest.fail("model was called"))
     with pytest.raises(SystemExit, match="digest"):
@@ -370,7 +377,9 @@ def _accept_ready(tmp_path, monkeypatch, *, best_round: int = 1):
     """A tuned run directory ready for `run`, with every model call stubbed to fail."""
     mod = _load("prompt_notes_accept")
     monkeypatch.setattr(
-        mod.tune, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": "0.40.21"}
+        mod.tune,
+        "fetch_model_facts",
+        lambda host, tag: {"digest": "d1", "engine": mod.tune.PINNED_ENGINE},
     )
     mod.tune.main(["init", "--model", "m:1", "--runs-root", str(tmp_path)])
     run = tmp_path / "m_1"
@@ -484,17 +493,15 @@ def test_accept_run_needs_restart_for_a_partial_run(tmp_path, monkeypatch):
         mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
 
 
-@pytest.mark.parametrize(
-    "facts,word",
-    [
-        ({"digest": "d2", "engine": "0.40.21"}, "digest"),
-        ({"digest": "d1", "engine": "0.32.14"}, "engine"),
-    ],
-)
+@pytest.mark.parametrize("changed,word", [("digest", "digest"), ("engine", "engine")])
 def test_accept_run_refuses_a_changed_build_before_any_model_call(
-    tmp_path, monkeypatch, facts, word
+    tmp_path, monkeypatch, changed, word
 ):
     mod, run = _accept_ready(tmp_path, monkeypatch)
+    if changed == "digest":
+        facts = {"digest": "d2", "engine": mod.tune.PINNED_ENGINE}
+    else:
+        facts = {"digest": "d1", "engine": "0.32.14"}
     monkeypatch.setattr(mod.tune, "fetch_model_facts", lambda host, tag: facts)
     with pytest.raises(SystemExit, match=word):
         mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
@@ -597,7 +604,12 @@ def test_accept_run_refuses_while_another_model_is_resident(tmp_path, monkeypatc
 
 def test_accept_run_rechecks_the_build_after_the_legs(tmp_path, monkeypatch):
     mod, run, events = _accept_runnable(tmp_path, monkeypatch)
-    facts = iter([{"digest": "d1", "engine": "0.40.21"}, {"digest": "d2", "engine": "0.40.21"}])
+    facts = iter(
+        [
+            {"digest": "d1", "engine": mod.tune.PINNED_ENGINE},
+            {"digest": "d2", "engine": mod.tune.PINNED_ENGINE},
+        ]
+    )
     monkeypatch.setattr(mod.tune, "fetch_model_facts", lambda host, tag: next(facts))
     with pytest.raises(SystemExit, match="digest"):
         mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])

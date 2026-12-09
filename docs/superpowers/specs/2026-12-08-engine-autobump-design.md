@@ -626,7 +626,7 @@ produces a reason string the PR template renders.
 Pin rewriting: apply the tool to a copy of the repository fixture with a synthetic 0.40.22 and
 recorded candidate reports. Assert the changed-file set equals the allowlist, `git grep` of the old
 pin is clean outside the exempt paths, and the results pass `test_drift.py`,
-`test_comparison_artifact.py`, `test_baseline_artifacts.py`, and `test_verdict.py`. Add a test that
+`test_comparison_artifact.py`, `test_baseline_artifacts.py`, `test_verdict.py`, and `test_comparison_build.py`. Add a test that
 `pin_sites.json` covers every `git grep` hit.
 
 Release install: a fake archive and a fake `ollama` that prints a version. Cases: checksum mismatch,
