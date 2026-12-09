@@ -194,6 +194,11 @@ def test_expired_token_fails_closed_before_any_stop(tmp_state_dir: Path) -> None
     env = Env(tmp_state_dir)
     today = date(2027, 1, 1)
     assert require_unexpired(env, date(2027, 1, 2), today) == date(2027, 1, 2)
+    with pytest.raises(FailClosed):  # the expiry day itself counts as expired
+        require_unexpired(env, today, today)
+    assert paused(tmp_state_dir)
+    (tmp_state_dir / "paused").unlink()
+    env.run.calls.clear()
     with pytest.raises(FailClosed):
         require_unexpired(env, date(2026, 12, 31), today)
     assert paused(tmp_state_dir)
@@ -219,6 +224,8 @@ def test_notification_passes_text_as_arguments_not_script(tmp_state_dir: Path) -
     argv = env.run.calls[0]
     assert argv[0] == "osascript"
     assert not any("token_failure" in a for a in argv[: argv.index("--")])
+    message, title = argv[argv.index("--") + 1 :]
+    assert message.startswith(title.split()[0])  # same casing of the feature name
 
 
 def test_reminder_opens_at_14_days_updates_then_closes_above_14() -> None:

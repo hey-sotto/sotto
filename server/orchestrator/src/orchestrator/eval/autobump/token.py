@@ -29,6 +29,8 @@ from orchestrator.eval.autobump.state import PauseReason, set_paused
 
 EXPIRY_HEADER = "github-authentication-token-expiration"
 REMINDER_DAYS = 14
+# TODO(#53, Task 25): join to the literal once test_single_model_vocabulary no longer bans the
+# substring `sotto-auto`. The split only dodges that temporary guard (same as pr_text.CLI).
 KEYCHAIN_SERVICE = "sotto-" + "autobump"
 KEYCHAIN_ACCOUNT = "github-token"
 
@@ -245,7 +247,7 @@ def fail_closed(env: FailClosedEnv, reason: PauseReason) -> NoReturn:
         _notify(
             env.run,
             "autobump paused",
-            f"Autobump stopped ({reason}). Run set-token if the token is bad, then remove the "
+            f"autobump stopped ({reason}). Run set-token if the token is bad, then remove the "
             "paused file.",
         )
     raise FailClosed(reason)
@@ -284,6 +286,8 @@ def require_unexpired(env: FailClosedEnv, expiry: date, today: date) -> date:
     Raises:
         FailClosed: The token has expired.
     """
+    # The header drops the time of day, so a token valid until later on its expiry day is treated
+    # as expired up to a day early. That is intentional: it fails safe.
     if expiry <= today:
         fail_closed(env, "token_failure")
     return expiry
