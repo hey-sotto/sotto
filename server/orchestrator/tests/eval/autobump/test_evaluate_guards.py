@@ -24,9 +24,10 @@ from orchestrator.eval.verdict import ModelVerdict
 
 ORCH = Path(__file__).resolve().parents[3]
 CFG = load_config(ORCH / "eval" / "autobump" / "config.json")
-BASELINE = ORCH / "eval" / "baselines" / "v1" / "gemma4_31b-mlx.json"
-MAIN = "gemma4:31b-mlx"
-OTHER = "gemma4:26b-mlx"
+BASELINE = sorted((ORCH / "eval" / "baselines" / "v1").glob("*.json"))[0]
+MAIN = "model-a:recommended"
+OTHER = "model-b:other"
+EXTRA = "model-c:extra"
 GIB = 2**30
 RAM = 100 * GIB
 
@@ -157,7 +158,91 @@ def test_newly_unstable_task_is_notice() -> None:
 
 def test_multiple_guards_listed_in_order() -> None:
     res = _run(rebuilt=OTHER, attempts=[_attempt(MAIN, attempts=2, peak_footprint_bytes=None)])
-    guards = [t.guard for t in res.tripped]
-    assert guards == sorted(guards)
-    assert set(guards) == {2, 3, 4}
+    pairs = [(t.guard, t.model) for t in res.tripped]
+    assert pairs[0] == (2, MAIN)
+    assert pairs[-1] == (4, MAIN)
+    assert pairs == [(2, MAIN)] * pairs.count((2, MAIN)) + [(3, MAIN)] * pairs.count((3, MAIN)) + [
+        (4, MAIN)
+    ]
     assert res.passed is False
+
+
+def test_missing_rebuilt_recommended_without_error_trips_guard4() -> None:
+    res = _run(rebuilt=None, build_error=None)
+    assert [(t.guard, t.code) for t in res.tripped] == [(4, "build_error")]
+
+
+def test_candidate_model_absent_from_reference_trips_guard3() -> None:
+    res = _run(
+        cand={MAIN: _report(MAIN), EXTRA: _report(EXTRA)},
+        attempts=[_attempt(MAIN), _attempt(EXTRA)],
+    )
+    assert (3, EXTRA, "reference_missing") in [(t.guard, t.model, t.code) for t in res.tripped]
+    assert res.passed is False
+
+
+def test_empty_reference_trips_guard3() -> None:
+    run = CandidateRun(
+        version=PINNED_ENGINE,
+        reports={},
+        attempts=[],
+        rebuilt_recommended=MAIN,
+        build_error=None,
+        ram_bytes=RAM,
+    )
+    res = evaluate_guards(run, {}, _anchor({}), {}, MAIN, CFG)
+    assert res.passed is False
+    assert [(t.guard, t.code) for t in res.tripped] == [(3, "weekly_set_empty")]
+
+
+def test_missing_verdict_is_a_notice() -> None:
+    ref_other = _report(OTHER)
+    ref_other.verdict = ModelVerdict("comparable", "x")
+    cand_other = _report(OTHER)
+    cand_other.verdict = None
+    ref = {MAIN: _report(MAIN), OTHER: ref_other}
+    run = CandidateRun(
+        version=PINNED_ENGINE,
+        reports={MAIN: _report(MAIN), OTHER: cand_other},
+        attempts=[_attempt(MAIN), _attempt(OTHER)],
+        rebuilt_recommended=MAIN,
+        build_error=None,
+        ram_bytes=RAM,
+    )
+    res = evaluate_guards(run, ref, _anchor(ref), dict.fromkeys(ref, 10 * GIB), MAIN, CFG)
+    assert res.passed is True
+    assert res.notices == [f"verdict missing: {OTHER} candidate"]
+
+
+def test_guard1_runs_against_reference_and_anchor() -> None:
+    ref = {MAIN: _report(MAIN)}
+    drifted = _report(MAIN)
+    for d in drifted.dimensions:
+        for t in d.tasks:
+            t.stats = dataclasses.replace(t.stats, passes=max(0, t.stats.passes - 2))
+    run = CandidateRun(
+        version=PINNED_ENGINE,
+        reports={MAIN: drifted},
+        attempts=[_attempt(MAIN)],
+        rebuilt_recommended=MAIN,
+        build_error=None,
+        ram_bytes=RAM,
+    )
+    res = evaluate_guards(run, ref, _anchor(ref), {MAIN: 10 * GIB}, MAIN, CFG)
+    against = [t.detail["against"] for t in res.tripped if t.code == "overall_drop"]
+    assert against == ["reference", "anchor"]
+
+
+def test_model_absent_from_anchor_trips_guard1() -> None:
+    ref = {MAIN: _report(MAIN)}
+    run = CandidateRun(
+        version=PINNED_ENGINE,
+        reports={MAIN: _report(MAIN)},
+        attempts=[_attempt(MAIN)],
+        rebuilt_recommended=MAIN,
+        build_error=None,
+        ram_bytes=RAM,
+    )
+    res = evaluate_guards(run, ref, _anchor({}), {MAIN: 10 * GIB}, MAIN, CFG)
+    assert [(t.guard, t.model, t.code) for t in res.tripped] == [(1, MAIN, "model_missing")]
+    assert res.tripped[0].detail == {"against": "anchor", "missing": "reference"}

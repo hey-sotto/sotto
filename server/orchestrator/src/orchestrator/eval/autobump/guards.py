@@ -451,7 +451,18 @@ def guard_recommendation(candidate: CandidateRun, current_recommended: str) -> l
     return []
 
 
+_DOWN_DRAWS_NOTICE = 4  # a task this many draws below the reference is listed in the PR body
+
+
 def _task_map(report: EvalReport) -> dict[tuple[str, str], tuple[int, bool]]:
+    """Map each (dimension, task id) to its passes and unstable flag.
+
+    Arguments:
+        report: An eval report.
+
+    Returns:
+        The passes and unstable flag per task.
+    """
     return {
         (d.dimension, t.task_id): (t.stats.passes, t.stats.unstable)
         for d in report.dimensions
@@ -465,26 +476,43 @@ def _notices(
     reference: dict[str, EvalReport],
     current_recommended: str,
 ) -> list[str]:
+    """Build the typed PR body notices, from typed data only.
+
+    Arguments:
+        models: The weekly set, in order.
+        candidate: The candidate reports by model tag.
+        reference: The reference baselines by model tag.
+        current_recommended: The current `recommended` model, exempt from verdict notices.
+
+    Returns:
+        Verdict changes and missing verdicts on other models, tasks down
+        `_DOWN_DRAWS_NOTICE` or more draws, and tasks newly unstable.
+    """
     notices: list[str] = []
     for model in models:
         cand, ref = candidate.get(model), reference.get(model)
         if cand is None or ref is None:
             continue
-        changed = (
-            model != current_recommended
-            and cand.verdict is not None
-            and ref.verdict is not None
-            and cand.verdict.code != ref.verdict.code
-        )
-        if changed:
-            notices.append(f"verdict changed: {model} {ref.verdict.code} -> {cand.verdict.code}")
+        if model != current_recommended:
+            if cand.verdict is None:
+                notices.append(f"verdict missing: {model} candidate")
+            if ref.verdict is None:
+                notices.append(f"verdict missing: {model} reference")
+            if (
+                cand.verdict is not None
+                and ref.verdict is not None
+                and cand.verdict.code != ref.verdict.code
+            ):
+                notices.append(
+                    f"verdict changed: {model} {ref.verdict.code} -> {cand.verdict.code}"
+                )
         ref_tasks = _task_map(ref)
         for key, (passes, unstable) in sorted(_task_map(cand).items()):
             before = ref_tasks.get(key)
             if before is None:
                 continue
             name = f"{model} {key[0]}/{key[1]}"
-            if before[0] - passes >= 4:
+            if before[0] - passes >= _DOWN_DRAWS_NOTICE:
                 notices.append(f"task down {before[0] - passes} draws: {name}")
             if unstable and not before[1]:
                 notices.append(f"task newly unstable: {name}")
@@ -501,8 +529,9 @@ def evaluate_guards(
 ) -> GuardResult:
     """Run all four guards. Pure: no I/O.
 
-    The weekly set is the reference's models, in its order. Guard 1 runs twice per model,
-    against the reference and against the anchor.
+    The weekly set is the reference's models in order, then any candidate-only models
+    (sorted). A candidate-only model and an empty weekly set both trip guard 3.
+    Guard 1 runs twice per model, against the reference and against the anchor.
 
     Arguments:
         candidate: The run, including the `comparison_build` outcome.
@@ -515,13 +544,15 @@ def evaluate_guards(
     Returns:
         The result: pass or the trips in guard order, plus PR body notices.
     """
-    models = list(reference)
+    models = list(reference) + sorted(set(candidate.reports) - set(reference))
     trips: list[Tripped] = []
+    if not models:
+        trips.append(Tripped(3, "", "weekly_set_empty", {}))
     empty = Counts(0, 0)
     for model in models:
         cand = candidate.reports.get(model)
-        if cand is None:
-            continue
+        if cand is None or model not in reference:
+            continue  # guard 3 reports a missing report or a missing reference
         cand_total, cand_dims = report_counts(cand)
         ref_total, ref_dims = report_counts(reference[model])
         trips += guard_regression(
