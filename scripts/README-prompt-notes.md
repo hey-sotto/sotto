@@ -34,7 +34,7 @@ subagents, started by hand.
 - Before a contender runs, **unload** the live brain (do not remove it):
   `ollama stop LIVE`, or a request with `keep_alive: 0`. When you finish,
   re-warm it (a short chat to it is enough).
-- Ollama 0.40.19 on `:11434` is the engine. Do not change it mid-run: the run pins the engine
+- Ollama 0.40.21 on `:11434` is the engine. Do not change it mid-run: the run pins the engine
   version, and an engine move needs a fresh measurement of Gemma with thinking off.
 - About 80 GB of disk is free. Pull a contender, tune it, then remove the contender
   (`ollama rm TAG`, never for `LIVE`) before pulling the next. Never hold two
@@ -59,7 +59,7 @@ uv run python ../../scripts/prompt_notes_tune.py init --model TAG --host http://
 
 `init` records the model digest and the engine version in `model.json` and writes
 `core_prompt.md`. It refuses to run twice, and it refuses an engine other than Ollama
-0.40.19 unless you pass `--allow-engine VERSION` naming the version the host runs.
+0.40.21 unless you pass `--allow-engine VERSION` naming the version the host runs.
 Every later `run` re-reads the digest and engine and stops if either changed, so a
 whole run is one build on one engine.
 
@@ -137,7 +137,7 @@ ships untuned and skips acceptance.
 
 `prompt_notes_accept.py` tests the best round's notes once against the same model
 without notes: same downloaded build, same engine, untuned side first and back to
-back, 8 draws, temperature 0.7, seed 7, thinking off, Ollama 0.40.19 on
+back, 8 draws, temperature 0.7, seed 7, thinking off, Ollama 0.40.21 on
 `:11434`. The orchestrator LaunchAgent must be stopped and the live brain unloaded for
 the run (see above). Let `ACC` be `RUN/acceptance`.
 

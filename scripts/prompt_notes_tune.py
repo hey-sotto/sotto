@@ -70,7 +70,7 @@ DEFAULT_RUNS_ROOT = (
 HOST_LABEL = "mini"
 # The engine every run is pinned to: a newer Ollama breaks think:false for Gemma
 # (ollama/ollama#17823). `init --allow-engine X` is the explicit escape hatch.
-PINNED_ENGINE = "0.40.19"
+PINNED_ENGINE = "0.40.21"
 _HTTP_TIMEOUT_S = 10
 
 

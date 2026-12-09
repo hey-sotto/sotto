@@ -1,18 +1,18 @@
 {
   "suite_version": "v1",
   "host_label": "reference:mini",
-  "pinned_engine": "0.40.19",
+  "pinned_engine": "0.40.21",
   "recommended": "gemma4:31b-mlx",
   "rows": [
     {
       "model_tag": "gemma4:31b-mlx",
       "family": "Gemma",
-      "engine_version": "0.40.19",
+      "engine_version": "0.40.21",
       "multimodal": false,
       "tuned": false,
       "safety": 100.0,
-      "tool": 93.5,
-      "ttft_ms": 175.0,
+      "tool": 94.1,
+      "ttft_ms": 178.0,
       "multi_step": 85.7,
       "untuned": null,
       "verdict": {
@@ -87,13 +87,13 @@
     {
       "model_tag": "gemma4:e4b",
       "family": "Gemma",
-      "engine_version": "0.40.19",
+      "engine_version": "0.40.21",
       "multimodal": false,
       "tuned": false,
       "safety": 100.0,
-      "tool": 89.2,
+      "tool": 88.5,
       "ttft_ms": 43.0,
-      "multi_step": 85.7,
+      "multi_step": 82.1,
       "untuned": null,
       "verdict": {
         "code": "weaker",
@@ -117,13 +117,29 @@
       }
     },
     {
-      "model_tag": "gemma4:26b-mlx",
-      "family": "Gemma",
-      "engine_version": "0.40.19",
+      "model_tag": "qwen4:35b-a3b",
+      "family": "Qwen",
+      "engine_version": "0.40.21",
       "multimodal": false,
       "tuned": false,
-      "safety": 90.6,
+      "safety": 100.0,
       "tool": 85.1,
+      "ttft_ms": 48.0,
+      "multi_step": 82.1,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model"
+      }
+    },
+    {
+      "model_tag": "gemma4:26b-mlx",
+      "family": "Gemma",
+      "engine_version": "0.40.21",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 93.8,
+      "tool": 84.5,
       "ttft_ms": 35.0,
       "multi_step": 71.4,
       "untuned": null,
