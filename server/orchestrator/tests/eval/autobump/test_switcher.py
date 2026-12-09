@@ -503,6 +503,12 @@ def new_process(rig: SwitchRig) -> None:
     rig.proc.table = {101: "t101"}
 
 
+def fresh_process(rig: SwitchRig, pid: int) -> None:
+    """Run as a distinct process, so the lock a previous run left behind reads as stale."""
+    rig.proc.own = pid
+    rig.proc.table = {pid: f"t{pid}"}
+
+
 def test_crash_after_temp_link_created_cleans_up_and_confirms(rig: SwitchRig) -> None:
     seed_crashed_switch(rig, link_on=OLD)
     (rig.root / ".ollama.switch-tmp").symlink_to(rig.root / f"ollama-{NEW}")
@@ -630,7 +636,7 @@ def test_exception_loading_state_during_heal_keeps_lock_and_next_run_heals(
     assert (second.outcome, second.version) == ("rolled_back", OLD)
 
 
-def test_exception_in_set_paused_keeps_lock_and_next_run_still_heals(
+def test_a_finishing_lock_stands_down_when_the_current_engine_is_healthy(
     rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed_crashed_switch(rig, link_on=NEW)
@@ -641,15 +647,21 @@ def test_exception_in_set_paused_keeps_lock_and_next_run_still_heals(
     )
     first = run_switch(rig)
     assert (first.outcome, first.reason) == ("failed", "settle_error_unpaused")
-    assert (rig.dir / "switch.lock").exists()
+    info = lock.read(rig.dir / "switch.lock")
+    assert info is not None and info.phase == "finishing"
     assert rig.link_version() == OLD  # the rollback itself had already happened
+    # The pause becomes writable and the engine on OLD is healthy, so a later run re-verifies the
+    # link as it stands, stands down and releases the lock. It never starts a fresh switch.
     monkeypatch.setattr(switcher, "set_paused", real)
     new_process(rig)
+    kicks = len([c for c in rig.launchctl.calls if c[0] == "kickstart"])
     second = run_switch(rig)
-    assert paused_text(rig) == "switch_failed"
-    assert second.outcome == "rolled_back"
-    assert not (rig.dir / "switch.lock").exists()
+    assert (second.outcome, second.reason) == ("noop", "finishing_confirmed")
+    assert rig.link_version() == OLD
+    assert paused_text(rig) is None
     assert op_record(rig) is None
+    assert not (rig.dir / "switch.lock").exists()
+    assert len([c for c in rig.launchctl.calls if c[0] == "kickstart"]) == kicks
 
 
 def test_crash_without_in_flight_record_never_rolls_back_on_stale_previous(
@@ -754,16 +766,53 @@ def test_switch_op_is_cleared_after_a_swap_error(
     assert op_record(rig) is None
 
 
-def test_switch_op_is_cleared_when_set_paused_raises_inside_the_rollback(
+def test_set_paused_raising_in_a_live_rollback_keeps_evidence_for_the_next_run(
     rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rig.health_for[NEW] = False
+    rig.health_for[NEW] = False  # the switch verify fails, so a rollback to OLD runs
+    real = switcher.set_paused
     monkeypatch.setattr(
         switcher, "set_paused", lambda *a, **k: (_ for _ in ()).throw(OSError("ro"))
     )
     with pytest.raises(OSError):
         run_switch(rig)
+    # The pause could not be written, so the record and the lock are kept as crash evidence
+    # instead of cleared and released: nothing would heal the engine otherwise.
+    assert op_record(rig) is not None
+    info = lock.read(rig.dir / "switch.lock")
+    assert info is not None and info.phase == "switching"
+    assert rig.link_version() == OLD
+    # A later run reads the switching lock as a crash and settles it.
+    monkeypatch.setattr(switcher, "set_paused", real)
+    new_process(rig)
+    second = run_switch(rig)
+    assert second.outcome == "rolled_back"
+    assert paused_text(rig) == "switch_failed"
+    assert rig.link_version() == OLD
     assert op_record(rig) is None
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_unexpected_exception_when_the_rollback_did_not_verify_keeps_evidence(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.health_for[NEW] = False
+    rig.reports[OLD] = "0.0.1"  # the rollback to OLD will not verify either
+    real = switcher.set_paused
+    monkeypatch.setattr(
+        switcher, "set_paused", lambda *a, **k: (_ for _ in ()).throw(OSError("ro"))
+    )
+    with pytest.raises(OSError):
+        run_switch(rig)
+    assert op_record(rig) is not None
+    info = lock.read(rig.dir / "switch.lock")
+    assert info is not None and info.phase == "switching"
+    # A later run heals the crash and, the engine still unhealthy, settles it as a failed rollback.
+    monkeypatch.setattr(switcher, "set_paused", real)
+    new_process(rig)
+    second = run_switch(rig)
+    assert (second.outcome, second.reason) == ("failed", "rollback_failed")
+    assert paused_text(rig) == "rollback_failed"
     assert not (rig.dir / "switch.lock").exists()
 
 
@@ -832,24 +881,70 @@ def test_manual_rollback_state_save_failure_still_pauses_and_reports(
     assert not (rig.dir / "switch.lock").exists()
 
 
-def test_unwritable_pause_does_not_repeat_the_settlement_every_run(
+def test_a_finishing_lock_keeps_watching_an_unhealthy_engine_until_it_is_paused(
     rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # No record: the crashed settlement left the link on the unhealthy NEW engine and could not
+    # write the pause, so the lock is kept as `finishing` with the engine unmonitored.
     seed_crashed_switch(rig, link_on=NEW, op=None)
     rig.pin = NEW
     rig.health_for[NEW] = False
+    real = switcher.set_paused
     monkeypatch.setattr(
         switcher, "set_paused", lambda *a, **k: (_ for _ in ()).throw(OSError("ro"))
     )
     first = run_switch(rig)
     assert first.reason == "settle_error_unpaused"
+    assert paused_text(rig) is None
     kicks = len([c for c in rig.launchctl.calls if c[0] == "kickstart"])
-    notes = list(rig.notes.reasons)
-    assert kicks == 2 and notes == ["rollback_failed"]
-    for _ in range(2):
-        new_process(rig)
-        again = run_switch(rig)
-        assert again.reason == "up_to_date"
+    assert kicks == 2  # one restart during the heal
+    info = lock.read(rig.dir / "switch.lock")
+    assert info is not None and info.phase == "finishing"
+
+    # A later run cannot write the pause either: it re-verifies cheaply (no restart), keeps the
+    # lock as finishing and does NOT forget the engine by returning up_to_date.
+    fresh_process(rig, 101)
+    again = run_switch(rig)
+    assert (again.outcome, again.reason) == ("failed", "settle_error_unpaused")
     assert len([c for c in rig.launchctl.calls if c[0] == "kickstart"]) == kicks
-    assert rig.notes.reasons == notes
+    info = lock.read(rig.dir / "switch.lock")
+    assert info is not None and info.phase == "finishing"
+
+    # The pause becomes writable: the unhealthy engine is paused and the operator is notified.
+    monkeypatch.setattr(switcher, "set_paused", real)
+    fresh_process(rig, 102)
+    paused_run = run_switch(rig)
+    assert (paused_run.outcome, paused_run.reason) == ("failed", "settle_error")
+    assert paused_text(rig) == "rollback_failed"
+    assert len([c for c in rig.launchctl.calls if c[0] == "kickstart"]) == kicks
+    info = lock.read(rig.dir / "switch.lock")
+    assert info is not None and info.phase == "finishing"
+
+    # The engine recovers and the operator clears the pause: the next run stands down cleanly.
+    rig.health_for[NEW] = True
+    clear_paused(rig.dir)
+    fresh_process(rig, 103)
+    done = run_switch(rig)
+    assert (done.outcome, done.reason) == ("noop", "finishing_confirmed")
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_manual_rollback_pause_write_failure_reports_and_does_not_propagate(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert run_switch(rig).outcome == "switched"  # link on NEW, previous OLD
+    real = switcher.set_paused
+
+    def flaky(state_dir: Path, reason: str) -> None:
+        if reason == "manual":
+            raise OSError("ro")
+        real(state_dir, reason)
+
+    monkeypatch.setattr(switcher, "set_paused", flaky)
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.reason) == ("failed", "state_error")
+    assert rig.link_version() == OLD  # the link moved and verified
+    assert paused_text(rig) is None  # the manual pause could not be written
+    assert rig.notes.reasons == ["rollback_failed"]  # the operator was notified
+    assert op_record(rig) is None
     assert not (rig.dir / "switch.lock").exists()
