@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator.eval import compare, verdict
+from orchestrator.eval.comparison_build import PINNED_ENGINE
 from orchestrator.eval.pagegen import methodology
 from orchestrator.eval.pagegen.data import (
     JudgedFixture,
@@ -139,7 +140,7 @@ def test_recommendation_rule(make_row, make_comparison):
     )
     text = render_recommendation_rule(c)
     for needle in (
-        "ollama 0.40.21",
+        f"ollama {PINNED_ENGINE}",
         f"<code>{verdict.DEFAULT_RECOMMENDED}</code> stays recommended",
         "Today it is <code>gemma4:31b-mlx</code>",
         "measured again on the pinned one",

@@ -12,6 +12,7 @@ import pytest
 
 from orchestrator.eval import baseline
 from orchestrator.eval.cli import build_parser, notes_lookup_from_args, run
+from orchestrator.eval.comparison_build import PINNED_ENGINE
 from orchestrator.eval.judge import ScriptedJudge, SelfPreferenceError
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.types import JudgeVerdict, LatencySample
@@ -113,7 +114,7 @@ def test_run_compare_mode_reads_reports_and_recommends(tmp_path, capsys):
 
     a = tmp_path / "a.json"
     b = tmp_path / "b.json"
-    pinned = "reference:mini-ollama-0.40.21"
+    pinned = f"reference:mini-ollama-{PINNED_ENGINE}"
     a.write_text(
         to_json(
             _report(
@@ -542,7 +543,7 @@ def test_cli_report_carries_a_verdict(monkeypatch, make_report):
     from orchestrator.eval.verdict import ModelVerdict
 
     rec = ComparisonRow(
-        "rec:1b", "0.40.21", 100.0, 90.0, 60.0, 90.0, ModelVerdict("recommended", "R")
+        "rec:1b", PINNED_ENGINE, 100.0, 90.0, 60.0, 90.0, ModelVerdict("recommended", "R")
     )
     monkeypatch.setattr(
         cli, "load_comparison", lambda: PackagedComparison("rec:1b", {"rec:1b": rec})

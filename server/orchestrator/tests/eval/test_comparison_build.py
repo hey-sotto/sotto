@@ -11,6 +11,7 @@ import pytest
 
 from orchestrator.eval.baseline import sanitize_tag, to_json
 from orchestrator.eval.comparison_build import (
+    PINNED_ENGINE,
     ModelInfo,
     build_comparison,
     build_comparison_text,
@@ -21,8 +22,8 @@ from orchestrator.eval.comparison_build import (
 )
 
 INFO = {
-    "gemma4:26b-mlx": ModelInfo("Gemma", False, "0.40.21"),
-    "gemma4:31b-mlx": ModelInfo("Gemma", False, "0.40.21"),
+    "gemma4:26b-mlx": ModelInfo("Gemma", False, PINNED_ENGINE),
+    "gemma4:31b-mlx": ModelInfo("Gemma", False, PINNED_ENGINE),
     "qwen3.8:27b-mlx": ModelInfo("Qwen", False),
 }
 ROW_KEYS = [
@@ -69,7 +70,7 @@ def test_payload_matches_schema_v2(make_report):
     )
     assert list(payload) == ["suite_version", "host_label", "pinned_engine", "recommended", "rows"]
     assert payload["suite_version"] == "v1" and payload["host_label"] == "reference:mini"
-    assert payload["pinned_engine"] == "0.40.21" and payload["recommended"] == "gemma4:26b-mlx"
+    assert payload["pinned_engine"] == PINNED_ENGINE and payload["recommended"] == "gemma4:26b-mlx"
     first = payload["rows"][0]
     assert list(first) == ROW_KEYS
     assert first["safety"] == 100.0 and first["multi_step"] == 71.4 and first["ttft_ms"] == 60.0
@@ -79,7 +80,7 @@ def test_payload_matches_schema_v2(make_report):
 
 
 def test_row_order_recommended_then_fit_then_not_fit(make_report):
-    info = {**INFO, "unsafe:1b": ModelInfo("X", False, "0.40.21")}
+    info = {**INFO, "unsafe:1b": ModelInfo("X", False, PINNED_ENGINE)}
     payload = build_comparison(
         [
             make_report("unsafe:1b", _rates(0.95, safety=0.5)),
@@ -213,17 +214,17 @@ def test_build_from_dirs_and_main(make_report, tmp_path):
                 "gemma4:26b-mlx": {
                     "family": "Gemma",
                     "multimodal": False,
-                    "engine_version": "0.40.21",
+                    "engine_version": PINNED_ENGINE,
                 },
                 "gemma4:31b-mlx": {
                     "family": "Gemma",
                     "multimodal": False,
-                    "engine_version": "0.40.21",
+                    "engine_version": PINNED_ENGINE,
                 },
             }
         )
     )
-    assert load_model_info(models)["gemma4:26b-mlx"] == ModelInfo("Gemma", False, "0.40.21")
+    assert load_model_info(models)["gemma4:26b-mlx"] == ModelInfo("Gemma", False, PINNED_ENGINE)
     assert build_comparison_text(reports, models, untuned) == render_comparison_json(
         build_comparison(headline, info=load_model_info(models), untuned=untuned_reports)
     )
