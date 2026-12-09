@@ -159,6 +159,10 @@ ADVERSARIAL = {
     "windows_path": "C:\\Users\\someone\\x",
     "url_creds": "https://user:pw@host/x",
     "dotdot": "a/../b",
+    "colon_path": "path:/opt/homebrew/bin",
+    "colon_users": "a:/Users/x",
+    "arrow_path": "a->/etc/passwd",
+    "midword_path": "x/Users/someone/y",
 }
 
 # Pieces of the adversarial values that must never appear in any output.
@@ -307,6 +311,14 @@ def test_trailing_newline_cannot_slip_through() -> None:
         "path ~/x",
         "dir opt/homebrew/bin",
         "x: Users/someone/y",
+        "path:/opt/homebrew/bin",
+        "a:/Users/x",
+        "x:/y",
+        "a->/etc/passwd",
+        "ref=/tmp/x",
+        "(/var/x)",
+        "x/Users/someone/y",
+        "trailing/",
     ],
 )
 def test_notices_refuse_absolute_paths(notice: str) -> None:

@@ -28,16 +28,20 @@ _SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._:+\-]*"
 _TOKEN = re.compile(rf"{_SEGMENT}(?:/{_SEGMENT}){{0,2}}")
 _TOKEN_MAX = 80
 _FRACTION = re.compile(r"[0-9]+/[0-9]+")
+_ROOT_DIRS = "Users|home|Volumes|private|tmp|var|etc|opt|usr|Library|root|mnt|srv"
+# Inside a token, a colon may not touch a slash and a root directory name may not follow one.
+_TOKEN_BAD = re.compile(rf":/|/:|/(?:{_ROOT_DIRS})(?:/|$)", re.IGNORECASE)
 _HOSTISH = re.compile(
     r"\blocalhost\b|\.(local|lan|internal|home|corp|com|net|org|io|dev|app|ts\.net)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _NOTICE = re.compile(r"[A-Za-z0-9 ._:/>+\-]{1,200}")
-# A notice may hold a slash only inside a name (`hf.co/org/m`, `dim/task`), never at a word
-# start (an absolute path), and never as a known top-level directory name.
+# A notice may hold a slash only between two name characters (inside a model-tag-like token,
+# `hf.co/org/m` or `dim/task`). A slash after a colon, an arrow, a bracket or a space, or at
+# an end, is refused, as is a known top-level directory name after a slash or word start.
 _NOTICE_BAD = re.compile(
-    r"(?:^|\s)/"
-    r"|(?:^|[\s:])(?:Users|home|Volumes|private|tmp|var|etc|opt|usr|Library|root|mnt|srv)/"
+    r"(?<![A-Za-z0-9._\-])/|/(?![A-Za-z0-9._\-])"
+    rf"|(?:^|[\s:/])(?:{_ROOT_DIRS})/"
     r"|\.\.|//|~|localhost|://",
     re.IGNORECASE,
 )
@@ -118,7 +122,12 @@ def _token(value: object) -> str:
     if isinstance(value, int | float):
         return _number(value)
     text = str(value)
-    plain = len(text) <= _TOKEN_MAX and not _HOSTISH.search(text) and ".." not in text
+    plain = (
+        len(text) <= _TOKEN_MAX
+        and not _HOSTISH.search(text)
+        and ".." not in text
+        and not _TOKEN_BAD.search(text)
+    )
     if plain and (_TOKEN.fullmatch(text) or _FRACTION.fullmatch(text)):
         return text
     return WITHHELD
