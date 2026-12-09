@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.2] - 2026-12-09
+
+### Changed
+
+- ci: run the Swift gate on the hosted macos-15-intel image (#66) (@doyled-it)
+
 ## [0.45.1] - 2026-12-09
 
 ### Changed
