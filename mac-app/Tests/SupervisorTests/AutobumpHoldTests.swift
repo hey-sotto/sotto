@@ -278,6 +278,20 @@ final class AutobumpHoldTests: XCTestCase {
         XCTAssertEqual(state, .heldByAutobump)
     }
 
+    func testANonNumericStartTimeIsUnknownAndHolds() async throws {
+        let runner = FakeServiceRunner()
+        let supervisor = makeSupervisor(runner: runner, actualStartTime: "1700000000")
+        await supervisor.start(.ollama)
+        try writeLock(startTime: "Mon Dec 9 07:50:03 2026")
+        runner.lastProcess(for: .ollama)?.simulateCrash()
+
+        await supervisor.checkHealth()
+
+        let state = await supervisor.state(of: .ollama)
+        XCTAssertEqual(state, .heldByAutobump)
+        XCTAssertEqual(runner.launchCount, 1)
+    }
+
     func testAStartDuringTheHoldAdoptsARunningOllamaOnRelease() async throws {
         let runner = FakeServiceRunner()
         let supervisor = makeSupervisor(runner: runner, specs: ServiceSpec.defaults)
@@ -295,7 +309,10 @@ final class AutobumpHoldTests: XCTestCase {
         XCTAssertTrue(external, "the healthy Ollama autobump left running is adopted")
         XCTAssertEqual(runner.launchCount, 0)
     }
+}
 
+/// The lock reader's own helpers, with no supervisor involved.
+final class AutobumpLockHelperTests: XCTestCase {
     func testTheKernelReportsThisProcessStartTime() {
         let start = AutobumpLock.kernelStartTime(getpid())
         XCTAssertNotNil(start.flatMap { Int($0) })

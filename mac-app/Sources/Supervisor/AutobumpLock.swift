@@ -102,7 +102,9 @@ public struct AutobumpLock: Sendable {
         }
         // A recorded start time that differs from the pid's real one means the pid was reused.
         // An unknown time on either side is never judged a mismatch (as in `lock.py`).
-        let recorded = object["start_time"] as? String
+        // `lock.py` records raw `ps` text when it cannot parse it; only a plain integer of epoch
+        // seconds is comparable, anything else counts as unknown.
+        let recorded = (object["start_time"] as? String).flatMap { Int($0) == nil ? nil : $0 }
         let actual = processStartTime(Int32(pid))
         if let recorded, let actual, recorded != actual {
             return false
