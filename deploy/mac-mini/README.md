@@ -165,9 +165,11 @@ installs.
    - `AUTOBUMP_BIN`, the absolute path from `command -v sotto-autobump`
    - `SOTTO_REPO`, the clone's source remote
 
-   Limitation: the autobump agents probe the orchestrator on port 8000. The plists pass only
-   `SOTTO_REPO` to the command, so setting `SOTTO_ORCH_PORT` in `sotto-mini.env` does not reach
-   them. A different orchestrator port is not supported by the agents today.
+   Limitation: the autobump agents probe the orchestrator on port 8000 and the sidecar at
+   `~/Library/Application Support/SOTTO/run/iroh.sock`. The plists pass only `SOTTO_REPO` to the
+   command, so setting `SOTTO_ORCH_PORT` or `SOTTO_SIDECAR_SOCKET` in `sotto-mini.env` does not
+   reach them. A different port or socket is not supported by the agents today: the probe cannot
+   verify a switch, so the switch rolls back.
 
    `OLLAMA_BIN` is not an autobump setting. The command does not read it. It matters here only
    because the live Ollama agent must run the engine link (`~/.local/ollama/bin/ollama`), not a
