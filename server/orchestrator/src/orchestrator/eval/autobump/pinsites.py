@@ -3,12 +3,16 @@
 
 """Pin-site helpers for the engine autobump (#53).
 
-Today this holds the generated "published state" block in `eval/CLAUDE.md`. The block is
-written only from `comparison.json`, so a pin bump rewrites it instead of a person editing prose.
+This holds the generated "published state" block in `eval/CLAUDE.md` (written only from
+`comparison.json`, so a pin bump rewrites it instead of a person editing prose) and the scan that
+finds every tracked place the pin version is written.
 """
 
 from __future__ import annotations
 
+import json
+import subprocess
+from pathlib import Path
 from typing import Any
 
 BLOCK_START = "<!-- autobump:published-state -->"
@@ -94,3 +98,71 @@ def replace_block(text: str, body: str) -> str:
     if end < 0:
         raise ValueError("published-state end marker not found after the start marker")
     return text[: start + len(BLOCK_START)] + body + text[end:]
+
+
+# Paths where the pin literal may appear without being a manifest site.
+EXEMPT_PATHSPECS: tuple[str, ...] = (
+    # Measured baselines and the comparison artifact record the engine they ran on.
+    "server/orchestrator/eval/baselines",
+    "server/orchestrator/eval/comparison",
+    # Generated evaluation pages.
+    "docs/evaluations*.html",
+    # History and planning documents are not edit sites.
+    "CHANGELOG.md",
+    "roadmap/",
+    "docs/superpowers/",
+    # The anchor legitimately lags the pin; memory.json is rewritten by the apply step itself.
+    "server/orchestrator/eval/autobump/anchor.json",
+    "server/orchestrator/eval/autobump/memory.json",
+    # Recorded test fixtures may carry version strings.
+    "server/orchestrator/tests/eval/autobump/fixtures",
+)
+
+
+def load_manifest(path: Path) -> dict[str, int]:
+    """Read the pin-site manifest.
+
+    Arguments:
+        path: The `pin_sites.json` file.
+
+    Returns:
+        Repo-relative file path to the expected number of pin occurrences in it.
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {str(file): int(count) for file, count in data.items()}
+
+
+def find_pin_hits(root: Path, pin: str) -> dict[str, int]:
+    """Count the pin literal in every tracked file outside the exempt paths.
+
+    Arguments:
+        root: The repository root (a git work tree).
+        pin: The engine version string to look for.
+
+    Returns:
+        Repo-relative file path to the number of lines containing the pin.
+    """
+    result = subprocess.run(
+        [
+            "git",
+            "grep",
+            "-c",
+            "-F",
+            "-e",
+            pin,
+            "--",
+            ".",
+            *(f":(exclude){spec}" for spec in EXEMPT_PATHSPECS),
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode not in (0, 1):
+        raise RuntimeError(f"git grep failed: {result.stderr.strip()}")
+    hits: dict[str, int] = {}
+    for line in result.stdout.splitlines():
+        file, _, count = line.rpartition(":")
+        hits[file] = int(count)
+    return dict(sorted(hits.items()))
