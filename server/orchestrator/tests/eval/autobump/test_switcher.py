@@ -640,7 +640,7 @@ def test_exception_in_set_paused_keeps_lock_and_next_run_still_heals(
         switcher, "set_paused", lambda *a, **k: (_ for _ in ()).throw(OSError("ro"))
     )
     first = run_switch(rig)
-    assert (first.outcome, first.reason) == ("failed", "settle_error")
+    assert (first.outcome, first.reason) == ("failed", "settle_error_unpaused")
     assert (rig.dir / "switch.lock").exists()
     assert rig.link_version() == OLD  # the rollback itself had already happened
     monkeypatch.setattr(switcher, "set_paused", real)
@@ -649,6 +649,7 @@ def test_exception_in_set_paused_keeps_lock_and_next_run_still_heals(
     assert paused_text(rig) == "switch_failed"
     assert second.outcome == "rolled_back"
     assert not (rig.dir / "switch.lock").exists()
+    assert op_record(rig) is None
 
 
 def test_crash_without_in_flight_record_never_rolls_back_on_stale_previous(
@@ -725,3 +726,130 @@ def test_a_hung_step_does_not_make_a_live_switch_lock_stale(rig: SwitchRig) -> N
     rig.hook_extra = slow_launchctl
     assert run_switch(rig).outcome == "switched"
     assert seen == [False]
+
+
+def op_record(rig: SwitchRig) -> object:
+    return rig.store.load().extra.get("switch_op")
+
+
+def test_switch_op_is_cleared_after_success(rig: SwitchRig) -> None:
+    assert run_switch(rig).outcome == "switched"
+    assert op_record(rig) is None
+
+
+def test_switch_op_is_cleared_after_a_rollback(rig: SwitchRig) -> None:
+    rig.health_for[NEW] = False
+    assert run_switch(rig).outcome == "rolled_back"
+    assert op_record(rig) is None
+
+
+def test_switch_op_is_cleared_after_a_swap_error(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        switcher, "_point_link", lambda *a, **k: (_ for _ in ()).throw(OSError("denied"))
+    )
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("failed", "swap_error")
+    assert op_record(rig) is None
+
+
+def test_switch_op_is_cleared_when_set_paused_raises_inside_the_rollback(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.health_for[NEW] = False
+    monkeypatch.setattr(
+        switcher, "set_paused", lambda *a, **k: (_ for _ in ()).throw(OSError("ro"))
+    )
+    with pytest.raises(OSError):
+        run_switch(rig)
+    assert op_record(rig) is None
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def put_stale_record(rig: SwitchRig) -> None:
+    state = rig.store.load()
+    state.extra["switch_op"] = {"op": "rolling_back", "from": OLD, "to": NEW}
+    rig.store.save(state)
+
+
+def test_a_stale_record_is_cleared_by_the_next_uncrashed_run(rig: SwitchRig) -> None:
+    put_stale_record(rig)
+    rig.pin = OLD  # up to date: the run decides nothing and changes nothing
+    assert run_switch(rig).reason == "up_to_date"
+    assert op_record(rig) is None
+
+
+def test_a_stale_record_is_cleared_by_the_next_manual_rollback(rig: SwitchRig) -> None:
+    put_stale_record(rig)
+    assert switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig).reason == "no_previous"
+    assert op_record(rig) is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "text",
+        ["switch"],
+        {"op": "explode", "from": OLD, "to": NEW},
+        {"op": "switch", "from": 5, "to": NEW},
+        {"op": "switch", "from": "../x", "to": NEW},
+        {"op": "switch", "from": OLD},
+    ],
+)
+def test_a_malformed_record_verifies_without_rolling_back_and_is_cleared(
+    rig: SwitchRig, bad: object
+) -> None:
+    seed_crashed_switch(rig, link_on=NEW, op=None)
+    state = rig.store.load()
+    state.extra["switch_op"] = bad
+    rig.store.save(state)
+    rig.health_for[NEW] = False
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("failed", "rollback_failed")
+    assert rig.link_version() == NEW
+    assert op_record(rig) is None
+
+
+def test_manual_rollback_state_save_failure_still_pauses_and_reports(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert run_switch(rig).outcome == "switched"
+    real = rig.store.save
+    calls: list[int] = []
+
+    def flaky(state: State) -> None:
+        calls.append(1)
+        if len(calls) == 2:  # the record write succeeds, the final save fails
+            raise OSError("disk full")
+        real(state)
+
+    monkeypatch.setattr(rig.store, "save", flaky)
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.reason) == ("failed", "state_error")
+    assert rig.link_version() == OLD
+    assert paused_text(rig) == "manual"
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_unwritable_pause_does_not_repeat_the_settlement_every_run(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_crashed_switch(rig, link_on=NEW, op=None)
+    rig.pin = NEW
+    rig.health_for[NEW] = False
+    monkeypatch.setattr(
+        switcher, "set_paused", lambda *a, **k: (_ for _ in ()).throw(OSError("ro"))
+    )
+    first = run_switch(rig)
+    assert first.reason == "settle_error_unpaused"
+    kicks = len([c for c in rig.launchctl.calls if c[0] == "kickstart"])
+    notes = list(rig.notes.reasons)
+    assert kicks == 2 and notes == ["rollback_failed"]
+    for _ in range(2):
+        new_process(rig)
+        again = run_switch(rig)
+        assert again.reason == "up_to_date"
+    assert len([c for c in rig.launchctl.calls if c[0] == "kickstart"]) == kicks
+    assert rig.notes.reasons == notes
+    assert not (rig.dir / "switch.lock").exists()

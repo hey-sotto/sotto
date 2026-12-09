@@ -17,15 +17,25 @@ Safety rules, in order of importance:
    `paused` file, a live weekly lock, the agents-stopped flag, a loaded candidate job (asked of
    launchd directly), a different engine version serving than the link names, another model
    resident. `recover` runs first, so a crashed window is repaired before a switch is considered.
-3. `switch.lock` (phase `switching`) is held for the whole switch, so a weekly run cannot start in
-   the middle of one. A weekly lock that appears after it is taken makes the switch stand down.
+3. `switch.lock` (phase `switching`) is held for the whole switch. The weekly run (Sunday) and the
+   switcher (Monday to Saturday) run on disjoint days, but `window.py` and `recover.py` do not
+   read `switch.lock`: the weekly pipeline must itself refuse to start while a live `switch.lock`
+   exists. A weekly lock that appears after the switch lock is taken makes the switch stand down.
 4. Old versions are pruned only after a verified success, and the link target, the previous
    version and the newest candidate are never removed.
 5. Verification needs a `Probe` (the orchestrator's `/health/ready` and a one-token completion).
    With no probe a switch or rollback stands down rather than run unverified.
 6. A dead owner's `switch.lock` (phase `switching`) means a crashed switch. It is taken over and
    settled first: the link version is verified (agents restarted) and confirmed, or rolled back
-   to the recorded previous version, before any trigger is evaluated.
+   to the recorded previous version, before any trigger is evaluated. A run stopped by `paused`
+   or `enabled: false` leaves the crashed lock untouched, so an unverified engine keeps running
+   until the operator clears the pause (or re-enables) and a later run settles it.
+7. The in-flight record `switch_op` is cleared on every terminal path of a run that holds the
+   lock with no crash to settle (and at its start, in case an earlier clear failed).
+8. Settlement runs at most once per crash when the pause cannot be written: the kept lock is
+   marked `finishing` (reason `settle_error_unpaused`), so later runs do not restart the agents
+   and notify again. With the pause written (`settle_error`) the lock stays `switching` and a
+   run after the operator clears the pause settles again.
 
 Nothing logged or notified carries a path, a command output or a token: only typed reason codes.
 """
@@ -63,6 +73,7 @@ VERIFY_TIMEOUT = timedelta(minutes=10)
 # launchctl waits and a settlement), or a live owner would read as a crashed one.
 LOCK_DEADLINE = timedelta(hours=2)
 OP_KEY = "switch_op"
+SETTLE_UNPAUSED = "settle_error_unpaused"
 POLL_SECONDS = 5.0
 _PREFIX = "ollama-"
 _VERSION = re.compile(r"\d+(?:\.\d+)+")
@@ -322,6 +333,22 @@ def _verified_as_is_then_restart(
     return _verified_after_restart(env, clock, version, probe)
 
 
+def _end_settlement(handle: lock.LockHandle, result: SwitchResult) -> None:
+    """Release the lock when settled. Keep it, as evidence, when settlement itself broke.
+
+    A broken settlement with the pause written keeps the `switching` phase so a later run
+    settles again. With no pause written the phase becomes `finishing`, so later runs do not
+    repeat the restarts and notices.
+    """
+    if result.reason == "settle_error":
+        return
+    if result.reason == SETTLE_UNPAUSED:
+        with contextlib.suppress(Exception):
+            handle.set_phase("finishing")
+        return
+    handle.release()
+
+
 def _heal_crashed_switch(env: AutobumpEnv, clock: Clock, probe: Probe) -> SwitchResult:
     """Settle a switch whose owner died. Never raises and never releases anything.
 
@@ -340,11 +367,14 @@ def _heal_crashed_switch(env: AutobumpEnv, clock: Clock, probe: Probe) -> Switch
         return _settle(env, clock, probe)
     except Exception:
         log.error("autobump could not settle a crashed switch")
-        with contextlib.suppress(Exception):
+        pause_written = True
+        try:
             set_paused(env.state_dir, "rollback_failed")
+        except Exception:
+            pause_written = paused(env.state_dir)
         with contextlib.suppress(Exception):
             _notify(env, "rollback_failed")
-        return SwitchResult("failed", "settle_error")
+        return SwitchResult("failed", "settle_error" if pause_written else SETTLE_UNPAUSED)
 
 
 def _settle(env: AutobumpEnv, clock: Clock, probe: Probe) -> SwitchResult:
@@ -365,6 +395,7 @@ def _settle(env: AutobumpEnv, clock: Clock, probe: Probe) -> SwitchResult:
     record = _load_op(env)
     if record is None:
         if _verified_as_is_then_restart(env, clock, current, probe):
+            _clear_op(env)  # also drops a malformed record
             return _noop("crashed_switch_confirmed")
         return _settle_failed(env, current)
 
@@ -507,8 +538,9 @@ def switch(
     Returns:
         The result. A `noop` changes nothing. `switched` means the new engine verified.
         `rolled_back` means the previous engine is serving again and `paused` is written.
-        `failed` means the rollback did not verify (paused as `rollback_failed`) or the link
-        could not be changed.
+        `failed` means the rollback did not verify (paused as `rollback_failed`), the link
+        could not be changed, or settling a crashed switch broke (`settle_error`, or
+        `settle_error_unpaused` when no pause could be written).
     """
     clock = clock or env.clock
     if probe is None:
@@ -521,25 +553,30 @@ def switch(
     if taken is None:
         return _noop("switch_lock")
     handle, crashed = taken
-    settled = True
+    result: SwitchResult | None = None
     try:
         if _weekly_lock_live(env):  # a run began between the first check and our lock
-            settled = not crashed  # a crash is not yet settled: keep the lock as evidence
-            return _noop("weekly_lock")
+            result = _noop("weekly_lock")
+            return result
         if crashed:
             result = _heal_crashed_switch(env, clock, probe)
-            settled = result.reason != "settle_error"
             return result
-        return _decide_and_switch(env, clock, pin_reader, probe)
+        result = _decide_and_switch(env, clock, pin_reader, probe)
+        return result
     finally:
-        if settled:
+        if crashed and (result is None or result.reason == "weekly_lock"):
+            pass  # not settled: the lock stays as evidence of the crash
+        elif result is None:
             handle.release()
+        else:
+            _end_settlement(handle, result)
 
 
 def _decide_and_switch(
     env: AutobumpEnv, clock: Clock, pin_reader: Callable[[], str], probe: Probe
 ) -> SwitchResult:
     """Evaluate the triggers and switch when they all hold. Holds `switch.lock` already."""
+    _clear_op(env)  # nothing is in flight, so any record is left over from an unclean exit
     try:
         pin = pin_reader()
     except Exception:
@@ -578,25 +615,28 @@ def _do_switch(
 ) -> SwitchResult:
     """Swap, restart and verify, rolling back on any failure. Holds `switch.lock` already."""
     try:
-        _record_op(env, "switch", previous, pin, previous=previous)
-        _point_link(env, pin)
-    except Exception:
-        set_paused(env.state_dir, "switch_failed")
-        _notify(env, "switch_failed")
-        return SwitchResult("failed", "swap_error")
-    try:
-        _restart(env)
-        verified = _verify(env, clock, pin, probe)
-    except Exception:
-        verified = False
-    if not verified:
-        return _roll_back(env, clock, previous, probe, cause="verify_failed")
-    _clear_op(env)
-    with contextlib.suppress(Exception):
-        _prune(env, pin, previous)
-    with contextlib.suppress(Exception):
-        env.resolve("switched")
-    return SwitchResult("switched", None, pin)
+        try:
+            _record_op(env, "switch", previous, pin, previous=previous)
+            _point_link(env, pin)
+        except Exception:
+            set_paused(env.state_dir, "switch_failed")
+            _notify(env, "switch_failed")
+            return SwitchResult("failed", "swap_error")
+        try:
+            _restart(env)
+            verified = _verify(env, clock, pin, probe)
+        except Exception:
+            verified = False
+        if not verified:
+            return _roll_back(env, clock, previous, probe, cause="verify_failed")
+        _clear_op(env)
+        with contextlib.suppress(Exception):
+            _prune(env, pin, previous)
+        with contextlib.suppress(Exception):
+            env.resolve("switched")
+        return SwitchResult("switched", None, pin)
+    finally:
+        _clear_op(env)
 
 
 def rollback(
@@ -629,15 +669,29 @@ def rollback(
     if taken is None:
         return _noop("switch_lock")
     handle, crashed = taken
-    settled = True
+    result: SwitchResult | None = None
     try:
         if _weekly_lock_live(env):
-            settled = not crashed
-            return _noop("weekly_lock")
+            result = _noop("weekly_lock")
+            return result
         if crashed:
             result = _heal_crashed_switch(env, clock, probe)
-            settled = result.reason != "settle_error"
             return result
+        result = _manual_rollback(env, clock, probe)
+        return result
+    finally:
+        if crashed and (result is None or result.reason == "weekly_lock"):
+            pass
+        elif result is None:
+            handle.release()
+        else:
+            _end_settlement(handle, result)
+
+
+def _manual_rollback(env: AutobumpEnv, clock: Clock, probe: Probe) -> SwitchResult:
+    """Repoint to the recorded previous version. Holds `switch.lock`, no crash to settle."""
+    _clear_op(env)  # nothing is in flight, so any record is left over from an unclean exit
+    try:
         try:
             current = _link_version(env)
         except _Failure:
@@ -661,12 +715,15 @@ def rollback(
             _notify(env, "rollback_failed")
             _clear_op(env)
             return SwitchResult("failed", "rollback_failed", previous)
-        state = env.state.load()
-        state.extra[PREVIOUS_KEY] = current
-        state.extra.pop(OP_KEY, None)
-        env.state.save(state)
+        # Pause first: the link has moved, so the nightly switcher must not move it back.
         set_paused(env.state_dir, "manual")
+        try:
+            state = env.state.load()
+            state.extra[PREVIOUS_KEY] = current
+            state.extra.pop(OP_KEY, None)
+            env.state.save(state)
+        except Exception:
+            return SwitchResult("failed", "state_error", previous)
         return SwitchResult("rolled_back", None, previous)
     finally:
-        if settled:
-            handle.release()
+        _clear_op(env)
