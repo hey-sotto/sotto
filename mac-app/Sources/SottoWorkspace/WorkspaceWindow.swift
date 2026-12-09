@@ -214,65 +214,52 @@ public struct WorkspaceWindow: View {
         }
     }
 
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+    /// One toolbar group whose buttons come from a plain view switch, with each section's
+    /// buttons in its own builder: a single toolbar-content switch over every section took
+    /// the type checker past its limit on slower CI hardware.
+    private var toolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) { toolbarButtons }
+    }
+
+    @ViewBuilder private var toolbarButtons: some View {
         switch section {
-        case .services:
-            if selectedServiceID != nil {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Overview", systemImage: "info.circle") {
-                        selectedServiceID = nil
-                    }
-                }
+        case .services: servicesButtons
+        case .chats: chatsButtons
+        case .projects: refreshButton(projects.map { model in { await model.load() } })
+        case .memory: refreshButton(memories.map { model in { await model.load() } })
+        case .models: refreshButton(models.map { model in { await model.load() } })
+        case .devices: devicesButtons
+        default: EmptyView()
+        }
+    }
+
+    @ViewBuilder private var servicesButtons: some View {
+        if selectedServiceID != nil {
+            Button("Overview", systemImage: "info.circle") {
+                selectedServiceID = nil
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Start all", systemImage: "play.fill", action: onStartAll)
+        }
+        Button("Start all", systemImage: "play.fill", action: onStartAll)
+        Button("Refresh", systemImage: "arrow.clockwise", action: onRefresh)
+    }
+
+    @ViewBuilder private var chatsButtons: some View {
+        if let chats {
+            Button("New chat", systemImage: "square.and.pencil", action: chats.startNewChat)
+        }
+    }
+
+    @ViewBuilder private var devicesButtons: some View {
+        refreshButton(devices.map { model in { await model.load() } })
+        Button("Pair a device", systemImage: "plus", action: onPair)
+    }
+
+    /// A Refresh button that reloads one pane's model, or nothing while the pane has none.
+    @ViewBuilder private func refreshButton(_ load: (@MainActor () async -> Void)?) -> some View {
+        if let load {
+            Button("Refresh", systemImage: "arrow.clockwise") {
+                Task { await load() }
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Refresh", systemImage: "arrow.clockwise", action: onRefresh)
-            }
-        case .chats:
-            if let chats {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("New chat", systemImage: "square.and.pencil", action: chats.startNewChat)
-                }
-            }
-        case .projects:
-            if let projects {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task { await projects.load() }
-                    }
-                }
-            }
-        case .memory:
-            if let memories {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task { await memories.load() }
-                    }
-                }
-            }
-        case .models:
-            if let models {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task { await models.load() }
-                    }
-                }
-            }
-        case .devices:
-            if let devices {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task { await devices.load() }
-                    }
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Pair a device", systemImage: "plus", action: onPair)
-            }
-        default:
-            ToolbarItem(placement: .primaryAction) { EmptyView() }
         }
     }
 }

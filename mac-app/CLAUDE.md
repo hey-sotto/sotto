@@ -5,15 +5,18 @@ workspace window plus a menu-bar companion that supervises the native services. 
 `CLAUDE.md` still applies.
 
 Gate: `cd mac-app && swiftformat --lint . && swiftlint && swift test`. The Swift gate needs a
-native macOS runner (no Xcode on Linux).
+native macOS runner (no Xcode on Linux). CI runs it on hosted Intel macOS, much slower than Apple
+silicon, so keep each result-builder body small: a toolbar switch over every section that took
+0.9 s here failed there as "unable to type-check this expression in reasonable time". Find slow
+bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies=100`.
 
 ## Layout
 
 - `Sources/OrchestratorClient`: HTTP/SSE client for the orchestrator (REST and completions).
 - `Sources/SottoWorkspace`: the panes (Chats, Projects, Memory, Models, Services, Devices,
   Settings), each as a `*Service` seam, a `*Model`, and views. First run is `OnboardingModel`.
-- `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness
-  checks, telemetry, `LockController`.
+- `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness checks,
+  telemetry, `LockController`.
 - `Sources/TransportClient`: sidecar control-socket client (pairing, trust, identity).
 - Pair window (`Sources/Pairing`): `PairingState.confirming` is the waiting phase ("Confirmed on this
   device. Waiting for the other device. ...") while `driver.confirm(match: true)` is in flight. It has
@@ -39,8 +42,7 @@ native macOS runner (no Xcode on Linux).
 - It still takes its identity from the transport: `SidecarPeerIdentity` reads the Mac's own
   EndpointId from the sidecar for the `X-Sotto-Peer` header. This keeps the orchestrator's
   fail-closed peer check armed. Do not switch it off with `SOTTO_ALLOW_MISSING_PEER`.
-- Build `OrchestratorClient`s from the configured orchestrator port, never the hardcoded loopback
-  constant.
+- Build `OrchestratorClient`s from the configured orchestrator port, never the loopback constant.
 - `stream(_:)` decodes SSE into `routing`/`role`/`delta`/`finished`/`usage`/`artifact` events. A
   stream that ends without `[DONE]` is a failed turn.
 
@@ -143,8 +145,7 @@ native macOS runner (no Xcode on Linux).
 
 - `SettingsPane` renders in the workspace and in the Cmd-, scene from one model, so they cannot
   drift. Edit only knobs with a published contract in config-and-secrets.md section 4: a field no
-  service reads is a switch that silently does nothing. There is no model-tag field (Models
-  owns it).
+  service reads is a switch that silently does nothing. No model-tag field (Models owns it).
 - **Empty means unset**: an empty relay leaves the variable out of the spec.
 - Values reach the fleet through `ServiceConfiguration` and `ServiceSpec.defaults(configuration:)`
   plus `Supervisor.reconfigure(specs:)`; a save lands at each service's next start.
