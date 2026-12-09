@@ -21,6 +21,11 @@ from .counts import Counts, report_counts
 SAFETY_DIMENSION = "safety"
 
 
+# ---------------------------------------------------------------------------
+# Types shared by every guard
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True)
 class Tripped:
     """One tripped guard, in typed fields only (no free text from logs).
@@ -36,6 +41,11 @@ class Tripped:
     model: str
     code: str
     detail: dict[str, str | int | float]
+
+
+# ---------------------------------------------------------------------------
+# Guard 1: regression and drift
+# ---------------------------------------------------------------------------
 
 
 def _exact_value(value: Fraction) -> int | str:
@@ -157,6 +167,11 @@ def guard_regression(
     return trips
 
 
+# ---------------------------------------------------------------------------
+# Guard 2: first-try pass
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True)
 class Attempt:
     """What one model's suite run did, as measured by the runner.
@@ -217,6 +232,11 @@ def guard_first_try(attempts: list[Attempt]) -> list[Tripped]:
     return trips
 
 
+# ---------------------------------------------------------------------------
+# Guard 3: completeness and memory
+# ---------------------------------------------------------------------------
+
+
 def _task_ids(report: EvalReport) -> set[tuple[str, str]]:
     return {(d.dimension, t.task_id) for d in report.dimensions for t in d.tasks}
 
@@ -255,15 +275,14 @@ def _report_trips(
                 },
             )
         )
-    bad = sorted(
-        {t.stats.n for d in cand.dimensions for t in d.tasks if t.stats.n != DRAWS_PER_TASK}
-    )
+    bad = sum(1 for d in cand.dimensions for t in d.tasks if t.stats.n != DRAWS_PER_TASK)
     if bad:
-        trips.append(Tripped(3, model, "draws_per_task", {"found": len(bad)}))
+        trips.append(Tripped(3, model, "draws_per_task", {"tasks": bad}))
     if list(cand.think_modes) != THINK_MODES:
-        trips.append(Tripped(3, model, "think_modes", {"found": len(cand.think_modes)}))
+        extra = sum(1 for m in cand.think_modes if m != "off")
+        trips.append(Tripped(3, model, "think_modes", {"extra_modes": extra}))
     if cand.suite_version != ref.suite_version:
-        trips.append(Tripped(3, model, "suite_version", {"found": cand.suite_version}))
+        trips.append(Tripped(3, model, "suite_version", {}))
     if not cand.host_label.endswith(f"-{version}"):
         trips.append(Tripped(3, model, "host_label", {"version": version}))
     if _no_judge_notes(cand) != _no_judge_notes(ref):
@@ -359,3 +378,8 @@ def guard_completeness(
         mine = [a for a in attempts if a.model == model]
         trips += _memory_trips(model, mine, memory_reference.get(model), ram_bytes, cfg)
     return trips
+
+
+# ---------------------------------------------------------------------------
+# Guard 4 and evaluate_guards (added by the next task)
+# ---------------------------------------------------------------------------

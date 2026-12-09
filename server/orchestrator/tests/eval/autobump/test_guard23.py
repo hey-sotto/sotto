@@ -43,19 +43,27 @@ class _Anchor:
         return self.dims
 
 
-def _attempt(**kw: object) -> Attempt:
-    base: dict[str, object] = {
-        "model": MODEL,
-        "attempts": 1,
-        "deadline_hit": False,
-        "engine_restarted": False,
-        "report_complete": True,
-        "peak_footprint_bytes": 10 * GIB,
-        "swap_growth_bytes": 0,
-        "memory_source": "footprint",
-    }
-    base.update(kw)
-    return Attempt(**base)  # type: ignore[arg-type]
+def _attempt(
+    *,
+    model: str = MODEL,
+    attempts: int = 1,
+    deadline_hit: bool = False,
+    engine_restarted: bool = False,
+    report_complete: bool = True,
+    peak_footprint_bytes: int | None = 10 * GIB,
+    swap_growth_bytes: int = 0,
+    memory_source: str = "footprint",
+) -> Attempt:
+    return Attempt(
+        model=model,
+        attempts=attempts,
+        deadline_hit=deadline_hit,
+        engine_restarted=engine_restarted,
+        report_complete=report_complete,
+        peak_footprint_bytes=peak_footprint_bytes,
+        swap_growth_bytes=swap_growth_bytes,
+        memory_source=memory_source,
+    )
 
 
 def _check(
@@ -106,8 +114,13 @@ def test_deadline_or_restart_trips_guard2() -> None:
 
 
 def test_low_score_is_not_a_suite_failure() -> None:
-    # Guard 2 never sees scores; a clean attempt passes whatever it scored.
+    cand = _report()
+    for dim in cand.dimensions:
+        for i, t in enumerate(dim.tasks):
+            dim.tasks[i] = dataclasses.replace(t, stats=dataclasses.replace(t.stats, passes=0))
+    assert report_counts(cand)[0].passes == 0
     assert guard_first_try([_attempt()]) == []
+    assert _check(cand=cand) == []
 
 
 def test_missing_model() -> None:
@@ -237,3 +250,70 @@ def test_no_reference_peak_trips() -> None:
 def test_no_measured_peak_trips() -> None:
     got = _check(attempts=[_attempt(peak_footprint_bytes=None)])
     assert _codes(got) == ["no_peak"]
+
+
+def test_reference_missing() -> None:
+    got = guard_completeness(
+        weekly_set=[MODEL],
+        candidate={MODEL: _report()},
+        reference={},
+        anchor=_Anchor(None),
+        attempts=[_attempt()],
+        memory_reference={MODEL: 10 * GIB},
+        ram_bytes=RAM,
+        version=VERSION,
+        cfg=CFG,
+    )
+    assert _codes(got) == ["reference_missing"]
+
+
+def test_anchor_absent_skips_anchor_but_not_reference() -> None:
+    name = next(iter(report_counts(_report())[1]))
+    assert _check(anchor=_Anchor(None)) == []
+    cand = _report()
+    _empty_dimension(cand, name)
+    got = _check(cand=cand, anchor=_Anchor(None))
+    assert [t.detail["against"] for t in got if t.code == "dimension_emptiness"] == ["reference"]
+
+
+def test_first_try_trips_only_the_offending_model() -> None:
+    other = "other:model"
+    trips = guard_first_try([_attempt(model=other), _attempt(attempts=3)])
+    assert [(t.model, t.code) for t in trips] == [(MODEL, "retried")]
+
+
+def test_second_model_in_the_same_run_is_checked_independently() -> None:
+    other = "other:model"
+    got = guard_completeness(
+        weekly_set=[MODEL, other],
+        candidate={MODEL: _report(), other: _report()},
+        reference={MODEL: _report(), other: _report()},
+        anchor=_Anchor(report_counts(_report())[1]),
+        attempts=[_attempt(), _attempt(model=other, swap_growth_bytes=2 * GIB)],
+        memory_reference={MODEL: 10 * GIB, other: 10 * GIB},
+        ram_bytes=RAM,
+        version=VERSION,
+        cfg=CFG,
+    )
+    assert [(t.model, t.code) for t in got] == [(other, "swap_growth")]
+
+
+def test_no_attempt_records_trips_no_peak() -> None:
+    assert _codes(_check(attempts=[])) == ["no_peak"]
+
+
+def test_no_reference_peak_and_over_ceiling_trip_together() -> None:
+    got = _check(attempts=[_attempt(peak_footprint_bytes=86 * GIB)], memory_reference={})
+    assert _codes(got) == ["memory_over_ceiling", "no_reference_peak"]
+
+
+def test_trip_details_hold_only_typed_values() -> None:
+    cand = _report()
+    cand.suite_version = "free text from a report"
+    cand.think_modes = ["off", "on"]
+    task = cand.dimensions[0].tasks[0]
+    task.stats = dataclasses.replace(task.stats, n=7)
+    by_code = {t.code: t.detail for t in _check(cand=cand)}
+    assert by_code["suite_version"] == {}
+    assert by_code["think_modes"] == {"extra_modes": 1}
+    assert by_code["draws_per_task"] == {"tasks": 1}

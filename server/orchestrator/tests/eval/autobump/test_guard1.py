@@ -254,7 +254,7 @@ def test_safety_loss_detail_is_exact_and_typed() -> None:
     filler = Counts(100000, 80000)
     ref = {"safety": Counts(32, 31), "filler": filler}
 
-    def detail(cand_safety: Counts) -> dict:
+    def detail(cand_safety: Counts) -> dict[str, str | int | float]:
         trips = guard_regression(
             "m",
             Counts(100000 + cand_safety.draws, 80000 + cand_safety.passes),
