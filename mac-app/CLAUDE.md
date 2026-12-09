@@ -67,7 +67,7 @@ native macOS runner (no Xcode on Linux).
   `PATCH`; only Keep (`"hidden": false`) promotes. Pin on a hidden chat sends `pinned: true` and
   `hidden: false` in one patch, since a pin on a hidden chat shows nowhere.
 - `OrchestratorClient.updateChat` hand-encodes a presence body (`ChatUpdateBody`) and reads the
-  chat instead of sending `{}` when nothing changed, because a pre-PR-4 brain reads `{}` as a
+  chat instead of sending `{}` when nothing changed, because an older brain reads `{}` as a
   title clear. `renameChat` always sends the `title` key (a clear is `"title": null`).
 - Selecting a chat fires `POST /v1/chats/{id}/warm`; failures are only logged.
 - `requestReveal(chatID:)` lets other panes open a chat. The Chats `load()` consumes the request
@@ -230,8 +230,7 @@ native macOS runner (no Xcode on Linux).
   `EngineStatus` (`matches`, `differs`, `differsInstalled`, `absent`, `unknown`, `unpinned`). The
   pin is only `pinned_engine` in the bundled `comparison.json` (`EnginePin`, the suite named by
   `suite_version`, read through the same helper as `ModelRecommendation`); never write a version
-  into Swift, tests (use a fake like `9.9.9`), or docs. A dev
-  build has no pin and shows nothing. An adopted engine is read from `GET /api/version`, one sotto
+  into Swift, tests (use a fake like `9.9.9`), or docs. A dev build has no pin and shows nothing. An adopted engine is read from `GET /api/version`, one sotto
   launches from `ollama --version` run with `OLLAMA_HOST` set to sotto's authority (the command
   asks a server, so without it a foreign Ollama answers; the `client version is` line wins), first
   run tries the API then the binary. No model route is ever called, and unreadable is `unknown`,
@@ -258,8 +257,7 @@ native macOS runner (no Xcode on Linux).
   "Lock now", a locked banner with a re-unlock key field, and an indicator. The system-wide chord
   Control-Option-Command-L (Carbon `GlobalHotKey`, `PanicHotKey.swift`) locks even when sotto is
   not frontmost. A `409 key_mismatch` from unlock shows a Restore-the-key message
-  (`LockController.describe`). The Mac does not
-  unmount volumes; an external script does that after the lock.
+  (`LockController.describe`). The Mac does not unmount volumes; an external script does that.
 
 ## Accessibility
 
