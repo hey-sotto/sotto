@@ -495,8 +495,9 @@ Channel: GitHub, because the owner already gets those notifications on the phone
 inbound path. A PR gives the outcome of a run that reached a result. Everything that stops a run
 before a result (no PR) goes to one issue titled "Engine autobump needs attention", labeled
 `autobump`, with one comment per event and the issue closed by the next clean run. Local logs go to
-`~/Library/Logs/sotto/autobump/<date>.log`, kept 30 days. Text posted to GitHub is public and uses
-the same fixed templates as the PR body.
+`$SOTTO_HOME/logs/autobump-<weekly|tend|switch>.{out,err}.log`, the paths in the plists (launchd appends
+and nothing rotates them). Text posted to GitHub is public and uses the same fixed templates as the
+PR body.
 
 | Event | Behavior |
 |---|---|
@@ -601,7 +602,10 @@ verification step catches it.
    install into a scratch location with a stub `ollama`, run the guards against recorded data.
 3. Enable the weekly agent with `auto_merge: false`. For three weeks it opens PRs as if for review
    and records its guard results. The owner merges them by hand as usual. This shows the real
-   run-to-run noise on the mini against the margins and exercises the switcher.
+   run-to-run noise on the mini against the margins and exercises the switcher. The first switch is
+   supervised by the owner and followed by one manual `rollback`; this is the switch rehearsal,
+   because the command binds only the live link and launchctl would act on the real agents, so a
+   scratch link cannot be rehearsed.
 4. After three completed shadow runs, set `auto_merge: true` by PR. Watch the first merge by the
    job by hand: confirm the merge commit shows the noreply email and the `Version Bump` workflow
    fires.
@@ -662,8 +666,9 @@ adds no workflow), `test_license_headers.py` (new `.py` and `.sh` files are stam
 manifest test, and the `CLAUDE.md updated` check (the build PR updates `eval/CLAUDE.md` and
 `deploy/CLAUDE.md`).
 
-On the mini, once, outside CI: a dry run, one real run in shadow mode, and one switch and rollback
-rehearsal on a scratch link.
+On the mini, once, outside CI: a dry run, one real run in shadow mode, and the first supervised switch
+followed by one rollback (there is no scratch-link rehearsal, because the command binds only the live
+link and launchctl would act on the real agents).
 
 ## 14. Files this adds or changes
 
