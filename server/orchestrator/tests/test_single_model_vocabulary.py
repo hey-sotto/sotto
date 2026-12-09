@@ -18,6 +18,8 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 
 SCANNED = [
@@ -56,7 +58,7 @@ ALLOWED = {
 BANNED = [
     r"sotto-fast",
     r"sotto-quality",
-    r"sotto-auto",
+    r"sotto-auto(?!bump)",  # not the sotto-autobump command
     r'"sotto-local"',
     r"SOTTO_MODEL_FAST",
     r"SOTTO_MODEL_QUALITY",
@@ -151,6 +153,18 @@ def test_a_closing_bracket_or_semicolon_still_ends_the_removal_sentence() -> Non
         (1, r"SOTTO_MODEL_FAST")
     ]
     assert _hits("Gone, removed in #418; set SOTTO_MODEL_FAST.") == [(1, r"SOTTO_MODEL_FAST")]
+
+
+def test_the_autobump_command_name_is_not_a_router_alias() -> None:
+    assert _hits("Run sotto-autobump set-token on the mini.") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["sotto-auto", "model sotto-auto here", "sotto-autopilot", "sotto-auto-bump", "sotto-autoX"],
+)
+def test_the_router_alias_stays_banned(text: str) -> None:
+    assert _hits(text) == [(1, r"sotto-auto(?!bump)")]
 
 
 def test_the_scan_covers_the_named_roots() -> None:

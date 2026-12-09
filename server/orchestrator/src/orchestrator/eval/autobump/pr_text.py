@@ -49,11 +49,8 @@ _NOTICE_BAD = re.compile(
 REVIEW_LABEL = "autobump:needs-review"
 ATTENTION_TITLE = "Engine autobump needs attention"
 ATTENTION_LABEL = "autobump"
-# Built in two parts because `test_single_model_vocabulary` bans the router alias prefix
-# ("sotto", a hyphen, "auto"), which also starts this command's name. Once that pattern gains a
-# negative lookahead for "bump", write the name whole and delete this split. Other modules
-# import `CLI` from here.
-CLI = "sotto-" + "autobump"
+# The command name, as an operator types it. Other modules import `CLI` from here.
+CLI = "sotto-autobump"
 
 
 @dataclass(frozen=True)
@@ -486,3 +483,56 @@ def render_stale_comment() -> str:
         "This pull request has been open for more than 5 days with failing or pending checks. "
         "It is listed in the attention issue.\n"
     )
+
+
+# ---------------------------------------------------------------------------
+# Typed notices for the attention issue (reason codes sent through `env.notify`)
+# ---------------------------------------------------------------------------
+
+_NOTICES: dict[str, str] = {
+    "needs_review": "An autobump pull request needs review: a guard tripped, or the main branch "
+    "changed a measured file under it. See the pull request.",
+    "stale_pr": "An autobump pull request has been open for more than 5 days with failing or "
+    "pending checks.",
+    "settings_mismatch": "The suite settings differ from the reference baselines, so the run "
+    "stopped before it touched any agent. Autobump is paused until a person clears the paused "
+    "file.",
+    "state_corrupt": "The autobump state file could not be read. Autobump is paused until a "
+    "person looks at it.",
+    "worktree_failed": "The clean worktree for the run could not be made. The version is marked "
+    "attempted and no agent was stopped.",
+    "lock_lost": "The run lost its lock while it was running. The version is marked attempted "
+    "and nothing more was touched.",
+    "engine_signature_changed": "The new engine's code signature state or team id differs from "
+    "the previous one. The run continued. Check the install notes before merging.",
+    "restore_failed": "URGENT: the live engine and agents could not be restored after a "
+    "measurement window. The phone has no brain until they are back. Autobump is paused.",
+    "restart_failed": "URGENT: the agents did not restart after a run. The phone has no brain "
+    "until they are back. Autobump is paused.",
+    "switch_failed": "The engine switch failed verification and was rolled back to the previous "
+    "version. Autobump is paused. Revert the pin pull request or fix forward, then clear the "
+    "paused file.",
+    "rollback_failed": "URGENT: the engine switch failed and the rollback did not verify. The "
+    "phone may have no brain. Autobump is paused.",
+    "token_failure": "GitHub rejected the token, or it has no readable expiry, or it has "
+    f"expired. Run `{CLI} set-token` with a new token, then clear the paused file.",
+    "manual": "Autobump was paused by hand, for example after a manual rollback. Clear the "
+    "paused file when ready.",
+}
+NOTICE_CODES: tuple[str, ...] = tuple(_NOTICES)
+GENERIC_NOTICE = (
+    "Autobump reported an event this version has no text for. Check the log on the mini.\n"
+)
+
+
+def render_notice(reason: str) -> str:
+    """Render the fixed comment for a reason code sent through `env.notify`.
+
+    Arguments:
+        reason: A reason code. An unknown code gets the generic notice, never its own text.
+
+    Returns:
+        The comment text.
+    """
+    text = _NOTICES.get(reason)
+    return GENERIC_NOTICE if text is None else text + "\n"

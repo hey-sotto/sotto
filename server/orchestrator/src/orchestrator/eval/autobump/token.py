@@ -29,9 +29,7 @@ from orchestrator.eval.autobump.state import PauseReason, set_paused
 
 EXPIRY_HEADER = "github-authentication-token-expiration"
 REMINDER_DAYS = 14
-# TODO(#53, Task 25): join to the literal once test_single_model_vocabulary stops banning the
-# command name's prefix. The split only dodges that temporary guard (same as pr_text.CLI).
-KEYCHAIN_SERVICE = "sotto-" + "autobump"
+KEYCHAIN_SERVICE = "sotto-autobump"
 KEYCHAIN_ACCOUNT = "github-token"
 
 _EXPIRY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: \d{2}:\d{2}:\d{2}(?: UTC)?)?$")
@@ -228,6 +226,9 @@ def _notify(run: Runner, title: str, message: str) -> None:
             title,
         ]
     )
+
+
+notify_local = _notify  # public name for the entry point
 
 
 def fail_closed(env: FailClosedEnv, reason: PauseReason) -> NoReturn:
