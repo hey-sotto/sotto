@@ -66,6 +66,7 @@ def test_success(rig: SwitchRig) -> None:
     assert rig.store.load().extra["previous_engine"] == OLD
     assert paused_text(rig) is None
     assert rig.notes.reasons == []
+    assert rig.resolved == ["switched"]
     assert not (rig.dir / "switch.lock").exists()
 
 
@@ -139,6 +140,8 @@ def test_installed_but_not_evaluated_is_noop(rig: SwitchRig) -> None:
     result = run_switch(rig)
     assert (result.outcome, result.reason) == ("noop", "not_evaluated")
     rig.store.save(State(installed={NEW: InstalledInfo(True, True, None)}))
+    assert run_switch(rig).reason == "not_evaluated"
+    rig.store.save(State(installed={NEW: InstalledInfo(False, True, 12)}))
     assert run_switch(rig).reason == "not_evaluated"
     rig.store.save(State())
     assert run_switch(rig).reason == "not_evaluated"
@@ -431,3 +434,134 @@ def test_manual_rollback_verify_failure_pauses_rollback_failed(rig: SwitchRig) -
     assert result.outcome == "failed"
     assert paused_text(rig) == "rollback_failed"
     assert rig.notes.reasons == ["rollback_failed"]
+
+
+def test_failed_switch_does_not_resolve_the_issue(rig: SwitchRig) -> None:
+    rig.health_for[NEW] = False
+    run_switch(rig)
+    assert rig.resolved == []
+
+
+def test_manual_rollback_without_probe_is_noop_no_probe(rig: SwitchRig) -> None:
+    assert run_switch(rig).outcome == "switched"
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg())
+    assert (result.outcome, result.reason) == ("noop", "no_probe")
+    assert rig.link_version() == NEW
+
+
+def test_directory_at_swap_temp_name_self_heals(rig: SwitchRig) -> None:
+    tmp = rig.root / ".ollama.switch-tmp"
+    (tmp / "junk").mkdir(parents=True)
+    assert run_switch(rig).outcome == "switched"
+    assert rig.link_version() == NEW and not tmp.exists()
+
+
+def test_unremovable_swap_temp_is_a_typed_failure(
+    rig: SwitchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp = rig.root / ".ollama.switch-tmp"
+    tmp.mkdir()
+    monkeypatch.setattr(
+        switcher.shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(OSError("busy"))
+    )
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("failed", "swap_error")
+    assert rig.link_version() == OLD
+    assert paused_text(rig) == "switch_failed"
+
+
+def seed_crashed_switch(rig: SwitchRig, *, link_on: str, previous: str = OLD) -> None:
+    """A dead owner's switch.lock in phase switching, with `previous_engine` recorded."""
+    deadline = rig.clock.now() + timedelta(hours=1)
+    (rig.dir / "switch.lock").write_text(
+        json.dumps(
+            {"pid": 7, "start_time": "t7", "phase": "switching", "deadline": deadline.isoformat()}
+        )
+    )
+    state = rig.store.load()
+    state.extra["previous_engine"] = previous
+    rig.store.save(state)
+    rig.link.unlink()
+    rig.link.symlink_to(rig.root / f"ollama-{link_on}")
+
+
+def test_crash_after_temp_link_created_cleans_up_and_confirms(rig: SwitchRig) -> None:
+    seed_crashed_switch(rig, link_on=OLD)
+    (rig.root / ".ollama.switch-tmp").symlink_to(rig.root / f"ollama-{NEW}")
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "crashed_switch_confirmed")
+    assert rig.link_version() == OLD
+    assert not (rig.root / ".ollama.switch-tmp").is_symlink()
+    assert not (rig.dir / "switch.lock").exists()
+    assert paused_text(rig) is None
+
+
+def test_crash_after_swap_with_healthy_new_engine_is_confirmed(rig: SwitchRig) -> None:
+    seed_crashed_switch(rig, link_on=NEW)
+    rig.ollama._version = OLD  # the agent was never restarted
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "crashed_switch_confirmed")
+    assert rig.link_version() == NEW
+    assert rig.ollama.version() == NEW
+    assert [c for c in rig.launchctl.calls if c[0] == "kickstart"] == [
+        ("kickstart", OLLAMA),
+        ("kickstart", ORCH),
+    ]
+    assert paused_text(rig) is None
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_crash_after_swap_with_failing_engine_rolls_back(rig: SwitchRig) -> None:
+    seed_crashed_switch(rig, link_on=NEW)
+    rig.health_for[NEW] = False
+    result = run_switch(rig)
+    assert (result.outcome, result.version) == ("rolled_back", OLD)
+    assert rig.link_version() == OLD
+    assert paused_text(rig) == "switch_failed"
+    assert rig.notes.reasons == ["switch_failed"]
+    assert not (rig.dir / "switch.lock").exists()
+
+
+def test_crash_mid_restart_orchestrator_down_is_waited_out_and_confirmed(
+    rig: SwitchRig,
+) -> None:
+    seed_crashed_switch(rig, link_on=NEW)
+    rig.health_for[NEW] = False
+
+    def orchestrator_comes_up(op: str, label: str) -> None:
+        if op == "kickstart" and label == ORCH:
+            rig.health_for[NEW] = True
+
+    rig.hook_extra = orchestrator_comes_up
+    result = run_switch(rig)
+    assert result.reason == "crashed_switch_confirmed"
+    assert rig.link_version() == NEW
+
+
+def test_crashed_switch_on_previous_with_dead_engine_pauses_rollback_failed(
+    rig: SwitchRig,
+) -> None:
+    seed_crashed_switch(rig, link_on=OLD)
+    rig.reports[OLD] = "0.0.1"
+    rig.ollama._version = "0.0.1"
+    result = run_switch(rig)
+    assert result.outcome == "failed"
+    assert paused_text(rig) == "rollback_failed"
+    assert rig.notes.reasons == ["rollback_failed"]
+
+
+def test_manual_rollback_heals_a_crashed_switch_first(rig: SwitchRig) -> None:
+    seed_crashed_switch(rig, link_on=NEW)
+    rig.health_for[NEW] = False
+    result = switcher.rollback(env=rig.env(), cfg=make_cfg(), probe=rig)
+    assert (result.outcome, result.version) == ("rolled_back", OLD)
+    assert rig.link_version() == OLD
+    assert paused_text(rig) == "switch_failed"
+
+
+def test_live_switch_lock_is_not_treated_as_crashed(rig: SwitchRig) -> None:
+    rig.proc.table[7] = "t7"
+    seed_crashed_switch(rig, link_on=NEW)
+    result = run_switch(rig)
+    assert (result.outcome, result.reason) == ("noop", "switch_lock")
+    assert rig.launchctl.calls == []

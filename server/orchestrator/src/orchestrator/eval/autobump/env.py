@@ -50,6 +50,10 @@ class SystemClock:
         time.sleep(seconds)
 
 
+def _ignore_resolution(reason: str) -> None:
+    """The default `AutobumpEnv.resolve`: nothing is closed."""
+
+
 @dataclass(frozen=True)
 class AutobumpEnv:
     """Everything an autobump command reaches outside itself.
@@ -71,6 +75,9 @@ class AutobumpEnv:
         orchestrator_label: The orchestrator agent label.
         sidecar_label: The sidecar agent label.
         candidate_label: The transient candidate job label.
+        resolve: Asks that the attention issue be closed after a clean outcome, with a fixed
+            reason code (no free text, no paths). Defaults to doing nothing; the GitHub path is
+            bound here like `notify`.
     """
 
     state: StateStore
@@ -88,3 +95,4 @@ class AutobumpEnv:
     orchestrator_label: str = f"{LABEL_PREFIX}.orchestrator"
     sidecar_label: str = f"{LABEL_PREFIX}.sidecar"
     candidate_label: str = f"{LABEL_PREFIX}.autobump-candidate"
+    resolve: Callable[[str], None] = _ignore_resolution

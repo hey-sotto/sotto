@@ -73,6 +73,7 @@ class SwitchRig:
         self.launchctl = FakeLaunchctl(on_call=self._on_call)
         self.store = StateStore(self.dir)
         self.notes = Notes()
+        self.resolved: list[str] = []
         self.proc = FakeProc(own=100, table={100: "t100"})
         self.store.save(State(installed={NEW: InstalledInfo(True, True, 12)}))
 
@@ -98,6 +99,7 @@ class SwitchRig:
             clock=self.clock,
             link_path=self.link,
             notify=self.notes,
+            resolve=self.resolved.append,
             run=lambda *a, **k: None,  # type: ignore[arg-type,return-value]
             recommended_model=lambda: RECOMMENDED,
             ollama_label=OLLAMA,
