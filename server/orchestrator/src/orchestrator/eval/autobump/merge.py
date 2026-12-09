@@ -15,12 +15,12 @@ branch. Nothing here talks to GitHub except through the existing `GitHub` client
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Callable
 from enum import Enum
 from typing import Any
 
 from orchestrator.eval.autobump.config import Config
+from orchestrator.eval.autobump.env import Clock
 from orchestrator.eval.autobump.github import AuthError, GitHub, GitHubError
 from orchestrator.eval.autobump.state import State
 
@@ -28,7 +28,8 @@ REPO = "/repos/hey-sotto/sotto"
 REQUIRED_CHECKS = ("CI gate", "CLAUDE.md updated")
 POLL_INTERVAL_SECONDS = 2 * 60
 POLL_LIMIT_SECONDS = 90 * 60
-_CONFLICT_RE = re.compile(r" returned 409$")
+PER_PAGE = 100
+MAX_PAGES = 5
 
 
 class MergeOutcome(Enum):
@@ -70,11 +71,28 @@ def content_hash(paths: dict[str, bytes]) -> str:
     return digest.hexdigest()
 
 
+def _listing(gh: GitHub, path: str, key: str) -> list[dict[str, Any]] | None:
+    """Read a paged list, up to `MAX_PAGES` pages; None when it could not be read in full."""
+    items: list[dict[str, Any]] = []
+    for page in range(1, MAX_PAGES + 1):
+        body = gh.get(f"{path}{'&' if '?' in path else '?'}per_page={PER_PAGE}&page={page}").body
+        batch = (body or {}).get(key, [])
+        items += batch
+        if len(batch) < PER_PAGE:
+            return items
+    return None
+
+
 def _latest_conclusion(gh: GitHub, runs: list[dict[str, Any]], name: str) -> str | None:
-    """The conclusion of the job called `name` in the newest run that has one, else None."""
+    """The conclusion of the job called `name` in the newest run that has one, else None.
+
+    A job list that could not be read in full counts as no conclusion.
+    """
     for run in sorted(runs, key=lambda r: int(r["id"]), reverse=True):
-        jobs = gh.get(f"{REPO}/actions/runs/{int(run['id'])}/jobs?per_page=100").body or {}
-        for job in jobs.get("jobs", []):
+        jobs = _listing(gh, f"{REPO}/actions/runs/{int(run['id'])}/jobs", "jobs")
+        if jobs is None:
+            return None
+        for job in jobs:
             if job.get("name") == name:
                 return job.get("conclusion")
     return None
@@ -89,10 +107,13 @@ def required_checks_green(gh: GitHub, head_sha: str) -> bool:
 
     Returns:
         True only when the jobs named exactly `CI gate` and `CLAUDE.md updated` both have the
-        conclusion `success`. A skipped, missing, neutral, cancelled or unfinished job is False.
+        conclusion `success`. A skipped, missing, neutral, cancelled or unfinished job is False,
+        and so is a run or job list longer than `MAX_PAGES` pages of `PER_PAGE`.
     """
-    body = gh.get(f"{REPO}/actions/runs?head_sha={head_sha}&per_page=100").body or {}
-    runs = [r for r in body.get("workflow_runs", []) if r.get("head_sha", head_sha) == head_sha]
+    listed = _listing(gh, f"{REPO}/actions/runs?head_sha={head_sha}", "workflow_runs")
+    if listed is None:
+        return False
+    runs = [r for r in listed if r.get("head_sha", head_sha) == head_sha]
     return all(_latest_conclusion(gh, runs, name) == "success" for name in REQUIRED_CHECKS)
 
 
@@ -149,7 +170,7 @@ def try_merge(
     except AuthError:
         raise
     except GitHubError as exc:
-        if _CONFLICT_RE.search(str(exc)):
+        if exc.status == 409:
             return MergeOutcome.reevaluate
         after = gh.get(f"{REPO}/pulls/{pr}").body or {}
         return MergeOutcome.reevaluate if _head(after) != sha else MergeOutcome.not_ready
@@ -164,7 +185,7 @@ def poll_until(
     state: State,
     paused: Callable[[], bool],
     allowlisted_files: Callable[[str], dict[str, bytes]],
-    clock: Any,
+    clock: Clock,
 ) -> MergeOutcome:
     """Try to merge every 2 minutes for up to 90 minutes.
 

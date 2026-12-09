@@ -48,7 +48,16 @@ _PROBE_PATH = f"{REPO_PREFIX}pulls?state=open&per_page=1"
 
 
 class GitHubError(Exception):
-    """A GitHub call failed. The message never carries the token, a URL or a response body."""
+    """A GitHub call failed. The message never carries the token, a URL or a response body.
+
+    Arguments:
+        message: The safe message.
+        status: The HTTP status of the response, or None when no response was read.
+    """
+
+    def __init__(self, message: str = "", status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class RemoteError(GitHubError):
@@ -328,10 +337,14 @@ class GitHub:
         try:
             parsed = json.loads(raw.body) if raw.body else None
         except ValueError:
-            raise GitHubError(f"GitHub {method} returned a body that is not JSON") from None
+            raise GitHubError(
+                f"GitHub {method} returned a body that is not JSON", raw.status
+            ) from None
         response = Response(raw.status, dict(raw.headers), parsed)
         if raw.status >= 400:
-            raise GitHubError(f"GitHub {method} {path.split('?')[0]} returned {raw.status}")
+            raise GitHubError(
+                f"GitHub {method} {path.split('?')[0]} returned {raw.status}", raw.status
+            )
         return response
 
     def _preflight(self, run: Runner) -> None:

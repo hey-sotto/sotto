@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from orchestrator.eval.autobump import merge as merge_mod
 from orchestrator.eval.autobump.config import Config
 from orchestrator.eval.autobump.github import AuthError, GitHub, GitHubError
 from orchestrator.eval.autobump.merge import (
@@ -27,7 +28,7 @@ from .test_pr import REPO, TOKEN_VALUE, RecordingTransport
 
 SHA = "a" * 40
 OTHER = "b" * 40
-FILES = {"CLAUDE.md": b"pin 0.41.7\n", "deploy/x": b"0.41.7"}
+FILES = {"CLAUDE.md": b"fixture-one\n", "deploy/x": b"fixture-two"}
 GOOD_HASH = content_hash(FILES)
 CFG = Config(
     enabled=True,
@@ -57,11 +58,18 @@ class World:
             "head": {"sha": SHA},
         }
         self.jobs: list[tuple[str, str | None]] = [(GATE, "success"), (MD, "success")]
+        self.runs: list[dict[str, Any]] = [{"id": 11, "head_sha": SHA}]
         self.merge_status = 200
         self.heads: list[str] = []  # successive head SHAs returned by PR reads
         self.merges: list[dict[str, Any]] = []
         self.transport = RecordingTransport(self.handle)
         self.gh = GitHub(self.transport, Secret(TOKEN_VALUE))
+
+    @staticmethod
+    def page(items: list[Any], path: str) -> list[Any]:
+        query = dict(p.split("=") for p in path.split("?")[1].split("&"))
+        size, number = int(query["per_page"]), int(query.get("page", "1"))
+        return items[(number - 1) * size : number * size]
 
     def handle(self, method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
         if method == "PUT" and path.endswith("/merge"):
@@ -73,9 +81,10 @@ class World:
                 self.pr["head"] = {"sha": self.heads.pop(0)}
             return 200, self.pr
         if path.startswith(f"{REPO}/actions/runs?"):
-            return 200, {"workflow_runs": [{"id": 11, "head_sha": SHA}]}
+            return 200, {"workflow_runs": self.page(self.runs, path)}
         if path.startswith(f"{REPO}/actions/runs/11/jobs"):
-            return 200, {"jobs": [{"name": n, "conclusion": c} for n, c in self.jobs]}
+            jobs = [{"name": n, "conclusion": c} for n, c in self.jobs]
+            return 200, {"jobs": self.page(jobs, path)}
         return 200, {}
 
 
@@ -148,13 +157,15 @@ def test_merge_only_when_every_condition_holds(case: str) -> None:
     elif case == "gate_in_progress":
         world.jobs = [(GATE, None), (MD, "success")]
     outcome = run(world, cfg=cfg, state=state, paused=paused)
-    assert outcome in {MergeOutcome.blocked, MergeOutcome.not_ready}
+    waits = {"not_clean", "gate_skipped", "gate_missing", "md_missing", "md_cancelled"}
+    waits.add("gate_in_progress")
+    assert outcome is (MergeOutcome.not_ready if case in waits else MergeOutcome.blocked)
     assert world.merges == []
 
 
 def test_commit_pushed_after_guards_blocks_merge() -> None:
     world = World()
-    changed = dict(FILES, **{"deploy/x": b"0.41.7 plus an extra commit"})
+    changed = dict(FILES, **{"deploy/x": b"fixture-two plus an extra commit"})
     outcome = try_merge(
         world.gh,
         pr=7,
@@ -273,6 +284,59 @@ def test_polling_merges_when_ready_and_stops_on_blocked() -> None:
     )
     assert outcome is MergeOutcome.blocked
     assert world2.transport.calls == []
+
+
+def test_jobs_on_a_later_page_are_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(merge_mod, "PER_PAGE", 2)
+    world = World()
+    world.jobs = [("a", "success"), ("b", "success"), (GATE, "success"), (MD, "success")]
+    assert required_checks_green(world.gh, SHA) is True
+
+
+def test_runs_on_a_later_page_are_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(merge_mod, "PER_PAGE", 1)
+    world = World()
+    world.runs = [{"id": 5, "head_sha": SHA}, {"id": 11, "head_sha": SHA}]
+    assert required_checks_green(world.gh, SHA) is True
+
+
+def test_truncated_job_list_is_not_green(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(merge_mod, "PER_PAGE", 1)
+    monkeypatch.setattr(merge_mod, "MAX_PAGES", 2)
+    world = World()
+    world.jobs = [("a", "success"), ("b", "success"), (GATE, "success"), (MD, "success")]
+    assert required_checks_green(world.gh, SHA) is False
+
+
+def test_truncated_run_list_is_not_green(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(merge_mod, "PER_PAGE", 1)
+    monkeypatch.setattr(merge_mod, "MAX_PAGES", 1)
+    world = World()
+    world.runs = [{"id": 5, "head_sha": SHA}, {"id": 11, "head_sha": SHA}]
+    assert required_checks_green(world.gh, SHA) is False
+
+
+def test_github_error_carries_the_status_and_no_body() -> None:
+    world = World()
+    world.transport.handler = lambda m, p, b: (409, {"message": "secret body text"})
+    with pytest.raises(GitHubError) as err:
+        world.gh.get(f"{REPO}/pulls/7")
+    assert err.value.status == 409
+    assert "secret body text" not in str(err.value)
+    assert GitHubError("no response").status is None
+
+
+def test_merge_conflict_uses_the_typed_status_not_the_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = World()
+    world.merge_status = 409
+    original = GitHubError.__str__
+    monkeypatch.setattr(GitHubError, "__str__", lambda self: "opaque")
+    try:
+        assert run(world) is MergeOutcome.reevaluate
+    finally:
+        monkeypatch.setattr(GitHubError, "__str__", original)
 
 
 def test_github_error_is_not_swallowed_on_pr_read() -> None:
