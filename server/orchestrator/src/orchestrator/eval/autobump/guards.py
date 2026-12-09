@@ -198,7 +198,11 @@ class Attempt:
 
 
 class AnchorLike(Protocol):
-    """The part of the anchor that guard 3 reads."""
+    """The part of the anchor that guards 1 and 3 read."""
+
+    def total_counts(self, model: str) -> Counts | None:
+        """Return the anchor's pooled counts, or None when the model is absent."""
+        ...
 
     def dimension_counts(self, model: str) -> dict[str, Counts] | None:
         """Return the anchor's counts per dimension, or None when the model is absent."""
@@ -381,5 +385,172 @@ def guard_completeness(
 
 
 # ---------------------------------------------------------------------------
-# Guard 4 and evaluate_guards (added by the next task)
+# Guard 4 and evaluate_guards
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CandidateRun:
+    """Everything a weekly run measured, handed to `evaluate_guards`.
+
+    Arguments:
+        version: The candidate engine version.
+        reports: The candidate reports by model tag.
+        attempts: One record per model attempt.
+        rebuilt_recommended: The `recommended` that `comparison_build` produced on the
+            candidate baselines, or None when the build failed.
+        build_error: The build failure, or None. Never copied into a `Tripped`.
+        ram_bytes: Physical RAM of the host in bytes.
+    """
+
+    version: str
+    reports: dict[str, EvalReport]
+    attempts: list[Attempt]
+    rebuilt_recommended: str | None
+    build_error: str | None
+    ram_bytes: int
+
+
+@dataclass(frozen=True)
+class GuardResult:
+    """The outcome of all four guards.
+
+    Arguments:
+        passed: True when no guard tripped.
+        tripped: The trips, in guard order (1 to 4) and weekly model order.
+        notices: Typed one-line facts for the PR body that never trip a guard.
+    """
+
+    passed: bool
+    tripped: list[Tripped]
+    notices: list[str]
+
+
+def guard_recommendation(candidate: CandidateRun, current_recommended: str) -> list[Tripped]:
+    """Guard 4: the rebuilt recommendation equals the current one.
+
+    Arguments:
+        candidate: The run, carrying the `comparison_build` outcome.
+        current_recommended: The `recommended` in the committed comparison.
+
+    Returns:
+        A `build_error` trip when the build failed, a `recommendation_changed` trip when
+        the rebuilt value differs, otherwise empty.
+    """
+    if candidate.build_error is not None or candidate.rebuilt_recommended is None:
+        return [Tripped(4, current_recommended, "build_error", {})]
+    if candidate.rebuilt_recommended != current_recommended:
+        return [
+            Tripped(
+                4,
+                current_recommended,
+                "recommendation_changed",
+                {"current": current_recommended, "rebuilt": candidate.rebuilt_recommended},
+            )
+        ]
+    return []
+
+
+def _task_map(report: EvalReport) -> dict[tuple[str, str], tuple[int, bool]]:
+    return {
+        (d.dimension, t.task_id): (t.stats.passes, t.stats.unstable)
+        for d in report.dimensions
+        for t in d.tasks
+    }
+
+
+def _notices(
+    models: list[str],
+    candidate: dict[str, EvalReport],
+    reference: dict[str, EvalReport],
+    current_recommended: str,
+) -> list[str]:
+    notices: list[str] = []
+    for model in models:
+        cand, ref = candidate.get(model), reference.get(model)
+        if cand is None or ref is None:
+            continue
+        changed = (
+            model != current_recommended
+            and cand.verdict is not None
+            and ref.verdict is not None
+            and cand.verdict.code != ref.verdict.code
+        )
+        if changed:
+            notices.append(f"verdict changed: {model} {ref.verdict.code} -> {cand.verdict.code}")
+        ref_tasks = _task_map(ref)
+        for key, (passes, unstable) in sorted(_task_map(cand).items()):
+            before = ref_tasks.get(key)
+            if before is None:
+                continue
+            name = f"{model} {key[0]}/{key[1]}"
+            if before[0] - passes >= 4:
+                notices.append(f"task down {before[0] - passes} draws: {name}")
+            if unstable and not before[1]:
+                notices.append(f"task newly unstable: {name}")
+    return notices
+
+
+def evaluate_guards(
+    candidate: CandidateRun,
+    reference: dict[str, EvalReport],
+    anchor: AnchorLike,
+    memory_reference: dict[str, int],
+    current_recommended: str,
+    cfg: Config,
+) -> GuardResult:
+    """Run all four guards. Pure: no I/O.
+
+    The weekly set is the reference's models, in its order. Guard 1 runs twice per model,
+    against the reference and against the anchor.
+
+    Arguments:
+        candidate: The run, including the `comparison_build` outcome.
+        reference: The baselines at the base commit, by model tag.
+        anchor: The human-reviewed anchor.
+        memory_reference: Reference peak footprint in bytes per model.
+        current_recommended: The `recommended` in the committed comparison.
+        cfg: The autobump config.
+
+    Returns:
+        The result: pass or the trips in guard order, plus PR body notices.
+    """
+    models = list(reference)
+    trips: list[Tripped] = []
+    empty = Counts(0, 0)
+    for model in models:
+        cand = candidate.reports.get(model)
+        if cand is None:
+            continue
+        cand_total, cand_dims = report_counts(cand)
+        ref_total, ref_dims = report_counts(reference[model])
+        trips += guard_regression(
+            model, cand_total, cand_dims, ref_total, ref_dims, cfg, against="reference"
+        )
+        trips += guard_regression(
+            model,
+            cand_total,
+            cand_dims,
+            anchor.total_counts(model) or empty,
+            anchor.dimension_counts(model) or {},
+            cfg,
+            against="anchor",
+        )
+    trips += guard_first_try(candidate.attempts)
+    trips += guard_completeness(
+        weekly_set=models,
+        candidate=candidate.reports,
+        reference=reference,
+        anchor=anchor,
+        attempts=candidate.attempts,
+        memory_reference=memory_reference,
+        ram_bytes=candidate.ram_bytes,
+        version=candidate.version,
+        cfg=cfg,
+    )
+    trips += guard_recommendation(candidate, current_recommended)
+    # Stable sort by guard keeps per-guard model order. Guard 1 interleaves the reference
+    # and anchor passes per model, which is the intended reading order.
+    trips.sort(key=lambda t: t.guard)
+    notices = _notices(models, candidate.reports, reference, current_recommended)
+    return GuardResult(passed=not trips, tripped=trips, notices=notices)
