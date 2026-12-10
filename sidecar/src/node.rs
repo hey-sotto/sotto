@@ -570,7 +570,21 @@ impl Sidecar {
         if !should_rebuild {
             return;
         }
-        match bind_endpoint(&self.secret_key, &self.config, self.bind_addr, &self.alpn).await {
+        // The old endpoint still holds a pinned port, so a same-address bind fails
+        // with `SOTTO_IROH_BIND_PORT` set. Fall back to an ephemeral port once.
+        let mut rebuilt =
+            bind_endpoint(&self.secret_key, &self.config, self.bind_addr, &self.alpn).await;
+        if let (Err(_), Some(addr)) = (&rebuilt, self.bind_addr) {
+            if addr.port() != 0 {
+                let mut ephemeral = addr;
+                ephemeral.set_port(0);
+                warn!("rebuild could not reuse the pinned bind port; using an ephemeral port");
+                rebuilt =
+                    bind_endpoint(&self.secret_key, &self.config, Some(ephemeral), &self.alpn)
+                        .await;
+            }
+        }
+        match rebuilt {
             Ok(fresh) => {
                 let old = {
                     let mut slot = self

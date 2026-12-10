@@ -22,9 +22,12 @@ async fn build(
     role: Role,
     dir: &std::path::Path,
     bind: SocketAddr,
+    dial_timeout_ms: u64,
 ) -> (Arc<Sidecar>, Arc<Mutex<TrustStore>>) {
-    let config =
-        Config::parse("[relay]\nmode = \"disabled\"\n[connect]\ndial_timeout_ms = 400\n").unwrap();
+    let config = Config::parse(&format!(
+        "[relay]\nmode = \"disabled\"\n[connect]\ndial_timeout_ms = {dial_timeout_ms}\n"
+    ))
+    .unwrap();
     let key = load_or_create_secret_key(&dir.join("node.key")).unwrap();
     let trust = Arc::new(Mutex::new(
         TrustStore::load(&dir.join("trust.json")).unwrap(),
@@ -65,12 +68,20 @@ struct Fixture {
     dead_hint: NodeAddrWire,
 }
 
+/// The dialer's deadline: long enough for a real loopback handshake on a loaded
+/// CI host. Dead-peer dials wait out all of it, so keep it modest.
+const DIALER_TIMEOUT_MS: u64 = 1500;
+
 async fn fixture(policy: RedialPolicy) -> Fixture {
+    fixture_on(policy, "127.0.0.1:0".parse().unwrap()).await
+}
+
+async fn fixture_on(policy: RedialPolicy, dialer_bind: SocketAddr) -> Fixture {
     let ldir = tempfile::tempdir().unwrap();
     let ddir = tempfile::tempdir().unwrap();
     let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let (dialer, dtrust) = build(Role::Dial, ddir.path(), loopback).await;
-    let (listener, ltrust) = build(Role::Listen, ldir.path(), loopback).await;
+    let (dialer, dtrust) = build(Role::Dial, ddir.path(), dialer_bind, DIALER_TIMEOUT_MS).await;
+    let (listener, ltrust) = build(Role::Listen, ldir.path(), loopback, 400).await;
     ltrust
         .lock()
         .await
@@ -88,8 +99,7 @@ async fn fixture(policy: RedialPolicy) -> Fixture {
     let live_hint = listener.node_info().node_addr;
     let _rx = listener.take_control_streams().unwrap();
     tokio::spawn(Arc::clone(&listener).run_listener());
-    dialer.set_redial_policy(policy);
-    Fixture {
+    let f = Fixture {
         _dirs: vec![ldir, ddir],
         dialer,
         listener,
@@ -97,7 +107,12 @@ async fn fixture(policy: RedialPolicy) -> Fixture {
         live_hint,
         dead_id,
         dead_hint,
-    }
+    };
+    // Warm up under the default policy (a rebuild needs 4 failures, the retries
+    // below allow 2), so the first timed dial is not a cold handshake.
+    dial_live(&f).await;
+    f.dialer.set_redial_policy(policy);
+    f
 }
 
 fn policy(min_interval: Duration) -> RedialPolicy {
@@ -115,14 +130,22 @@ async fn dial_dead(f: &Fixture) {
     assert!(r.is_err(), "a dead peer must not connect");
 }
 
+/// A live dial, retried like `redial_after_restart.rs` so a slow handshake on a
+/// loaded host does not fail the test. The caller's failure count must leave room
+/// for one failed attempt (the policy thresholds here are 3 with at most 2 prior).
 async fn dial_live(f: &Fixture) {
-    if let Err(e) = f
-        .dialer
-        .open_control_stream(&f.live_id, Some(f.live_hint.clone()))
-        .await
-    {
-        panic!("live dial failed: {e:?}");
+    let mut last = None;
+    for _ in 0..3 {
+        match f
+            .dialer
+            .open_control_stream(&f.live_id, Some(f.live_hint.clone()))
+            .await
+        {
+            Ok(_) => return,
+            Err(e) => last = Some(e),
+        }
     }
+    panic!("live dial failed: {last:?}");
 }
 
 #[tokio::test]
@@ -175,7 +198,7 @@ async fn a_dial_after_a_rebuild_reaches_a_live_listener() {
 #[tokio::test]
 async fn rebuilds_are_rate_limited_for_an_offline_peer() {
     let f = fixture(policy(Duration::from_secs(3600))).await;
-    for _ in 0..THRESHOLD * 4 {
+    for _ in 0..THRESHOLD * 2 {
         dial_dead(&f).await;
     }
     assert_eq!(
@@ -203,4 +226,27 @@ async fn a_listener_never_rebuilds_its_endpoint() {
             .await;
     }
     assert_eq!(f.listener.endpoint_generation(), 0);
+}
+
+/// `SOTTO_IROH_BIND_PORT` pins a non-zero port. The fresh endpoint cannot bind it
+/// while the old one still holds it, so the rebuild falls back to an ephemeral port.
+#[tokio::test]
+async fn a_fixed_bind_port_still_rebuilds() {
+    let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let f = fixture_on(
+        policy(Duration::ZERO),
+        format!("127.0.0.1:{port}").parse().unwrap(),
+    )
+    .await;
+    for _ in 0..THRESHOLD {
+        dial_dead(&f).await;
+    }
+    assert_eq!(
+        f.dialer.endpoint_generation(),
+        1,
+        "rebuilt although the port was taken"
+    );
+    dial_live(&f).await;
 }

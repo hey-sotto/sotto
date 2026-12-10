@@ -114,7 +114,7 @@ Gate: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warni
   failing for 18 hours until a force-stop (issue #68). `dial_admitted` counts consecutive failed
   `connect` calls (timeout or connect error; a `peer_not_allowed` or `peer_revoked` verdict proves
   the path and counts as success). At `REDIAL_FAILURE_THRESHOLD` (4) the **dialer role only**
-  rebuilds the endpoint with the same secret key, config and bind address, at most once per
+  rebuilds the endpoint with the same secret key and config on the same bind address (an ephemeral port when a pinned `SOTTO_IROH_BIND_PORT` is still held by the old endpoint), at most once per
   `REDIAL_MIN_INTERVAL` (5 min, so an offline Mac costs one rebuild per interval).
 - The endpoint lives in an `RwLock<Endpoint>`. Always go through `Sidecar::endpoint()`, which
   clones; never hold the lock across an await. The old endpoint is closed in the background after
