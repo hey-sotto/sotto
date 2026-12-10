@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 10",
+  "version": "Version 11",
   "date": "2026-12-09",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -693,6 +693,38 @@
           "pipeline_url": null
         }
       ]
+    },
+    {
+      "id": "phone-reconnect",
+      "title": "Phone reconnects after the Mac sidecar restarts",
+      "detail": "The phone stays on Reconnecting, with every dial failing the handshake, until the app is force-stopped. After repeated handshake failures or a peer restart the dialer rebuilds its state and dials fresh; a test covers a Mac sidecar restart while the phone is connected.",
+      "epic": "reliability",
+      "status": "in_progress",
+      "depends_on": [],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "ref": "hey-sotto/sotto#68",
+      "url": "https://github.com/hey-sotto/sotto/issues/68",
+      "merge_requests": []
+    },
+    {
+      "id": "sync-seq-race",
+      "title": "SQLite sync store keeps changes when writers collide on seq",
+      "detail": "Concurrent applies can exhaust the seq retry and refuse a change; test_concurrent_applies_do_not_lose_changes[sqlite] is flaky on CI.",
+      "epic": "reliability",
+      "status": "to_do",
+      "depends_on": [
+        "phone-reconnect"
+      ],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "ref": "hey-sotto/sotto#67",
+      "url": "https://github.com/hey-sotto/sotto/issues/67",
+      "merge_requests": []
     },
     {
       "id": "key-mismatch",
@@ -1829,6 +1861,22 @@
           "draft": false,
           "pipeline": null,
           "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#65",
+          "url": "https://github.com/hey-sotto/sotto/pull/65",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#66",
+          "url": "https://github.com/hey-sotto/sotto/pull/66",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
         }
       ]
     }
@@ -2217,6 +2265,12 @@
           "text": "The scratch-link switch rehearsal became a first supervised switch plus one rollback, because the command binds only the live link and launchctl would act on the real agents."
         }
       ]
+    },
+    {
+      "date": "2026-12-09",
+      "author": "claude",
+      "title": "Two reliability bugs added (Version 11)",
+      "text": "The owner added #68 (phone stuck on Reconnecting after a Mac sidecar restart) and #67 (SQLite sync seq race) to the reliability epic. #68 is in progress; #67 follows it. PRs #65 (autobump on an app-managed Mac) and #66 (Swift CI gate on the hosted Intel runner) merged; the autobump agents wait on the owner's GitHub token."
     }
   ],
   "agreed_by": "the owner",
