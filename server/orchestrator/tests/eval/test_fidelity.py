@@ -15,7 +15,7 @@ def test_build_request_injects_pinned_context_block():
     # Pinned, not today's date, and at the end of the user turn so the system prompt
     # stays cacheable.
     assert req.messages[-1].content == (
-        "hi\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be shown on screen.]"
+        "hi\n\n[sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be shown on screen.]"
     )
 
 
@@ -57,7 +57,7 @@ def test_seeded_user_messages_carry_the_pinned_note_whatever_ran_before():
     again = build_request(task, model="m")
     assert first.messages[1].content == again.messages[1].content
     assert first.messages[1].content == (
-        "hello\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. "
+        "hello\n\n[sotto: Friday, 2026-08-21, 14:30 PDT. "
         "Reply will be spoken: plain conversational speech with no markdown, code fences, "
         "bullets, or tables, a sentence or two unless asked for more.]"
     )
@@ -88,7 +88,7 @@ def test_build_request_folds_disabled_tool_into_off_catalog():
     req = build_request(task, model="m")
     system = req.messages[0].content
     assert "## Tools that exist but are OFF" in system
-    assert "disabled; tell the user to enable it in the Sotto app" in system
+    assert "disabled; tell the user to enable it in the sotto app" in system
 
 
 def test_build_request_matches_prompt_assembler_byte_for_byte():

@@ -42,7 +42,7 @@ async def test_no_user_message_yields_empty_text_and_stops() -> None:
 
 
 async def test_the_turn_note_on_the_user_message_is_not_echoed() -> None:
-    """It echoes what the user typed, leaving off the note Sotto adds after it."""
+    """It echoes what the user typed, leaving off the note sotto adds after it."""
     client = EchoModelClient()
     request = ModelRequest(
         model="fast",
@@ -50,8 +50,27 @@ async def test_the_turn_note_on_the_user_message_is_not_echoed() -> None:
             ModelMessage(
                 role="user",
                 content=(
-                    "hello world\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be spoken.]"
+                    "hello world\n\n[sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be spoken.]"
                 ),
+            ),
+        ],
+        tools=[],
+    )
+
+    events = [ev async for ev in client.stream(request)]
+
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "hello world"
+
+
+async def test_a_turn_note_stored_in_the_earlier_capitalized_form_is_not_echoed() -> None:
+    """Stored chats keep the old "[Sotto:" note, so the echo client still strips it."""
+    client = EchoModelClient()
+    request = ModelRequest(
+        model="fast",
+        messages=[
+            ModelMessage(
+                role="user",
+                content="hello world\n\n[Sotto: Reply will be shown on screen.]",
             ),
         ],
         tools=[],

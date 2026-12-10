@@ -79,15 +79,15 @@ _AUDIT_RISK: dict[RiskTier, str] = {"low": "low", "med": "medium", "high": "high
 # instead (render_turn_note), and the persona says how to read it. The persona carries
 # the shown-reply guidance only; the spoken rules live in the spoken note.
 SYSTEM_PROMPT = (
-    "You are Sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. "
+    "You are sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. "
     "Answer directly and get to the point, while giving enough detail to be genuinely "
     "useful. Format replies in Markdown when it helps the reader: short headings, bold for "
     "emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language "
     "tag. If you are unsure or lack the information, say so instead of guessing. Only call "
     "a tool that is provided to you as callable. If the user asks for something only an "
     "OFF tool can do, say plainly that the capability is off and that they can enable it "
-    "in the Sotto app, and do not invent a call. Each user message ends with a bracketed "
-    "note added by the Sotto app, not typed by the user. It gives the time the message "
+    "in the sotto app, and do not invent a call. Each user message ends with a bracketed "
+    "note added by the sotto app, not typed by the user. It gives the time the message "
     "was sent and whether your reply will be spoken or shown on screen. Follow the note "
     "on the latest message, and never quote it."
 )
@@ -147,7 +147,7 @@ _SHOWN_DELIVERY = "Reply will be shown on screen."
 def render_turn_note(
     now: datetime | None, *, voice: bool, memories: list[str] | None = None
 ) -> str:
-    """Render the bracketed note Sotto adds to the end of a user message.
+    """Render the bracketed note sotto adds to the end of a user message.
 
     Recalled memories ride here rather than in the system message, because they
     change from turn to turn and the system message must not (agent-loop.md 7.3).
@@ -165,9 +165,9 @@ def render_turn_note(
 
     Returns:
         The note, for example
-        ``[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]`` or,
+        ``[sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]`` or,
         with no ``now``,
-        ``[Sotto: Reply will be shown on screen.]``.
+        ``[sotto: Reply will be shown on screen.]``.
     """
     delivery = _SPOKEN_DELIVERY if voice else _SHOWN_DELIVERY
     body = delivery
@@ -177,7 +177,7 @@ def render_turn_note(
     hits = [line for line in (_note_text(memory) for memory in memories or []) if line]
     if hits:
         body = "\n".join([body, "Related memories:", *(f"- {hit}" for hit in hits)])
-    return f"[Sotto: {body}]"
+    return f"[sotto: {body}]"
 
 
 def _note_text(text: str) -> str:
@@ -308,7 +308,7 @@ class PromptAssembler:
 
         Arguments:
             base_prompt: The persona placed first in the system message, for every
-                turn whatever its delivery mode. Defaults to the Sotto persona.
+                turn whatever its delivery mode. Defaults to the sotto persona.
             notes_for: Maps a model tag to its notes text, or None when the model
                 has none. Defaults to the shipped per-model notes files. Tests inject
                 a fixed lookup.
@@ -415,7 +415,7 @@ class PromptAssembler:
             hint = (
                 "(unavailable; tool calling is off on this Mac)"
                 if not ctx.dispatch_enabled
-                else "(disabled; tell the user to enable it in the Sotto app)"
+                else "(disabled; tell the user to enable it in the sotto app)"
             )
             for tool in sorted(off_tools, key=lambda t: t.name):
                 lines.append(f"- {tool.name}: {tool.description} {hint}")

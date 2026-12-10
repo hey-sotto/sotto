@@ -145,7 +145,7 @@ async def test_prompt_assembly_prepends_base_system_prompt() -> None:
     # user message.
     assert [(m.role, m.content) for m in sent[1:]] == [
         ("system", "you are helpful"),
-        ("user", "hello world\n\n[Sotto: Reply will be shown on screen.]"),
+        ("user", "hello world\n\n[sotto: Reply will be shown on screen.]"),
     ]
 
 

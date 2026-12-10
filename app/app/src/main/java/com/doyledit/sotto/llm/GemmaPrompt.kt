@@ -22,13 +22,13 @@ import com.doyledit.sotto.chat.Role
 object GemmaPrompt {
     /** The persona for a typed turn, which renders as Markdown in the transcript. */
     const val TEXT_PREAMBLE: String =
-        "You are Sotto, the user's private assistant. The link to their Mac is down, so you are " +
+        "You are sotto, the user's private assistant. The link to their Mac is down, so you are " +
             "answering on this phone from a small local model. Answer briefly and say plainly when " +
             "you do not know something or would need the Mac to answer it."
 
     /** The persona for a spoken turn: plain speech only, so nothing pollutes the audio. */
     const val VOICE_PREAMBLE: String =
-        "You are Sotto, the user's private assistant. The link to their Mac is down, so you are " +
+        "You are sotto, the user's private assistant. The link to their Mac is down, so you are " +
             "answering on this phone from a small local model. Reply in one or two plain spoken " +
             "sentences with no Markdown, no lists, and no formatting. Say plainly when you do not know."
 

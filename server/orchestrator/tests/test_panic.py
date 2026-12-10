@@ -166,7 +166,7 @@ def test_lock_forgets_the_turn_note_memo() -> None:
     from orchestrator import agent
     from orchestrator.turn_notes import turn_note_key
 
-    agent._DEFAULT_TURN_NOTES.put(turn_note_key("chat-1", 0, "call mom"), "[Sotto: note]")
+    agent._DEFAULT_TURN_NOTES.put(turn_note_key("chat-1", 0, "call mom"), "[sotto: note]")
     panic.lock()
     assert len(agent._DEFAULT_TURN_NOTES) == 0
 

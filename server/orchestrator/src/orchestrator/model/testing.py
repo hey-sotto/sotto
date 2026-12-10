@@ -121,8 +121,9 @@ class FakeModelClient:
         return self.healthy
 
 
-# The note PromptAssembler puts at the end of each user message.
-_TURN_NOTE = re.compile(r"\n\n\[Sotto: [^\]\n]*\]\Z")
+# The note PromptAssembler puts at the end of each user message. Stored chats keep the
+# earlier capitalized "[Sotto:" form, so both are accepted.
+_TURN_NOTE = re.compile(r"\n\n\[[Ss]otto: [^\]\n]*\]\Z")
 
 
 class EchoModelClient:
@@ -164,7 +165,7 @@ def live_test_model(
     The suite runs against the production engine on the mini, where every loaded
     model stays resident (``OLLAMA_KEEP_ALIVE=-1``). Loading a model that is not
     already resident would leave a second large model in memory beside the one
-    Sotto serves, so a chat model that is already loaded is reused, the recommended
+    sotto serves, so a chat model that is already loaded is reused, the recommended
     one first. Only with none loaded does the recommended model get loaded.
 
     Arguments:

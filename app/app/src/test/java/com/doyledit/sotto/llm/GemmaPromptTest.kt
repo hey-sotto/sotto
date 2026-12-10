@@ -16,6 +16,14 @@ import org.junit.Test
  */
 class GemmaPromptTest {
     @Test
+    fun bothPersonasNameTheProductInLowercase() {
+        for (preamble in listOf(GemmaPrompt.TEXT_PREAMBLE, GemmaPrompt.VOICE_PREAMBLE)) {
+            assertTrue(preamble.startsWith("You are sotto, "))
+            assertFalse(preamble.contains("Sotto"))
+        }
+    }
+
+    @Test
     fun foldsThePreambleIntoTheFirstUserTurnAndLeavesTheModelTurnOpen() {
         val rendered = GemmaPrompt.render(listOf(ChatMessage(Role.User, "What time is it?")))
 
