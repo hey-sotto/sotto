@@ -248,5 +248,10 @@ async fn a_fixed_bind_port_still_rebuilds() {
         1,
         "rebuilt although the port was taken"
     );
+    let bound = f.dialer.endpoint_bound_sockets();
+    assert!(
+        !bound.is_empty() && bound.iter().all(|a| a.port() != port),
+        "the rebuild must fall back off the pinned port, got {bound:?}"
+    );
     dial_live(&f).await;
 }

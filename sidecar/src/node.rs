@@ -499,6 +499,12 @@ impl Sidecar {
             .clone()
     }
 
+    /// The local sockets the live endpoint is bound to (changes after a
+    /// rebuild that fell back to an ephemeral port).
+    pub fn endpoint_bound_sockets(&self) -> Vec<SocketAddr> {
+        self.endpoint().bound_sockets()
+    }
+
     /// How many times this sidecar has replaced its endpoint (0 until the first
     /// self-heal rebuild).
     pub fn endpoint_generation(&self) -> u64 {
