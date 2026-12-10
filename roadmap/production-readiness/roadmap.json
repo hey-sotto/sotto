@@ -697,7 +697,7 @@
     {
       "id": "phone-reconnect",
       "title": "Phone reconnects after the Mac sidecar restarts",
-      "detail": "The phone stays on Reconnecting, with every dial failing the handshake, until the app is force-stopped. After repeated handshake failures or a peer restart the dialer rebuilds its state and dials fresh; a test covers a Mac sidecar restart while the phone is connected.",
+      "detail": "The phone stays on Reconnecting, with every dial failing the handshake, until the app is force-stopped. The cause was not reproduced in code, so the phone sidecar rebuilds its iroh endpoint after a run of consecutive dial or handshake failures (what a force-stop does) and logs the failure detail, so the next occurrence shows the cause.",
       "epic": "reliability",
       "status": "in_progress",
       "depends_on": [],
