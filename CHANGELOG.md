@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.5] - 2026-12-10
+
+### Changed
+
+- fix(sidecar): rebuild the dialer endpoint after repeated failed dials (#70) (@doyled-it)
+
 ## [0.45.4] - 2026-12-10
 
 ### Changed
