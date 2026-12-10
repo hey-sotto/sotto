@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.4] - 2026-12-10
+
+### Changed
+
+- docs(roadmap): add #68 and #67 to the reliability epic (Version 11) (#69) (@doyled-it)
+
 ## [0.45.3] - 2026-12-09
 
 ### Changed
