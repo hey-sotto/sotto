@@ -17,8 +17,8 @@ Gate: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warni
 - `src/control.rs` and `src/appctrl.rs`: the local NDJSON control socket and the app control
   streams. `src/trust.rs`: the allowlist file. `src/pair.rs`: the SAS pairing ceremony.
 - `src/smoke.rs` and `scripts/sidecar-smoke.sh`: the packaged `sotto-sidecar smoke` gate.
-- `tests/`: `loopback.rs`, `pairing.rs`, `security_invariants.rs`, `control_local.rs`,
-  `tool_control.rs`, `trust_admin.rs`, `smoke.rs`.
+- `tests/`: `loopback.rs`, `redial_self_heal.rs`, `redial_after_restart.rs`, `pairing.rs`,
+  `security_invariants.rs`, `control_local.rs`, `tool_control.rs`, `trust_admin.rs`, `smoke.rs`.
 
 ## ALPNs and admission
 
@@ -107,6 +107,24 @@ Gate: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warni
 - The sidecar has no dialer-side `peer.connected` / `peer.disconnected` (only the listener emits
   `peer.connected`; `peer.disconnected` is emitted nowhere). The phone probes `GET /health`
   instead, and transport.md 2.6 records the intended semantics.
+
+## Dialer endpoint self-heal
+
+- The phone's sidecar builds one iroh endpoint per process, and a wedged one kept every dial
+  failing for 18 hours until a force-stop (issue #68). `dial_admitted` counts consecutive failed
+  `connect` calls (timeout or connect error; a `peer_not_allowed` or `peer_revoked` verdict proves
+  the path and counts as success). At `REDIAL_FAILURE_THRESHOLD` (4) the **dialer role only**
+  rebuilds the endpoint with the same secret key and config on the same bind address, at most
+  once per `REDIAL_MIN_INTERVAL` (5 min, so an offline Mac costs one rebuild per interval). A
+  pinned `SOTTO_IROH_BIND_PORT` is still held by the old endpoint, so that rebuild falls back to
+  an ephemeral port.
+- The endpoint lives in an `RwLock<Endpoint>`. Always go through `Sidecar::endpoint()`, which
+  clones; never hold the lock across an await. The old endpoint is closed in the background after
+  the swap, so a stream still on it ends with a connection error and Kotlin reconnects.
+- The listener never rebuilds (its accept loop and inbound connections live on its endpoint).
+- Each failed dial logs one `dial failed` line (error code, failure count, hint shape, local
+  socket count, whether a home relay is known) and a rebuild logs one line with the last error.
+  Keep keys, peer ids and addresses out of them.
 
 ## Trust admin
 
