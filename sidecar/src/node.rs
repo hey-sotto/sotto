@@ -302,9 +302,104 @@ impl Drop for TunnelGuard {
     }
 }
 
+/// Consecutive failed dials that make the dialer rebuild its iroh endpoint.
+///
+/// A failed dial costs up to `dial_timeout_ms` plus the Kotlin backoff (2 s to 60 s),
+/// so 4 failures is roughly a minute of a healthy-looking link that never connects:
+/// long enough that a transient radio blip or a Mac restart (which heals within one
+/// or two retries) never triggers a rebuild, short enough that a wedged endpoint is
+/// replaced within minutes instead of the 18 hours seen in issue #68.
+pub const REDIAL_FAILURE_THRESHOLD: u32 = 4;
+
+/// Minimum time between two endpoint rebuilds. An offline Mac fails every dial
+/// forever; this caps the cost at one rebuild (a socket bind and relay reconnect)
+/// every five minutes instead of one per threshold.
+pub const REDIAL_MIN_INTERVAL: Duration = Duration::from_secs(300);
+
+/// When the dialer rebuilds its endpoint after failed dials.
+#[derive(Debug, Clone, Copy)]
+pub struct RedialPolicy {
+    /// Consecutive failed dials that trigger a rebuild.
+    pub threshold: u32,
+    /// Minimum time since the previous rebuild for the next one (the first is free).
+    pub min_interval: Duration,
+}
+
+impl Default for RedialPolicy {
+    fn default() -> Self {
+        Self {
+            threshold: REDIAL_FAILURE_THRESHOLD,
+            min_interval: REDIAL_MIN_INTERVAL,
+        }
+    }
+}
+
+/// Failed-dial bookkeeping behind the dialer's endpoint self-heal.
+#[derive(Debug, Default)]
+struct RedialState {
+    policy: RedialPolicy,
+    /// Consecutive failed dials since the last success or rebuild.
+    failures: u32,
+    /// How many times the endpoint has been replaced.
+    generation: u64,
+    /// When the endpoint was last rebuilt; `None` until the first rebuild.
+    last_built: Option<std::time::Instant>,
+}
+
+/// Bind a fresh iroh endpoint for `secret_key` and `config`.
+///
+/// Advertise the data, pairing, app-control, and sync ALPNs. The listener
+/// accepts pairing connections while an offer is open, and gates every
+/// inbound data, control, or sync connection by the NodeId allowlist before
+/// any bytes flow (transport spec 4.4, 5.2; tools.md section 3.1). Every
+/// advertised ALPN has a route in `handle_incoming`; anything else is closed.
+async fn bind_endpoint(
+    secret_key: &iroh::SecretKey,
+    config: &Config,
+    bind_addr: Option<SocketAddr>,
+    alpn: &[u8],
+) -> anyhow::Result<Endpoint> {
+    let relay_mode = match config.relay.mode {
+        RelayMode::Default => IrohRelayMode::Default,
+        RelayMode::Disabled => IrohRelayMode::Disabled,
+        RelayMode::Custom => {
+            let url = config
+                .relay
+                .url
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("relay.url required for custom relay"))?;
+            let url: RelayUrl = url.parse().map_err(|e| anyhow::anyhow!("relay.url: {e}"))?;
+            IrohRelayMode::custom([url])
+        }
+    };
+    let mut builder = Endpoint::builder(presets::Minimal)
+        .secret_key(secret_key.clone())
+        .alpns(vec![
+            alpn.to_vec(),
+            PAIR_ALPN.to_vec(),
+            CTRL_ALPN.to_vec(),
+            SYNC_ALPN.to_vec(),
+        ])
+        .relay_mode(relay_mode);
+    if let Some(addr) = bind_addr {
+        builder = builder
+            .bind_addr(addr)
+            .map_err(|e| anyhow::anyhow!("bind addr: {e}"))?;
+    }
+    builder.bind().await.map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 /// The running sidecar endpoint and its shared state.
 pub struct Sidecar {
-    endpoint: Endpoint,
+    /// The live iroh endpoint. Swapped by [`Sidecar::rebuild_endpoint`] on the
+    /// dialer; every user takes a cheap clone through [`Sidecar::endpoint`] and
+    /// never holds the lock across an await.
+    endpoint: std::sync::RwLock<Endpoint>,
+    /// Inputs to rebuild the endpoint with the same identity and configuration.
+    secret_key: iroh::SecretKey,
+    bind_addr: Option<SocketAddr>,
+    /// Failed-dial bookkeeping for the dialer's self-heal.
+    redial: std::sync::Mutex<RedialState>,
     role: Role,
     trust: Arc<Mutex<TrustStore>>,
     config: Config,
@@ -361,20 +456,6 @@ impl Sidecar {
         alpn: Vec<u8>,
         public_addrs: Vec<SocketAddr>,
     ) -> anyhow::Result<Arc<Self>> {
-        let relay_mode = match config.relay.mode {
-            RelayMode::Default => IrohRelayMode::Default,
-            RelayMode::Disabled => IrohRelayMode::Disabled,
-            RelayMode::Custom => {
-                let url = config
-                    .relay
-                    .url
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("relay.url required for custom relay"))?;
-                let url: RelayUrl = url.parse().map_err(|e| anyhow::anyhow!("relay.url: {e}"))?;
-                IrohRelayMode::custom([url])
-            }
-        };
-
         // The data ALPN is configurable, so refuse one that collides with an ALPN
         // routed elsewhere: it would either never reach the bridge or, worse, make a
         // trust-gated plane ambiguous (transport spec 10).
@@ -384,31 +465,14 @@ impl Sidecar {
                 String::from_utf8_lossy(&alpn)
             );
         }
-
-        // Advertise the data, pairing, app-control, and sync ALPNs. The listener
-        // accepts pairing connections while an offer is open, and gates every
-        // inbound data, control, or sync connection by the NodeId allowlist before
-        // any bytes flow (transport spec 4.4, 5.2; tools.md section 3.1). Every
-        // advertised ALPN has a route in `handle_incoming`; anything else is closed.
-        let mut builder = Endpoint::builder(presets::Minimal)
-            .secret_key(secret_key)
-            .alpns(vec![
-                alpn.clone(),
-                PAIR_ALPN.to_vec(),
-                CTRL_ALPN.to_vec(),
-                SYNC_ALPN.to_vec(),
-            ])
-            .relay_mode(relay_mode);
-        if let Some(addr) = bind_addr {
-            builder = builder
-                .bind_addr(addr)
-                .map_err(|e| anyhow::anyhow!("bind addr: {e}"))?;
-        }
-        let endpoint = builder.bind().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let endpoint = bind_endpoint(&secret_key, &config, bind_addr, &alpn).await?;
 
         let (events, _) = broadcast::channel(64);
         Ok(Arc::new(Self {
-            endpoint,
+            endpoint: std::sync::RwLock::new(endpoint),
+            secret_key,
+            bind_addr,
+            redial: std::sync::Mutex::new(RedialState::default()),
             role,
             trust,
             config,
@@ -426,6 +490,116 @@ impl Sidecar {
         }))
     }
 
+    /// The live endpoint. A cheap clone, so a caller never holds the swap lock
+    /// across an await and a rebuild never waits on an in-flight dial.
+    fn endpoint(&self) -> Endpoint {
+        self.endpoint
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// How many times this sidecar has replaced its endpoint (0 until the first
+    /// self-heal rebuild).
+    pub fn endpoint_generation(&self) -> u64 {
+        self.redial
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .generation
+    }
+
+    /// Replace the self-heal thresholds. Tests use it for a short interval.
+    pub fn set_redial_policy(&self, policy: RedialPolicy) {
+        self.redial
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .policy = policy;
+    }
+
+    /// Record a successful connect: the endpoint works, so the run is over.
+    fn note_dial_success(&self) {
+        self.redial
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .failures = 0;
+    }
+
+    /// Record a failed connect and, on the dialer, rebuild the endpoint when the run
+    /// reaches the threshold and the rebuild interval has passed.
+    ///
+    /// The rebuild keeps the secret key (so the node id is unchanged), the config and
+    /// the bind address. The old endpoint is swapped out first, then closed in the
+    /// background, so a concurrent dial either finishes on the old endpoint (and sees
+    /// a connection error if the close wins) or starts on the new one. Nothing holds
+    /// the swap lock across an await. The listener never rebuilds: its accept loop and
+    /// inbound connections live on its endpoint.
+    async fn note_dial_failure(&self, err: &ControlError, hint_relay: bool, hint_direct: usize) {
+        let endpoint = self.endpoint();
+        let (failures, should_rebuild) = {
+            let mut state = self
+                .redial
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.failures = state.failures.saturating_add(1);
+            let due = self.role == Role::Dial
+                && state.failures >= state.policy.threshold
+                && state
+                    .last_built
+                    .is_none_or(|at| at.elapsed() >= state.policy.min_interval);
+            let failures = state.failures;
+            if due {
+                // Claim the rebuild under the lock so concurrent failures cannot
+                // each start one; a failed bind still waits out the interval.
+                state.failures = 0;
+                state.last_built = Some(std::time::Instant::now());
+            }
+            (failures, due)
+        };
+        // Observability for the next real occurrence (issue #68). The error code and
+        // local path facts only: no keys, no peer ids, no addresses of the peer.
+        warn!(
+            code = ?err.code(),
+            failures,
+            hint_relay,
+            hint_direct,
+            local_sockets = endpoint.bound_sockets().len(),
+            home_relay = endpoint.addr().relay_urls().next().is_some(),
+            generation = self.endpoint_generation(),
+            "dial failed"
+        );
+        if !should_rebuild {
+            return;
+        }
+        match bind_endpoint(&self.secret_key, &self.config, self.bind_addr, &self.alpn).await {
+            Ok(fresh) => {
+                let old = {
+                    let mut slot = self
+                        .endpoint
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    std::mem::replace(&mut *slot, fresh)
+                };
+                {
+                    let mut state = self
+                        .redial
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.generation += 1;
+                }
+                warn!(
+                    failures,
+                    last_error = %err.message(),
+                    "rebuilt the iroh endpoint after repeated dial failures"
+                );
+                tokio::spawn(async move { old.close().await });
+            }
+            Err(e) => {
+                // Keep the old endpoint; the claim above already set the backoff.
+                warn!(error = %e, "endpoint rebuild failed; keeping the current endpoint");
+            }
+        }
+    }
+
     /// This node's role.
     pub fn role(&self) -> Role {
         self.role
@@ -438,7 +612,7 @@ impl Sidecar {
 
     /// This node's NodeId, lowercase hex.
     pub fn node_id(&self) -> String {
-        node_id_hex(&self.endpoint.id())
+        node_id_hex(&self.endpoint().id())
     }
 
     /// Subscribe to the server-to-client event stream.
@@ -454,7 +628,7 @@ impl Sidecar {
     /// the default relay mode and a `0.0.0.0` bind wildcard as a direct address,
     /// producing an unroutable ticket on the outbound-only posture (issue #374).
     pub fn node_addr(&self) -> NodeAddrWire {
-        let discovered = self.endpoint.addr();
+        let discovered = self.endpoint().addr();
         let discovered_relay = discovered.relay_urls().next().map(|u| u.to_string());
         let discovered_ips: Vec<SocketAddr> = discovered.ip_addrs().copied().collect();
         // A configured custom relay is the fallback when the endpoint has not yet
@@ -469,7 +643,7 @@ impl Sidecar {
             configured_relay,
             &discovered_ips,
             &self.public_addrs,
-            &self.endpoint.bound_sockets(),
+            &self.endpoint().bound_sockets(),
         )
     }
 
@@ -488,9 +662,9 @@ impl Sidecar {
         // 2.6): bound means at least one local socket is open, and relay_connected
         // reflects the live home-relay connection state (empty, hence false, when
         // the relay is disabled or no relay has connected yet).
-        let bound = !self.endpoint.bound_sockets().is_empty();
+        let bound = !self.endpoint().bound_sockets().is_empty();
         let relay_connected = self
-            .endpoint
+            .endpoint()
             .home_relay_status()
             .get()
             .iter()
@@ -505,7 +679,7 @@ impl Sidecar {
 
     /// Run the listener accept loop until the endpoint closes.
     pub async fn run_listener(self: Arc<Self>) {
-        while let Some(incoming) = self.endpoint.accept().await {
+        while let Some(incoming) = self.endpoint().accept().await {
             let me = Arc::clone(&self);
             tokio::spawn(async move {
                 if let Err(e) = me.handle_incoming(incoming).await {
@@ -748,15 +922,29 @@ impl Sidecar {
         }
 
         let timeout = Duration::from_millis(self.config.connect.dial_timeout_ms);
-        let conn = match tokio::time::timeout(timeout, self.endpoint.connect(addr, alpn)).await {
+        let hint_relay = relay_url.is_some();
+        let hint_direct = addr.ip_addrs().count();
+        let connected = tokio::time::timeout(timeout, self.endpoint().connect(addr, alpn)).await;
+        let conn = match connected {
             Err(_) => {
-                return Err(ControlError::new(
-                    Code::DialTimeout,
-                    "dial deadline exceeded",
-                ))
+                let err = ControlError::new(Code::DialTimeout, "dial deadline exceeded");
+                self.note_dial_failure(&err, hint_relay, hint_direct).await;
+                return Err(err);
             }
-            Ok(Err(e)) => return Err(map_connect_error(e)),
-            Ok(Ok(conn)) => conn,
+            Ok(Err(e)) => {
+                let err = map_connect_error(e);
+                // A verdict from the peer (refused, revoked) proves the path works.
+                if matches!(err.code(), Code::PeerNotAllowed | Code::PeerRevoked) {
+                    self.note_dial_success();
+                } else {
+                    self.note_dial_failure(&err, hint_relay, hint_direct).await;
+                }
+                return Err(err);
+            }
+            Ok(Ok(conn)) => {
+                self.note_dial_success();
+                conn
+            }
         };
 
         let (send, recv) = establish(&conn).await?;
@@ -983,7 +1171,7 @@ impl Sidecar {
         let mut exported = [0u8; 32];
         conn.export_keying_material(&mut exported, pair::SAS_EXPORT_LABEL, b"")
             .map_err(|e| ControlError::new(Code::Internal, format!("sas export: {e:?}")))?;
-        let me = self.endpoint.id();
+        let me = self.endpoint().id();
         let peer = conn.remote_id();
         Ok(sas_digits(&exported, me.as_bytes(), peer.as_bytes()))
     }
@@ -1336,17 +1524,17 @@ impl Sidecar {
         }
 
         let timeout = Duration::from_millis(self.config.connect.dial_timeout_ms);
-        let conn = match tokio::time::timeout(timeout, self.endpoint.connect(addr, PAIR_ALPN)).await
-        {
-            Err(_) => {
-                return Err(ControlError::new(
-                    Code::DialTimeout,
-                    "pairing dial timed out",
-                ))
-            }
-            Ok(Err(e)) => return Err(map_pair_connect_error(e)),
-            Ok(Ok(conn)) => conn,
-        };
+        let conn =
+            match tokio::time::timeout(timeout, self.endpoint().connect(addr, PAIR_ALPN)).await {
+                Err(_) => {
+                    return Err(ControlError::new(
+                        Code::DialTimeout,
+                        "pairing dial timed out",
+                    ))
+                }
+                Ok(Err(e)) => return Err(map_pair_connect_error(e)),
+                Ok(Ok(conn)) => conn,
+            };
 
         let (send, recv) = present_nonce(&conn, &nonce, ticket.expires_at).await?;
 
@@ -1522,7 +1710,7 @@ impl Sidecar {
 
     /// Close the endpoint, tearing down all connections.
     pub async fn shutdown(&self) {
-        self.endpoint.close().await;
+        self.endpoint().close().await;
     }
 }
 
@@ -2093,7 +2281,7 @@ mod tests {
         // On a loaded host the refusal can land inside iroh's post-handshake step
         // and fail `connect` itself; that interleaving must yield the same verdict.
         let err = match dialer
-            .endpoint
+            .endpoint()
             .connect(loopback_addr(&listener), DATA_ALPN)
             .await
         {
@@ -2128,8 +2316,8 @@ mod tests {
 
     /// The dial address of a test listener on loopback.
     fn loopback_addr(sidecar: &Sidecar) -> EndpointAddr {
-        let mut addr = EndpointAddr::new(sidecar.endpoint.id());
-        for bound in sidecar.endpoint.bound_sockets() {
+        let mut addr = EndpointAddr::new(sidecar.endpoint().id());
+        for bound in sidecar.endpoint().bound_sockets() {
             addr = addr.with_ip_addr(SocketAddr::new([127, 0, 0, 1].into(), bound.port()));
         }
         addr
@@ -2218,7 +2406,7 @@ mod tests {
             let dialer =
                 sidecar_on(&dialer_dir, dialer_key.clone(), bind.parse().unwrap(), None).await;
             let conn = dialer
-                .endpoint
+                .endpoint()
                 .connect(loopback_addr(&listener), DATA_ALPN)
                 .await
                 .unwrap();
@@ -2253,7 +2441,7 @@ mod tests {
 
         // As above, the close may instead fail `connect` itself on a loaded host.
         let err = match dialer
-            .endpoint
+            .endpoint()
             .connect(loopback_addr(&listener), PAIR_ALPN)
             .await
         {
@@ -2317,7 +2505,7 @@ mod tests {
                 "advertised an unspecified address: {entry}"
             );
         }
-        for bound in sidecar.endpoint.bound_sockets() {
+        for bound in sidecar.endpoint().bound_sockets() {
             if !bound.ip().is_unspecified() {
                 assert!(
                     advertised.contains(&bound.to_string()),
