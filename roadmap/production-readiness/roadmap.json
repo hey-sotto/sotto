@@ -132,7 +132,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "fast-path-matcher",
@@ -202,7 +202,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "fast-path-record",
@@ -260,7 +260,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "fast-path-templates",
@@ -399,7 +399,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "link-socket-close",
@@ -740,7 +740,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "sync-seq-race",
@@ -758,7 +758,7 @@
       "ref": "hey-sotto/sotto#67",
       "url": "https://github.com/hey-sotto/sotto/issues/67",
       "merge_requests": [],
-      "release": "v0.47"
+      "release": "v1.1"
     },
     {
       "id": "key-mismatch",
@@ -1060,7 +1060,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "first-run-model",
@@ -1121,7 +1121,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "ollama-attach",
@@ -1214,7 +1214,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "pairing-states",
@@ -1275,7 +1275,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "apk-release",
@@ -1336,7 +1336,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "ci-hosted-runners",
@@ -1378,7 +1378,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "fresh-repo-cutover",
@@ -1421,7 +1421,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "first-release",
@@ -1477,7 +1477,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "evidence-latency",
@@ -1495,7 +1495,7 @@
       ],
       "ref": "hey-sotto/sotto#32",
       "url": "https://github.com/hey-sotto/sotto/issues/32",
-      "release": "v0.47"
+      "release": "v1.1"
     },
     {
       "id": "evidence-wake",
@@ -1514,7 +1514,7 @@
       ],
       "ref": "hey-sotto/sotto#33",
       "url": "https://github.com/hey-sotto/sotto/issues/33",
-      "release": "v0.47"
+      "release": "v1.1"
     },
     {
       "id": "evidence-link",
@@ -1532,7 +1532,7 @@
       ],
       "ref": "hey-sotto/sotto#34",
       "url": "https://github.com/hey-sotto/sotto/issues/34",
-      "release": "v0.47"
+      "release": "v1.1"
     },
     {
       "id": "inkling-eval",
@@ -1797,7 +1797,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "play-store",
@@ -1855,7 +1855,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     },
     {
       "id": "engine-autobump",
@@ -1937,7 +1937,7 @@
           "pipeline_url": null
         }
       ],
-      "release": "v0.46"
+      "release": "v1.0"
     }
   ],
   "timeline": [
@@ -2335,13 +2335,19 @@
       "date": "2026-12-11",
       "author": "claude",
       "title": "Release versions added (Version 12)",
-      "text": "The owner asked, through the program directive, for release versions on the roadmap. v0.45 (tagged v0.45.5 on 2026-12-10) holds the finished work; v0.46 is the first public release (#31) with the install, Play, download page, autobump and in-review reliability issues; v0.47 holds the evidence issues and the sync seq race. Separately, PR #70 (dialer endpoint self-heal for #68) merged; #68 waits on a device check.",
+      "text": "The owner asked, through the program directive, for release versions on the roadmap. v0.45 (tagged v0.45.5 on 2026-12-10) holds the finished work; v1.0 is the first public release (#31) with the install, Play, download page, autobump and in-review reliability issues; v1.1 holds the evidence issues and the sync seq race. Separately, PR #70 (dialer endpoint self-heal for #68) merged; #68 waits on a device check.",
       "children": [
         {
           "date": "2026-12-11",
           "author": "claude",
           "title": "Reviewer effort lowered",
           "text": "The owner set task reviews to Opus 4.8 at medium effort; security, credential and privacy reviews and the final whole-feature review stay at high."
+        },
+        {
+          "date": "2026-12-11",
+          "author": "claude",
+          "title": "First public release is 1.0",
+          "text": "The owner set the first public release to version 1.0, so the planned versions are v1.0 (the first public release) and v1.1 (after it). The release PR carries the version:major label so the bump tags v1.0.0."
         }
       ]
     }
@@ -2412,11 +2418,11 @@
       "note": "Work shipped on main through tag v0.45.5"
     },
     {
-      "id": "v0.46",
-      "note": "First public release (#31): Play closed test, direct APK, signed Mac DMG"
+      "id": "v1.0",
+      "note": "First public release (#31), tagged v1.0.0: Play closed test, direct APK, signed Mac DMG"
     },
     {
-      "id": "v0.47",
+      "id": "v1.1",
       "note": "After the first release: latency, wake and link evidence, sync seq race"
     }
   ]
