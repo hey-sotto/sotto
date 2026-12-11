@@ -55,7 +55,7 @@ word. Rules (agent-loop.md 7.1, 7.3):
   kept two tool blocks that evicted each other).
 - **Spoken-delivery rules stay out of the persona.** They live only in the per-turn note; in the
   system message `gemma4:31b-mlx` stopped calling `send_sms` and falsely claimed texts were sent.
-- **Per-turn values go at the end of the user message** as the `[Sotto: <time>. Reply will be
+- **Per-turn values go at the end of the user message** as the `[sotto: <time>. Reply will be
   spoken: ... .]` (or `... shown on screen.]`) note; with no `TurnContext.now` it carries only the
   delivery mode. Memory recall hits are per-turn too: `render_turn_note(..., memories=)` adds a
   `Related memories:` line before the closing bracket of the latest message's note, each `]` in a

@@ -308,7 +308,7 @@ def _remember_a_note() -> None:
     from orchestrator.agent import _DEFAULT_TURN_NOTES
     from orchestrator.turn_notes import turn_note_key
 
-    _DEFAULT_TURN_NOTES.put(turn_note_key("chat-1", 0, "when?"), "[Sotto: note]")
+    _DEFAULT_TURN_NOTES.put(turn_note_key("chat-1", 0, "when?"), "[sotto: note]")
 
 
 @pytest.mark.usefixtures("recall_on")

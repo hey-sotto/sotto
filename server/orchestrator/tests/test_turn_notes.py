@@ -23,8 +23,8 @@ def test_a_key_names_the_chat_the_position_and_the_content() -> None:
 
 def test_put_then_get_returns_the_note() -> None:
     memo = TurnNoteMemo()
-    memo.put(turn_note_key("c", 0, "hi"), "[Sotto: note]")
-    assert memo.get(turn_note_key("c", 0, "hi")) == "[Sotto: note]"
+    memo.put(turn_note_key("c", 0, "hi"), "[sotto: note]")
+    assert memo.get(turn_note_key("c", 0, "hi")) == "[sotto: note]"
     assert memo.get(turn_note_key("c", 0, "other")) is None
 
 
@@ -137,8 +137,8 @@ def test_a_put_made_under_an_older_generation_is_refused() -> None:
     stale = memo.generation
     memo.clear()
 
-    memo.put(key, "[Sotto: Related memories:\n- A forgotten fact.]", generation=stale)
+    memo.put(key, "[sotto: Related memories:\n- A forgotten fact.]", generation=stale)
     assert memo.get(key) is None
 
-    memo.put(key, "[Sotto: note]", generation=memo.generation)
-    assert memo.get(key) == "[Sotto: note]"
+    memo.put(key, "[sotto: note]", generation=memo.generation)
+    assert memo.get(key) == "[sotto: note]"

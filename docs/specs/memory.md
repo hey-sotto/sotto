@@ -334,7 +334,7 @@ class MemoryStore(ABC):
 Recalled memories are **not** in the system message. The system message holds what is stable across a chat session (persona, tools, project instructions, the session's project notes block), and recall hits change from turn to turn, so a `## Memory` section there made the model runner re-read the whole prompt and history on every turn with recall on (about 100 s with 6K tokens of history on the mini; agent-loop.md 7.3). Instead the hits recalled for the latest user message ride that message's turn note (agent-loop.md 7.1), before its closing bracket, as a `Related memories:` line and one `- {memory}` line each, every memory folded onto one line:
 
 ```
-[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.
+[sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.
 Related memories:
 - Prefers 24-hour time.]
 ```
@@ -429,7 +429,7 @@ A chat in project `Work` asks "when can I push the release?". The orchestrator e
 ```
 when can I push the release?
 
-[Sotto: Tuesday, 2026-11-03, 15:10 PST. Reply will be shown on screen.
+[sotto: Tuesday, 2026-11-03, 15:10 PST. Reply will be shown on screen.
 Related memories:
 - Deploy window for the Work project is Tuesdays after 6pm.
 - Prefers 24-hour time.]

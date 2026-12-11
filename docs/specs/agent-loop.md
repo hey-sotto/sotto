@@ -276,7 +276,7 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           ## Tools you can call
           (the enabled tools are provided as callable functions)
           ## Tools that exist but are OFF
-          - send_sms: send a text message  (disabled; tell the user to enable it in the Sotto app)
+          - send_sms: send a text message  (disabled; tell the user to enable it in the sotto app)
           - place_call: start a phone call (disabled; ...)
           ## Project instructions
           <ctx.project_instructions>
@@ -287,10 +287,10 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           [1] <rag chunk text>  (source: <file/chat ref>)
           [2] ...
 [user]    <oldest user message in window>
-          [Sotto: <the note it was first sent with>]
+          [sotto: <the note it was first sent with>]
 ...
 [user]    <latest user message>
-          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken: plain conversational speech with no markdown, code fences, bullets, or tables, a sentence or two unless asked for more.
+          [sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken: plain conversational speech with no markdown, code fences, bullets, or tables, a sentence or two unless asked for more.
           Related memories:                         # omitted when recall found nothing
           - <each ctx.memories item>]
 ```
@@ -318,7 +318,7 @@ and a text turn of the same project send the same system message byte for byte (
 the OFF-tool rule, and how to read the turn note (`SYSTEM_PROMPT` in `agent.py`, one
 paragraph):
 
-> You are Sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. Answer directly and get to the point, while giving enough detail to be genuinely useful. Format replies in Markdown when it helps the reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language tag. If you are unsure or lack the information, say so instead of guessing. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the Sotto app, and do not invent a call. Each user message ends with a bracketed note added by the Sotto app, not typed by the user. It gives the time the message was sent and whether your reply will be spoken or shown on screen. Follow the note on the latest message, and never quote it.
+> You are sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. Answer directly and get to the point, while giving enough detail to be genuinely useful. Format replies in Markdown when it helps the reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language tag. If you are unsure or lack the information, say so instead of guessing. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the sotto app, and do not invent a call. Each user message ends with a bracketed note added by the sotto app, not typed by the user. It gives the time the message was sent and whether your reply will be spoken or shown on screen. Follow the note on the latest message, and never quote it.
 
 The spoken rules live only in the spoken note, never in the shared persona. A live eval on
 the mini showed why: any "when spoken" rule in the shared system message made
@@ -332,12 +332,12 @@ It costs a couple of dozen tokens per spoken user message and nothing in the sys
 message:
 
 ```
-[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain conversational speech with no markdown, code fences, bullets, or tables, a sentence or two unless asked for more.]
-[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]
+[sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain conversational speech with no markdown, code fences, bullets, or tables, a sentence or two unless asked for more.]
+[sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]
 ```
 
 With no `ctx.now` (a library caller or a test), the note carries only the delivery mode,
-for example `[Sotto: Reply will be shown on screen.]`.
+for example `[sotto: Reply will be shown on screen.]`.
 
 The memories recalled for the latest user message (`ctx.memories`, memory.md section 6)
 ride its note too, before the closing bracket: a `Related memories:` line, then one
@@ -345,7 +345,7 @@ ride its note too, before the closing bracket: a `Related memories:` line, then 
 its own:
 
 ```
-[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.
+[sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.
 Related memories:
 - Prefers 24-hour time.]
 ```

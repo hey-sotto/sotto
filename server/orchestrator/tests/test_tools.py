@@ -309,7 +309,7 @@ def test_catalog_prompt_matches_the_spec_block() -> None:
     exposure = resolve_exposure({}, granted=set())
     block = exposure.catalog_prompt()
     assert block.startswith("# Tools you can SEE but CANNOT use right now")
-    assert "# The user must enable these in the Sotto app" in block
+    assert "# The user must enable these in the sotto app" in block
     # display_name and description, not the machine name; sorted by name.
     assert "- Send SMS: Send a text message to a phone number or known contact." in block
     # Ordering follows the machine name (section 2.3), not the display-name text.

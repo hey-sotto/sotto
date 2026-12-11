@@ -484,7 +484,7 @@ def _remember_a_note() -> None:
 
     _DEFAULT_TURN_NOTES.put(
         turn_note_key("chat-1", 0, "what units?"),
-        "[Sotto: Reply will be shown on screen.\nRelated memories:\n- Prefers metric.]",
+        "[sotto: Reply will be shown on screen.\nRelated memories:\n- Prefers metric.]",
     )
 
 

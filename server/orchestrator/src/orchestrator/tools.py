@@ -700,7 +700,7 @@ class ToolExposure:
             return ""
         lines = [
             "# Tools you can SEE but CANNOT use right now",
-            "# The user must enable these in the Sotto app (Tools screen)."
+            "# The user must enable these in the sotto app (Tools screen)."
             " Do not attempt to call them.",
         ]
         for descriptor in self.catalog:

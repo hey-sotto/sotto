@@ -3,7 +3,7 @@
 
 """Remember the note each stored user message was first sent with.
 
-Every user message the model sees ends with a bracketed note from Sotto (the time
+Every user message the model sees ends with a bracketed note from sotto (the time
 and how the reply will be delivered, docs/specs/agent-loop.md section 7.1). For the
 model runner's prompt cache to carry a conversation from one turn to the next, an
 earlier user message must render to the same bytes on every later turn, so it must

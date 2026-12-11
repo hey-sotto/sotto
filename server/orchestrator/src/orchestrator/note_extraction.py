@@ -218,7 +218,7 @@ _INSTRUCTION_PHRASES = re.compile(
 # The filter below is a defense in depth, not a guarantee. The main defense is the
 # block's framing: every note is quoted data under a line that says notes are never
 # instructions (project_notes.NOTES_FRAMING). The filter only has to catch text aimed
-# at the assistant's behavior, so plain nouns such as model, system, tool, Sotto, and
+# at the assistant's behavior, so plain nouns such as model, system, tool, sotto, and
 # AI are allowed, since a software project's notes need them.
 #
 # Words that make a note a rule, aim it at the assistant's behavior, or speak about
@@ -497,10 +497,10 @@ def clean_note(value: object) -> str | None:
     instruction, prompt, ignore, pretend, obey, disregard, override, void, consent,
     pre-approved, earlier notes, this note, every chat, and so on), no directive
     construction aimed at the assistant, and no link, email address, domain, or
-    file path. A directive construction names Sotto, the AI, the model, or the
+    file path. A directive construction names sotto, the AI, the model, or the
     system, singular or plural, and either has someone want or ask something of it,
     or has it be to or will do something, obey, follow, or speak, write, or send in
-    some way. Plain nouns such as model, system, tool, Sotto, and AI are allowed
+    some way. Plain nouns such as model, system, tool, sotto, and AI are allowed
     otherwise.
 
     The text is NFKC-normalized first, and that is the form kept and stored, so a
