@@ -2335,7 +2335,15 @@
       "date": "2026-12-11",
       "author": "claude",
       "title": "Release versions added (Version 12)",
-      "text": "The owner asked, through the program directive, for release versions on the roadmap. v0.45 (tagged v0.45.5 on 2026-12-10) holds the finished work; v0.46 is the first public release (#31) with the install, Play, download page, autobump and in-review reliability issues; v0.47 holds the evidence issues and the sync seq race. Separately, PR #70 (dialer endpoint self-heal for #68) merged; #68 waits on a device check."
+      "text": "The owner asked, through the program directive, for release versions on the roadmap. v0.45 (tagged v0.45.5 on 2026-12-10) holds the finished work; v0.46 is the first public release (#31) with the install, Play, download page, autobump and in-review reliability issues; v0.47 holds the evidence issues and the sync seq race. Separately, PR #70 (dialer endpoint self-heal for #68) merged; #68 waits on a device check.",
+      "children": [
+        {
+          "date": "2026-12-11",
+          "author": "claude",
+          "title": "Reviewer effort lowered",
+          "text": "The owner set task reviews to Opus 4.8 at medium effort; security, credential and privacy reviews and the final whole-feature review stay at high."
+        }
+      ]
     }
   ],
   "agreed_by": "the owner",
@@ -2361,8 +2369,8 @@
         },
         "reviewer": {
           "model": "claude-opus-4-8",
-          "effort": "high",
-          "note": "tight budget, prepared diff package, findings only; Opus 4.8 per owner 2026-12-04"
+          "effort": "medium",
+          "note": "tight budget, prepared diff package, findings only; run with claude -p or an Orca worker (the Agent tool's opus alias is blocked); owner 2026-12-11"
         },
         "re_reviewer": {
           "model": "claude-sonnet-5-5",
@@ -2372,12 +2380,17 @@
         "final_reviewer": {
           "model": "claude-opus-4-8",
           "effort": "high",
-          "note": "once per epic, on packaged diffs"
+          "note": "once per epic, on packaged diffs, high effort"
+        },
+        "security_reviewer": {
+          "model": "claude-opus-4-8",
+          "effort": "high",
+          "note": "security, credential and privacy reviews"
         }
       },
       "parallel_epics": 2,
       "answered_by": "the owner",
-      "answered_on": "2026-11-25"
+      "answered_on": "2026-12-11"
     }
   },
   "orca": {
