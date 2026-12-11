@@ -1,7 +1,7 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 11",
-  "date": "2026-12-09",
+  "version": "Version 12",
+  "date": "2026-12-11",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
@@ -85,7 +85,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "diagnostics",
@@ -130,7 +131,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "fast-path-matcher",
@@ -199,7 +201,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "fast-path-record",
@@ -256,7 +259,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "fast-path-templates",
@@ -305,7 +309,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "voice-engine-owner",
@@ -339,7 +344,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "confirm-config-change",
@@ -392,7 +398,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "link-socket-close",
@@ -434,7 +441,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "fgs-budget",
@@ -475,7 +483,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "idempotent-turn",
@@ -532,7 +541,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "launch-transcript",
@@ -574,7 +584,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "real-store-import",
@@ -616,7 +627,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "alpn-log",
@@ -650,7 +662,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "flaky-policy-test",
@@ -692,22 +705,42 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "phone-reconnect",
       "title": "Phone reconnects after the Mac sidecar restarts",
-      "detail": "The phone stays on Reconnecting, with every dial failing the handshake, until the app is force-stopped. The cause was not reproduced in code, so the phone sidecar rebuilds its iroh endpoint after a run of consecutive dial or handshake failures (what a force-stop does) and logs the failure detail, so the next occurrence shows the cause.",
+      "detail": "The phone stays on Reconnecting, with every dial failing the handshake, until the app is force-stopped. The cause was not reproduced in code, so the phone sidecar rebuilds its iroh endpoint after a run of consecutive dial or handshake failures (what a force-stop does) and logs the failure detail, so the next occurrence shows the cause. Merged in PR #70; U waits for a device check that the phone reconnects after a real Mac sidecar restart.",
       "epic": "reliability",
-      "status": "in_progress",
+      "status": "in_review",
       "depends_on": [],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/70"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/70"
+        },
+        "U"
       ],
       "ref": "hey-sotto/sotto#68",
       "url": "https://github.com/hey-sotto/sotto/issues/68",
-      "merge_requests": []
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#70",
+          "url": "https://github.com/hey-sotto/sotto/pull/70",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
+      "release": "v1.0"
     },
     {
       "id": "sync-seq-race",
@@ -724,7 +757,8 @@
       ],
       "ref": "hey-sotto/sotto#67",
       "url": "https://github.com/hey-sotto/sotto/issues/67",
-      "merge_requests": []
+      "merge_requests": [],
+      "release": "v1.1"
     },
     {
       "id": "key-mismatch",
@@ -781,7 +815,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "key-rotation",
@@ -845,7 +880,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "caps-gate",
@@ -886,7 +922,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "multi-phone",
@@ -927,7 +964,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "locked-report",
@@ -961,7 +999,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "orchestrator-bundle",
@@ -1020,7 +1059,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "first-run-model",
@@ -1080,7 +1120,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "ollama-attach",
@@ -1172,7 +1213,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "pairing-states",
@@ -1232,7 +1274,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "apk-release",
@@ -1292,7 +1335,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "ci-hosted-runners",
@@ -1333,7 +1377,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "fresh-repo-cutover",
@@ -1375,7 +1420,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "first-release",
@@ -1430,7 +1476,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "evidence-latency",
@@ -1447,7 +1494,8 @@
         "M"
       ],
       "ref": "hey-sotto/sotto#32",
-      "url": "https://github.com/hey-sotto/sotto/issues/32"
+      "url": "https://github.com/hey-sotto/sotto/issues/32",
+      "release": "v1.1"
     },
     {
       "id": "evidence-wake",
@@ -1465,7 +1513,8 @@
         "M"
       ],
       "ref": "hey-sotto/sotto#33",
-      "url": "https://github.com/hey-sotto/sotto/issues/33"
+      "url": "https://github.com/hey-sotto/sotto/issues/33",
+      "release": "v1.1"
     },
     {
       "id": "evidence-link",
@@ -1482,7 +1531,8 @@
         "M"
       ],
       "ref": "hey-sotto/sotto#34",
-      "url": "https://github.com/hey-sotto/sotto/issues/34"
+      "url": "https://github.com/hey-sotto/sotto/issues/34",
+      "release": "v1.1"
     },
     {
       "id": "inkling-eval",
@@ -1506,7 +1556,8 @@
         }
       ],
       "ref": "hey-sotto/sotto-archive#483",
-      "url": "https://github.com/hey-sotto/sotto-archive/issues/483"
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/483",
+      "release": "v0.45"
     },
     {
       "id": "scorer-fixes",
@@ -1538,7 +1589,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "inkling-rerun",
@@ -1566,7 +1618,8 @@
         }
       ],
       "ref": "hey-sotto/sotto-archive#493",
-      "url": "https://github.com/hey-sotto/sotto-archive/issues/493"
+      "url": "https://github.com/hey-sotto/sotto-archive/issues/493",
+      "release": "v0.45"
     },
     {
       "id": "engine-pin",
@@ -1600,7 +1653,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "contenders-remeasure",
@@ -1634,7 +1688,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "engine-qwen4",
@@ -1691,7 +1746,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v0.45"
     },
     {
       "id": "download-page",
@@ -1740,7 +1796,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "play-store",
@@ -1797,7 +1854,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     },
     {
       "id": "engine-autobump",
@@ -1878,7 +1936,8 @@
           "pipeline": null,
           "pipeline_url": null
         }
-      ]
+      ],
+      "release": "v1.0"
     }
   ],
   "timeline": [
@@ -2271,6 +2330,26 @@
       "author": "claude",
       "title": "Two reliability bugs added (Version 11)",
       "text": "The owner added #68 (phone stuck on Reconnecting after a Mac sidecar restart) and #67 (SQLite sync seq race) to the reliability epic. #68 is in progress; #67 follows it. PRs #65 (autobump on an app-managed Mac) and #66 (Swift CI gate on the hosted Intel runner) merged; the autobump agents wait on the owner's GitHub token."
+    },
+    {
+      "date": "2026-12-11",
+      "author": "claude",
+      "title": "Release versions added (Version 12)",
+      "text": "The owner asked, through the program directive, for release versions on the roadmap. v0.45 (tagged v0.45.5 on 2026-12-10) holds the finished work; v1.0 is the first public release (#31) with the install, Play, download page, autobump and in-review reliability issues; v1.1 holds the evidence issues and the sync seq race. Separately, PR #70 (dialer endpoint self-heal for #68) merged; #68 waits on a device check.",
+      "children": [
+        {
+          "date": "2026-12-11",
+          "author": "claude",
+          "title": "Reviewer effort lowered",
+          "text": "The owner set task reviews to Opus 4.8 at medium effort; security, credential and privacy reviews and the final whole-feature review stay at high."
+        },
+        {
+          "date": "2026-12-11",
+          "author": "claude",
+          "title": "First public release is 1.0",
+          "text": "The owner set the first public release to version 1.0, so the planned versions are v1.0 (the first public release) and v1.1 (after it). The release PR carries the version:major label so the bump tags v1.0.0."
+        }
+      ]
     }
   ],
   "agreed_by": "the owner",
@@ -2296,8 +2375,8 @@
         },
         "reviewer": {
           "model": "claude-opus-4-8",
-          "effort": "high",
-          "note": "tight budget, prepared diff package, findings only; Opus 4.8 per owner 2026-12-04"
+          "effort": "medium",
+          "note": "tight budget, prepared diff package, findings only; run with claude -p or an Orca worker (the Agent tool's opus alias is blocked); owner 2026-12-11"
         },
         "re_reviewer": {
           "model": "claude-sonnet-5-5",
@@ -2307,12 +2386,17 @@
         "final_reviewer": {
           "model": "claude-opus-4-8",
           "effort": "high",
-          "note": "once per epic, on packaged diffs"
+          "note": "once per epic, on packaged diffs, high effort"
+        },
+        "security_reviewer": {
+          "model": "claude-opus-4-8",
+          "effort": "high",
+          "note": "security, credential and privacy reviews"
         }
       },
       "parallel_epics": 2,
       "answered_by": "the owner",
-      "answered_on": "2026-11-25"
+      "answered_on": "2026-12-11"
     }
   },
   "orca": {
@@ -2326,5 +2410,20 @@
       "run_14c862351058"
     ],
     "workers": []
-  }
+  },
+  "releases": [
+    {
+      "id": "v0.45",
+      "released_on": "2026-12-10",
+      "note": "Work shipped on main through tag v0.45.5"
+    },
+    {
+      "id": "v1.0",
+      "note": "First public release (#31), tagged v1.0.0: Play closed test, direct APK, signed Mac DMG"
+    },
+    {
+      "id": "v1.1",
+      "note": "After the first release: latency, wake and link evidence, sync seq race"
+    }
+  ]
 }
