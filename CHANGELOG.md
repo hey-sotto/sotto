@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.7] - 2026-12-11
+
+### Changed
+
+- docs(roadmap): release versions and the reconnect self-heal (Version 12) (#72) (@doyled-it)
+
 ## [0.45.6] - 2026-12-11
 
 ### Changed
