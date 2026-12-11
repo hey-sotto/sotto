@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.8] - 2026-12-11
+
+### Changed
+
+- docs(roadmap): start the sync seq race (Version 13) (#73) (@doyled-it)
+
 ## [0.45.7] - 2026-12-11
 
 ### Changed
