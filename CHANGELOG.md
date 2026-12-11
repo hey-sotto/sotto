@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.6] - 2026-12-11
+
+### Changed
+
+- feat(orchestrator): name the product in lowercase in model-read text (#71) (@doyled-it)
+
 ## [0.45.5] - 2026-12-10
 
 ### Changed
