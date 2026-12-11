@@ -263,14 +263,14 @@ def render_failures(
 
 
 def render_core_prompt() -> str:
-    """Render Sotto's core prompt for the reviewer to read.
+    """Render sotto's core prompt for the reviewer to read.
 
     Returns:
         The persona, the context block and the two forms of the note that ends each
         user message, each labeled.
     """
     return (
-        "# Sotto core prompt\n\n"
+        "# sotto core prompt\n\n"
         "Every model gets these sections. The notes block is added after the persona.\n\n"
         f"## Persona\n\n{SYSTEM_PROMPT}\n\n"
         f"## Context block\n\n{render_context_block()}\n\n"
