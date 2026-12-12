@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 13",
+  "version": "Version 14",
   "date": "2026-12-11",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -747,15 +747,32 @@
       "title": "SQLite sync store keeps changes when writers collide on seq",
       "detail": "Concurrent applies can exhaust the seq retry and refuse a change; test_concurrent_applies_do_not_lose_changes[sqlite] is flaky on CI.",
       "epic": "reliability",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/74"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/74"
+        }
       ],
       "ref": "hey-sotto/sotto#67",
       "url": "https://github.com/hey-sotto/sotto/issues/67",
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#74",
+          "url": "https://github.com/hey-sotto/sotto/pull/74",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.1"
     },
     {
@@ -2354,6 +2371,12 @@
       "author": "claude",
       "title": "Sync seq race starts (Version 13)",
       "text": "The owner dropped the sequencing link from #67 to #68, since #68 waits only on a device check, so the SQLite sync seq race is in progress. #68 stays in review until the phone confirms it reconnects after a Mac sidecar restart."
+    },
+    {
+      "date": "2026-12-11",
+      "author": "claude",
+      "title": "Sync seq race fixed (Version 14)",
+      "text": "PR #74 merged: on SQLite each sync apply takes the write lock through the sync store's own meta table before it reads seq, and the busy timeout is explicit, so concurrent writers no longer refuse a change. Opus 4.8 reviewed it and every finding was fixed. #67 is done; #68 still waits on the device check."
     }
   ],
   "agreed_by": "the owner",
