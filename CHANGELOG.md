@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.9] - 2026-12-12
+
+### Changed
+
+- fix(orchestrator): take the SQLite write lock before the sync seq read (#74) (@doyled-it)
+
 ## [0.45.8] - 2026-12-11
 
 ### Changed
