@@ -187,6 +187,8 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   read (`sql_store._hold_sqlite_write_lock`), because pysqlite opens its transaction only at the
   first write, so a check read before it is unprotected and a racing move or unshare would be
   overruled. The in-memory store runs every write and table-walking read under one lock and returns copies.
+  `SqlSyncStore.apply_change` does the same before its meta read, so `seq` is never read twice on
+  SQLite; do not go back to retrying a `seq` `IntegrityError`.
 - Typed store refusals are translated app-wide in `errors.install_error_handlers`: `ChatNotInProject`
   `409`, `NotesWriteRefused` `409 notes_write_refused`, `InvalidChatOrigin` `400`, `StoreBusy` `503
   busy_retry` with `Retry-After: 1`.
