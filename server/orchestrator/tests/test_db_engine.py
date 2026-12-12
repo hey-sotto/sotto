@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 SOTTO contributors
+
 """The engine factory pins SQLite's busy timeout and leaves other dialects alone."""
 
 from __future__ import annotations
