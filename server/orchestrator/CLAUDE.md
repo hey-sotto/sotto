@@ -39,7 +39,7 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 - **The LLM backend streams over Ollama's native `/api/chat` with `think: false`.** With reasoning
   on, Gemma 4 takes about 7 s to the first spoken word. No field on the OpenAI-compatible endpoint
   disables it; only the native `think` flag does (about 60 ms). Thinking is off unconditionally.
-  Native tool calls arrive whole; OpenAI-shaped tool messages to `/api/chat` are `400` (agent-loop.md 4.1).
+  Native tool calls arrive whole (arguments already an object, correlated by `tool_name`); OpenAI-shaped tool messages to `/api/chat` are `400` (agent-loop.md 4.1).
 
 ## Prompt cache layout (fragile, keep it)
 
@@ -94,7 +94,7 @@ word. Rules (agent-loop.md 7.1, 7.3):
 - `knowledge_search` is declared `available=False`: `DECLARED_TOOLS` keeps it for spec parity, the
   live `TOOL_REGISTRY` is the available subset, and the policy route rejects it as `unknown_tool`.
 - **`SidecarControlChannel` (`tools_channel.py`) attaches eagerly** (lifespan starts it when dispatch
-  and a sidecar socket are on). It holds the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
+  and a sidecar socket are on; one `control.attach` always pending, 0.5 s to 30 s backoff). It holds the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
   and fails its waiting invocations. A `tool.invoke` goes to the turn's own phone (`peer_id`, from
   `X-Sotto-Peer` via `TurnContext.peer_id`): only that peer's stream, waiting the attach budget, else
   `unavailable / phone_unreachable`, **never another phone**. A turn with no peer id (the Mac app's
@@ -153,7 +153,7 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 - Chat API is data-and-rest.md 4.8 to 4.16 (delete cascades are Python-driven so SQLite and Postgres
   match). A turn with no `chat_id` creates a chat (api.md 7.3); `store: false` (api.md 7.5) creates
   nothing, reports `"chat_id": null`, and is never sent by sotto's own clients. A turn naming an
-  existing chat runs in the chat's current project (`main._named_chat_project`, api.md 7.3 rule 4);
+  existing chat runs in the chat's own current project and echoes that, whatever project it named (`main._named_chat_project`, api.md 7.3 rule 4);
   an unknown chat is `404 chat_not_found`, a project deleted mid-turn `404 project_not_found`.
 - **Auto-titling** (api.md 7.6, `chat_titles.py`): the first stored message gets a stand-in title,
   then the model writes a short one after the reply. It swaps in through
@@ -161,7 +161,7 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   meanwhile wins. The compare cannot see a rename to exactly the stand-in's words, so
   `chat_titles.pending_titles` (in-memory, set with the stand-in, ended when the turn ends however
   it ends) is marked renamed by the `PATCH` route under the lock the title write checks.
-- The title call runs before `[DONE]` (the SSE `after_reply` hook) under the turn's `model_usage`
+- The title call runs before `[DONE]` (the SSE `after_reply` hook; Ollama serializes requests) under the turn's `model_usage`
   lease, bounded by `_TITLE_TIMEOUT_SECONDS`; failure keeps the stand-in. Only the first turn titles
   (never the fused `/v1/voice/turn` or a local turn).
 - **`PATCH /v1/chats/{id}` keys on presence** (pin, keep with `"hidden": false` only, share, move,
@@ -185,7 +185,7 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
   `SqlSyncStore.apply_change` does it with a no-op `UPDATE` of its own meta table (not `project`);
   never go back to retrying a `seq` `IntegrityError`. `db.make_engine` sets SQLite's 5 s busy timeout.
 - Typed store refusals map in `errors.install_error_handlers`: `ChatNotInProject` `409`,
-  `NotesWriteRefused` `409`, `InvalidChatOrigin` `400`, `StoreBusy` `503 busy_retry` (`Retry-After: 1`).
+  `NotesWriteRefused` `409 notes_write_refused`, `InvalidChatOrigin` `400`, `StoreBusy` `503 busy_retry` (`Retry-After: 1`).
 - **`POST /v1/local-turns`** (api.md 7.9, `main.post_local_turn`, `local_turns.py`): 422 before any
   write, then one `ChatStore.record_local_turn` transaction: claim `(peer or "", turn_id)` in
   `local_turns`, messages at the clamped `occurred_at` (reply +1 ms), activity only moves up, never
@@ -261,7 +261,8 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **Rebuild and restart the sidecar before the orchestrator.** The acceptor checks the `alpn` the
   sidecar echoes on `control.attach`; an old sidecar ignores it and hands over the phone's next ctrl
   stream. On a mismatch (`SidecarAlpnMismatchError`) the acceptor logs one error and stops attaching
-  for the process, so it never steals the tool channel's streams.
+  for the process, so it never steals the tool channel's streams. `attach_control` sends `alpn:
+  sotto/ctrl/1` and checks the echo for logging only.
 - The acceptor runs whenever `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`. It
   keeps one `control.attach` pending (0.5 s to 30 s backoff), runs the tool-policy backfill then
   reconcile under the hub's ordering lock, and hands each stream a `SyncSession` (`sync_hub` is shared).
@@ -302,7 +303,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   or a `SOTTO_STORE_REQUIRE_EXISTING` refusal still fails startup. A holder's `close` does nothing if
   it was never built. Its accessor is `resolve()` (never `get`, which would shadow `SyncStore.get`);
   a new holder method must not share a name with a wrapped store's. The memory closer goes through
-  `_memory_stack` (`main._close_memory_stack`), not the `memory_store` holder. Never read a store
+  `_memory_stack` (`main._close_memory_stack`), not the `memory_store` holder, which nothing at startup builds. Never read a store
   attribute at module level in `main.py` (that builds it); register a lambda. A test may assign a
   ready object over any of these names (`tests/test_import_opens_no_store.py` guards the import).
 - `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (dropped on `lock()`) and seals
@@ -345,7 +346,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **A damaged canary** (not an envelope, or a corrupted body) falls back to the samples. A well-formed
   canary that fails needs 1+ samples and EVERY one to open (a consistent store repairs it by
   compare-and-swap, never mid-rotation: `409 rotation_in_progress`); a store mixing two keys is decided
-  by its canary. A missing or non-envelope one adopts on any sample. If no key opens a corrupted canary
+  by its canary. A missing or non-envelope one adopts on any sample. A canary that opens under the key vouches for it. If no key opens a corrupted canary
   plus every sample, delete the `store_canary` row, then unlock with the current key FIRST (adoption
   also accepts the retired one).
 - **Stale keys are dropped, never held.** `key_rotation.held_key_is_stale(store)` applies those rules
@@ -362,7 +363,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   bumps the generation even when holding the key fails, and `_release_after_rotation` runs every
   step guarded, including the prompt anchor a rotation parked. After the commit every step is guarded
   and logged, so the answer stays `200` (a failed key switch locks via `crypto.lock()`, then a guarded
-  `panic.lock()`; `encrypt` with no key raises, never writes plaintext): a `500` is only
+  `panic.lock()` (sets the panic flag, so the middleware and acceptor still refuse); `encrypt` with no key raises, never writes plaintext): a `500` is only
   `rotation_failed`. A sealing pause with no rotation running is lifted by the first refused seal in an
   HTTP handler only (`key_rotation.lift_stale_sealing_pause`, under the flag's lock; a sync push does
   not). A panic is re-checked after the drain, after the wait, before the copy and before the commit
