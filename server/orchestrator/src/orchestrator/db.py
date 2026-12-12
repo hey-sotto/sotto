@@ -17,7 +17,7 @@ import os
 import sys
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, make_url
 
 # The orchestrator package root (the directory holding ``migrations/`` and
 # ``pyproject.toml``), reached from ``src/orchestrator/db.py``. The Alembic
@@ -42,6 +42,9 @@ def alembic_ini_path() -> Path:
 
 
 ALEMBIC_INI = alembic_ini_path()
+
+#: Seconds a SQLite writer waits for the write lock (pysqlite's own default).
+SQLITE_BUSY_TIMEOUT_S = 5.0
 
 # Async SQLAlchemy drivers mapped onto their synchronous equivalents. The
 # ChatStore contract is synchronous, so the store always drives a sync engine
@@ -81,6 +84,12 @@ def make_engine(db_url: str, **kwargs: object) -> Engine:
     # A driver error must never print bound values: they are sealed envelopes and,
     # for a plaintext column, the content itself.
     kwargs.setdefault("hide_parameters", True)
+    if make_url(db_url).get_backend_name() == "sqlite":
+        # Writers queue on SQLite's single write lock; say how long they wait
+        # instead of leaning on pysqlite's implicit default.
+        connect_args = dict(kwargs.get("connect_args") or {})  # type: ignore[call-overload]
+        connect_args.setdefault("timeout", SQLITE_BUSY_TIMEOUT_S)
+        kwargs["connect_args"] = connect_args
     engine = create_engine(db_url, **kwargs)
     if engine.dialect.name == "sqlite":
         _enable_sqlite_foreign_keys(engine)

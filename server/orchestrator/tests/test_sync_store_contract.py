@@ -579,3 +579,52 @@ def test_concurrent_applies_do_not_lose_changes(factory: _Factory) -> None:
     assert len(seqs) == 40
     assert len(set(seqs)) == 40, "a seq was handed out twice"
     assert len(store.changes_since(0, limit=MAX_PULL_LIMIT)) == 40
+
+
+def test_heavy_concurrent_applies_never_refuse_a_change(factory: _Factory) -> None:
+    """Issue 67: a writer must not lose the race for seq enough times to be refused.
+
+    Sixteen threads apply distinct changes at once. On SQLite two writers that read
+    the same seq collide on the unique index; if the store resolves that by retrying
+    a bounded number of times, a burst makes some writer exhaust its retries and the
+    change is refused. The write lock taken before the first read removes the race.
+    """
+    if not factory.durable:
+        pytest.skip("the in-memory store is single-threaded by construction")
+
+    import threading
+
+    writers, per_writer = 16, 15
+    store = factory.open()
+    errors: list[BaseException] = []
+    seqs: list[int] = []
+    lock = threading.Lock()
+    start = threading.Barrier(writers)
+
+    def worker(worker_id: int) -> None:
+        start.wait()
+        for index in range(per_writer):
+            change = _message(
+                message_id=f"0190d3a1-{worker_id:04d}-7000-8000-{index:012d}",
+                updated_at=1000 + index,
+            )
+            try:
+                result = store.apply_change(change)
+            except Exception as exc:
+                with lock:
+                    errors.append(exc)
+                return
+            with lock:
+                if result.seq is not None:
+                    seqs.append(result.seq)
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(writers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    total = writers * per_writer
+    assert not errors, f"concurrent apply raised: {errors[0]!r}"
+    assert sorted(seqs) == list(range(1, total + 1)), "a seq was lost, reused or skipped"
+    assert len(store.changes_since(0, limit=MAX_PULL_LIMIT)) == total

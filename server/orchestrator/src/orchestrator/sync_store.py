@@ -38,7 +38,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Concatenate, Final, Literal
 
-from sqlalchemy import select
+from sqlalchemy import false, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker, undefer
 
@@ -365,22 +365,21 @@ class SqlSyncStore(SyncStore):
         """
         self._engine = make_engine(to_sync_url(db_url))
         self._session_factory = sessionmaker(bind=self._engine)
-        # Postgres serializes concurrent applies pessimistically, by locking the
-        # meta row before reading anything. SQLite has no FOR UPDATE, and its
-        # driver opens transactions deferred, so two writers can read the same
-        # sequence there; the unique index on ``seq`` catches that and the retry
-        # in :meth:`apply_change` resolves it optimistically instead.
+        # Postgres serializes concurrent applies by locking the meta row before
+        # reading anything. SQLite has no FOR UPDATE, and its driver opens
+        # transactions deferred, so :meth:`apply_change` takes the database write
+        # lock before its first read instead (:meth:`_hold_write_lock`).
         self._locks_rows = self._engine.dialect.name != "sqlite"
         self._ensure_meta()
 
     def apply_change(self, change: Change) -> ApplyResult:
         """Apply one change. See SyncStore.apply_change.
 
-        Retries a write that lost a race for the sequence. Two concurrent
-        transactions can read the same ``seq`` on SQLite, and the unique index
-        turns the second write into an integrity error rather than a silently
-        reused sequence; retrying re-reads the committed state, so the LWW verdict
-        is taken against what actually won rather than against a stale snapshot.
+        On SQLite the write lock is taken before the first read, so the meta read,
+        the LWW verdict and the ``seq`` bump are one serialized step and two
+        writers can never read the same ``seq``. The retry covers only a
+        transient ``database is locked`` (a writer that waited out the busy
+        timeout), which re-reads the committed state on the next attempt.
         """
         try:
             validate_change(change)
@@ -390,8 +389,9 @@ class SqlSyncStore(SyncStore):
         for attempt in range(_APPLY_ATTEMPTS):
             try:
                 with self._session_factory.begin() as session:
+                    self._hold_write_lock(session)
                     return self._apply(session, change)
-            except (IntegrityError, OperationalError):
+            except OperationalError:
                 if attempt == _APPLY_ATTEMPTS - 1:
                     raise
                 # Back off a little so a burst of writers does not lockstep into
@@ -551,6 +551,26 @@ class SqlSyncStore(SyncStore):
             emitted.append(_to_envelope(row))
             emitted.extend(result.cascade)
         return emitted
+
+    def _hold_write_lock(self, session: Session) -> None:
+        """On SQLite, take the database write lock before the first read.
+
+        pysqlite opens its transaction only at the first write, so without this
+        two transactions read the same meta ``seq`` and one loses on the unique
+        index. An ``UPDATE`` of the store's own meta table that matches no row
+        opens the transaction and takes SQLite's write lock. Postgres locks the
+        meta row in :meth:`_meta` instead.
+
+        Arguments:
+            session: The open transactional session, before its first read.
+        """
+        if not self._locks_rows:
+            session.execute(
+                update(SyncMetaRow)
+                .where(false())
+                .values(seq=SyncMetaRow.seq)
+                .execution_options(synchronize_session=False)
+            )
 
     def _next_seq(self, session: Session) -> int:
         """Bump and return the global sequence inside the open transaction."""
