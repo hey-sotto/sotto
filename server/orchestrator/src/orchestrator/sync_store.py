@@ -38,14 +38,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Concatenate, Final, Literal
 
-from sqlalchemy import select
+from sqlalchemy import false, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker, undefer
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
 from orchestrator.models import SyncMeta as SyncMetaRow
 from orchestrator.models import SyncRecord as SyncRecordRow
-from orchestrator.sql_store import _hold_sqlite_write_lock
 from orchestrator.sync import (
     Change,
     ChangeError,
@@ -558,13 +557,20 @@ class SqlSyncStore(SyncStore):
 
         pysqlite opens its transaction only at the first write, so without this
         two transactions read the same meta ``seq`` and one loses on the unique
-        index. Postgres locks the meta row in :meth:`_meta` instead.
+        index. An ``UPDATE`` of the store's own meta table that matches no row
+        opens the transaction and takes SQLite's write lock. Postgres locks the
+        meta row in :meth:`_meta` instead.
 
         Arguments:
             session: The open transactional session, before its first read.
         """
         if not self._locks_rows:
-            _hold_sqlite_write_lock(session)
+            session.execute(
+                update(SyncMetaRow)
+                .where(false())
+                .values(seq=SyncMetaRow.seq)
+                .execution_options(synchronize_session=False)
+            )
 
     def _next_seq(self, session: Session) -> int:
         """Bump and return the global sequence inside the open transaction."""
