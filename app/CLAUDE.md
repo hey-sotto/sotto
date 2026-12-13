@@ -85,7 +85,7 @@ Voice, wake word, overlay and spoken confirmation: read
   it is not a row or the line (`visibleRows`, `headerLine`). A live turn has the header from its first frame, "Working..." until the
   first real step (`hasStep`). Once settled the served item is the last row, and a lone one is the header line (also
   on a `servedOnDevice` reply, so settling removes no line); reopened chats agree. A turn that fails (`ChatMessage.failed`)
-  with no step settles to "Did not finish" (beats the served line) in the error color (`displayLine`). TalkBack hears "Activity: Working".
+  with no step settles to "Did not finish" (beats the served line) in the error color (`displayLine`). The header glyph follows that line (`headerIconFor`: neutral working icon, the named step's icon, error tint on "Did not finish"). TalkBack hears "Activity: Working".
 - The settled header groups steps by kind (and `tool` for a tool call) in first-seen order: "Thought 6 times, searched
   the web 9 times", a lone step keeping its own label, plus the quiet "N failed". A `thinking` row shows its time only
   in the Mac's label ("Thought for 7s"), never in the elapsed column. Every row reserves the chevron width.
