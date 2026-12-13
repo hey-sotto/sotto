@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 16",
+  "version": "Version 17",
   "date": "2026-12-12",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -1457,7 +1457,8 @@
         "pairing-states",
         "apk-release",
         "fresh-repo-cutover",
-        "web-search-setup"
+        "web-search-setup",
+        "agent-activity"
       ],
       "gates": [
         {
@@ -1896,6 +1897,51 @@
       "url": "https://github.com/hey-sotto/sotto/issues/77",
       "merge_requests": [],
       "release": "v1.0"
+    },
+    {
+      "id": "agent-activity",
+      "title": "Live, expandable list of what the agent did on each turn",
+      "detail": "The Mac streams sotto.activity items in the reply stream (tool calls, context used, model thinking), each updated in place from running to done or failed. The phone shows one collapsed header per reply that expands to the steps, and a reopened chat shows the same list. A Think harder toggle turns thinking on for one typed turn. The Mac app's Chats pane follows in #80.",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/issues/79#issuecomment-7668015078",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-12"
+        },
+        "R",
+        "S",
+        "M",
+        "U"
+      ],
+      "ref": "hey-sotto/sotto#79",
+      "url": "https://github.com/hey-sotto/sotto/issues/79",
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "mac-activity",
+      "title": "Agent activity list in the Mac app's Chats pane",
+      "detail": "Render the per-turn activity list in the Mac app from the messages REST activity array and the live sotto.activity events.",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [
+        "agent-activity"
+      ],
+      "gates": [
+        "D",
+        "R",
+        "S",
+        "M"
+      ],
+      "ref": "hey-sotto/sotto#80",
+      "url": "https://github.com/hey-sotto/sotto/issues/80",
+      "merge_requests": [],
+      "release": "v1.1"
     },
     {
       "id": "engine-autobump",
@@ -2414,6 +2460,12 @@
       "author": "claude",
       "title": "Web search setup added (Version 16)",
       "text": "The owner's phone showed the model saying it had no search tool. The mini's orchestrator had no SearXNG URL, because the Mac app's setting was blank and it rewrote the plist without the hand-added one. The mini is fixed by hand. With the owner's agreement, #77 (web-search-setup) joins the install epic for v1.0 so a default install either has working web search or says it needs setup, and the first release waits on it."
+    },
+    {
+      "date": "2026-12-12",
+      "author": "claude",
+      "title": "Agent activity list added (Version 17)",
+      "text": "The owner asked for a live, expandable list of what the agent did on each turn, like Orca and Claude Code show agent work. The owner approved the design (approach: the Mac streams activity items; steps cover tools, notes and memories, thinking behind a per-turn toggle, and where the turn was answered) and placed it in v1.0, so the first release waits on #79 (agent-activity). The Mac app's Chats pane follows in v1.1 as #80 (mac-activity). first-release keeps its passed R and M gates, which cover the release mechanics; it still cannot finish until agent-activity is done."
     }
   ],
   "agreed_by": "the owner",
