@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.12] - 2026-12-13
+
+### Changed
+
+- docs(roadmap): add web search setup for v1.0 (Version 16) (#78) (@doyled-it)
+
 ## [0.45.11] - 2026-12-13
 
 ### Changed
