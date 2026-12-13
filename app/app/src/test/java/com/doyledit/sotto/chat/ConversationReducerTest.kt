@@ -124,6 +124,26 @@ class ConversationReducerTest {
     }
 
     @Test
+    fun servedArrivingFirstStaysLastAcrossLaterSteps() {
+        var state = reduceStreamEvent(streamingStart, StreamEvent.ServedBy("test-model:1b"))
+        state = reduceStreamEvent(state, StreamEvent.Activity(activity("tool0")))
+        state = reduceStreamEvent(state, StreamEvent.Activity(activity("tool1")))
+        state = reduceStreamEvent(state, StreamEvent.Activity(activity("tool0", ActivityState.Done)))
+        assertEquals(listOf("tool0", "tool1", ActivityItem.SERVED_ID), state.messages.last().activity.map { it.id })
+        assertEquals(ActivityState.Done, state.messages.last().activity.first().state)
+    }
+
+    @Test
+    fun servedArrivingAfterStepsEndsLast() {
+        var state = reduceStreamEvent(streamingStart, StreamEvent.Activity(activity("tool0")))
+        state = reduceStreamEvent(state, StreamEvent.Activity(activity("tool1")))
+        state = reduceStreamEvent(state, StreamEvent.ServedBy("test-model:1b"))
+        state = reduceStreamEvent(state, StreamEvent.ServedBy("other:2b"))
+        assertEquals(listOf("tool0", "tool1", ActivityItem.SERVED_ID), state.messages.last().activity.map { it.id })
+        assertEquals(ActivityItem.macServedLabel("other:2b"), state.messages.last().activity.last().label)
+    }
+
+    @Test
     fun activityDoesNotTouchReplyContent() {
         val streamed = reduceStreamEvent(streamingStart, StreamEvent.Delta("Hello"))
         val after = reduceStreamEvent(streamed, StreamEvent.Activity(activity("a")))

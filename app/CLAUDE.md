@@ -83,7 +83,7 @@ Voice, wake word, overlay and spoken confirmation: read
   `TunnelingChatsClient.MessageWire.activity`).
 - `ServedBy` upserts the `served` item; `ServedLocally` REPLACES the whole list with just the local `served` item
   (dropping the failed Mac attempt's items). The header (`hasHeader`) shows for a reply that is not `servedOnDevice` when it has any item, and for a
-  `servedOnDevice` reply only when there is a non-served item; `served` is the last expanded row.
+  `servedOnDevice` reply only when there is a non-served item; `served` is always last in the list (live and reopened agree), so it is the last expanded row.
 - No Compose test rule exists, so the logic lives in `ActivityText.kt` and the TalkBack and visual check is manual.
   Labels are never logged.
 - The "Think harder" toggle (`ThinkToggle.kt`, label "Think", spoken "Think harder") is armed per message and
