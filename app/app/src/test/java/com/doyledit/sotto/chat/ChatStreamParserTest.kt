@@ -181,4 +181,12 @@ class ChatStreamParserTest {
         val content = """data: {"choices":[{"delta":{"content":"hi"}}]}"""
         assertEquals(StreamEvent.Delta("hi"), ChatStreamParser.parseLine(content))
     }
+
+    @Test
+    fun aContentDeltaQuotingTheActivityObjectStillParsesAsDelta() {
+        val line =
+            """data: {"object":"chat.completion.chunk","choices":[{"delta":{"content":""" +
+                """"the literal sotto.activity tag"}}]}"""
+        assertEquals(StreamEvent.Delta("the literal sotto.activity tag"), ChatStreamParser.parseLine(line))
+    }
 }

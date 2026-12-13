@@ -62,14 +62,23 @@ object ChatStreamParser {
         return trimmed.removePrefix(DATA_PREFIX).trim()
     }
 
-    /** True for an out-of-band `sotto.activity` event; a cheap check before any decode. */
-    private fun isActivity(payload: String): Boolean =
-        runCatching {
+    /**
+     * True for an out-of-band `sotto.activity` event.
+     *
+     * A substring test runs first, so ordinary content lines skip the JSON parse. It relies
+     * on the server writing the `object` value as the literal text with no JSON escapes.
+     * A delta that quotes the literal text passes the substring test and then fails the
+     * full check, so it still decodes as a chunk.
+     */
+    private fun isActivity(payload: String): Boolean {
+        if (!payload.contains(ACTIVITY_OBJECT)) return false
+        return runCatching {
             (json.parseToJsonElement(payload) as? JsonObject)
                 ?.get(OBJECT_KEY)
                 ?.jsonPrimitive
                 ?.contentOrNull == ACTIVITY_OBJECT
         }.getOrDefault(false)
+    }
 
     /** Decodes an activity event; a malformed one yields `null` and leaves the stream alive. */
     private fun decodeActivity(payload: String): StreamEvent? =
