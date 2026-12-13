@@ -37,6 +37,9 @@ data class ActivityItem(
         /** The label of the served item for a turn the phone answered by itself. */
         const val LOCAL_SERVED_LABEL = "Answered on the phone"
 
+        /** The label of the served item for a turn the Mac answered with [model]. */
+        fun macServedLabel(model: String): String = "Answered by $model on your Mac"
+
         /** A settled served item with [label]. */
         fun served(label: String) = ActivityItem(SERVED_ID, ActivityKind.Served, ActivityState.Done, label)
     }

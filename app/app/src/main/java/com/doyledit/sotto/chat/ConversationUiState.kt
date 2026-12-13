@@ -176,7 +176,7 @@ fun reduceStreamEvent(
     when (event) {
         StreamEvent.RoleStarted -> state
         is StreamEvent.Routed -> state.adoptRouting(event)
-        is StreamEvent.ServedBy -> state.upsertActivity(ActivityItem.served("Answered by ${event.model} on your Mac"))
+        is StreamEvent.ServedBy -> state.upsertActivity(ActivityItem.served(ActivityItem.macServedLabel(event.model)))
         is StreamEvent.Activity -> state.upsertActivity(event.item)
         StreamEvent.ServedLocally -> state.markStreamingTurnLocal()
         is StreamEvent.Delta -> state.appendToStreamingTurn(event.content)

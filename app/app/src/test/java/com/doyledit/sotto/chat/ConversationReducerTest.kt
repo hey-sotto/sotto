@@ -117,7 +117,7 @@ class ConversationReducerTest {
     @Test
     fun servedByAddsTheServedItemWithTheModelTag() {
         val after = reduceStreamEvent(streamingStart, StreamEvent.ServedBy("test-model:1b"))
-        assertEquals(listOf(served("Answered by test-model:1b on your Mac")), after.messages.last().activity)
+        assertEquals(listOf(served(ActivityItem.macServedLabel("test-model:1b"))), after.messages.last().activity)
     }
 
     @Test
