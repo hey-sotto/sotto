@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.1] - 2026-12-13
+
+### Changed
+
+- docs: roadmap Version 19, agent activity merged (#84) (@doyled-it)
+
 ## [0.46.0] - 2026-12-13
 
 ### Changed
