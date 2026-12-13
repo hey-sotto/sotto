@@ -296,7 +296,49 @@ class TurnCompleted:
     usage: Usage = field(default_factory=Usage)
 
 
-type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
+type ActivityKind = Literal["tool", "context", "thinking", "served"]
+type ActivityState = Literal["running", "done", "failed", "skipped"]
+
+
+@dataclass(frozen=True, slots=True)
+class ActivityItem:
+    """One entry in a turn's activity list (what the agent did).
+
+    Arguments:
+        id: Stable id within the turn; a later update with the same id replaces it.
+        kind: The category of the item.
+        state: Where the item is in its life.
+        label: Short plain-text title, at most 80 characters.
+        tool: The tool name for a tool item, else None.
+        started_at: Unix seconds the item began, when known.
+        ended_at: Unix seconds the item settled, when known.
+        summary: One-line plain-text outcome, at most 80 characters.
+        detail: Longer plain-text body, at most 4000 characters.
+    """
+
+    id: str
+    kind: ActivityKind
+    state: ActivityState
+    label: str
+    tool: str | None = None
+    started_at: float | None = None
+    ended_at: float | None = None
+    summary: str | None = None
+    detail: str | None = None
+
+
+@dataclass(slots=True)
+class ActivityUpdate:
+    """An out-of-band activity item the stream adapter frames as ``sotto.activity``.
+
+    Arguments:
+        item: The new or updated item.
+    """
+
+    item: ActivityItem
+
+
+type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted | ActivityUpdate
 
 
 class ModelClient(Protocol):

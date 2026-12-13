@@ -239,10 +239,10 @@ data: [DONE]
 `test:ci` framing rules (asserted against a fake backend that emits a fixed token list):
 
 1. `Content-Type` is `text/event-stream`.
-2. Each non-sentinel event body parses as JSON with `object == "chat.completion.chunk"`.
+2. Each non-sentinel event body parses as JSON. Chunk-shaped events have `object == "chat.completion.chunk"`; any `sotto.activity` event (`object == "sotto.activity"`) is skipped by rules 3 to 5, which count chunk-shaped JSON only.
 3. Exactly one chunk carries `delta.role == "assistant"`, and it precedes all content chunks.
 4. Concatenating every `delta.content` in arrival order reconstructs the full non-streamed reply byte-for-byte.
-5. Exactly one chunk carries `finish_reason == "stop"`, and it is the last JSON chunk.
+5. Exactly one chunk carries `finish_reason == "stop"`, and it is the last chunk-shaped JSON.
 6. The stream ends with the literal line `data: [DONE]`.
 7. The same `id` appears on every chunk of one response.
 

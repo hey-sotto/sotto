@@ -13,7 +13,9 @@ The emitted sequence is the conformance-mandated five steps (api.md section 8.3)
 
 1. A role-first chunk whose delta announces ``{"role": "assistant"}``.
 2. Zero or more content chunks, each ``{"content": "<fragment>"}``. Concatenated,
-   the fragments are the full assistant reply.
+   the fragments are the full assistant reply. Zero or more ``sotto.activity``
+   events (not chunk-shaped) may be interleaved with them, never before the
+   role-first chunk or after the terminal chunk.
 3. Exactly one terminal chunk with an empty delta and a non-null ``finish_reason``.
 4. An optional usage-only chunk (``choices: []``) when ``include_usage`` is set.
 5. The literal sentinel ``data: [DONE]``.
@@ -31,7 +33,13 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 
-from orchestrator.model.types import AgentEvent, AssistantTextDelta, TurnCompleted
+from orchestrator.activity import ActivityCollector, activity_event
+from orchestrator.model.types import (
+    ActivityUpdate,
+    AgentEvent,
+    AssistantTextDelta,
+    TurnCompleted,
+)
 from orchestrator.schemas import Usage
 
 logger = logging.getLogger(__name__)
@@ -130,6 +138,7 @@ async def sse_chat_stream(
     on_complete: OnComplete | None = None,
     on_capture: OnCapture | None = None,
     after_reply: AfterReply | None = None,
+    collector: ActivityCollector | None = None,
 ) -> AsyncIterator[str]:
     """Adapt an agent event stream into the chat-completion SSE wire shape.
 
@@ -156,6 +165,8 @@ async def sse_chat_stream(
             client should see the result of once the stream ends (the new chat's
             title, #396). It emits nothing, a failure in it is logged and never
             suppresses ``[DONE]``, and it is not called for an aborted turn.
+        collector: When given, every activity update is added to it as it passes,
+            so the settled items can be stored after the turn.
 
     Yields:
         Framed SSE event strings, ending with the ``[DONE]`` sentinel.
@@ -181,6 +192,10 @@ async def sse_chat_stream(
                         model=model,
                         delta={"content": event.text},
                     )
+            elif isinstance(event, ActivityUpdate):
+                if collector is not None:
+                    collector.add(event.item)
+                yield _event(activity_event(event.item))
             elif isinstance(event, TurnCompleted):
                 finish_reason = event.finish_reason
                 usage = event.usage

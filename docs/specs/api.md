@@ -395,9 +395,17 @@ Each `choices[0]` element is a delta:
 { "index": 0, "delta": { ... }, "finish_reason": null }
 ```
 
+Between the role-first and terminal chunks the stream may also carry activity events, each its own `data:` line, not chunk-shaped:
+
+```json
+{ "object": "sotto.activity", "item": { "id": "tool_0_0", "kind": "tool", "state": "running", "label": "Searching the web", "tool": "web_search", "started_at": 1782950401.2, "ended_at": null, "summary": null, "detail": null } }
+```
+
+`item` always has exactly these nine keys. `kind` is `tool`, `context`, `thinking` or `served`; `state` is `running`, `done`, `failed` or `skipped`. `label` is at most 80 characters, `summary` at most 80, `detail` at most 4000, all plain text, cut with a trailing `...`. An item that starts `running` is sent twice with the same `id`; one settled when first known is sent once. A client replaces by `id` and keeps first-seen order.
+
 ### 8.3 Required chunk sequence
 
-A conforming stream MUST emit chunks in exactly this order:
+A conforming stream MUST emit these steps in this order, with one addition: zero or more `sotto.activity` events (8.4) may appear between the role-first chunk and the terminal chunk, interleaved with the content chunks.
 
 1. Role-first chunk. The very first chunk's delta announces the role and carries no content: `"delta": {"role": "assistant"}` (it MAY also carry `"content": ""`). `finish_reason` is `null`.
 2. Content chunks. Zero or more chunks, each `"delta": {"content": "<fragment>"}`, `finish_reason` `null`. Concatenating every `content` fragment in order yields the full assistant message. Fragment boundaries are not semantically meaningful; clients MUST NOT assume one fragment equals one token or one word. The server SHOULD flush on sentence boundaries so the phone can begin TTS on the first sentence.
@@ -412,6 +420,8 @@ The server SHOULD send chunks as they are produced and MUST NOT buffer the whole
 ### 8.4 Heartbeats
 
 To keep the iroh stream and any intermediary from idling out during model think time, the server MAY emit SSE comment lines (a line beginning with `:`) as heartbeats, for example `: ping\n\n`. Clients MUST ignore any line that is an SSE comment and any `data:` payload that is not valid chunk JSON and is not `[DONE]`.
+
+A `sotto.activity` event is one a stock client ignores: it is valid JSON whose `object` is not `chat.completion.chunk` and which has no `choices`. Clients MUST NOT count it as a chunk.
 
 ### 8.5 Usage accounting in streams
 
@@ -689,7 +699,8 @@ A server implementation conforms when:
 
 - [ ] `GET /health` returns `{"status":"ok","version":"<semver>"}`.
 - [ ] Non-streamed responses match section 8.1, including `project_id`, `chat_id`, and `usage`, with `object` `chat.completion`.
-- [ ] Streamed responses follow the exact five-step sequence in 8.3 with `object` `chat.completion.chunk`, terminating in `data: [DONE]`.
+- [ ] Streamed responses follow the five-step sequence in 8.3 (plus interleaved activity events) with `object` `chat.completion.chunk`, terminating in `data: [DONE]`.
+- [ ] Activity events (`object` `sotto.activity`) never break a stock client: they sit between the role-first and terminal chunks, are not chunk-shaped, and an OpenAI SDK reads the reply and the single `finish_reason` unchanged.
 - [ ] The role-first chunk carries `delta.role` and no content; content chunks carry only `delta.content`; the terminal chunk carries `delta: {}` and the only non-null `finish_reason`.
 - [ ] `stream_options.include_usage` is honored exactly per 8.5 (usage-only chunk present iff true).
 - [ ] A completion with `model` `"sotto"` runs on the selected model and reports its backend tag in the body and every chunk; any other `model` returns `404 model_not_found` (section 6).
