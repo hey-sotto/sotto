@@ -120,6 +120,32 @@ The phone does not define its own tool schemas. It receives the active set from
 the Mac (section 4) and only needs to know how to *execute* each `name` it
 supports.
 
+### 1.3 Activity display functions
+
+Each tool may supply a display function in `tools.py` (`TOOL_DISPLAY`, keyed by tool name) that
+builds the text of its activity item: `ToolLabels(label, summary, detail)`. It is called with the
+`ToolCall` and a `ToolResult`, or `None` while the call is running. `display_for` is the only
+entry point. It falls back to a generic label (`Used \`tool_name\``, `Using \`tool_name\`` while
+running) for a tool with no function or a function that raises, and always clamps the label to 80
+characters, the summary to 80 and the detail to 4000. Labels are plain text: present tense while
+running, past tense once `ok`, and a neutral imperative (`Send a text to Mum`) for any other
+outcome, with the summary carrying `Declined`, `Failed`, `Timed out` or `Not available`.
+`item_state_for` maps `ok` to `done`, a `denied` result whose `decision` is `denied` to `skipped`,
+and every other status to `failed`.
+
+Privacy rules for phone tools (`executor: phone`):
+
+- A display function reads `ToolResult.status` and the Mac's own `call.arguments` only. It never
+  reads `result.output`, so nothing the phone resolved locally (a number, a contact card) can
+  reach a label, summary or detail.
+- `send_sms` and `place_call` name the recipient only when the argument has no run of 3 or more
+  digits (`recipient_phrase`), otherwise they say `a contact`. Other echoed arguments (app name,
+  destination, alarm time, event title) use the same digit rule and fall back to a generic noun.
+- Free text bodies (SMS body, clipboard text, shared content, timer labels) are never echoed.
+
+Only Mac tools may read their own output: `web_search` reads its `results` for a count summary
+(`5 results`) and a detail of titles and URLs, one pair per result.
+
 ### 1.2 Derived OpenAI function schema (enabled tools)
 
 For each **enabled** tool, the orchestrator emits a standard OpenAI
