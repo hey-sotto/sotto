@@ -67,7 +67,8 @@ struct ToolOverrideRow: View {
     static func unavailableNote(_ tool: ToolCatalogEntry) -> String? {
         switch tool.unavailableReason {
         case nil: nil
-        case "no_search_backend": "Off on this Mac until a SearXNG URL is set in Settings."
+        case "no_search_backend":
+            "Off on this Mac until a SearXNG URL is set in Settings and the orchestrator restarts."
         default: "Not available on this Mac right now."
         }
     }

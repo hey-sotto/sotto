@@ -75,7 +75,7 @@ struct ProjectPresentationTests {
 
         #expect(
             ToolOverrideRow.unavailableNote(entry("no_search_backend"))
-                == "Off on this Mac until a SearXNG URL is set in Settings."
+                == "Off on this Mac until a SearXNG URL is set in Settings and the orchestrator restarts."
         )
         #expect(ToolOverrideRow.unavailableNote(entry("other")) == "Not available on this Mac right now.")
         #expect(ToolOverrideRow.unavailableNote(entry(nil)) == nil)
