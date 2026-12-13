@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 19",
+  "version": "Version 20",
   "date": "2026-12-13",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -1885,7 +1885,7 @@
       "title": "Web search works or says it needs setup on a default install",
       "detail": "A default install turns tools on but leaves the SearXNG URL blank, so the orchestrator withholds web_search while the policy shows it enabled, and the model tells the user it cannot search. Agreed design: detect and warn. The Mac app probes 127.0.0.1:8888 and fills in the URL when SearXNG answers, the first-run dependencies step lists web search as optional with the compose steps, and the Mac app and the phone's tool settings say plainly when search is off. The app does not install or supervise SearXNG in v1.0.",
       "epic": "install",
-      "status": "in_progress",
+      "status": "in_review",
       "depends_on": [],
       "gates": [
         {
@@ -1895,13 +1895,30 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-13"
         },
-        "R",
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/85"
+        },
         "S",
-        "M"
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/85"
+        }
       ],
       "ref": "hey-sotto/sotto#77",
       "url": "https://github.com/hey-sotto/sotto/issues/77",
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#85",
+          "url": "https://github.com/hey-sotto/sotto/pull/85",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
@@ -2501,6 +2518,12 @@
       "author": "claude",
       "title": "Agent activity list merged (Version 19)",
       "text": "PR #83 merged agent-activity (#79): all 18 plan tasks were built test-first with a review each, and the Opus 4.8 whole-feature review approved it with its one minor finding fixed. R and M passed. The mini runs it, and a signed test APK is in the owner's drive, so S and U wait on the owner's phone check of the activity header, Think harder and TalkBack. web-search-setup (#77) is now in progress under its own lead."
+    },
+    {
+      "date": "2026-12-13",
+      "author": "claude",
+      "title": "Web search setup merged (Version 20)",
+      "text": "PR #85 merged web-search-setup (#77). The tool catalog now says when web search is unavailable, the phone shows it off with a note, and the Mac app finds a local SearXNG, saves its URL and lists web search as an optional first-run step. The Opus 4.8 whole-feature review passed with its one nit fixed. R and M passed. S waits on the owner's check of the phone Tools screen and the Mac app screens, using the same test APK as agent-activity."
     }
   ],
   "agreed_by": "the owner",
