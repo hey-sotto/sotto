@@ -16,8 +16,9 @@ internal fun ConversationUiState.markStreamingTurnLocal(): ConversationUiState {
 
 /**
  * Replaces the item with [item]'s id on the streaming turn (keeping its place), else appends it.
- * The `served` item always stays last, so a live turn lists it where a reopened chat does: a new
- * step goes in before it, and a served item that arrives early moves nowhere as steps follow.
+ * The `served` item stays last, so a live turn lists it where a reopened chat does: a new step
+ * goes in before it, and a served item that arrives early remains the last item as steps follow.
+ * This holds for a streaming turn that starts with an empty list, which is how one is created.
  */
 internal fun ConversationUiState.upsertActivity(item: ActivityItem): ConversationUiState {
     val last = messages.lastOrNull()
