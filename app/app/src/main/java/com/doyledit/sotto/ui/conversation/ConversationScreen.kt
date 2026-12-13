@@ -349,7 +349,7 @@ private fun MessageList(
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
     ) {
         items(count = messages.size, key = { it }) { index ->
-            MessageBubble(message = messages[index], animateEntry = index == animateIndex)
+            MessageBubble(message = messages[index], index = index, animateEntry = index == animateIndex)
         }
     }
 }
@@ -357,11 +357,14 @@ private fun MessageList(
 @Composable
 private fun MessageBubble(
     message: ChatMessage,
+    index: Int,
     animateEntry: Boolean = false,
 ) {
     val isUser = message.role == Role.User
-    // Before the first token, show a glowy "thinking" word instead of an empty reply.
-    if (!isUser && message.isStreaming && message.content.isBlank()) {
+    // Before the first token and before any activity, show a glowy "thinking" word instead of an
+    // empty reply. Once an activity item arrives the header takes over that job.
+    val awaitingFirstSign = message.isStreaming && message.content.isBlank() && message.activity.isEmpty()
+    if (!isUser && awaitingFirstSign) {
         ThinkingIndicator()
         return
     }
@@ -381,6 +384,15 @@ private fun MessageBubble(
         // "You said" on the turn above it is what delimits one turn from the next.
         Column(modifier = Modifier.fillMaxWidth().traversalGroup()) {
             if (message.servedOnDevice) OnDeviceLabel()
+            // Above the reply in the same column, one line tall, so a header update never moves
+            // text already shown. Expansion is remembered per message for the session.
+            var activityOpen by rememberSaveable(index) { mutableStateOf(false) }
+            ActivityHeader(
+                items = message.activity,
+                live = message.isStreaming,
+                expanded = activityOpen,
+                onToggle = { activityOpen = !activityOpen },
+            )
             MarkdownText(
                 text = message.content,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),

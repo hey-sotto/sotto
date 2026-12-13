@@ -154,4 +154,12 @@ class SpokenTextTest {
         assertEquals("New chat in project Trips", SpokenText.Project.newChatIn("Trips"))
         assertEquals("New chat in a project", SpokenText.Project.newChatIn(null))
     }
+
+    @Test
+    fun activityHeaderAnnouncesOnlyTheHeader() {
+        val line = "Searched the web, used project notes"
+        assertEquals("Activity: $line", SpokenText.activityHeader(line, failed = 0))
+        assertEquals("Activity: $line, 1 failed", SpokenText.activityHeader(line, failed = 1))
+        assertEquals("Activity: $line, 2 failed", SpokenText.activityHeader(line, failed = 2))
+    }
 }
