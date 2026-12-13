@@ -31,6 +31,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *     risk: The risk tier (section 5).
  *     executor: `phone` for a device round trip, `mac` for an in-process tool.
  *     capability: The capability key the phone reports as granted, or null for a Mac-side tool.
+ *     unavailableReason: Why the Mac cannot run this tool right now (`no_search_backend` for
+ *         `web_search` with no SearXNG configured), or null when it can. Any non-null value
+ *         means unavailable, so a reason this build does not know still reads as unavailable.
  */
 data class CatalogTool(
     val name: String,
@@ -39,7 +42,11 @@ data class CatalogTool(
     val risk: Risk,
     val executor: String,
     val capability: String?,
+    val unavailableReason: String? = null,
 ) {
+    /** True when the Mac reports it cannot run this tool at the moment. */
+    val unavailable: Boolean get() = unavailableReason != null
+
     /** True when the phone runs this tool, so its permission state is the phone's to show. */
     val runsOnPhone: Boolean get() = executor == EXECUTOR_PHONE
 
@@ -174,6 +181,7 @@ internal object ToolCatalogCodec {
         val risk: String,
         val executor: String,
         val capability: String? = null,
+        @SerialName("unavailable_reason") val unavailableReason: String? = null,
     )
 
     fun decode(body: String): List<CatalogTool> = json.decodeFromString(Wire.serializer(), body).tools.map(::toTool)
@@ -188,10 +196,19 @@ internal object ToolCatalogCodec {
             tool.risk.name.lowercase(),
             tool.executor,
             tool.capability,
+            tool.unavailableReason,
         )
 
     private fun toTool(wire: WireTool): CatalogTool =
-        CatalogTool(wire.name, wire.displayName, wire.description, riskOf(wire.risk), wire.executor, wire.capability)
+        CatalogTool(
+            wire.name,
+            wire.displayName,
+            wire.description,
+            riskOf(wire.risk),
+            wire.executor,
+            wire.capability,
+            wire.unavailableReason,
+        )
 
     private fun riskOf(value: String): Risk =
         when (value) {

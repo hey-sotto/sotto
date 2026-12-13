@@ -56,6 +56,29 @@ class DataStoreToolCatalogCacheTest {
         }
 
     @Test
+    fun aCopyWrittenByAnOlderBuildLoadsWithNoUnavailableReason() =
+        runBlocking {
+            val old = """{"tools":[{"name":"web_search","display_name":"Search","risk":"low","executor":"mac"}]}"""
+            dataStore.edit { it[stringPreferencesKey("catalog")] = old }
+
+            val tool = DataStoreToolCatalogCache(dataStore).read()!!.single()
+
+            assertNull(tool.unavailableReason)
+        }
+
+    @Test
+    fun anUnavailableReasonRoundTripsThroughTheCache() =
+        runBlocking {
+            val cache = DataStoreToolCatalogCache(dataStore)
+            val unavailable =
+                listOf(CatalogTool("web_search", "Search", "", Risk.LOW, "mac", null, "no_search_backend"))
+
+            cache.write(unavailable)
+
+            assertEquals(unavailable, cache.read())
+        }
+
+    @Test
     fun anUnreadableCopyReadsAsNoCatalog() =
         runBlocking {
             dataStore.edit { it[stringPreferencesKey("catalog")] = "not json" }

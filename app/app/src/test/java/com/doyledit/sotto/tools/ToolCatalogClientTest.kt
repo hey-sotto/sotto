@@ -9,6 +9,8 @@ import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,6 +56,36 @@ class ToolCatalogClientTest {
             """"executor":"mac","backed_by":"server","capability":null},""" +
             """{"name":"odd","display_name":"Odd","description":"","risk":"extreme",""" +
             """"executor":"phone","backed_by":"x","capability":"x","future_field":1}]}"""
+
+    private fun oneTool(extra: String): String {
+        val fields = """"name":"web_search","display_name":"Search","risk":"low","executor":"mac""""
+        return """{"tools":[{$fields$extra}]}"""
+    }
+
+    @Test
+    fun decodesAnUnavailableReasonAndFlagsTheToolUnavailable() {
+        val tool = ToolCatalogCodec.decode(oneTool(""","unavailable_reason":"no_search_backend"""")).single()
+
+        assertEquals("no_search_backend", tool.unavailableReason)
+        assertTrue(tool.unavailable)
+    }
+
+    @Test
+    fun aMissingOrNullUnavailableReasonMeansAvailable() {
+        for (extra in listOf("", ""","unavailable_reason":null""")) {
+            val tool = ToolCatalogCodec.decode(oneTool(extra)).single()
+
+            assertNull(tool.unavailableReason)
+            assertFalse(tool.unavailable)
+        }
+    }
+
+    @Test
+    fun theUnavailableReasonSurvivesAnEncodeDecodeRoundTrip() {
+        val tools = listOf(CatalogTool("web_search", "Search", "", Risk.LOW, "mac", null, "no_search_backend"))
+
+        assertEquals(tools, ToolCatalogCodec.decode(ToolCatalogCodec.encode(tools)))
+    }
 
     @Test
     fun decodesEveryEntryAndTreatsAnUnknownRiskAsHigh() =
