@@ -9,13 +9,21 @@ from collections.abc import AsyncIterator
 
 import httpx
 import openai
+import pytest
 
+from orchestrator import main
 from orchestrator.activity import ActivityCollector
+from orchestrator.main import app, get_model_client
+from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
     ActivityItem,
     ActivityUpdate,
     AgentEvent,
     AssistantTextDelta,
+    ModelRequest,
+    ToolCall,
+    ToolResult,
+    ToolSpec,
     TurnCompleted,
 )
 from orchestrator.sse import sse_chat_stream
@@ -67,3 +75,55 @@ async def test_openai_sdk_streams_reply_intact_with_activity_events() -> None:
     stops = [c for c in chunks if c.choices and c.choices[0].finish_reason == "stop"]
     assert len(stops) == 1
     await http_client.aclose()
+
+
+class _Dispatcher:
+    async def dispatch(
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
+        on_confirm_wait: object = None,
+    ) -> ToolResult:
+        return ToolResult(status="ok", output={"level": 80})
+
+
+@pytest.mark.usefixtures("isolated_memory_store")
+async def test_openai_sdk_reads_the_real_route_with_a_server_tool_turn(
+    isolated_store: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The actual route, with a tool round, reads cleanly through the official SDK."""
+
+    def matcher(request: ModelRequest) -> ScriptedStep:
+        if any(m.role == "tool" for m in request.messages):
+            return ScriptedStep(text=REPLY)
+        if request.tools:
+            return ScriptedStep(
+                tool_calls=[ToolCall(id="call_0", name="get_battery", arguments={})],
+                finish_reason="tool_calls",
+            )
+        return ScriptedStep(text="Battery check.")
+
+    isolated_store.set_tool_policy("get_battery", "global", None, True)  # type: ignore[attr-defined]
+    monkeypatch.setattr(main, "_tool_dispatcher", _Dispatcher())
+    monkeypatch.setattr(main, "_audit_log", None)
+    model = ScriptedModelClient(matcher=matcher)
+    app.dependency_overrides[get_model_client] = lambda: model
+    http_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    try:
+        client = openai.AsyncOpenAI(
+            base_url="http://test/v1", api_key="placeholder", http_client=http_client
+        )
+        stream = await client.chat.completions.create(
+            model="sotto", messages=[{"role": "user", "content": "battery?"}], stream=True
+        )
+        chunks = [c async for c in stream]
+    finally:
+        app.dependency_overrides.pop(get_model_client, None)
+        await http_client.aclose()
+    text = "".join(c.choices[0].delta.content or "" for c in chunks if c.choices)
+    assert text == REPLY
+    stops = [c for c in chunks if c.choices and c.choices[0].finish_reason == "stop"]
+    assert len(stops) == 1

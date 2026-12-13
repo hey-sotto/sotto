@@ -295,6 +295,37 @@ async def test_rerun_reuses_a_stored_tool_result(
     assert "42" in response.json()["choices"][0]["message"]["content"]
 
 
+async def test_rerun_with_recorded_tool_calls_streams_each_call_done_once_and_never_redispatches(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    tool_model: ScriptedModelClient,
+    dispatcher: FakeDispatcher,
+) -> None:
+    """A rerun shows a recorded call as one settled item, with no running state."""
+    chat = isolated_store.create_chat(main.default_project().id)
+    isolated_store.append_turn_message(
+        chat.id, Message(role="user", content="how is the battery", turn_id=_TURN)
+    )
+    isolated_store.put_turn_tool_call(
+        chat.id,
+        _TURN,
+        0,
+        TurnToolCall(
+            tool_name="get_battery", arguments={}, status="ok", output={"level": 42}, error=None
+        ),
+    )
+
+    response = await _post(client, turn_id=_TURN, chat_id=chat.id, stream=True)
+
+    assert dispatcher.calls == []
+    items = [
+        json.loads(line[len("data: ") :])["item"]
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and '"sotto.activity"' in line
+    ]
+    assert [(i["id"], i["state"]) for i in items] == [("tool_0_0", "done")]
+
+
 async def test_tool_without_a_stored_result_runs_and_is_recorded(
     client: httpx.AsyncClient,
     isolated_store: ChatStore,

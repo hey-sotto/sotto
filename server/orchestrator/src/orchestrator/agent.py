@@ -38,7 +38,13 @@ from typing import Any, Literal, Protocol
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
-from orchestrator.activity import context_items, make_item, think_item_id, tool_item_id
+from orchestrator.activity import (
+    ActivityCollector,
+    context_items,
+    make_item,
+    think_item_id,
+    tool_item_id,
+)
 from orchestrator.audit import AuditLog, ToolInvocation
 from orchestrator.fast_replies import screen_request, template_reply
 from orchestrator.model.types import (
@@ -1163,6 +1169,7 @@ async def run_agent_turn_buffered(
     dispatcher: ToolDispatcher | None = None,
     audit: AuditLog | None = None,
     ledger: ToolLedger | None = None,
+    collector: ActivityCollector | None = None,
 ) -> BufferedTurn:
     """Collect one turn into text plus its terminal reason and usage.
 
@@ -1180,6 +1187,7 @@ async def run_agent_turn_buffered(
             None, tool calls are not dispatched.
         audit: The append-only audit trail, forwarded to ``run_agent_turn``.
         ledger: The turn's tool-call record, forwarded to ``run_agent_turn``.
+        collector: When given, every activity update is added to it as it passes.
 
     Returns:
         A ``BufferedTurn`` with the reply text (empty when the turn produced only
@@ -1199,6 +1207,9 @@ async def run_agent_turn_buffered(
     ):
         if isinstance(event, AssistantTextDelta):
             parts.append(event.text)
+        elif isinstance(event, ActivityUpdate):
+            if collector is not None:
+                collector.add(event.item)
         elif isinstance(event, TurnCompleted):
             finish_reason = event.finish_reason
             usage = event.usage

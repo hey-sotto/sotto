@@ -47,12 +47,14 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import Response, StreamingResponse
 
 from orchestrator import audio_contract
+from orchestrator.activity import ActivityCollector
 from orchestrator.agent import current_turn_now, run_agent_turn
 from orchestrator.audio import get_stt_client, get_tts_client
 from orchestrator.config import load_tools_config
 from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.model.types import (
+    ActivityUpdate,
     AssistantTextDelta,
     ModelClient,
     ModelMessage,
@@ -669,6 +671,7 @@ async def _drive_turn(
         # taken in the same step as the read, with no await between them.
         model = main.selected_model()
 
+        collector = ActivityCollector()
         worker = asyncio.create_task(synth_worker())
         async with (
             model_usage.hold(model),
@@ -692,6 +695,8 @@ async def _drive_turn(
                         break
                     for span in splitter.feed(event.text):
                         await span_queue.put(span)
+                elif isinstance(event, ActivityUpdate):
+                    collector.add(event.item)
                 elif isinstance(event, TurnCompleted):
                     finish_reason = event.finish_reason
 
@@ -749,7 +754,14 @@ async def _drive_turn(
         # an earlier failure never leaves a dangling user message with no reply.
         assistant_text = "".join(parts)
         main.store.append_message(chat_id, Message(role="user", content=transcript.text))
-        main.store.append_message(chat_id, Message(role="assistant", content=assistant_text))
+        main.store.append_message(
+            chat_id,
+            Message(
+                role="assistant",
+                content=assistant_text,
+                activity=main._turn_activity(collector, model),
+            ),
+        )
         # The fused path is the app's own voice mode, never the wake overlay, so the
         # turn counts as an app turn (api.md 7.8): it promotes a hidden chat. An empty
         # transcript is no user turn, as on the completion path, so it counts nothing.

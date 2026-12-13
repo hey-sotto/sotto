@@ -127,6 +127,23 @@ async def test_turn_persists_user_and_assistant_to_store(
     assert ("assistant", "Your ten minute timer is set.") in roles
 
 
+async def test_voice_turn_stores_only_settled_activity_with_served_last(
+    client: httpx.AsyncClient, scripted: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored voice reply carries the served item and never a running one."""
+    monkeypatch.setenv("SOTTO_MODEL", "test-model:1b")
+    _, _, events = await run_turn(client, "turn-activity")
+    done_data = events[-2][1]
+    assert isinstance(done_data, dict)
+
+    page = main.store.list_messages(str(done_data["chat_id"]), limit=50)
+    (reply,) = [m for m in page.items if m.role == "assistant"]
+    assert reply.activity is not None
+    assert [i["id"] for i in reply.activity][-1] == "served"
+    assert all(i["state"] != "running" for i in reply.activity)
+    assert reply.activity[-1]["label"] == "Answered by test-model:1b on your Mac"
+
+
 @pytest.mark.parametrize(
     "scripted",
     [{"reply": "Your timer is set. It will ring in ten minutes."}],

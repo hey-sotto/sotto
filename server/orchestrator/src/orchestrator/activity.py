@@ -105,6 +105,34 @@ def item_to_wire(item: ActivityItem) -> dict[str, object]:
     }
 
 
+def item_from_wire(wire: dict[str, object]) -> ActivityItem:
+    """Rebuild an item from its stored wire dict, never leaving it ``running``.
+
+    A stored item is settled when written, so a ``running`` one can only be damage
+    (an older row, a hand edit). It is read as interrupted rather than replayed live.
+
+    Arguments:
+        wire: A dict as ``item_to_wire`` writes it.
+
+    Returns:
+        The item, with a ``running`` state replaced by ``failed`` and "Interrupted".
+    """
+    item = ActivityItem(
+        id=str(wire["id"]),
+        kind=wire["kind"],  # type: ignore[arg-type]
+        state=wire["state"],  # type: ignore[arg-type]
+        label=str(wire.get("label") or ""),
+        tool=wire.get("tool"),  # type: ignore[arg-type]
+        started_at=wire.get("started_at"),  # type: ignore[arg-type]
+        ended_at=wire.get("ended_at"),  # type: ignore[arg-type]
+        summary=wire.get("summary"),  # type: ignore[arg-type]
+        detail=wire.get("detail"),  # type: ignore[arg-type]
+    )
+    if item.state == "running":
+        return replace(item, state="failed", summary="Interrupted")
+    return item
+
+
 def activity_event(item: ActivityItem) -> dict[str, object]:
     """Wrap an item as the ``sotto.activity`` stream event payload.
 
