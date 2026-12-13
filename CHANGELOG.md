@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.4] - 2026-12-13
+
+### Changed
+
+- fix: settle the activity list and say when web search is blocked (#87) (@doyled-it)
+
 ## [0.46.3] - 2026-12-13
 
 ### Changed
