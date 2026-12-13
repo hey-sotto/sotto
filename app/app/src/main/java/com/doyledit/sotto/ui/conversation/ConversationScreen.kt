@@ -387,12 +387,14 @@ private fun MessageBubble(
             // Above the reply in the same column, one line tall, so a header update never moves
             // text already shown. Expansion is remembered per message for the session.
             var activityOpen by rememberSaveable(index) { mutableStateOf(false) }
-            ActivityHeader(
-                items = message.activity,
-                live = message.isStreaming,
-                expanded = activityOpen,
-                onToggle = { activityOpen = !activityOpen },
-            )
+            if (hasHeader(message.activity, message.servedOnDevice)) {
+                ActivityHeader(
+                    items = message.activity,
+                    live = message.isStreaming,
+                    expanded = activityOpen,
+                    onToggle = { activityOpen = !activityOpen },
+                )
+            }
             MarkdownText(
                 text = message.content,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),

@@ -70,7 +70,7 @@ internal fun ActivityHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!hasHeader(items)) return
+    if (items.isEmpty()) return
     // A turn answered by the phone alone has only the served item; its label is the line.
     val line = headerLine(items, live).ifEmpty { servedLine(items).orEmpty() }
     val failed = failedCount(items)

@@ -21,12 +21,19 @@ private const val MAX_HEADER_CHARS = 80
 private const val ELLIPSIS = "…"
 
 /** Which glyph a row wears. [Neutral] covers a declined step and any kind or state this build does not know. */
-enum class ActivityIcon { Tool, Context, Thinking, Served, Neutral }
+internal enum class ActivityIcon { Tool, Context, Thinking, Served, Neutral }
 
 private fun ActivityItem.isServed() = kind == ActivityKind.Served || id == ActivityItem.SERVED_ID
 
-/** True when there is anything to draw above the reply (any item, including a lone served one). */
-fun hasHeader(items: List<ActivityItem>): Boolean = items.isNotEmpty()
+/**
+ * True when there is anything to draw above the reply. A lone served item still gets a header
+ * ("Answered on the phone"), except on a reply marked [servedOnDevice], where the on-device
+ * label already says it and a second near-identical line would repeat it.
+ */
+internal fun hasHeader(
+    items: List<ActivityItem>,
+    servedOnDevice: Boolean,
+): Boolean = if (servedOnDevice) items.any { !it.isServed() } else items.isNotEmpty()
 
 /**
  * The single collapsed line.
@@ -38,7 +45,7 @@ fun hasHeader(items: List<ActivityItem>): Boolean = items.isNotEmpty()
  *
  * @return the line, or an empty string when there is no step to name.
  */
-fun headerLine(
+internal fun headerLine(
     items: List<ActivityItem>,
     live: Boolean,
 ): String {
@@ -65,16 +72,24 @@ private fun String.clipped(): String {
 }
 
 /** How many steps failed. A declined ([ActivityState.Skipped]) or unknown step is not a failure. */
-fun failedCount(items: List<ActivityItem>): Int = items.count { it.state == ActivityState.Failed }
+internal fun failedCount(items: List<ActivityItem>): Int {
+    return items.count { it.state == ActivityState.Failed }
+}
 
 /** The quiet suffix for a settled header, `"1 failed"`, or null when nothing failed. */
-fun settledSuffix(items: List<ActivityItem>): String? = failedCount(items).takeIf { it > 0 }?.let { "$it failed" }
+internal fun settledSuffix(items: List<ActivityItem>): String? {
+    return failedCount(items).takeIf { it > 0 }?.let { "$it failed" }
+}
 
 /** The served item's label ("Answered by <model> on your Mac"), or null when there is none. */
-fun servedLine(items: List<ActivityItem>): String? = items.lastOrNull { it.isServed() }?.label
+internal fun servedLine(items: List<ActivityItem>): String? = items.lastOrNull { it.isServed() }?.label
 
-/** How long a step took, one decimal (`"1.8s"`), or null while it runs or when a time is missing. */
-fun elapsedText(item: ActivityItem): String? {
+/**
+ * How long a step took, one decimal (`"1.8s"`), or null while it runs, when a time is missing,
+ * or for the served item (it has no duration).
+ */
+internal fun elapsedText(item: ActivityItem): String? {
+    if (item.isServed()) return null
     val start = item.startedAt
     val end = item.endedAt
     val seconds = if (start == null || end == null) null else end - start
@@ -82,7 +97,7 @@ fun elapsedText(item: ActivityItem): String? {
 }
 
 /** The icon for a row. A skipped step is neutral, as is any kind this build does not know. */
-fun iconFor(item: ActivityItem): ActivityIcon =
+internal fun iconFor(item: ActivityItem): ActivityIcon =
     if (item.state == ActivityState.Skipped) {
         ActivityIcon.Neutral
     } else {

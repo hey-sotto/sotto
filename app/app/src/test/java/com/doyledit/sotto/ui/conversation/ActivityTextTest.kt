@@ -106,7 +106,23 @@ class ActivityTextTest {
         assertEquals("", headerLine(emptyList(), live = false))
         assertNull(servedLine(emptyList()))
         assertEquals(0, failedCount(emptyList()))
-        assertFalse(hasHeader(emptyList()))
-        assertTrue(hasHeader(listOf(served)))
+        assertFalse(hasHeader(emptyList(), servedOnDevice = false))
+        assertTrue(hasHeader(listOf(served), servedOnDevice = false))
+    }
+
+    @Test
+    fun servedOnlyHeaderIsHiddenWhenTheOnDeviceLabelAlreadySaysIt() {
+        assertTrue(hasHeader(listOf(served), servedOnDevice = false))
+        assertFalse(hasHeader(listOf(served), servedOnDevice = true))
+        assertTrue(hasHeader(listOf(search, served), servedOnDevice = true))
+    }
+
+    @Test
+    fun servedItemHasNoElapsedButContextItemsKeepIt() {
+        val servedTimed = served.copy(startedAt = 5.0, endedAt = 5.0)
+        assertNull(elapsedText(servedTimed))
+        assertNull(elapsedText(servedTimed.copy(kind = ActivityKind.Tool)))
+        assertNull(elapsedText(servedTimed.copy(id = "other")))
+        assertEquals("0.0s", elapsedText(notes.copy(startedAt = 5.0, endedAt = 5.0)))
     }
 }
