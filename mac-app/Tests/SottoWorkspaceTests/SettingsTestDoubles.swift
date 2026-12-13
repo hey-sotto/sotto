@@ -179,3 +179,39 @@ final class FakeSearxngProbe: SearxngProbing, @unchecked Sendable {
         return result
     }
 }
+
+/// Holds a probe "in flight" until the test releases it, and counts how often it was entered.
+@MainActor
+final class ProbeGate {
+    private(set) var entered = 0
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    /// Called by the probe: suspends until `release()`.
+    func hold() async {
+        entered += 1
+        if released {
+            return
+        }
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func release() {
+        released = true
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+/// Polls `condition` on the main actor until it holds, failing the wait after ten seconds.
+@MainActor
+func waitUntil(_ condition: @MainActor () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !condition() {
+        if ContinuousClock.now > deadline {
+            return false
+        }
+        await Task.yield()
+    }
+    return true
+}

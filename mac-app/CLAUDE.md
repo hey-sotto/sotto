@@ -152,11 +152,11 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   saved "saved, restart the orchestrator in Services to turn it on". Overrides show it too.
 - `SettingsModel.detectSearxng` (launch, Settings open) fills `searxngURL` only while the saved and
   typed URLs are empty, rechecked after the probe (a real search SearXNG forwards upstream); callers
-  share one probe. It saves just that field, reloads the tool note and reconfigures (an empty
-  setting drops a hand-added env var at the next plist write). A running brain needs Restart, and
-  launchd agents written earlier start at login on their old plist environment, so a found URL
-  reaches a service only after Start or Restart rewrites its plist. The notice shows only while the
-  field holds it. Never installs SearXNG.
+  share one probe. It saves just that field and reconfigures (an empty setting drops a hand-added
+  env var at the next plist write), never reading the tool catalog (the pane does after it returns).
+  `takeSearxngAnnouncement` yields the notice (shown only while the field holds it) once per
+  saving detection. A found URL reaches a service only after Start or Restart rewrites its plist
+  (agents written earlier keep the old environment). Never installs SearXNG.
 - First run is a sheet (`welcome, dependencies, model, launch, pairing, ready`) whose dependency
   check resolves helpers with `ExecutableLocator`, the runner's own trusted-directory rule (bundle,
   Homebrew, system directories, `/Applications/Ollama.app/Contents/Resources`). Unreachable engine is

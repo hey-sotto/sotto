@@ -57,12 +57,18 @@ public struct SettingsPane: View {
         .task {
             // Detect first so the tool note below reads the saved URL.
             await model.detectSearxng()
+            announceSearxng()
             await model.loadTools()
         }
-        .onChange(of: model.visibleSearxngNotice) { _, notice in
-            if let notice {
-                AccessibilityNotification.Announcement(notice).post()
-            }
+        .onChange(of: model.visibleSearxngNotice) { _, _ in
+            announceSearxng()
+        }
+    }
+
+    /// Speaks the "found it" note once, however many times it appears or panes ask.
+    private func announceSearxng() {
+        if let notice = model.takeSearxngAnnouncement() {
+            AccessibilityNotification.Announcement(notice).post()
         }
     }
 

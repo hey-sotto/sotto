@@ -118,20 +118,108 @@ struct SearxngDetectTests {
         #expect(model.isDirty)
     }
 
-    @Test("a second call while one probe runs shares it and returns its URL")
+    @Test("a second caller that joins an in-flight probe shares it and returns after the save")
     func sharesTheInFlightProbe() async {
         let probe = FakeSearxngProbe(result: Self.found)
         let rig = make(probe: probe)
         let model = rig.model, applier = rig.applier
-        probe.onDetect = { await Task.yield() }
+        let gate = ProbeGate()
+        probe.onDetect = { await gate.hold() }
 
-        async let first = model.detectSearxng()
-        async let second = model.detectSearxng()
-        let urls = await [first, second]
+        let first = Task { await model.detectSearxng() }
+        #expect(await waitUntil { gate.entered == 1 })
+        let second = Task { () -> (String?, String) in
+            let url = await model.detectSearxng()
+            return (url, model.saved.searxngURL)
+        }
+        #expect(await waitUntil { model.searxngDetectionWaiters == 1 })
+        gate.release()
 
+        let firstURL = await first.value
+        let (secondURL, savedOnReturn) = await second.value
+        #expect(gate.entered == 1)
         #expect(probe.calls == 1)
-        #expect(urls == ["http://127.0.0.1:8888", "http://127.0.0.1:8888"])
+        #expect(firstURL == "http://127.0.0.1:8888")
+        #expect(secondURL == "http://127.0.0.1:8888")
+        #expect(savedOnReturn == "http://127.0.0.1:8888")
         #expect(applier.configurations.count == 1)
+    }
+
+    @Test("cancelling one waiter does not cancel the shared probe for the other")
+    func cancellingAWaiterKeepsTheProbe() async {
+        let probe = FakeSearxngProbe(result: Self.found)
+        let rig = make(probe: probe)
+        let model = rig.model, store = rig.store
+        let gate = ProbeGate()
+        probe.onDetect = { await gate.hold() }
+
+        let first = Task { await model.detectSearxng() }
+        #expect(await waitUntil { gate.entered == 1 })
+        let second = Task { await model.detectSearxng() }
+        #expect(await waitUntil { model.searxngDetectionWaiters == 1 })
+        second.cancel()
+        gate.release()
+
+        #expect(await first.value == "http://127.0.0.1:8888")
+        _ = await second.value
+        #expect(store.saved?.searxngURL == "http://127.0.0.1:8888")
+        #expect(model.saved.searxngURL == "http://127.0.0.1:8888")
+    }
+
+    @Test("a detect that saved reads no catalog and sets no error, even when the tool service throws")
+    func detectDoesNotTouchTheCatalog() async {
+        let probe = FakeSearxngProbe(result: Self.found)
+        let tools = FakeToolPolicyService()
+        tools.catalogFailure = URLError(.cannotConnectToHost)
+        let model = SettingsModel(
+            store: FakeSettingsStore(settings: SottoSettings()),
+            applier: FakeSettingsApplier(),
+            tools: tools,
+            searxng: probe
+        )
+
+        let url = await model.detectSearxng()
+
+        #expect(url == "http://127.0.0.1:8888")
+        #expect(tools.catalogReads == 0)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test("the announcement is taken once per saving detection")
+    func announcementIsOneShot() async {
+        let probe = FakeSearxngProbe(result: Self.found)
+        let model = make(probe: probe).model
+        #expect(model.takeSearxngAnnouncement() == nil)
+
+        _ = await model.detectSearxng()
+        #expect(model.takeSearxngAnnouncement() == Self.notice)
+        #expect(model.takeSearxngAnnouncement() == nil)
+    }
+
+    @Test("editing the field away and back does not re-arm the announcement")
+    func editingDoesNotRearm() async {
+        let probe = FakeSearxngProbe(result: Self.found)
+        let model = make(probe: probe).model
+        _ = await model.detectSearxng()
+        #expect(model.takeSearxngAnnouncement() == Self.notice)
+
+        model.draft.searxngURL = "http://mine.local:5"
+        #expect(model.takeSearxngAnnouncement() == nil)
+        model.draft.searxngURL = "http://127.0.0.1:8888"
+        #expect(model.takeSearxngAnnouncement() == nil)
+    }
+
+    @Test("a new saving detection re-arms the announcement")
+    func newDetectionRearms() async {
+        let probe = FakeSearxngProbe(result: Self.found)
+        let model = make(probe: probe).model
+        _ = await model.detectSearxng()
+        #expect(model.takeSearxngAnnouncement() == Self.notice)
+
+        model.draft.searxngURL = ""
+        await model.save()
+        _ = await model.detectSearxng()
+        #expect(model.takeSearxngAnnouncement() == Self.notice)
     }
 
     @Test("a URL typed while the probe runs is kept: nothing saved, no notice, no reconfigure")
@@ -162,27 +250,6 @@ struct SearxngDetectTests {
 
         #expect(url == "http://127.0.0.1:8888")
         #expect(store.saved?.searxngURL == "http://127.0.0.1:8888")
-    }
-
-    @Test("a detected save reloads the tool catalog so its note reads the new URL")
-    func reloadsToolsAfterASave() async {
-        let probe = FakeSearxngProbe(result: Self.found)
-        let tools = FakeToolPolicyService()
-        tools.catalog = [makeToolEntry("web_search", unavailableReason: "no_search_backend")]
-        let model = SettingsModel(
-            store: FakeSettingsStore(settings: SottoSettings()),
-            applier: FakeSettingsApplier(),
-            tools: tools,
-            searxng: probe
-        )
-        await model.loadTools()
-        #expect(model.toolNote("web_search") == "needs a SearXNG URL")
-        #expect(tools.catalogReads == 1)
-
-        _ = await model.detectSearxng()
-
-        #expect(tools.catalogReads == 2)
-        #expect(model.toolNote("web_search") == "saved, restart the orchestrator in Services to turn it on")
     }
 
     @Test("the note shows only while the field still holds the detected URL")

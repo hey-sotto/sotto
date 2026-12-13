@@ -33,7 +33,7 @@ public final class SettingsModel: ObservableObject {
     /// The values the controls edit.
     @Published public var draft: SottoSettings
     /// What was last persisted, which is what "dirty" is measured against.
-    @Published public private(set) var saved: SottoSettings
+    @Published public internal(set) var saved: SottoSettings
     /// The tool registry, in declaration order. Empty without an orchestrator seam.
     @Published public private(set) var tools: [ToolCatalogEntry] = []
     /// Set instead of an error when the brain has no policy route, so the Tools group can
@@ -45,20 +45,24 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var errorMessage: String?
     /// A one-line "found it" note under the web search row after a detected URL was saved,
     /// or nil. It lasts until the user saves a different URL.
-    @Published public private(set) var searxngNotice: String?
+    @Published public internal(set) var searxngNotice: String?
 
     /// The "found it" note, only while the field still holds the URL it describes.
     public var visibleSearxngNotice: String? {
         draft.searxngURL == detectedURL ? searxngNotice : nil
     }
 
-    private let store: SettingsStore
-    private let applier: SettingsApplier
+    let store: SettingsStore
+    let applier: SettingsApplier
     private let toolPolicy: ToolPolicyService?
-    private let searxng: SearxngProbing?
-    private var detection: Task<String?, Never>?
+    let searxng: SearxngProbing?
+    var detection: Task<String?, Never>?
+    /// How many callers are awaiting a probe another caller started. Tests wait on it.
+    var searxngDetectionWaiters = 0
+    /// Whether the VoiceOver announcement for the last saving detection is still unspoken.
+    var announcementPending = false
     /// The URL `detectSearxng` last saved, which the notice describes.
-    private var detectedURL: String?
+    var detectedURL: String?
     /// The orchestrator's global policy read, by tool name. Empty until the first read.
     @Published private var policy: [String: ToolPolicyEntry] = [:]
 
@@ -218,70 +222,11 @@ public final class SettingsModel: ObservableObject {
         await applyEffects(of: clean, replacing: previous)
     }
 
-    /// Fills an empty SearXNG URL from a working instance on this Mac.
-    ///
-    /// The probe sends a real search that SearXNG forwards upstream, so it runs only while
-    /// both the saved and the typed URL are empty. A URL the user set is never replaced. A
-    /// hit saves just that field (the rest of the draft stays pending) and reconfigures
-    /// the fleet; a running orchestrator still needs a restart to read it.
-    ///
-    /// - Returns: The saved SearXNG URL when one exists afterwards, else nil.
-    @discardableResult
-    public func detectSearxng() async -> String? {
-        if !saved.searxngURL.isEmpty {
-            return saved.searxngURL
-        }
-        if let detection {
-            return await detection.value
-        }
-        guard let searxng, !draftHoldsURL else {
-            return nil
-        }
-        let task = Task { await runDetection(with: searxng) }
-        detection = task
-        let url = await task.value
-        detection = nil
-        return url
-    }
-
-    /// Whether the user has typed something into the SearXNG field.
-    private var draftHoldsURL: Bool {
-        !draft.searxngURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func runDetection(with searxng: SearxngProbing) async -> String? {
-        let found = await searxng.detect()
-        guard saved.searxngURL.isEmpty else {
-            return saved.searxngURL
-        }
-        guard !draftHoldsURL, let found else {
-            return nil
-        }
-        var url = found.absoluteString
-        while url.hasSuffix("/") {
-            url.removeLast()
-        }
-        var clean = saved
-        clean.searxngURL = url
-        guard clean.isValid else {
-            return nil
-        }
-        let previous = saved
-        store.save(clean)
-        saved = clean
-        draft.searxngURL = url
-        detectedURL = url
-        searxngNotice = "Found a SearXNG at \(url) and filled it in."
-        await applyEffects(of: clean, replacing: previous)
-        await loadTools()
-        return url
-    }
-
     /// Applies what a save changed outside the settings file.
     ///
     /// A login-item failure is the one partial outcome, and it is reported rather than
     /// rolled back, since it says nothing about the ports the operator just changed.
-    private func applyEffects(of clean: SottoSettings, replacing previous: SottoSettings) async {
+    func applyEffects(of clean: SottoSettings, replacing previous: SottoSettings) async {
         if clean.startAtLogin != previous.startAtLogin {
             do {
                 try await applier.setLoginItem(enabled: clean.startAtLogin)
