@@ -3,6 +3,7 @@
 
 import Foundation
 @testable import SottoWorkspace
+import Supervisor
 import Testing
 
 @MainActor
@@ -288,6 +289,45 @@ struct OnboardingModelTests {
         rig.model.advance()
         #expect(rig.model.step == .launch)
         #expect(rig.picks.saves == ["fake-other:2b"])
+    }
+}
+
+@MainActor
+@Suite("First-run web search row")
+struct OnboardingWebSearchTests {
+    @Test("a missing web search never blocks Continue")
+    func webSearchNeverBlocks() async {
+        let report = DependencyReport(checks: DependencyID.allCases.map {
+            DependencyCheck(id: $0, status: $0 == .webSearch ? .missing : .satisfied, detail: "checked")
+        })
+        let model = OnboardingModel(probe: FakeDependencyProbe(report: report), store: FakeOnboardingStore())
+        await model.start()
+        model.advance()
+
+        #expect(model.step == .dependencies)
+        #expect(model.canAdvance)
+        #expect(model.report?.isSatisfied == true)
+    }
+
+    @Test("Check again re-probes and picks up a SearXNG that appeared in between")
+    func refreshFindsSearxng() async {
+        let search = FakeSearxngProbe(result: nil)
+        let probe = NativeDependencyProbe(
+            locator: ExecutableLocator(trustedDirectories: []),
+            installedModels: { ["fake-model:1b"] },
+            savedSearxngURL: { "" },
+            searxng: search
+        )
+        let model = OnboardingModel(probe: probe, store: FakeOnboardingStore())
+        await model.start()
+        #expect(model.report?.check(.webSearch)?.status == .missing)
+        #expect(search.calls == 1)
+
+        search.result = URL(string: "http://fake-search.invalid:1")
+        await model.refresh()
+
+        #expect(search.calls == 2)
+        #expect(model.report?.check(.webSearch)?.status == .satisfied)
     }
 }
 

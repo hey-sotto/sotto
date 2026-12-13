@@ -25,6 +25,8 @@ public struct NativeDependencyProbe: DependencyProbing {
     private let locator: ExecutableLocator
     private let installedModels: @Sendable () async throws -> [String]
     private let engineStatus: (@Sendable () async -> EngineStatus)?
+    private let savedSearxngURL: @Sendable () -> String
+    private let searxng: SearxngProbing?
 
     /// Creates a probe.
     ///
@@ -32,14 +34,21 @@ public struct NativeDependencyProbe: DependencyProbing {
     ///   - locator: Resolves helper binaries. Defaults to the runner's trusted list.
     ///   - installedModels: Lists the model tags the engine has pulled.
     ///   - engineStatus: Compares the engine with the pinned version, or nil to skip it.
+    ///   - savedSearxngURL: The saved SearXNG URL, read fresh on every probe.
+    ///   - searxng: Looks for a local SearXNG, or nil to never look. Only used while the
+    ///     saved URL is empty, because the probe sends a real query upstream.
     public init(
         locator: ExecutableLocator = ExecutableLocator(),
         installedModels: @escaping @Sendable () async throws -> [String],
-        engineStatus: (@Sendable () async -> EngineStatus)? = nil
+        engineStatus: (@Sendable () async -> EngineStatus)? = nil,
+        savedSearxngURL: @escaping @Sendable () -> String = { "" },
+        searxng: SearxngProbing? = nil
     ) {
         self.locator = locator
         self.installedModels = installedModels
         self.engineStatus = engineStatus
+        self.savedSearxngURL = savedSearxngURL
+        self.searxng = searxng
     }
 
     /// Creates a probe that reads the model list from native Ollama's own API.
@@ -53,11 +62,13 @@ public struct NativeDependencyProbe: DependencyProbing {
     ///   - locator: Resolves helper binaries. Defaults to the runner's trusted list.
     ///   - session: The URL session used for the model list.
     ///   - pin: The pinned engine version. Defaults to the one in the app bundle, if any.
+    ///   - searxng: Finds a local SearXNG while none is saved.
     public static func live(
         configuration: ServiceConfiguration = .defaults,
         locator: ExecutableLocator = ExecutableLocator(),
         session: URLSession = .shared,
-        pin: EngineVersion? = EnginePin.read()
+        pin: EngineVersion? = EnginePin.read(),
+        searxng: SearxngProbing? = NativeSearxngProbe()
     ) -> NativeDependencyProbe {
         let checker = EngineChecker(
             locator: locator, authority: configuration.ollamaAuthority, pin: pin
@@ -65,7 +76,9 @@ public struct NativeDependencyProbe: DependencyProbing {
         return NativeDependencyProbe(
             locator: locator,
             installedModels: liveInstalledModels(configuration: configuration, session: session),
-            engineStatus: { await checker.check(.firstRun) }
+            engineStatus: { await checker.check(.firstRun) },
+            savedSearxngURL: { UserDefaultsSettingsStore().load().searxngURL },
+            searxng: searxng
         )
     }
 
@@ -98,6 +111,7 @@ public struct NativeDependencyProbe: DependencyProbing {
             binaryCheck(.sidecar, executable: "sotto-sidecar"),
         ]
         await checks.append(modelCheck())
+        await checks.append(webSearchCheck())
         return DependencyReport(checks: checks)
     }
 
@@ -107,6 +121,18 @@ public struct NativeDependencyProbe: DependencyProbing {
             return DependencyCheck(id: id, status: .missing, detail: "\(executable) was not found.")
         }
         return DependencyCheck(id: id, status: .satisfied, detail: url.path)
+    }
+
+    /// Whether web search is set up: a saved URL counts without a probe, an empty one looks.
+    private func webSearchCheck() async -> DependencyCheck {
+        let saved = savedSearxngURL().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !saved.isEmpty {
+            return DependencyCheck(id: .webSearch, status: .satisfied, detail: saved)
+        }
+        if let found = await searxng?.detect() {
+            return DependencyCheck(id: .webSearch, status: .satisfied, detail: "found at \(found.absoluteString)")
+        }
+        return DependencyCheck(id: .webSearch, status: .missing, detail: "No SearXNG answered on this Mac.")
     }
 
     /// Whether the engine has at least one model pulled.

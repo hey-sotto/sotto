@@ -157,12 +157,12 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   and reconfigures (an empty setting drops a hand-added env var at the next plist write); a running
   brain needs Restart. Never overwrites; the app never installs or runs SearXNG.
 - First run is a sheet (`welcome, dependencies, model, launch, pairing, ready`) whose dependency
-  check resolves helpers with `ExecutableLocator`, the same trusted-directory rule the runner
-  launches by (bundle, Homebrew, system directories, and the official app's
-  `/Applications/Ollama.app/Contents/Resources`, so a declined "install command line" prompt still
-  finds Ollama). Unreachable engine is `unknown`, not "no models". Only a definitely-missing
-  dependency blocks Continue, and zero models never does (`DependencyReport.blocking` skips `.model`:
-  the next step owns the download, and its remedy says "Choose and download one in the next step").
+  check resolves helpers with `ExecutableLocator`, the runner's own trusted-directory rule (bundle,
+  Homebrew, system directories, `/Applications/Ollama.app/Contents/Resources`). Unreachable engine is
+  `unknown`. Only a missing dependency blocks Continue; `blocking` skips `.model` (the next step
+  downloads). Web search is a last optional row (`DependencyID.isOptional`): not in `blocking`,
+  ignored by `isSatisfied`, amber when missing, satisfied unprobed while a URL is saved
+  (`NativeSearxngProbe` runs only while empty); its remedy links the public setup steps.
 - **Model step** (`ModelChoiceModel`, `ModelStepView`). The recommended tag is `recommended` in the
   bundled `comparison.json`, read by the server's rule (`ModelRecommendation`): the one suite
   `package.sh` names in `EvalData/suite_version` (the only suite when there is no marker, none when

@@ -91,8 +91,8 @@ extension OnboardingView {
 
     private func dependencySummary(_ check: DependencyCheck) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: symbol(for: check.status))
-                .foregroundStyle(tint(for: check.status))
+            Image(systemName: symbol(for: check))
+                .foregroundStyle(tint(for: check))
                 .font(.system(size: 14))
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
@@ -104,11 +104,12 @@ extension OnboardingView {
                     .foregroundStyle(SottoColor.slate)
                 Text(check.status == .satisfied ? check.detail : "\(check.detail) \(check.remedy)")
                     .font(SottoFont.body(size: 11))
-                    .foregroundStyle(check.status == .missing ? SottoColor.peach : SottoColor.slate)
+                    .foregroundStyle(tint(forDetailOf: check))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(check.accessibilitySummary)
     }
 
     @ViewBuilder var modelStep: some View {

@@ -128,6 +128,25 @@ public struct OnboardingView: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// Coral-family text is for failures only, so a missing optional row stays slate.
+    func tint(forDetailOf check: DependencyCheck) -> Color {
+        check.status == .missing && !check.id.isOptional ? SottoColor.peach : SottoColor.slate
+    }
+
+    func symbol(for check: DependencyCheck) -> String {
+        if check.status == .missing, check.id.isOptional {
+            return "circle.dashed"
+        }
+        return symbol(for: check.status)
+    }
+
+    func tint(for check: DependencyCheck) -> Color {
+        if check.status == .missing, check.id.isOptional {
+            return SottoColor.amber
+        }
+        return tint(for: check.status)
+    }
+
     func symbol(for status: DependencyStatus) -> String {
         switch status {
         case .satisfied: "checkmark.circle.fill"
