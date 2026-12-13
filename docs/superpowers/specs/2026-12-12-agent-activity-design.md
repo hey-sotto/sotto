@@ -128,7 +128,7 @@ chunk, out-of-band `data:` events of this shape:
 
 Labels are built from a per-tool display function next to each tool's definition in
 `tools.py`, so a new tool supplies its own label and summary. A tool with no display function
-gets a generic label ("Used `tool_name`"). A display function for a phone tool reads only the
+gets a generic label ("Used `tool_name`", "Couldn't use `tool_name`", "Didn't use `tool_name`"). A display function for a phone tool reads only the
 result's status and the Mac's own call arguments, never other fields of the phone's result, so
 nothing the phone resolved locally can reach a label, summary or detail.
 

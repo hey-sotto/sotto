@@ -160,7 +160,8 @@ as "Search engines did not answer"); answering engines with no hits stay `ok` an
 - Tool labels come from the display functions in `tools.py` (`TOOL_DISPLAY`; `display_for` falls back to a generic
   one), which read only `ToolResult.status` and, for a phone tool, the Mac's own call arguments. **No label may
   carry a phone number:** a digit run of 3 or more becomes "a contact" or generic wording. Labels and details are
-  never logged.
+  never logged. A step that did not succeed reads "Couldn't <imperative>" ("Didn't ..." when declined); display
+  functions return the bare imperative and `display_for` adds the prefix.
 - `messages.activity` is a sealed (`EncryptedJSON`) column in the pinned sealed set. An errored or cancelled turn
   persists no assistant message, so a running item is never stored (`_turn_activity` turns a still-running one into
   failed "Interrupted"). Stored replay emits settled items but skips `served` (the phone draws it from the chunk

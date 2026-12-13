@@ -26,8 +26,9 @@ internal const val WORKING_LINE = "Working..."
 /** The settled line of a turn that ended in an error and has no step or served line to show. */
 internal const val FAILED_LINE = "Did not finish"
 
-/** Which glyph a row wears. [Neutral] covers a declined step and any kind or state this build does not know. */
-internal enum class ActivityIcon { Tool, Context, Thinking, Served, Neutral }
+/** Which glyph a row wears. [Neutral] covers a declined step and any kind or state this build does not know;
+ * [Working] is the header's own glyph before the first step arrives. */
+internal enum class ActivityIcon { Tool, Context, Thinking, Served, Neutral, Working }
 
 private fun ActivityItem.isServed() = kind == ActivityKind.Served || id == ActivityItem.SERVED_ID
 

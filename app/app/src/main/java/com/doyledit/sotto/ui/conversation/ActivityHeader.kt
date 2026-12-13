@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
@@ -95,7 +96,7 @@ internal fun ActivityHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            HeaderIcon(live)
+            HeaderIcon(headerIconFor(items, live, failed), live)
             Text(
                 text = line,
                 style = MaterialTheme.typography.labelLarge,
@@ -120,7 +121,10 @@ internal fun ActivityHeader(
 }
 
 @Composable
-private fun HeaderIcon(live: Boolean) {
+private fun HeaderIcon(
+    glyph: HeaderGlyph,
+    live: Boolean,
+) {
     val pulse =
         rememberInfiniteTransition(label = "activity").animateFloat(
             initialValue = PULSE_LOW,
@@ -129,10 +133,11 @@ private fun HeaderIcon(live: Boolean) {
             label = "pulse",
         )
     val alpha = if (live) pulse.value else 1f
+    val tint = if (glyph.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     Icon(
-        imageVector = Icons.Filled.Psychology,
+        imageVector = glyph.icon.vector(),
         contentDescription = null,
-        tint = MaterialTheme.colorScheme.primary.copy(alpha = alpha),
+        tint = tint.copy(alpha = alpha),
         modifier = Modifier.size(20.dp).decorative(),
     )
 }
@@ -145,6 +150,7 @@ private fun ActivityIcon.vector(): ImageVector =
         ActivityIcon.Thinking -> Icons.Filled.Psychology
         ActivityIcon.Served -> Icons.Filled.CheckCircle
         ActivityIcon.Neutral -> Icons.Outlined.Circle
+        ActivityIcon.Working -> Icons.Filled.AutoAwesome
     }
 
 @Composable

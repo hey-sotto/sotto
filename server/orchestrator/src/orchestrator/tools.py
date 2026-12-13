@@ -644,8 +644,9 @@ def _templated(
     """Build a display function from three label templates.
 
     The templates take one ``{s}`` placeholder filled from call arguments only.
-    ``present`` is used while running, ``past`` once ok, ``neutral`` (an imperative
-    that makes no claim about the outcome) once settled any other way.
+    ``present`` is used while running, ``past`` once ok, ``neutral`` (a bare imperative)
+    once settled any other way; ``display_for`` turns that imperative into "Couldn't ..."
+    or "Didn't ...".
     """
 
     def display(call: ToolCall, result: ToolResult | None) -> ToolLabels:
@@ -811,13 +812,21 @@ def _generic_display(call: ToolCall, result: ToolResult | None) -> ToolLabels:
     if result is None:
         return ToolLabels(f"Using `{name}`")
     if result.status != "ok":
-        return ToolLabels(f"Used `{name}`", _status_summary(result))
+        return ToolLabels(f"Use `{name}`", _status_summary(result))
     return ToolLabels(f"Used `{name}`")
+
+
+def _outcome_label(imperative: str, result: ToolResult) -> str:
+    """Say plainly that a step did not happen: "Couldn't ..." or, if declined, "Didn't ..."."""
+    lead = "Didn't" if item_state_for(result) == "skipped" else "Couldn't"
+    return f"{lead} {imperative[:1].lower()}{imperative[1:]}"
 
 
 def display_for(call: ToolCall, result: ToolResult | None) -> ToolLabels:
     """Build the bounded display text for a tool call.
 
+    A step that did not succeed reads "Couldn't <imperative>", or "Didn't <imperative>" when
+    the user declined it; the display functions return the bare imperative for those.
     Falls back to a generic label for an unknown tool or a display function that
     raises on malformed arguments, so a model-written argument can never break a turn.
 
@@ -834,6 +843,8 @@ def display_for(call: ToolCall, result: ToolResult | None) -> ToolLabels:
         labels = fn(call, result)
     except Exception:
         labels = _generic_display(call, result)
+    if result is not None and result.status != "ok":
+        labels = ToolLabels(_outcome_label(labels.label, result), labels.summary, labels.detail)
     return ToolLabels(
         label=clamp(labels.label, LABEL_MAX) or "",
         summary=clamp(labels.summary, SUMMARY_MAX),
