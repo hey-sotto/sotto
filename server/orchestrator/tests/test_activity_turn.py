@@ -190,9 +190,14 @@ def test_unsettled_collector_is_stored_as_interrupted() -> None:
     ]
 
 
-async def test_client_disconnect_mid_tool_settles_running_items(
+async def test_client_disconnect_mid_tool_stores_no_assistant_message(
     client: httpx.AsyncClient, isolated_store: ChatStore, wire: Callable[..., _Dispatcher]
 ) -> None:
+    """A client that drops mid-tool stores no assistant message.
+
+    The running-to-failed conversion is pinned by
+    test_unsettled_collector_is_stored_as_interrupted.
+    """
     dispatcher = wire(_battery_then(ScriptedStep(text="It is at 80.")), gate=asyncio.Event())
     chat = isolated_store.create_chat(main.default_project().id)
 
@@ -202,8 +207,7 @@ async def test_client_disconnect_mid_tool_settles_running_items(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    for message in isolated_store.list_messages(chat.id, limit=100).items:
-        assert all(i["state"] != "running" for i in message.activity or [])
+    assert _assistant(isolated_store, chat.id) == []
 
 
 async def test_replay_of_stored_reply_emits_stored_items_before_content_without_served(
