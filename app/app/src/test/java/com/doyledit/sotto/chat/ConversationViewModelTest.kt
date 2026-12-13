@@ -12,6 +12,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -321,6 +322,48 @@ class ConversationViewModelTest {
             advanceUntilIdle()
 
             assertFalse(viewModel.state.value.thinkNext)
+        }
+
+    @Test
+    fun openingAnExistingChatClearsTheToggle() =
+        runTest(dispatcher) {
+            val viewModel = ConversationViewModel(TurnRecordingClient(), StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            assertTrue(viewModel.state.value.thinkNext)
+            viewModel.onIntent(ConversationIntent.SelectChat("c1"))
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.value.thinkNext)
+        }
+
+    @Test
+    fun retryReusesTheFailedTurnsThinkValue() =
+        runTest(dispatcher) {
+            val thinks = mutableListOf<Boolean>()
+            val client =
+                object : ChatCompletionsClient {
+                    override fun stream(
+                        messages: List<ChatMessage>,
+                        voice: Boolean,
+                        turnId: String?,
+                        binding: ChatBinding?,
+                        think: Boolean,
+                    ): Flow<StreamEvent> {
+                        thinks += think
+                        return flowOf(StreamEvent.Failed("model backend disconnected", "backend_down"))
+                    }
+                }
+            val viewModel = ConversationViewModel(client, StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            viewModel.onIntent(ConversationIntent.InputChanged("Why is the sky blue?"))
+            viewModel.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            viewModel.onIntent(ConversationIntent.Retry)
+            advanceUntilIdle()
+
+            assertEquals(listOf(true, true), thinks)
         }
 
     @Test
