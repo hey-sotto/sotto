@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 15",
+  "version": "Version 16",
   "date": "2026-12-12",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -1456,7 +1456,8 @@
         "ollama-attach",
         "pairing-states",
         "apk-release",
-        "fresh-repo-cutover"
+        "fresh-repo-cutover",
+        "web-search-setup"
       ],
       "gates": [
         {
@@ -1876,6 +1877,24 @@
           "pipeline_url": null
         }
       ],
+      "release": "v1.0"
+    },
+    {
+      "id": "web-search-setup",
+      "title": "Web search works or says it needs setup on a default install",
+      "detail": "A default install turns tools on but leaves the SearXNG URL blank, so the orchestrator withholds web_search while the policy shows it enabled, and the model tells the user it cannot search. Nothing installs or launches SearXNG yet. Settle whether the Mac app installs and supervises SearXNG, detects an existing one, or only warns; then make the Mac app and the phone's tool settings show the real state.",
+      "epic": "install",
+      "status": "to_do",
+      "depends_on": [],
+      "gates": [
+        "D",
+        "R",
+        "S",
+        "M"
+      ],
+      "ref": "hey-sotto/sotto#77",
+      "url": "https://github.com/hey-sotto/sotto/issues/77",
+      "merge_requests": [],
       "release": "v1.0"
     },
     {
@@ -2389,6 +2408,12 @@
       "author": "claude",
       "title": "Phone reconnect verified (Version 15)",
       "text": "The #68 device check passed on the owner's phone with a build containing PR #70: after a Mac sidecar restart the phone reconnected over the relay in about a minute, with no force-stop, and a chat turn worked. #68 is closed and phone-reconnect is done."
+    },
+    {
+      "date": "2026-12-12",
+      "author": "claude",
+      "title": "Web search setup added (Version 16)",
+      "text": "The owner's phone showed the model saying it had no search tool. The mini's orchestrator had no SearXNG URL, because the Mac app's setting was blank and it rewrote the plist without the hand-added one. The mini is fixed by hand. #77 (web-search-setup) joins the install epic for v1.0 so a default install either has working web search or says it needs setup, and the first release waits on it."
     }
   ],
   "agreed_by": "the owner",
