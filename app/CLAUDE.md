@@ -79,13 +79,13 @@ Voice, wake word, overlay and spoken confirmation: read
 
 - `StreamEvent.Activity` replaces by id and keeps first-seen order. An unknown `kind` or `state` decodes to
   `Unknown`, and a malformed activity event never drops the reply (`ChatStreamParser` checks the cheap substring
-  first). `ActivityItemWire.toActivityItem()` is the one mapper (stream and
-  `TunnelingChatsClient.MessageWire.activity`).
-- `ServedBy` upserts the `served` item; `ServedLocally` REPLACES the whole list with just the local `served` item
-  (dropping the failed Mac attempt's items). The served item is not a step: while the turn is live it is not a row and
-  not the header line (`hasHeader(.., live)`, `visibleRows`), and the "Theorizing..." placeholder stays until the first
-  real step (`hasStep`). Once settled it is the last row, and a lone one is the header line (not on a `servedOnDevice`
-  reply, which shows a header only for a non-served step); reopened chats agree.
+  first). `ActivityItemWire.toActivityItem()` is the one mapper (stream and `TunnelingChatsClient.MessageWire.activity`).
+- `ServedBy` upserts the `served` item; `ServedLocally` REPLACES the whole list with just the `OFFLINE_SERVED_LABEL`
+  item ("Answered on-device, your Mac was unreachable"; no separate label). The served item is not a step: while live
+  it is not a row or the line (`visibleRows`, `headerLine`). A live turn has the header from its first frame, "Working..." until the
+  first real step (`hasStep`). Once settled the served item is the last row, and a lone one is the header line (also
+  on a `servedOnDevice` reply, so settling removes no line); reopened chats agree. A turn that fails (`ChatMessage.failed`)
+  with no step settles to "Did not finish" (beats the served line) in the error color (`displayLine`). TalkBack hears "Activity: Working".
 - The settled header groups steps by kind (and `tool` for a tool call) in first-seen order: "Thought 6 times, searched
   the web 9 times", a lone step keeping its own label, plus the quiet "N failed". A `thinking` row shows its time only
   in the Mac's label ("Thought for 7s"), never in the elapsed column. Every row reserves the chevron width.

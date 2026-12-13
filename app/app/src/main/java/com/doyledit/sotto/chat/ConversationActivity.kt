@@ -10,7 +10,7 @@ package com.doyledit.sotto.chat
 internal fun ConversationUiState.markStreamingTurnLocal(): ConversationUiState {
     val last = messages.lastOrNull()
     if (last == null || !last.isStreaming) return this
-    val local = ActivityItem.served(ActivityItem.LOCAL_SERVED_LABEL)
+    val local = ActivityItem.served(ActivityItem.OFFLINE_SERVED_LABEL)
     return copy(messages = messages.dropLast(1) + last.copy(servedOnDevice = true, activity = listOf(local)))
 }
 

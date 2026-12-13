@@ -361,13 +361,6 @@ private fun MessageBubble(
     animateEntry: Boolean = false,
 ) {
     val isUser = message.role == Role.User
-    // Before the first token and before any activity, show a glowy "thinking" word instead of an
-    // empty reply. Once a step arrives (the served item is not a step) the header takes over that job.
-    val awaitingFirstSign = message.isStreaming && message.content.isBlank() && !hasStep(message.activity)
-    if (!isUser && awaitingFirstSign) {
-        ThinkingIndicator()
-        return
-    }
     val scale = LocalChatTextScale.current
     val base = MaterialTheme.typography.bodyLarge
     val style = base.copy(fontSize = base.fontSize * scale, lineHeight = base.lineHeight * scale)
@@ -383,16 +376,17 @@ private fun MessageBubble(
         // is left: the reply is read through before the reader moves on, and the attributed
         // "You said" on the turn above it is what delimits one turn from the next.
         Column(modifier = Modifier.fillMaxWidth().traversalGroup()) {
-            if (message.servedOnDevice) OnDeviceLabel()
-            // Above the reply in the same column, one line tall, so a header update never moves
-            // text already shown. Expansion is remembered per message for the session.
+            // Above the reply in the same column, one line tall, from the first frame of the turn
+            // ("Working..." until a step arrives), so a header update never moves text already
+            // shown. Expansion is remembered per message for the session.
             var activityOpen by rememberSaveable(index) { mutableStateOf(false) }
-            if (hasHeader(message.activity, message.servedOnDevice, live = message.isStreaming)) {
+            if (hasHeader(message.activity, live = message.isStreaming, failed = message.failed)) {
                 ActivityHeader(
                     items = message.activity,
                     live = message.isStreaming,
                     expanded = activityOpen,
                     onToggle = { activityOpen = !activityOpen },
+                    failed = message.failed,
                 )
             }
             MarkdownText(

@@ -5,7 +5,7 @@ Status: approved by the owner, 2026-12-12. Ships in v1.0.
 ## Intent
 
 When the owner asks sotto something that makes it act (search the web, set a timer, recall a
-memory), the phone shows only a "Theorizing..." placeholder until the reply text arrives. The
+memory), the phone shows only a thinking placeholder until the reply text arrives. The
 owner cannot tell whether a search ran, what it searched for, or why a reply took ten seconds.
 On 2026-12-12 the owner could not tell whether web search had worked at all.
 
@@ -173,11 +173,15 @@ nothing the phone resolved locally can reach a label, summary or detail.
 
 - One activity header per assistant turn, above the reply text. Collapsed by default.
 - While the turn is live, the header reads in present tense and pulses, naming the latest step
-  ("Searching the web..."). It replaces "Theorizing..." once the first item arrives. "Live"
+  ("Searching the web..."). The header is there from the first frame of the turn and reads
+  "Working..." until the first item arrives; the old whimsical thinking word is gone. A plain
+  turn with no steps keeps "Working..." until it settles, then shows the served line. "Live"
   follows the turn, not each item, so the header does not flicker between steps.
 - When settled, it reads in past tense with a count ("Searched the web, used project notes"),
   plus a quiet "1 failed" when any step failed. The `served` item shows as the header's last
-  line ("Answered by <model> on your Mac", with the served model tag).
+  line ("Answered by <model> on your Mac", with the served model tag). A reply the phone gave
+  because the Mac was unreachable says so there ("Answered on-device, your Mac was unreachable"),
+  once, with no second label. A turn that fails before any step settles to "Did not finish", even over a served line.
 - Expanded, each step is a row: an icon by kind, the label, the summary, and the elapsed time.
   A row with `detail` expands again to show it; URLs in web search detail are tappable. A
   `skipped` row shows its summary ("Declined") with a neutral icon and does not count as failed.

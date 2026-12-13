@@ -102,19 +102,52 @@ class ActivityTextTest {
 
     @Test
     fun noItemsMeansNoHeader() {
-        assertEquals("", headerLine(emptyList(), live = true))
         assertEquals("", headerLine(emptyList(), live = false))
         assertNull(servedLine(emptyList()))
         assertEquals(0, failedCount(emptyList()))
-        assertFalse(hasHeader(emptyList(), servedOnDevice = false, live = false))
-        assertTrue(hasHeader(listOf(served), servedOnDevice = false, live = false))
+        assertFalse(hasHeader(emptyList(), live = false))
+        assertTrue(hasHeader(listOf(served), live = false))
     }
 
     @Test
-    fun servedOnlyHeaderIsHiddenWhenTheOnDeviceLabelAlreadySaysIt() {
-        assertTrue(hasHeader(listOf(served), servedOnDevice = false, live = false))
-        assertFalse(hasHeader(listOf(served), servedOnDevice = true, live = false))
-        assertTrue(hasHeader(listOf(search, served), servedOnDevice = true, live = false))
+    fun aSettledTurnWithAnyItemKeepsItsHeader() {
+        assertTrue(hasHeader(listOf(served), live = false))
+        assertTrue(hasHeader(listOf(search, served), live = false))
+    }
+
+    @Test
+    fun aStreamingTurnShowsALiveWorkingHeaderBeforeAnyStep() {
+        assertTrue(hasHeader(emptyList(), live = true))
+        assertEquals("Working...", headerLine(emptyList(), live = true))
+        assertEquals("Working...", headerLine(listOf(served), live = true))
+    }
+
+    @Test
+    fun theFirstStepReplacesTheWorkingLine() {
+        assertEquals(search.label, headerLine(listOf(served, search), live = true))
+        assertEquals("Working...", headerLine(listOf(served), live = true))
+    }
+
+    @Test
+    fun aSettledPlainTurnShowsTheServedLineNotWorking() {
+        assertEquals("", headerLine(listOf(served), live = false))
+        assertEquals(served.label, servedLine(listOf(served)))
+        assertTrue(hasHeader(listOf(served), live = false))
+    }
+
+    @Test
+    fun aFailedTurnWithNoStepSettlesToADidNotFinishLine() {
+        assertTrue(hasHeader(emptyList(), live = false, failed = true))
+        assertEquals("Did not finish", displayLine(emptyList(), live = false, failed = true))
+        assertEquals("", displayLine(emptyList(), live = false, failed = false))
+    }
+
+    @Test
+    fun aFailedTurnKeepsItsStepsButTheFailedLineBeatsAServedLine() {
+        assertEquals("Searched the web", displayLine(listOf(search), live = false, failed = true))
+        assertEquals("Did not finish", displayLine(listOf(served), live = false, failed = true))
+        assertEquals(served.label, displayLine(listOf(served), live = false, failed = false))
+        assertEquals("Working...", displayLine(emptyList(), live = true, failed = false))
     }
 
     @Test
@@ -137,13 +170,11 @@ class ActivityTextTest {
     ) = item("tool_${n}_0", "Searched the web for q$n", state).copy(tool = "web_search")
 
     @Test
-    fun liveTurnHidesTheServedRowAndHeader() {
+    fun liveTurnHidesTheServedRow() {
         val items = listOf(served)
         assertEquals(emptyList<ActivityItem>(), visibleRows(items, live = true))
-        assertFalse(hasHeader(items, servedOnDevice = false, live = true))
         assertFalse(hasStep(items))
-        assertEquals("", headerLine(items, live = true))
-        assertTrue(hasHeader(listOf(search, served), servedOnDevice = false, live = true))
+        assertTrue(hasHeader(listOf(search, served), live = true))
         assertTrue(hasStep(listOf(served, search)))
     }
 

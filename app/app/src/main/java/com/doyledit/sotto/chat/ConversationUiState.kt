@@ -204,7 +204,7 @@ fun reduceStreamEvent(
             if (event.code == TunnelingChatCompletionsClient.CHAT_GONE) {
                 state.chatGone()
             } else {
-                state.finalizeStreamingTurn().copy(error = event.message)
+                state.finalizeStreamingTurn(failed = true).copy(error = event.message)
             }
         StreamEvent.Done -> state.finalizeStreamingTurn()
     }
@@ -324,11 +324,11 @@ private fun ConversationUiState.appendToStreamingTurn(fragment: String): Convers
     return copy(messages = messages.dropLast(1) + updated)
 }
 
-private fun ConversationUiState.finalizeStreamingTurn(): ConversationUiState {
+private fun ConversationUiState.finalizeStreamingTurn(failed: Boolean = false): ConversationUiState {
     val last = messages.lastOrNull()
     val finalized =
         if (last != null && last.isStreaming) {
-            messages.dropLast(1) + last.copy(isStreaming = false)
+            messages.dropLast(1) + last.copy(isStreaming = false, failed = failed)
         } else {
             messages
         }

@@ -21,9 +21,7 @@ class SpokenTextTest {
     }
 
     @Test
-    fun theThinkingPlaceholderSpeaksOneStablePhrase() {
-        // The visible word is picked at random per turn for whimsy; the spoken one must not be,
-        // or the same state reads as a different thing every turn.
+    fun theVoiceScreenThinkingStateSpeaksOneStablePhrase() {
         assertEquals("sotto is thinking", SpokenText.THINKING)
     }
 
@@ -161,5 +159,7 @@ class SpokenTextTest {
         assertEquals("Activity: $line", SpokenText.activityHeader(line, failed = 0))
         assertEquals("Activity: $line, 1 failed", SpokenText.activityHeader(line, failed = 1))
         assertEquals("Activity: $line, 2 failed", SpokenText.activityHeader(line, failed = 2))
+        // The live placeholder reads "Working", not "Working dot dot dot".
+        assertEquals("Activity: Working", SpokenText.activityHeader("Working...", failed = 0))
     }
 }

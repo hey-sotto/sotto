@@ -20,6 +20,12 @@ private const val MAX_HEADER_CHARS = 80
 
 private const val ELLIPSIS = "…"
 
+/** The live line before the first step arrives, in the same three-dot style as the Mac's labels. */
+internal const val WORKING_LINE = "Working..."
+
+/** The settled line of a turn that ended in an error and has no step or served line to show. */
+internal const val FAILED_LINE = "Did not finish"
+
 /** Which glyph a row wears. [Neutral] covers a declined step and any kind or state this build does not know. */
 internal enum class ActivityIcon { Tool, Context, Thinking, Served, Neutral }
 
@@ -29,16 +35,16 @@ private fun ActivityItem.isServed() = kind == ActivityKind.Served || id == Activ
 internal fun hasStep(items: List<ActivityItem>): Boolean = items.any { !it.isServed() }
 
 /**
- * True when there is anything to draw above the reply. While [live] only a real step counts,
- * because the served row appears once the reply has finished. A lone served item still gets a
- * header once settled ("Answered on the phone"), except on a reply marked [servedOnDevice],
- * where the on-device label already says it and a second near-identical line would repeat it.
+ * True when there is anything to draw above the reply. A live turn always has one, so the header
+ * holds its slot from the first frame and later updates never move the reply. Settled, a lone
+ * served item still gets a header (a phone-answered reply states its reason there), and so does
+ * a [failed] turn, so settling never removes a line and shifts text already shown.
  */
 internal fun hasHeader(
     items: List<ActivityItem>,
-    servedOnDevice: Boolean,
     live: Boolean,
-): Boolean = if (servedOnDevice || live) hasStep(items) else items.isNotEmpty()
+    failed: Boolean = false,
+): Boolean = live || failed || items.isNotEmpty()
 
 /**
  * The rows the expanded list shows: every step in first-seen order, then the served row last.
@@ -56,13 +62,15 @@ internal fun visibleRows(
  * The single collapsed line.
  *
  * While [live] it is the label of the latest step that is not the served item (present tense
- * while that step runs). Settled, it summarizes the steps in past tense: grouped by kind (and
- * tool) in first-seen order, a group that repeats reading "Searched the web 9 times" and a lone
- * step keeping its own label (see [groupPhrase]). The served item is excluded (see
- * [servedLine]). Later phrases start lower case so the line reads as one sentence. The result
- * is clipped to 80 characters with an ellipsis and never has a newline.
+ * while that step runs), or "Working..." until the first step arrives. Settled, it summarizes the
+ * steps in past tense: grouped by kind (and tool) in first-seen order, a group that repeats
+ * reading "Searched the web 9 times" and a lone step keeping its own label (see [groupPhrase]).
+ * The served item is excluded (see [servedLine]). Later phrases start lower case so the line
+ * reads as one sentence. The result is clipped to 80 characters with an ellipsis and never has a
+ * newline.
  *
- * @return the line, or an empty string when there is no step to name.
+ * @return the line. A live turn with no step yet reads [WORKING_LINE]; a settled one with no step
+ *     is empty (the caller falls back to [servedLine]).
  */
 internal fun headerLine(
     items: List<ActivityItem>,
@@ -72,6 +80,7 @@ internal fun headerLine(
     val line =
         if (live) {
             steps.lastOrNull()?.label?.replace('\n', ' ')?.trim().orEmpty()
+                .ifEmpty { WORKING_LINE }
         } else {
             groupedPhrases(steps)
                 .mapIndexed { index, phrase -> if (index == 0) phrase else phrase.decapitalised() }

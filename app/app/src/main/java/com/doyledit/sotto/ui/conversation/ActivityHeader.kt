@@ -60,6 +60,7 @@ private const val PULSE_MS = 900
  * Arguments:
  *     items: The turn's steps in first-seen order.
  *     live: Whether the turn is still streaming (present tense, pulsing icon).
+ *     failed: Whether the turn ended in an error; with no step to name it reads "Did not finish".
  *     expanded: Whether the rows are showing.
  *     onToggle: Flips [expanded]; the state is held by the caller, per message.
  */
@@ -69,14 +70,16 @@ internal fun ActivityHeader(
     live: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
+    failed: Boolean = false,
 ) {
-    if (!hasHeader(items, servedOnDevice = false, live = live)) return
+    if (!hasHeader(items, live = live, failed = failed)) return
     // A settled turn answered by the phone alone has only the served item; its label is the line.
-    val line = headerLine(items, live).ifEmpty { if (live) "" else servedLine(items).orEmpty() }
-    val failed = failedCount(items)
+    val line = displayLine(items, live, failed)
+    val lineColor =
+        if (line == FAILED_LINE) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+    val failedSteps = failedCount(items)
     val suffix = if (live) null else settledSuffix(items)
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier =
                 Modifier
@@ -85,7 +88,7 @@ internal fun ActivityHeader(
                     .semantics { liveRegion = LiveRegionMode.Polite }
                     .clickable(role = Role.Button, onClick = onToggle)
                     .readsAs(
-                        SpokenText.activityHeader(line, failed),
+                        SpokenText.activityHeader(line, failedSteps),
                         role = Role.Button,
                         state = SpokenText.expansion(expanded),
                     ),
@@ -96,7 +99,7 @@ internal fun ActivityHeader(
             Text(
                 text = line,
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = lineColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),

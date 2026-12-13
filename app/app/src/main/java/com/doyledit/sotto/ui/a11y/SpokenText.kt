@@ -60,9 +60,9 @@ object SpokenText {
     fun activityHeader(
         line: String,
         failed: Int,
-    ): String = "Activity: $line" + if (failed > 0) ", $failed failed" else ""
+    ): String = "Activity: ${line.trimEnd('.')}" + if (failed > 0) ", $failed failed" else ""
 
-    /** What the pre-first-token placeholder says, in place of its randomly chosen word. */
+    /** What the voice screen says while the reply is being worked out. */
     const val THINKING: String = "sotto is thinking"
 
     /**
