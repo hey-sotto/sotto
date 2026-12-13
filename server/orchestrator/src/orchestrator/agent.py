@@ -705,7 +705,7 @@ def _validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> st
 
     The descriptor carries a closed draft 2020-12 JSON Schema (``type: object``
     with ``additionalProperties: false`` plus ``required``/``type``/``enum``
-    constraints, tools.md section 1.2). This enforces it at dispatch time so an
+    constraints, tools.md section 1.3). This enforces it at dispatch time so an
     out-of-schema call the model produced (a missing required field, a wrong type,
     or an injected extra property) is caught before it reaches the executor.
 

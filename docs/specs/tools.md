@@ -120,7 +120,7 @@ The phone does not define its own tool schemas. It receives the active set from
 the Mac (section 4) and only needs to know how to *execute* each `name` it
 supports.
 
-### 1.3 Activity display functions
+### 1.2 Activity display functions
 
 Each tool may supply a display function in `tools.py` (`TOOL_DISPLAY`, keyed by tool name) that
 builds the text of its activity item: `ToolLabels(label, summary, detail)`. It is called with the
@@ -146,7 +146,7 @@ Privacy rules for phone tools (`executor: phone`):
 Only Mac tools may read their own output: `web_search` reads its `results` for a count summary
 (`5 results`) and a detail of titles and URLs, one pair per result.
 
-### 1.2 Derived OpenAI function schema (enabled tools)
+### 1.3 Derived OpenAI function schema (enabled tools)
 
 For each **enabled** tool, the orchestrator emits a standard OpenAI
 function-calling tool object into the `tools` array of the model request:
@@ -208,7 +208,7 @@ This is FIG 6 in the design.
 ### 2.1 Tier one: enabled tools as callable function schemas
 
 Enabled tools are serialized into the request `tools` array as full OpenAI
-function schemas (section 1.2). "Enabled" is resolved per turn as:
+function schemas (section 1.3). "Enabled" is resolved per turn as:
 
 ```
 callable(tool) = policy_enabled(tool, chat) AND capability_available(tool)

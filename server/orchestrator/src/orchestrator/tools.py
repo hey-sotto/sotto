@@ -6,7 +6,7 @@
 The orchestrator owns the single source of truth for tools: the **sotto tool
 descriptor** (docs/specs/tools.md section 1.1). Every tool is defined once as a
 :class:`ToolDescriptor`; both the OpenAI function schema handed to the model
-(section 1.2) and the runtime :class:`~orchestrator.model.types.ToolSpec` the
+(section 1.3) and the runtime :class:`~orchestrator.model.types.ToolSpec` the
 agent loop consumes (agent-loop.md section 3.2) are *derived* from it. The two
 vocabularies differ on purpose: the descriptor speaks ``mac``/``phone`` and
 ``low``/``medium``/``high``; the derived spec speaks ``server``/``client`` and
@@ -99,7 +99,7 @@ _SHIZUKU_CAPABILITY = "shizuku"
 class ToolDescriptor:
     """The sotto tool descriptor: the single source of truth for one tool.
 
-    Defined once in the orchestrator; the OpenAI function schema (section 1.2)
+    Defined once in the orchestrator; the OpenAI function schema (section 1.3)
     and the runtime ``ToolSpec`` are both derived from it. Construction validates
     the field contract in tools.md section 1.1 so a malformed tool cannot enter
     the registry.
@@ -530,7 +530,7 @@ TOOL_REGISTRY: list[ToolDescriptor] = [d for d in DECLARED_TOOLS if d.available]
 
 
 # ---------------------------------------------------------------------------
-# Activity display functions (tools.md section 1.3)
+# Activity display functions (tools.md section 1.2)
 # ---------------------------------------------------------------------------
 
 _DIGIT_RUN = re.compile(r"\d{3,}")
@@ -842,7 +842,7 @@ def display_for(call: ToolCall, result: ToolResult | None) -> ToolLabels:
 def to_openai_function(descriptor: ToolDescriptor) -> dict[str, Any]:
     """Derive the OpenAI function-calling tool object for an enabled tool.
 
-    Produces exactly the tools.md section 1.2 shape: the descriptor-only metadata
+    Produces exactly the tools.md section 1.3 shape: the descriptor-only metadata
     (display name, risk, executor, capability) never crosses the model boundary,
     only the machine name, description, and the closed parameter schema.
 
@@ -1001,7 +1001,7 @@ class ToolExposure:
     permission_needed: frozenset[str] = field(default_factory=frozenset)
 
     def openai_functions(self) -> list[dict[str, Any]]:
-        """Derive one OpenAI function object per callable tool (section 1.2)."""
+        """Derive one OpenAI function object per callable tool (section 1.3)."""
         return [to_openai_function(d) for d in self.callable]
 
     def callable_specs(self) -> list[ToolSpec]:

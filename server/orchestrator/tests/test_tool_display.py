@@ -172,8 +172,27 @@ def test_every_phone_tool_has_an_explicit_display_function() -> None:
     assert "web_search" in TOOL_DISPLAY
 
 
-def test_display_function_failure_falls_back_to_generic() -> None:
+def _raise(call: ToolCall, result: ToolResult | None) -> ToolLabels:
+    raise RuntimeError("malformed arguments")
+
+
+@pytest.mark.parametrize(
+    ("result", "label", "summary"),
+    [
+        (None, "Using `set_timer`", None),
+        (ToolResult(status="ok", output={"x": 1}), "Used `set_timer`", None),
+    ],
+)
+def test_display_function_failure_falls_back_to_generic(
+    monkeypatch: pytest.MonkeyPatch,
+    result: ToolResult | None,
+    label: str,
+    summary: str | None,
+) -> None:
+    monkeypatch.setitem(TOOL_DISPLAY, "set_timer", _raise)
     out = display_for(
-        ToolCall(id="c", name="set_timer", arguments={"duration_seconds": object()}), None
+        ToolCall(id="c", name="set_timer", arguments={"duration_seconds": 60}), result
     )
-    assert out.label
+    assert out.label == label
+    assert out.summary == summary
+    assert len(out.label) <= 80
