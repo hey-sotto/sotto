@@ -148,7 +148,9 @@ word. Rules (agent-loop.md 7.1, 7.3):
 `SearxngBackend` (`search.py`) needs `SOTTO_SEARXNG_URL` (empty withholds `web_search`, and `GET /v1/tools` then reports
 `unavailable_reason: "no_search_backend"` for it, derived from `is_withheld` via `unavailable_reason`). A weather
 question also queries `engines=openmeteo` with just the place (only a bare name geocodes,
-`weather_candidates`). SearXNG stamps forecast hours in naive local time, so compose pins `TZ=UTC`.
+`weather_candidates`). No hits plus SearXNG `unresponsive_engines` raises `SearchBlockedError`, and
+`web_search` returns `unavailable` / `search_blocked` (tell the user, do not retry; the activity row settles failed
+as "Search engines did not answer"); answering engines with no hits stay `ok` and empty. SearXNG stamps forecast hours in naive local time, so compose pins `TZ=UTC`.
 
 ## Activity
 

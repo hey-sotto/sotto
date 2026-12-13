@@ -11,6 +11,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,9 +71,9 @@ internal fun ActivityHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (items.isEmpty()) return
-    // A turn answered by the phone alone has only the served item; its label is the line.
-    val line = headerLine(items, live).ifEmpty { servedLine(items).orEmpty() }
+    if (!hasHeader(items, servedOnDevice = false, live = live)) return
+    // A settled turn answered by the phone alone has only the served item; its label is the line.
+    val line = headerLine(items, live).ifEmpty { if (live) "" else servedLine(items).orEmpty() }
     val failed = failedCount(items)
     val suffix = if (live) null else settledSuffix(items)
     Column(modifier = modifier.fillMaxWidth()) {
@@ -110,7 +111,7 @@ internal fun ActivityHeader(
             )
         }
         if (expanded) {
-            items.forEach { item -> ActivityRow(item) }
+            visibleRows(items, live).forEach { item -> ActivityRow(item) }
         }
     }
 }
@@ -170,12 +171,15 @@ private fun ActivityRow(item: ActivityItem) {
             elapsedText(item)?.let {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = quiet)
             }
-            if (detail != null) {
-                Icon(
-                    imageVector = if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = null,
-                    tint = quiet,
-                )
+            // Every row reserves the chevron's width so the times form one column.
+            Box(modifier = Modifier.size(24.dp)) {
+                if (detail != null) {
+                    Icon(
+                        imageVector = if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null,
+                        tint = quiet,
+                    )
+                }
             }
         }
         if (open && detail != null) ActivityDetail(detail)

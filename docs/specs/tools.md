@@ -1027,6 +1027,10 @@ the orchestrator registry.
 - Shizuku-backed tools (`toggle_setting`, `app_control`, and `set_location_mode`
   when it uses Shizuku) are all `high` and gated behind both the policy toggle
   and the `shizuku: true` flag in `caps.report`.
+- `web_search` returns `ok` with an empty `results` list when the engines answered and found
+  nothing. When the engines did not answer (blocked, rate limited, CAPTCHA) and no hit came
+  back, it returns `unavailable` with error code `search_blocked` and a message telling the
+  model not to retry or reword, so the model tells the user instead.
 - Mac-side tools (`web_search`, and `knowledge_search` once it is built) never
   round-trip to the phone. The orchestrator executes them inline, so there is no
   `tool.invoke` on the control stream for them; their result goes straight back

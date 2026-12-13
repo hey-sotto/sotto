@@ -106,15 +106,15 @@ class ActivityTextTest {
         assertEquals("", headerLine(emptyList(), live = false))
         assertNull(servedLine(emptyList()))
         assertEquals(0, failedCount(emptyList()))
-        assertFalse(hasHeader(emptyList(), servedOnDevice = false))
-        assertTrue(hasHeader(listOf(served), servedOnDevice = false))
+        assertFalse(hasHeader(emptyList(), servedOnDevice = false, live = false))
+        assertTrue(hasHeader(listOf(served), servedOnDevice = false, live = false))
     }
 
     @Test
     fun servedOnlyHeaderIsHiddenWhenTheOnDeviceLabelAlreadySaysIt() {
-        assertTrue(hasHeader(listOf(served), servedOnDevice = false))
-        assertFalse(hasHeader(listOf(served), servedOnDevice = true))
-        assertTrue(hasHeader(listOf(search, served), servedOnDevice = true))
+        assertTrue(hasHeader(listOf(served), servedOnDevice = false, live = false))
+        assertFalse(hasHeader(listOf(served), servedOnDevice = true, live = false))
+        assertTrue(hasHeader(listOf(search, served), servedOnDevice = true, live = false))
     }
 
     @Test
@@ -124,5 +124,67 @@ class ActivityTextTest {
         assertNull(elapsedText(servedTimed.copy(kind = ActivityKind.Tool)))
         assertNull(elapsedText(servedTimed.copy(id = "other")))
         assertEquals("0.0s", elapsedText(notes.copy(startedAt = 5.0, endedAt = 5.0)))
+    }
+
+    private fun think(n: Int): ActivityItem {
+        val base = item("think_$n", "Thought for ${n}s", kind = ActivityKind.Thinking)
+        return base.copy(startedAt = 1.0, endedAt = 8.8)
+    }
+
+    private fun web(
+        n: Int,
+        state: ActivityState = ActivityState.Done,
+    ) = item("tool_${n}_0", "Searched the web for q$n", state).copy(tool = "web_search")
+
+    @Test
+    fun liveTurnHidesTheServedRowAndHeader() {
+        val items = listOf(served)
+        assertEquals(emptyList<ActivityItem>(), visibleRows(items, live = true))
+        assertFalse(hasHeader(items, servedOnDevice = false, live = true))
+        assertFalse(hasStep(items))
+        assertEquals("", headerLine(items, live = true))
+        assertTrue(hasHeader(listOf(search, served), servedOnDevice = false, live = true))
+        assertTrue(hasStep(listOf(served, search)))
+    }
+
+    @Test
+    fun settledTurnShowsTheServedRowLast() {
+        assertEquals(listOf(search, notes, served), visibleRows(listOf(served, search, notes), live = false))
+        assertEquals(listOf(search), visibleRows(listOf(served, search), live = true))
+    }
+
+    @Test
+    fun thinkingRowsShowTheirTimeOnlyInTheLabel() {
+        assertNull(elapsedText(think(1)))
+        assertEquals("7.8s", elapsedText(web(1).copy(startedAt = 1.0, endedAt = 8.8)))
+    }
+
+    @Test
+    fun settledHeaderGroupsRepeatedStepsByKindAndTool() {
+        val items = (1..6).map { think(it) } + (1..9).map { web(it) }
+        assertEquals("Thought 6 times, searched the web 9 times", headerLine(items, live = false))
+    }
+
+    @Test
+    fun settledHeaderKeepsFirstSeenOrderAndSingleLabels() {
+        val items = listOf(notes, web(1), think(1), web(2))
+        assertEquals(
+            "Used project notes, searched the web 2 times, thought for 1s",
+            headerLine(items, live = false),
+        )
+    }
+
+    @Test
+    fun repeatedOtherToolsAreNamedByTheirTool() {
+        val timer = item("tool_1_0", "Set a timer").copy(tool = "set_timer")
+        val items = listOf(timer, timer.copy(id = "tool_2_0"))
+        assertEquals("Used set timer 2 times", headerLine(items, live = false))
+    }
+
+    @Test
+    fun failedStepsStillCountedInTheSuffixWhenGrouped() {
+        val items = (1..3).map { web(it, if (it > 1) ActivityState.Failed else ActivityState.Done) }
+        assertEquals("Searched the web 3 times", headerLine(items, live = false))
+        assertEquals("2 failed", settledSuffix(items))
     }
 }

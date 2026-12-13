@@ -25,23 +25,42 @@ internal enum class ActivityIcon { Tool, Context, Thinking, Served, Neutral }
 
 private fun ActivityItem.isServed() = kind == ActivityKind.Served || id == ActivityItem.SERVED_ID
 
+/** True when the turn has a step the header can name: anything but the served item. */
+internal fun hasStep(items: List<ActivityItem>): Boolean = items.any { !it.isServed() }
+
 /**
- * True when there is anything to draw above the reply. A lone served item still gets a header
- * ("Answered on the phone"), except on a reply marked [servedOnDevice], where the on-device
- * label already says it and a second near-identical line would repeat it.
+ * True when there is anything to draw above the reply. While [live] only a real step counts,
+ * because the served row appears once the reply has finished. A lone served item still gets a
+ * header once settled ("Answered on the phone"), except on a reply marked [servedOnDevice],
+ * where the on-device label already says it and a second near-identical line would repeat it.
  */
 internal fun hasHeader(
     items: List<ActivityItem>,
     servedOnDevice: Boolean,
-): Boolean = if (servedOnDevice) items.any { !it.isServed() } else items.isNotEmpty()
+    live: Boolean,
+): Boolean = if (servedOnDevice || live) hasStep(items) else items.isNotEmpty()
+
+/**
+ * The rows the expanded list shows: every step in first-seen order, then the served row last.
+ * A live turn has no served row yet.
+ */
+internal fun visibleRows(
+    items: List<ActivityItem>,
+    live: Boolean,
+): List<ActivityItem> {
+    val steps = items.filterNot { it.isServed() }
+    return if (live) steps else steps + items.filter { it.isServed() }
+}
 
 /**
  * The single collapsed line.
  *
  * While [live] it is the label of the latest step that is not the served item (present tense
- * while that step runs). Settled, it is every step's past-tense label joined by commas, the
- * served item excluded (see [servedLine]). Later labels start lower case so the line reads as
- * one sentence. The result is clipped to 80 characters with an ellipsis and never has a newline.
+ * while that step runs). Settled, it summarizes the steps in past tense: grouped by kind (and
+ * tool) in first-seen order, a group that repeats reading "Searched the web 9 times" and a lone
+ * step keeping its own label (see [groupPhrase]). The served item is excluded (see
+ * [servedLine]). Later phrases start lower case so the line reads as one sentence. The result
+ * is clipped to 80 characters with an ellipsis and never has a newline.
  *
  * @return the line, or an empty string when there is no step to name.
  */
@@ -49,12 +68,14 @@ internal fun headerLine(
     items: List<ActivityItem>,
     live: Boolean,
 ): String {
-    val steps = items.filterNot { it.isServed() }.map { it.label.replace('\n', ' ').trim() }
+    val steps = items.filterNot { it.isServed() }
     val line =
         if (live) {
-            steps.lastOrNull().orEmpty()
+            steps.lastOrNull()?.label?.replace('\n', ' ')?.trim().orEmpty()
         } else {
-            steps.mapIndexed { index, label -> if (index == 0) label else label.decapitalised() }.joinToString(", ")
+            groupedPhrases(steps)
+                .mapIndexed { index, phrase -> if (index == 0) phrase else phrase.decapitalised() }
+                .joinToString(", ")
         }
     return line.clipped()
 }
@@ -71,25 +92,16 @@ private fun String.clipped(): String {
     return take(MAX_HEADER_CHARS - 1).trimEnd() + ELLIPSIS
 }
 
-/** How many steps failed. A declined ([ActivityState.Skipped]) or unknown step is not a failure. */
-internal fun failedCount(items: List<ActivityItem>): Int {
-    return items.count { it.state == ActivityState.Failed }
-}
-
-/** The quiet suffix for a settled header, `"1 failed"`, or null when nothing failed. */
-internal fun settledSuffix(items: List<ActivityItem>): String? {
-    return failedCount(items).takeIf { it > 0 }?.let { "$it failed" }
-}
-
 /** The served item's label ("Answered by <model> on your Mac"), or null when there is none. */
 internal fun servedLine(items: List<ActivityItem>): String? = items.lastOrNull { it.isServed() }?.label
 
 /**
  * How long a step took, one decimal (`"1.8s"`), or null while it runs, when a time is missing,
- * or for the served item (it has no duration).
+ * or for the served item (it has no duration). A thinking row carries its time in its label
+ * ("Thought for 7s"), so it gets none here and the time is never shown twice.
  */
 internal fun elapsedText(item: ActivityItem): String? {
-    if (item.isServed()) return null
+    if (item.isServed() || item.kind == ActivityKind.Thinking) return null
     val start = item.startedAt
     val end = item.endedAt
     val seconds = if (start == null || end == null) null else end - start

@@ -87,6 +87,15 @@ class SearchResult:
     snippet: str
 
 
+class SearchBlockedError(Exception):
+    """The search found nothing because its engines were not answering.
+
+    Raised by a backend when no hit came back and the provider reported engines that
+    did not respond (blocked, rate limited, CAPTCHA). It is not raised when the
+    engines answered and simply found nothing.
+    """
+
+
 class SearchBackend(Protocol):
     """The port a web search provider implements."""
 
@@ -130,6 +139,18 @@ def web_search_executor(backend: SearchBackend) -> ServerToolFn:
             max_results = max(1, min(raw_max, _MAX_RESULTS_CAP))
         try:
             results = await backend.search(query.strip(), max_results=max_results)
+        except SearchBlockedError:
+            logger.warning("web_search: search engines are not answering")
+            return ToolResult(
+                status="unavailable",
+                error={
+                    "code": "search_blocked",
+                    "message": (
+                        "the search engines are not answering right now. Do not retry or "
+                        "reword the search; tell the user web search is unavailable."
+                    ),
+                },
+            )
         except Exception:
             logger.warning("web_search: backend query failed", exc_info=True)
             return ToolResult(
@@ -396,6 +417,10 @@ class SearxngBackend:
         Returns:
             Answers and infoboxes first, then the ordinary hits, capped at
             ``max_results``.
+
+        Raises:
+            SearchBlockedError: No hit came back and SearXNG reported unresponsive
+                engines.
         """
         client = self._client or httpx.AsyncClient(timeout=self._timeout)
         try:
@@ -428,7 +453,10 @@ class SearxngBackend:
             )
             for item in (general.get("results") or [])
         ]
-        return (leading + hits)[:max_results]
+        combined = leading + hits
+        if not combined and general.get("unresponsive_engines"):
+            raise SearchBlockedError
+        return combined[:max_results]
 
     async def _get(self, client: httpx.AsyncClient, params: dict[str, str]) -> dict[str, Any]:
         response = await client.get(f"{self._base_url}/search", params=params)

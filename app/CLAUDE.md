@@ -82,9 +82,14 @@ Voice, wake word, overlay and spoken confirmation: read
   first). `ActivityItemWire.toActivityItem()` is the one mapper (stream and
   `TunnelingChatsClient.MessageWire.activity`).
 - `ServedBy` upserts the `served` item; `ServedLocally` REPLACES the whole list with just the local `served` item
-  (dropping the failed Mac attempt's items). The header (`hasHeader`) shows for a reply that is not `servedOnDevice` when it has any item, and for a
-  `servedOnDevice` reply only when there is a non-served item; `served` is always last in the list (live and reopened agree), so it is the last expanded row.
-- No Compose test rule exists, so the logic lives in `ActivityText.kt` and the TalkBack and visual check is manual.
+  (dropping the failed Mac attempt's items). The served item is not a step: while the turn is live it is not a row and
+  not the header line (`hasHeader(.., live)`, `visibleRows`), and the "Theorizing..." placeholder stays until the first
+  real step (`hasStep`). Once settled it is the last row, and a lone one is the header line (not on a `servedOnDevice`
+  reply, which shows a header only for a non-served step); reopened chats agree.
+- The settled header groups steps by kind (and `tool` for a tool call) in first-seen order: "Thought 6 times, searched
+  the web 9 times", a lone step keeping its own label, plus the quiet "N failed". A `thinking` row shows its time only
+  in the Mac's label ("Thought for 7s"), never in the elapsed column. Every row reserves the chevron width.
+- No Compose test rule exists, so the logic lives in `ActivityText.kt` and `ActivityGroups.kt`, and the TalkBack and visual check is manual.
   Labels are never logged.
 - The "Think harder" toggle (`ThinkToggle.kt`, label "Think", spoken "Think harder") is armed per message and
   cleared by new chat, chat select, going offline and any send; a voice send consumes it without using it. It never
