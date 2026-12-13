@@ -159,3 +159,21 @@ func makePolicyEntry(
         effective: effective
     )
 }
+
+/// A scripted `SearxngProbing`: a call counter, a settable answer, and a hook that runs
+/// while the probe is "in flight", so a test can race another call or a save against it.
+final class FakeSearxngProbe: SearxngProbing, @unchecked Sendable {
+    var result: URL?
+    var onDetect: (@MainActor @Sendable () async -> Void)?
+    private(set) var calls = 0
+
+    init(result: URL? = nil) {
+        self.result = result
+    }
+
+    func detect() async -> URL? {
+        calls += 1
+        await onDetect?()
+        return result
+    }
+}

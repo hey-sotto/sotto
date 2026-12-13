@@ -22,11 +22,11 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   device. Waiting for the other device. ...") while `driver.confirm(match: true)` is in flight. It has
   no Cancel: `pair.cancel` after `pair.confirm` retracts nothing (both sides still commit if the peer
   confirms), so `PairingModel.cancel()` is inert then and Esc and window close do nothing. A "no"
-  (`reject()`) settles on `cancelled` at once and the `match: false` call finishes in the background,
-  writing no state, so `begin()` works again. A peer window end arrives as `pairing_mismatch` (one
-  message covers it and a "no"), `bad_params` means our own window ended; every failure shows a fixed
-  line (raw text is logged), "may or may not have finished" after a sent confirm.
-  VoiceOver gets the waiting line once on appear (no live-region trait); coral is for failed only.
+  (`reject()`) settles on `cancelled` at once; the `match: false` call finishes in the background
+  writing no state, so `begin()` works again. A peer window end arrives as `pairing_mismatch` (also a
+  "no"), `bad_params` means our own window ended; every failure shows a fixed line (raw text is
+  logged), "may or may not have finished" after a sent confirm. VoiceOver hears the waiting line once
+  on appear (no live-region trait); coral is for failed only.
 - `Sources/SottoMenuBar`: the menu-bar app, `AppDelegate`, panic hot key.
 - `Sources/SottoDesign`: tokens, fonts, shared components. `Sources/Updater`, `Sources/Packaging`,
   `Sources/sotto-package`: self-update and the release-side CLI.
@@ -72,12 +72,11 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   chat instead of sending `{}` when nothing changed, because an older brain reads `{}` as a
   title clear. `renameChat` always sends the `title` key (a clear is `"title": null`).
 - Selecting a chat fires `POST /v1/chats/{id}/warm`; failures are only logged.
-- `requestReveal(chatID:)` lets other panes open a chat. The Chats `load()` consumes the request
-  whether or not it can honor it, so a request never fires on a later load. It does not
-  interrupt the chat already open.
-- The Chats pane reads projects only on load and when a move needs an unknown default, never
-  after a turn. A failed read keeps the last good list.
-- Organization fields decode with documented defaults when absent, so an older brain still lists.
+- `requestReveal(chatID:)` lets other panes open a chat. `load()` consumes the request whether or
+  not it can honor it, so it never fires on a later load, and never interrupts the open chat.
+- The Chats pane reads projects only on load and when a move needs an unknown default, never after
+  a turn; a failed read keeps the last good list. Organization fields decode with defaults when
+  absent, so an older brain still lists.
 - Open gap: no project filter or model picker in Chats.
 
 ## Projects
@@ -96,8 +95,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   whole map). It drops a stale phone-tool `true` and any key the catalog lacks before sending.
 - The pane lists no default project and tags each chat Shared or Private.
 - Project notes (`ProjectNotesSection`): the meter is the server's `tokens_used` / `token_cap`,
-  notes group by source chat with the phone's rule (`groupNotes`: newest group first, newest note
-  first). The note dot is centered on the first line by `NoteRowMetrics`.
+  notes group by source chat (`groupNotes`: newest group and note first). `NoteRowMetrics` centers
+  the dot on the first line.
 - The note edit sheet stays open until the write lands, shows the error otherwise, and refuses
   more than 500 code points counted the server's way (whitespace runs collapsed).
 - A notes `404` with code `not_found` means the project is gone: reload the project list. A
@@ -138,24 +137,25 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - Control plane, not data plane: the trust store lives in the sidecar, so `SidecarDevicesService`
   rides the local NDJSON socket (`TrustDriver`), not `OrchestratorClient`. It uses `trust.list`,
   `trust.rename`, and `trust.revoke` (transport.md 5.5) and shows the `torn_down` count.
-- Not optimistic: re-read the listing after a rename or revoke. That file is the allowlist.
-- Open gap: no pane polls. A change made elsewhere appears at the next list refresh.
+- Not optimistic: re-read the listing after a rename or revoke (that file is the allowlist). Open
+  gap: no pane polls, so a change made elsewhere appears at the next list refresh.
 
 ## Settings and first run
 
 - `SettingsPane` renders in the workspace and in the Cmd-, scene from one model, so they cannot
   drift. Edit only knobs with a published contract in config-and-secrets.md section 4: a field no
   service reads is a switch that silently does nothing. No model-tag field (Models owns it).
-- **Empty means unset**: an empty relay leaves the variable out of the spec. Values reach the
-  fleet via `ServiceConfiguration`, `ServiceSpec.defaults(configuration:)` and
-  `Supervisor.reconfigure(specs:)` at the next start; `decodeIfPresent` keeps old configs loading.
-- `SOTTO_SIDECAR_BACKEND` must track the orchestrator port, or peer streams reach a closed port
-  while every local health check reads green.
-- Tool toggles write through to `PUT /v1/tools/policy`, then re-read `GET /v1/tools/policy`, so
-  the pane shows the store, not an echo. A `404` shows "the brain is older than this app" instead
-  of all-off toggles. The note comes from the catalog's `unavailable_reason`, on or off: "needs a
-  SearXNG URL", or once saved "saved, restart the orchestrator in Services to turn it on". The
-  override editor shows it too.
+- **Empty means unset**: an empty relay leaves the variable out of the spec. Values reach the fleet
+  via `ServiceConfiguration`, `ServiceSpec.defaults` and `Supervisor.reconfigure(specs:)` at the next
+  start; `decodeIfPresent` keeps old configs loading.
+- `SOTTO_SIDECAR_BACKEND` must track the orchestrator port, or peer streams hit a closed port.
+- Tool toggles write through to `PUT /v1/tools/policy`, then re-read `GET /v1/tools/policy`, so the
+  pane shows the store, not an echo. A `404` shows "the brain is older than this app", not all-off. The note follows the catalog's `unavailable_reason`: "needs a SearXNG URL", or
+  once saved "saved, restart the orchestrator in Services to turn it on". Overrides show it too.
+- `SettingsModel.detectSearxng` (launch, Settings open) fills `searxngURL` only while the saved and
+  typed URLs are empty (the probe is a real search SearXNG forwards upstream). It saves just that field
+  and reconfigures (an empty setting drops a hand-added env var at the next plist write); a running
+  brain needs Restart. Never overwrites; the app never installs or runs SearXNG.
 - First run is a sheet (`welcome, dependencies, model, launch, pairing, ready`) whose dependency
   check resolves helpers with `ExecutableLocator`, the same trusted-directory rule the runner
   launches by (bundle, Homebrew, system directories, and the official app's

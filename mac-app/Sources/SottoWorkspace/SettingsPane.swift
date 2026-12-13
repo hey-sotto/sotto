@@ -55,6 +55,8 @@ public struct SettingsPane: View {
         }
         .background(SottoColor.surface0)
         .task {
+            // Detect first so the tool note below reads the saved URL.
+            await model.detectSearxng()
             await model.loadTools()
         }
     }
@@ -136,6 +138,11 @@ public struct SettingsPane: View {
                     + "Setup steps: github.com/hey-sotto/sotto/tree/main/deploy/searxng",
                 value: $model.draft.searxngURL
             )
+            if let found = model.searxngNotice {
+                Text(found)
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.slate)
+            }
             if let notice = model.toolsNotice {
                 Text(notice)
                     .font(SottoFont.body(size: 12))

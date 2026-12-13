@@ -43,10 +43,17 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var phase: SettingsPhase = .idle
     /// The last failure, in words safe to show, or nil.
     @Published public private(set) var errorMessage: String?
+    /// A one-line "found it" note under the web search row after a detected URL was saved,
+    /// or nil. It lasts until the user saves a different URL.
+    @Published public private(set) var searxngNotice: String?
 
     private let store: SettingsStore
     private let applier: SettingsApplier
     private let toolPolicy: ToolPolicyService?
+    private let searxng: SearxngProbing?
+    private var isDetecting = false
+    /// The URL `detectSearxng` last saved, which the notice describes.
+    private var detectedURL: String?
     /// The orchestrator's global policy read, by tool name. Empty until the first read.
     @Published private var policy: [String: ToolPolicyEntry] = [:]
 
@@ -57,10 +64,17 @@ public final class SettingsModel: ObservableObject {
     ///   - applier: What a save does to the fleet and the login item.
     ///   - tools: The orchestrator seam behind the Tools group, or nil to leave the
     ///     group out (a preview, or a Mac whose brain has never been reached).
-    public init(store: SettingsStore, applier: SettingsApplier, tools: ToolPolicyService? = nil) {
+    ///   - searxng: Finds a SearXNG already running on this Mac, or nil to never look.
+    public init(
+        store: SettingsStore,
+        applier: SettingsApplier,
+        tools: ToolPolicyService? = nil,
+        searxng: SearxngProbing? = nil
+    ) {
         self.store = store
         self.applier = applier
         toolPolicy = tools
+        self.searxng = searxng
         let loaded = store.load()
         draft = loaded
         saved = loaded
@@ -148,6 +162,9 @@ public final class SettingsModel: ObservableObject {
         draft = clean
         saved = clean
         errorMessage = nil
+        if clean.searxngURL != detectedURL {
+            searxngNotice = nil
+        }
 
         await applyEffects(of: clean, replacing: previous)
         phase = .saved
@@ -194,6 +211,54 @@ public final class SettingsModel: ObservableObject {
         store.save(clean)
         saved = clean
         await applyEffects(of: clean, replacing: previous)
+    }
+
+    /// Fills an empty SearXNG URL from a working instance on this Mac.
+    ///
+    /// The probe sends a real search that SearXNG forwards upstream, so it runs only while
+    /// both the saved and the typed URL are empty. A URL the user set is never replaced. A
+    /// hit saves just that field (the rest of the draft stays pending) and reconfigures
+    /// the fleet; a running orchestrator still needs a restart to read it.
+    ///
+    /// - Returns: The saved SearXNG URL when one exists afterwards, else nil.
+    @discardableResult
+    public func detectSearxng() async -> String? {
+        if !saved.searxngURL.isEmpty {
+            return saved.searxngURL
+        }
+        guard let searxng, !isDetecting,
+              draft.searxngURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return nil
+        }
+        isDetecting = true
+        defer { isDetecting = false }
+        let found = await searxng.detect()
+        guard saved.searxngURL.isEmpty else {
+            return saved.searxngURL
+        }
+        guard let found else {
+            return nil
+        }
+        var url = found.absoluteString
+        while url.hasSuffix("/") {
+            url.removeLast()
+        }
+        var clean = saved
+        clean.searxngURL = url
+        guard clean.isValid else {
+            return nil
+        }
+        let previous = saved
+        store.save(clean)
+        saved = clean
+        if draft.searxngURL.isEmpty {
+            draft.searxngURL = url
+        }
+        detectedURL = url
+        searxngNotice = "Found a SearXNG at \(url) and filled it in."
+        await applyEffects(of: clean, replacing: previous)
+        return url
     }
 
     /// Applies what a save changed outside the settings file.

@@ -45,7 +45,8 @@ struct SottoMenuBarApp: App {
     @StateObject private var settings = SettingsModel(
         store: SottoMenuBarApp.settingsStore,
         applier: AppSettingsApplier(supervisor: SottoMenuBarApp.supervisor),
-        tools: SottoMenuBarApp.makeToolPolicyService()
+        tools: SottoMenuBarApp.makeToolPolicyService(),
+        searxng: NativeSearxngProbe()
     )
     @StateObject private var updates = UpdatesModel(
         service: LiveUpdater.makeService(),
@@ -65,9 +66,8 @@ struct SottoMenuBarApp: App {
 
     /// The one log store the whole app shares.
     ///
-    /// The supervisor's process runner writes into it and the workspace's viewer reads
-    /// out of it, so it has to be a single instance created before either. Persisted to
-    /// `~/Library/Logs/SOTTO`, where an operator (and Console.app) already looks.
+    /// The supervisor's runner writes into it and the workspace's viewer reads it, so it
+    /// is one instance created before either. Persisted to `~/Library/Logs/SOTTO`.
     private static let logStore = ServiceLogStore(writer: RotatingFileLogWriter())
 
     /// Where the operator's settings live. One instance, so the launch configuration the
@@ -80,9 +80,8 @@ struct SottoMenuBarApp: App {
 
     /// The one supervisor the app drives, launched with the saved configuration.
     ///
-    /// Shared with the settings applier rather than reached through `SupervisorModel`:
-    /// a save has to reconfigure the actor itself, and the model is a main-actor
-    /// snapshot of it.
+    /// Shared with the settings applier: a save reconfigures the actor itself, and
+    /// `SupervisorModel` is only a main-actor snapshot of it.
     private static let supervisor = Supervisor(
         specs: ServiceSpec.defaults(configuration: settingsStore.load().serviceConfiguration),
         runner: LaunchdServiceRunner(), // durable launchd agents; app is their controller
@@ -101,8 +100,7 @@ struct SottoMenuBarApp: App {
     /// Where this Mac's orchestrator listens, from the saved settings.
     ///
     /// Read at launch, like the supervisor's specs: a port change reaches the services
-    /// when they next start and this app's own clients when it next launches, which is
-    /// what the Settings pane says it does.
+    /// when they next start and this app's clients at the next launch.
     private static var endpoint: OrchestratorEndpoint {
         OrchestratorEndpoint.loopback(port: settingsStore.load().orchestratorPort)
     }
@@ -143,6 +141,8 @@ struct SottoMenuBarApp: App {
             // and the daily check has to outlive it.
             WaveformGlyph(health: model.health, barCount: 5, tint: .primary)
                 .task { await updates.runAutomaticChecks() }
+                // Before any service starts, so the first plist write keeps a found URL.
+                .task { await settings.detectSearxng() }
         }
         .menuBarExtraStyle(.window)
 
