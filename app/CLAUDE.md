@@ -82,8 +82,8 @@ Voice, wake word, overlay and spoken confirmation: read
   first). `ActivityItemWire.toActivityItem()` is the one mapper (stream and
   `TunnelingChatsClient.MessageWire.activity`).
 - `ServedBy` upserts the `served` item; `ServedLocally` REPLACES the whole list with just the local `served` item
-  (dropping the failed Mac attempt's items). The header shows only with a non-served step or a reply that is not
-  `servedOnDevice` (`hasHeader`); `served` is the last expanded row.
+  (dropping the failed Mac attempt's items). The header (`hasHeader`) shows for a reply that is not `servedOnDevice` when it has any item, and for a
+  `servedOnDevice` reply only when there is a non-served item; `served` is the last expanded row.
 - No Compose test rule exists, so the logic lives in `ActivityText.kt` and the TalkBack and visual check is manual.
   Labels are never logged.
 - The "Think harder" toggle (`ThinkToggle.kt`, label "Think", spoken "Think harder") is armed per message and
@@ -323,9 +323,9 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   restore), `forgetMismatch()` (unpair, erase) and `revalidate()` (Settings resume, so a re-pair is noticed) clear
   it. `StoreKeyDelivery.forContext` is the one process-wide deliverer, shared by the conversation and Settings.
 - `UnlockingChatCompletionsClient` fails a turn with `KEY_MISMATCH_MESSAGE` on `Outcome.KeyMismatch` (keeping the
-  locked code). Settings' Store key section shows the same message and a Retry with visible status (a result is
+  locked code). Settings' Store key section shows the same message and a Retry with visible status (message kept up while sending; a result is
   dropped when a restore, re-pair, erase or another delivery changes the state, and a Retry still running then does
-  not write its result back), and hides a "Restored" notice while the mismatch stands. Onboarding's restore does not clear the hold (nothing is paired there).
+  not write its result back), and hides a "Restored" notice while the mismatch stands. Onboarding's restore does not clear the hold (nothing is paired there); the keyed hold covers any other install path.
 - **Build any new Keystore-backed blob on `AndroidKeystoreKek.provenWrapper`**, which always sets
   `setRandomizedEncryptionRequired(false)`. The default randomized-IV mode refuses the caller-supplied nonce
   `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw on a device while JVM tests on a
@@ -340,7 +340,7 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   PBKDF2-HMAC-SHA256 at 600k rounds, AES-256-GCM, salt and work factor bound as associated data and range-checked
   before derivation, so a hostile file cannot cheapen or stall it) via the Storage Access Framework. Restore uses
   `KeyVault.install` (32 bytes only, atomic, under the vault mutex). `KeyBackupController` owns the rules; Settings
-  and onboarding each hold one privately. Passphrase fields carry autofill content types; backing out cancels the autofill session.
+  and onboarding each hold one privately. Passphrase fields carry autofill content types; backing out cancels the autofill session so an abandoned passphrase is never offered for saving.
 - Both vaults share `writeAtomically`: seal first, then `fsync` the temp file before the rename (a power cut could
   otherwise leave a zero-length blob in place of the only copy of the key). A restored key reaches a Mac only while
   it is locked; Settings offers it right after a restore.
@@ -351,7 +351,8 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   `POST /v1/rotate-key`. The controller runs it in its own process-lifetime scope (`startRotation`; the ViewModel
   only observes, so leaving Settings never drops the Mac's answer), under `StoreKeyDeliverer.exclusive`, and refuses
   unless paired, Ready (15 s probe deadline) and no mismatch hold. Pending is discarded ONLY on a (status, code)
-  pair api.md 9.3 marks nothing-changed (every answer but the `200`) or a request that never left (`NotSent`).
+  pair in the api.md 9.3 table (every row but the `200`: `400 invalid_key`; `409 encryption_disabled`, `key_mismatch`,
+  `rotation_in_progress`; `503 orchestrator_locked`, `busy_retry`; `500 rotation_failed`) or a request that never left (`NotSent`).
   Everything else (unknown code, cut-off or non-JSON body, 502, other 4xx or 5xx, a 2xx without the body) is
   `Unknown`: the Mac may have committed, so pending is kept. The client reads up to 65 s; its watchdog closes the
   socket on a timeout AND on a cancel, because a blocking read ignores coroutine cancel and would hold the lock.
@@ -359,7 +360,7 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   answers the active key `key_mismatch` (accepted: promote; refused: discard, hold the ordinary mismatch), and (b)
   `settlePending()` on Settings resume and link-online, which probes a Mac that stayed Ready with
   `client.probe(pending)` (`confirm` with `probe: true`; deletes nothing): `verified` promotes with the confirm
-  owed, `key_mismatch` discards, else it stays unresolved and no new rotation runs. Settling never sends the
+  owed (sent only after the backup, below), `key_mismatch` discards, else it stays unresolved and no new rotation runs. Settling never sends the
   deleting confirm. Pending is scoped to the Mac it was made for (`RotationStateStore.pendingPeer`): no other Mac gets it or discards it.
 - **Promotion** (both sites) runs in `NonCancellable` and writes both owed flags with a flushed `commit()`
   (`PreferenceBackend.putBooleanNow`) BEFORE the rename: a kill leaves at worst a needless nag, never a lost backup

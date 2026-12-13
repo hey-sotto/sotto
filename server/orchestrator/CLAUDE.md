@@ -350,7 +350,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
 - **Unlock proves the key** (`unlock_check.prove_offered_key`, before `panic.unlock`; the rules are
   config-and-secrets.md 8.2). The canary is one plain-`Text` `store_canary` row made with `crypto.encrypt_with_key`,
   so it reads while locked; the offered key is tried with `crypto.decrypt_with_key`, so the process key is never set
-  until proven. A miss is `409 key_mismatch`: still locked, no key held, no epoch bump.
+  until proven. A miss is `409 key_mismatch`: still locked, no key held, no epoch bump, the acceptor not resumed.
 - **Adopt on first unlock.** With no canary the key must open real sealed data: `sealed_samples` reads the newest 8
   and oldest 4 well-formed envelopes from EVERY sealed column (`sealed_columns()`, from the model metadata; a test
   pins the list). Any sample opening accepts, none is `409`, no sealed value adopts. The canary is written before
@@ -387,9 +387,9 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   against the generation read at its start, so a key proved before the commit is never put back after it (`/v1/lock` stays reachable). After the
   commit `_switch_key_after_commit` (skipped under a panic lock, re-locked if one raced it) then `panic.bump_epoch`.
 - **SQLite copy `<store>.pre-rotation`** (`VACUUM INTO`, `0600`, sealed with the OLD key, never a symlink; Postgres
-  has none) must not outlive a proven rotation. `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not
-  lock-exempt; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens the canary deletes
-  it; `{"probe": true}` runs the same checks, never deletes, answers `verified`. A restart changes nothing and every
+  has none) must not outlive a proven rotation. `POST /v1/rotate-key/confirm {"key"}` (api.md 9.3.1; peer-authenticated, not
+  lock-exempt; checks the held key AND the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens the canary deletes
+  it; `{"probe": true}` (strict bool, extra fields rejected) runs the same checks, never deletes, answers `verified`. A restart changes nothing and every
   start warns while it exists. Any unlock with the new key deletes it before the backup if the phone has not
   confirmed. A second phone fails closed with `key_mismatch` until it restores from phone A's backup
   (config-and-secrets.md 8.2).
