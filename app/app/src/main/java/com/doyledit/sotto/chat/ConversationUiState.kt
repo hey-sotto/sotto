@@ -176,10 +176,8 @@ fun reduceStreamEvent(
     when (event) {
         StreamEvent.RoleStarted -> state
         is StreamEvent.Routed -> state.adoptRouting(event)
-        // The served model feeds the model badge, not the transcript.
-        is StreamEvent.ServedBy -> state
-        // Folded into the in-flight message once the transcript carries activity.
-        is StreamEvent.Activity -> state
+        is StreamEvent.ServedBy -> state.upsertActivity(ActivityItem.served("Answered by ${event.model} on your Mac"))
+        is StreamEvent.Activity -> state.upsertActivity(event.item)
         StreamEvent.ServedLocally -> state.markStreamingTurnLocal()
         is StreamEvent.Delta -> state.appendToStreamingTurn(event.content)
         is StreamEvent.Completed -> state.finalizeStreamingTurn()
@@ -299,12 +297,6 @@ private fun ConversationUiState.chatGone(): ConversationUiState =
         isStreaming = false,
         error = if (selectedChatId == null && selectedChatProjectId != null) PROJECT_GONE_NOTICE else CHAT_GONE_NOTICE,
     )
-
-private fun ConversationUiState.markStreamingTurnLocal(): ConversationUiState {
-    val last = messages.lastOrNull()
-    if (last == null || !last.isStreaming) return this
-    return copy(messages = messages.dropLast(1) + last.copy(servedOnDevice = true))
-}
 
 private fun ConversationUiState.appendToStreamingTurn(fragment: String): ConversationUiState {
     val last = messages.lastOrNull()

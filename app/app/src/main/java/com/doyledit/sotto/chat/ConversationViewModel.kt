@@ -319,7 +319,12 @@ class ConversationViewModel(
                     messages =
                         it.messages +
                             ChatMessage(Role.User, shown) +
-                            ChatMessage(Role.Assistant, reply.text, silent = !reply.speak),
+                            ChatMessage(
+                                Role.Assistant,
+                                reply.text,
+                                silent = !reply.speak,
+                                activity = listOf(ActivityItem.served(ActivityItem.LOCAL_SERVED_LABEL)),
+                            ),
                     input = "",
                     isStreaming = false,
                     error = null,

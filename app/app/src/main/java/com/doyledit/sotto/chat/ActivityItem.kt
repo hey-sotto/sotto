@@ -36,6 +36,9 @@ data class ActivityItem(
 
         /** The label of the served item for a turn the phone answered by itself. */
         const val LOCAL_SERVED_LABEL = "Answered on the phone"
+
+        /** A settled served item with [label]. */
+        fun served(label: String) = ActivityItem(SERVED_ID, ActivityKind.Served, ActivityState.Done, label)
     }
 }
 

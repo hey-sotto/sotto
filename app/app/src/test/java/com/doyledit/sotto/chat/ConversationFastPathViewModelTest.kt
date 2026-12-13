@@ -58,6 +58,8 @@ class ConversationFastPathViewModelTest {
         }
     }
 
+    private val localServed = ActivityItem.served(ActivityItem.LOCAL_SERVED_LABEL)
+
     private val host = FakeFastPathHost()
     private val client = CountingClient()
     private val link = MutableLink(LinkStatus.Online)
@@ -100,7 +102,7 @@ class ConversationFastPathViewModelTest {
             assertEquals(
                 listOf(
                     ChatMessage(Role.User, "Set a timer for five minutes."),
-                    ChatMessage(Role.Assistant, "Timer set for five minutes."),
+                    ChatMessage(Role.Assistant, "Timer set for five minutes.", activity = listOf(localServed)),
                 ),
                 state.messages,
             )
@@ -111,6 +113,18 @@ class ConversationFastPathViewModelTest {
         }
 
     @Test
+    fun fastPathReplyShowsOnlyTheLocalServedItem() =
+        runTest(dispatcher) {
+            val vm = viewModel()
+
+            vm.say("Set a timer for five minutes.", "set a timer for five minutes")
+            advanceUntilIdle()
+
+            assertEquals(listOf(localServed), vm.state.value.messages.last().activity)
+            assertEquals("Answered on the phone", localServed.label)
+        }
+
+    @Test
     fun a_media_key_that_worked_is_stored_but_marked_silent() =
         runTest(dispatcher) {
             val vm = viewModel()
@@ -118,7 +132,10 @@ class ConversationFastPathViewModelTest {
             vm.say("Pause.", "pause")
             advanceUntilIdle()
 
-            assertEquals(ChatMessage(Role.Assistant, "Paused.", silent = true), vm.state.value.messages.last())
+            assertEquals(
+                ChatMessage(Role.Assistant, "Paused.", silent = true, activity = listOf(localServed)),
+                vm.state.value.messages.last(),
+            )
             assertEquals(1, host.earcons)
         }
 
