@@ -87,3 +87,5 @@ def test_think_true_streams_reasoning_in_message_thinking() -> None:
 def test_think_false_streams_no_thinking_field() -> None:
     lines = _stream_chat(think=False, prompt="Say hi.")
     assert all(not x["message"].get("thinking") for x in lines if "message" in x)
+    content = "".join(m.get("content", "") for m in (x["message"] for x in lines if "message" in x))
+    assert content.strip() != ""

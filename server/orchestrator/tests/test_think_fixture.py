@@ -27,4 +27,6 @@ def test_think_fixture_has_separate_thinking_and_content_lines() -> None:
     messages = [line["message"] for line in lines if "message" in line]
     assert any(m.get("thinking") and not m.get("content") for m in messages)
     assert any(m.get("content") and not m.get("thinking") for m in messages)
+    content = "".join(m.get("content", "") for m in messages)
+    assert "<think>" not in content and "</think>" not in content
     assert lines[-1]["done"] is True
