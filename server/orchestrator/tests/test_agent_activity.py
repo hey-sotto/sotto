@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 import pytest
 
-from orchestrator.agent import run_agent_turn
+from orchestrator.agent import _Thinking, run_agent_turn
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
     ActivityUpdate,
@@ -450,3 +450,29 @@ async def test_reasoning_never_enters_reply_text() -> None:
     events = await _run(_ctx_with(think=True), client, _Dispatcher())
     text = "".join(e.text for e in events if isinstance(e, AssistantTextDelta))
     assert text == "Answer."
+
+
+def _clock(*times: float) -> Callable[[], float]:
+    readings = iter(times)
+    return lambda: next(readings)
+
+
+def test_settled_thinking_ignores_later_deltas() -> None:
+    thinking = _Thinking(0, _clock(100.0, 106.0))
+    running = thinking.delta("plan")
+    done = thinking.settle()
+    assert running is not None
+    assert (running.item.id, running.item.state) == ("think_0", "running")
+    assert done is not None
+    assert (done.item.id, done.item.state, done.item.label) == ("think_0", "done", "Thought for 6s")
+    assert thinking.delta("late fragment") is None
+    assert thinking.settle() is None
+
+
+def test_elapsed_seconds_floor_the_clock_difference() -> None:
+    for ended, label in [(106.5, "Thought for 6s"), (107.9, "Thought for 7s")]:
+        thinking = _Thinking(0, _clock(100.0, ended))
+        thinking.delta("x")
+        done = thinking.settle()
+        assert done is not None
+        assert done.item.label == label

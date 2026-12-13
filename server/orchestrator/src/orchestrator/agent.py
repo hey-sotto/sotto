@@ -533,6 +533,7 @@ class _Thinking:
         self._parts: list[str] = []
         self._started: float | None = None
         self._open = False
+        self._settled = False
 
     def delta(self, text: str) -> ActivityUpdate | None:
         """Take a reasoning fragment.
@@ -541,8 +542,11 @@ class _Thinking:
             text: The fragment.
 
         Returns:
-            The running item on the round's first fragment, else None.
+            The running item on the round's first fragment, else None. Once the
+            round has settled, a late fragment is ignored and nothing is emitted.
         """
+        if self._settled:
+            return None
         self._parts.append(text)
         if self._open:
             return None
@@ -567,8 +571,9 @@ class _Thinking:
         if not self._open or self._started is None:
             return None
         self._open = False
+        self._settled = True
         ended = self._clock()
-        seconds = max(0, round(ended - self._started))
+        seconds = max(0, int(ended - self._started))
         return ActivityUpdate(
             make_item(
                 id=think_item_id(self._round),
