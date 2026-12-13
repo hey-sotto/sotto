@@ -362,8 +362,8 @@ private fun MessageBubble(
 ) {
     val isUser = message.role == Role.User
     // Before the first token and before any activity, show a glowy "thinking" word instead of an
-    // empty reply. Once an activity item arrives the header takes over that job.
-    val awaitingFirstSign = message.isStreaming && message.content.isBlank() && message.activity.isEmpty()
+    // empty reply. Once a step arrives (the served item is not a step) the header takes over that job.
+    val awaitingFirstSign = message.isStreaming && message.content.isBlank() && !hasStep(message.activity)
     if (!isUser && awaitingFirstSign) {
         ThinkingIndicator()
         return
@@ -387,7 +387,7 @@ private fun MessageBubble(
             // Above the reply in the same column, one line tall, so a header update never moves
             // text already shown. Expansion is remembered per message for the session.
             var activityOpen by rememberSaveable(index) { mutableStateOf(false) }
-            if (hasHeader(message.activity, message.servedOnDevice)) {
+            if (hasHeader(message.activity, message.servedOnDevice, live = message.isStreaming)) {
                 ActivityHeader(
                     items = message.activity,
                     live = message.isStreaming,

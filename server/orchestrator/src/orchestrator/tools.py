@@ -672,6 +672,8 @@ def _web_search_display(call: ToolCall, result: ToolResult | None) -> ToolLabels
     if result is None:
         return ToolLabels(f"Searching the web for {query}")
     if result.status != "ok":
+        if (result.error or {}).get("code") == "search_blocked":
+            return ToolLabels(f"Search the web for {query}", "Search engines did not answer")
         return ToolLabels(f"Search the web for {query}", _status_summary(result))
     raw = (result.output or {}).get("results")
     found = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []

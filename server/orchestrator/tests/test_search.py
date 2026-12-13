@@ -25,6 +25,7 @@ import yaml
 
 from orchestrator.model.types import ToolCall, ToolSpec
 from orchestrator.search import (
+    SearchBlockedError,
     SearchResult,
     SearxngBackend,
     weather_candidates,
@@ -501,3 +502,52 @@ def test_compose_runs_unprivileged_in_utc() -> None:
     assert service["user"] == "977:977"
     assert service["cap_drop"] == ["ALL"]
     assert "cap_add" not in service
+
+
+async def test_web_search_reports_blocked_engines() -> None:
+    """A backend that raises SearchBlockedError resolves to unavailable/search_blocked."""
+
+    class _Blocked:
+        async def search(self, query: str, *, max_results: int) -> list[SearchResult]:
+            raise SearchBlockedError
+
+    result = await web_search_executor(_Blocked())(_call(query="anything"), _spec())
+
+    assert result.status == "unavailable"
+    assert result.error is not None
+    assert result.error["code"] == "search_blocked"
+    assert "do not retry" in result.error["message"].lower()
+
+
+async def _searxng(payload: dict[str, Any]) -> list[SearchResult]:
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    )
+    try:
+        return await SearxngBackend("http://searxng.local", client=client).search(
+            "sotto", max_results=5
+        )
+    finally:
+        await client.aclose()
+
+
+async def test_searxng_no_hits_with_unresponsive_engines_is_blocked() -> None:
+    """Empty results plus unresponsive engines means the engines were blocked."""
+    payload = {"results": [], "unresponsive_engines": [["duckduckgo", "CAPTCHA"]]}
+    with pytest.raises(SearchBlockedError):
+        await _searxng(payload)
+
+
+async def test_searxng_no_hits_with_answering_engines_is_an_empty_list() -> None:
+    """Engines that answered and found nothing stay an ok, empty result."""
+    assert await _searxng({"results": [], "unresponsive_engines": []}) == []
+    assert await _searxng({"results": []}) == []
+
+
+async def test_searxng_hits_survive_some_unresponsive_engines() -> None:
+    """One blocked engine does not hide the hits the others returned."""
+    payload = {
+        "results": [{"title": "t", "url": "https://a.example", "content": "c"}],
+        "unresponsive_engines": [["brave", "too many requests"]],
+    }
+    assert len(await _searxng(payload)) == 1

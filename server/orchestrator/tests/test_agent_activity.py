@@ -221,6 +221,14 @@ async def test_error_result_settles_failed() -> None:
     assert final.state == "failed"
 
 
+async def test_blocked_search_settles_failed_with_a_plain_summary() -> None:
+    blocked = ToolResult(status="unavailable", error={"code": "search_blocked", "message": "m"})
+    final = _items(await _run(_ctx([_spec("web_search")]), _two_steps(), _Dispatcher(blocked)))[-1]
+    assert final.state == "failed"
+    assert final.summary == "Search engines did not answer"
+    assert final.detail is None
+
+
 async def test_rerun_reusing_ledger_emits_done_once_never_running() -> None:
     dispatcher = _Dispatcher()
     ledger = _Ledger({0: ToolResult(status="ok", output={"results": []})})
