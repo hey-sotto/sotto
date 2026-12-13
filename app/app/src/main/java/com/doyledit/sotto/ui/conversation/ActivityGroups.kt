@@ -42,3 +42,16 @@ internal fun failedCount(items: List<ActivityItem>): Int {
 internal fun settledSuffix(items: List<ActivityItem>): String? {
     return failedCount(items).takeIf { it > 0 }?.let { "$it failed" }
 }
+
+/**
+ * The line the header draws: the step summary (or live label), else "Did not finish" for a
+ * settled [failed] turn (it beats the served line, which is set before any reply exists and
+ * would claim an answer that never came), else the served line, else empty.
+ */
+internal fun displayLine(
+    items: List<ActivityItem>,
+    live: Boolean,
+    failed: Boolean,
+): String =
+    headerLine(items, live)
+        .ifEmpty { if (failed && !live) FAILED_LINE else servedLine(items).orEmpty() }

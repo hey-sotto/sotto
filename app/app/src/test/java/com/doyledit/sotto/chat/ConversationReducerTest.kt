@@ -91,6 +91,14 @@ class ConversationReducerTest {
         assertEquals("model backend disconnected", failed.error)
     }
 
+    @Test
+    fun failedMarksTheTurnSoItsHeaderCanSettleToDidNotFinish() {
+        val error = StreamEvent.Failed("model backend disconnected", "model_backend_unavailable")
+        val failed = reduceStreamEvent(streamingStart, error)
+        assertTrue(failed.messages.last().failed)
+        assertFalse(reduceStreamEvent(streamingStart, StreamEvent.Done).messages.last().failed)
+    }
+
     private fun activity(
         id: String,
         state: ActivityState = ActivityState.Running,
@@ -159,9 +167,9 @@ class ConversationReducerTest {
     }
 
     @Test
-    fun servedLocallyAddsAnsweredOnThePhone() {
+    fun servedLocallyAddsTheOfflineReasonAsTheServedLine() {
         val after = reduceStreamEvent(streamingStart, StreamEvent.ServedLocally)
-        assertEquals(listOf(served("Answered on the phone")), after.messages.last().activity)
+        assertEquals(listOf(served(ActivityItem.OFFLINE_SERVED_LABEL)), after.messages.last().activity)
         assertTrue(after.messages.last().servedOnDevice)
     }
 
@@ -170,7 +178,7 @@ class ConversationReducerTest {
         var state = reduceStreamEvent(streamingStart, StreamEvent.Activity(activity("tool_0_0")))
         state = reduceStreamEvent(state, StreamEvent.ServedBy("test-model:1b"))
         state = reduceStreamEvent(state, StreamEvent.ServedLocally)
-        assertEquals(listOf(served("Answered on the phone")), state.messages.last().activity)
+        assertEquals(listOf(served(ActivityItem.OFFLINE_SERVED_LABEL)), state.messages.last().activity)
     }
 
     @Test

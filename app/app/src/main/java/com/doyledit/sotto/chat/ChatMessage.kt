@@ -24,6 +24,9 @@ enum class Role { User, Assistant }
  * [silent] marks a phone-handled reply the voice loop must not speak (a media key that worked
  * plays an earcon instead). The text is still stored and shown.
  *
+ * [failed] marks an assistant turn that ended in an error, so its header can settle to a plain
+ * failed line instead of vanishing when it has no step and no served line.
+ *
  * [activity] is what the agent did for this turn, in first-seen order, one entry per id.
  */
 data class ChatMessage(
@@ -32,5 +35,6 @@ data class ChatMessage(
     val isStreaming: Boolean = false,
     val servedOnDevice: Boolean = false,
     val silent: Boolean = false,
+    val failed: Boolean = false,
     val activity: List<ActivityItem> = emptyList(),
 )

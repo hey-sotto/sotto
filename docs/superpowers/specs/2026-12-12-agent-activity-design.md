@@ -179,7 +179,9 @@ nothing the phone resolved locally can reach a label, summary or detail.
   follows the turn, not each item, so the header does not flicker between steps.
 - When settled, it reads in past tense with a count ("Searched the web, used project notes"),
   plus a quiet "1 failed" when any step failed. The `served` item shows as the header's last
-  line ("Answered by <model> on your Mac", with the served model tag).
+  line ("Answered by <model> on your Mac", with the served model tag). A reply the phone gave
+  because the Mac was unreachable says so there ("Answered on-device, your Mac was unreachable"),
+  once, with no second label. A turn that fails before any step settles to "Did not finish", even over a served line.
 - Expanded, each step is a row: an icon by kind, the label, the summary, and the elapsed time.
   A row with `detail` expands again to show it; URLs in web search detail are tappable. A
   `skipped` row shows its summary ("Declined") with a neutral icon and does not count as failed.

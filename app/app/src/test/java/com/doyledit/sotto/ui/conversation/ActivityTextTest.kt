@@ -136,6 +136,21 @@ class ActivityTextTest {
     }
 
     @Test
+    fun aFailedTurnWithNoStepSettlesToADidNotFinishLine() {
+        assertTrue(hasHeader(emptyList(), live = false, failed = true))
+        assertEquals("Did not finish", displayLine(emptyList(), live = false, failed = true))
+        assertEquals("", displayLine(emptyList(), live = false, failed = false))
+    }
+
+    @Test
+    fun aFailedTurnKeepsItsStepsButTheFailedLineBeatsAServedLine() {
+        assertEquals("Searched the web", displayLine(listOf(search), live = false, failed = true))
+        assertEquals("Did not finish", displayLine(listOf(served), live = false, failed = true))
+        assertEquals(served.label, displayLine(listOf(served), live = false, failed = false))
+        assertEquals("Working...", displayLine(emptyList(), live = true, failed = false))
+    }
+
+    @Test
     fun servedItemHasNoElapsedButContextItemsKeepIt() {
         val servedTimed = served.copy(startedAt = 5.0, endedAt = 5.0)
         assertNull(elapsedText(servedTimed))

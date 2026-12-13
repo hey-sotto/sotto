@@ -37,6 +37,13 @@ data class ActivityItem(
         /** The label of the served item for a turn the phone answered by itself. */
         const val LOCAL_SERVED_LABEL = "Answered on the phone"
 
+        /**
+         * The label of the served item for a reply the phone's smaller model gave because the Mac
+         * was unreachable. The fallback is only honest if it is visible (issue #290), so this is
+         * the one place the reason is stated.
+         */
+        const val OFFLINE_SERVED_LABEL = "Answered on-device, your Mac was unreachable"
+
         /** The label of the served item for a turn the Mac answered with [model]. */
         fun macServedLabel(model: String): String = "Answered by $model on your Mac"
 

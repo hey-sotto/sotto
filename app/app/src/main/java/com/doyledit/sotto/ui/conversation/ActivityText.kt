@@ -23,6 +23,9 @@ private const val ELLIPSIS = "…"
 /** The live line before the first step arrives, in the same three-dot style as the Mac's labels. */
 internal const val WORKING_LINE = "Working..."
 
+/** The settled line of a turn that ended in an error and has no step or served line to show. */
+internal const val FAILED_LINE = "Did not finish"
+
 /** Which glyph a row wears. [Neutral] covers a declined step and any kind or state this build does not know. */
 internal enum class ActivityIcon { Tool, Context, Thinking, Served, Neutral }
 
@@ -34,13 +37,14 @@ internal fun hasStep(items: List<ActivityItem>): Boolean = items.any { !it.isSer
 /**
  * True when there is anything to draw above the reply. A live turn always has one, so the header
  * holds its slot from the first frame and later updates never move the reply. Settled, a lone
- * served item still gets a header ("Answered on the phone"), and so does a reply marked
- * [servedOnDevice], so settling never removes a line and shifts text already shown.
+ * served item still gets a header (a phone-answered reply states its reason there), and so does
+ * a [failed] turn, so settling never removes a line and shifts text already shown.
  */
 internal fun hasHeader(
     items: List<ActivityItem>,
     live: Boolean,
-): Boolean = live || items.isNotEmpty()
+    failed: Boolean = false,
+): Boolean = live || failed || items.isNotEmpty()
 
 /**
  * The rows the expanded list shows: every step in first-seen order, then the served row last.
