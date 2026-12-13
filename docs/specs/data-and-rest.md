@@ -136,6 +136,9 @@ The chat object **does not embed its messages**. Messages are fetched through th
 | `role` | string | One of `system`, `user`, `assistant`, `tool`. Stored verbatim; the API does not reject other values, but clients should only send these four. |
 | `content` | string | The textual content. May be empty for a tool-call placeholder, never `null`. |
 | `created_at` | number | Unix seconds. |
+| `activity` | array or null | The turn's activity items, on an assistant reply that has them; `null` on a user message and on any reply stored before the list existed. Additive: no version change. Sealed at rest like `content` when store encryption is on. |
+
+An activity item has nine keys, all always present (`null` for an unset one): `id` (string, stable within the turn: `ctx_notes`, `ctx_memory`, `think_<round>`, `tool_<round>_<index>`, `served`), `kind` (`tool`, `context`, `thinking`, `served`), `state` (`running`, `done`, `failed`, `skipped`), `label` (plain text, at most 80 characters), `tool` (the tool name for a `tool` item), `started_at` and `ended_at` (Unix seconds), `summary` (at most 80 characters) and `detail` (at most 4000 characters). Only settled items are stored, so a stored item is never `running`. A phone-reported exchange (`api.md` 7.9) stamps its assistant message with one `served` item labelled "Answered on the phone". A client must ignore an unknown `kind` or `state`.
 
 ### 3.4 Pagination envelope
 
@@ -310,7 +313,7 @@ Lists the messages of a chat in **chronological order** (`created_at` ascending,
 - `404` if the chat does not exist (detail `unknown chat: <id>`).
 - A message's `created_at` is its creation time, except for a phone-reported exchange (`api.md` 7.9): `ChatStore.append_message` takes an optional caller-supplied `created_at`, and such a record's two messages are stored at the phone's `occurred_at` (clamped, the reply 1 ms later), so a late record sorts among Mac turns by when it happened.
 
-Response `200 OK`, a `Page` of Message objects.
+Response `200 OK`, a `Page` of Message objects. An assistant message carries `activity` (3.3), a list of the nine-key items, or `null` when it has none; a user message always reads `null`.
 
 ```json
 {

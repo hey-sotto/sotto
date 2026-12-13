@@ -568,3 +568,55 @@ def test_the_migration_history_has_one_head() -> None:
 
     config = make_alembic_config("sqlite+pysqlite:///:memory:")
     assert len(ScriptDirectory.from_config(config).get_heads()) == 1
+
+
+def test_migration_adds_nullable_messages_activity_and_round_trips(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The column is nullable, old rows read None, and downgrade then upgrade works."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'activity.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "c6e8a0b2d4f6")
+
+    engine = make_engine(db_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO chats (id, title, created_at, last_activity_at) "
+                    "VALUES ('c1', 't', 1.0, 1.0)"
+                )
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO messages (id, chat_id, role, content, created_at) "
+                    "VALUES ('m1', 'c1', 'assistant', 'old', 1.0)"
+                )
+            )
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    engine = make_engine(db_url)
+    try:
+        columns = {c["name"]: c for c in sa.inspect(engine).get_columns("messages")}
+        assert columns["activity"]["nullable"] is True
+        with engine.connect() as conn:
+            assert conn.execute(sa.text("SELECT activity FROM messages")).scalar_one() is None
+    finally:
+        engine.dispose()
+
+    command.downgrade(config, "c6e8a0b2d4f6")
+    engine = make_engine(db_url)
+    try:
+        assert "activity" not in {c["name"] for c in sa.inspect(engine).get_columns("messages")}
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    engine = make_engine(db_url)
+    try:
+        assert "activity" in {c["name"] for c in sa.inspect(engine).get_columns("messages")}
+    finally:
+        engine.dispose()

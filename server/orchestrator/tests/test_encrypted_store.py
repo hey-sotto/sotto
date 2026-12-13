@@ -81,6 +81,16 @@ def _seed_all(session: Session) -> None:
         )
     )
     session.add(
+        Message(
+            id="m2",
+            chat_id="c1",
+            role="assistant",
+            content="the reply",
+            created_at=time.time(),
+            activity=[{"id": "tool_0_0", "kind": "tool", "label": "Searched for secret query"}],
+        )
+    )
+    session.add(
         ToolInvocation(
             id="ti1",
             chat_id="c1",
@@ -317,3 +327,20 @@ def test_marker_prefixed_plaintext_round_trips_under_encryption(tmp_path) -> Non
         s.commit()
     with Session(engine) as s:
         assert s.get(Message, "m1").content == hostile
+
+
+def test_activity_is_ciphertext_at_rest_when_encryption_is_on(tmp_path) -> None:
+    """A message's activity list never reaches disk in plaintext, and round-trips."""
+    crypto.configure(enabled=True)
+    crypto.unlock(_key())
+    db = tmp_path / "enc.db"
+    engine = create_engine(f"sqlite+pysqlite:///{db}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        _seed_all(s)
+    with Session(engine) as s:
+        assert s.get(Message, "m2").activity == [
+            {"id": "tool_0_0", "kind": "tool", "label": "Searched for secret query"}
+        ]
+    engine.dispose()
+    assert b"Searched for secret query" not in db.read_bytes()

@@ -192,6 +192,11 @@ class Message(Base):
     turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Why an assistant reply ended, kept so a retried turn replays the same reason.
     finish_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The turn's settled activity items (wire-shaped dicts) on an assistant reply.
+    # Sealed like ``content`` when store encryption is on: labels and details can
+    # hold a search query or a model's reasoning. Null for a user message and for
+    # a reply stored before the activity list existed.
+    activity: Mapped[list[dict[str, object]] | None] = mapped_column(EncryptedJSON, nullable=True)
 
     __table_args__ = (
         # Chronological message list query (spec section 4.7).

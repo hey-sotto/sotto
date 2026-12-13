@@ -234,3 +234,14 @@ class ActivityCollector:
             else i
             for i in self._items.values()
         ]
+
+
+def local_served_item() -> dict[str, object]:
+    """Build the wire item stamped on a phone-answered reply.
+
+    Returns:
+        The settled ``served`` item, labelled ``LOCAL_SERVED_LABEL``.
+    """
+    return item_to_wire(
+        make_item(id=SERVED_ID, kind="served", state="done", label=LOCAL_SERVED_LABEL)
+    )

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Literal, get_args
 
 from orchestrator import key_rotation
+from orchestrator.activity import local_served_item
 from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.project_notes import one_line, render_notes_block
 
@@ -112,6 +113,9 @@ class Message:
         finish_reason: Why an assistant reply ended (``stop`` or ``length``), or
             None. Kept so a retried turn replays the same reason; never part of the
             REST message object.
+        activity: The turn's settled activity items as wire-shaped dicts
+            (``activity.item_to_wire``), or None for a user message and for a
+            reply stored without any. Served as ``activity`` on the REST message.
     """
 
     role: str
@@ -121,6 +125,7 @@ class Message:
     created_at: float = field(default_factory=time.time)
     turn_id: str | None = None
     finish_reason: str | None = None
+    activity: list[dict[str, object]] | None = None
 
 
 @dataclass(slots=True)
@@ -130,10 +135,13 @@ class TurnReply:
     Arguments:
         text: The reply text.
         finish_reason: Why it ended, or None for a reply stored without one.
+        activity: The turn's settled activity items as wire-shaped dicts, or None
+            for a reply stored without any.
     """
 
     text: str
     finish_reason: str | None = None
+    activity: list[dict[str, object]] | None = None
 
 
 @dataclass(slots=True)
@@ -2122,8 +2130,8 @@ class InMemoryChatStore(ChatStore):
             message.chat_id = chat_id
             if created_at is not None:
                 message.created_at = created_at
-            chat.messages.append(dataclasses.replace(message))
-            return dataclasses.replace(message)
+            chat.messages.append(dataclasses.replace(message, activity=_copy_activity(message)))
+            return dataclasses.replace(message, activity=_copy_activity(message))
 
     def append_turn_message(self, chat_id: ChatId, message: Message) -> tuple[Message, bool]:
         """Append a keyed user message once. See ChatStore.append_turn_message."""
@@ -2135,7 +2143,7 @@ class InMemoryChatStore(ChatStore):
                 raise KeyError(f"unknown chat: {chat_id}")
             for existing in chat.messages:
                 if existing.turn_id == message.turn_id:
-                    return dataclasses.replace(existing), False
+                    return dataclasses.replace(existing, activity=_copy_activity(existing)), False
             return self.append_message(chat_id, message), True
 
     def record_local_turn(
@@ -2161,7 +2169,11 @@ class InMemoryChatStore(ChatStore):
             )
             self.append_message(
                 chat_id,
-                Message(role="assistant", content=assistant_text),
+                Message(
+                    role="assistant",
+                    content=assistant_text,
+                    activity=[local_served_item()],
+                ),
                 created_at=occurred_at + LOCAL_TURN_REPLY_OFFSET_S,
             )
             chat.last_activity_at = max(chat.last_activity_at, occurred_at)
@@ -2183,7 +2195,11 @@ class InMemoryChatStore(ChatStore):
                 if existing.turn_id == turn_id:
                     after = ordered[position + 1 :]
                     if after and after[0].role == "assistant":
-                        return TurnReply(after[0].content, after[0].finish_reason)
+                        return TurnReply(
+                            after[0].content,
+                            after[0].finish_reason,
+                            copy.deepcopy(after[0].activity),
+                        )
                     return None
             return None
 
@@ -2226,7 +2242,7 @@ class InMemoryChatStore(ChatStore):
                 raise KeyError(f"unknown chat: {chat_id}")
             rows = sorted(
                 (
-                    dataclasses.replace(m)
+                    dataclasses.replace(m, activity=_copy_activity(m))
                     for m in chat.messages
                     if after is None or m.created_at > after
                 ),
@@ -2522,6 +2538,11 @@ class InMemoryChatStore(ChatStore):
     def sealed_samples(self) -> list[str]:
         """Hold nothing sealed: this backend keeps plaintext. See ChatStore.sealed_samples."""
         return []
+
+
+def _copy_activity(message: Message) -> list[dict[str, object]] | None:
+    """Return a private copy of a message's activity list, so no caller shares it."""
+    return copy.deepcopy(message.activity)
 
 
 def _chat_copy(chat: Chat) -> Chat:

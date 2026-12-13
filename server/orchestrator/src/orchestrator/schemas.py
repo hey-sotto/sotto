@@ -665,6 +665,32 @@ class NotesOut(BaseModel):
     token_cap: int
 
 
+class ActivityItemOut(BaseModel):
+    """One item of a turn's activity list (data-and-rest.md section 3.3).
+
+    Arguments:
+        id: The item id, stable within the turn (``tool_0_1``, ``ctx_notes``).
+        kind: ``tool``, ``context``, ``thinking`` or ``served``.
+        state: ``running``, ``done``, ``failed`` or ``skipped``.
+        label: The plain-text title, at most 80 characters.
+        tool: The tool name for a tool item, else null.
+        started_at: Unix seconds the item began, or null.
+        ended_at: Unix seconds the item settled, or null.
+        summary: A one-line outcome, at most 80 characters, or null.
+        detail: A longer plain-text body, at most 4000 characters, or null.
+    """
+
+    id: str
+    kind: str
+    state: str
+    label: str
+    tool: str | None = None
+    started_at: float | None = None
+    ended_at: float | None = None
+    summary: str | None = None
+    detail: str | None = None
+
+
 class MessageOut(BaseModel):
     """Response body for a message (data-and-rest.md section 3.3).
 
@@ -674,6 +700,8 @@ class MessageOut(BaseModel):
         role: One of system, user, assistant, tool.
         content: The textual content; may be empty, never null.
         created_at: Unix timestamp (seconds) when the message was recorded.
+        activity: The turn's activity items on an assistant reply, else null (a
+            user message, or a reply stored before the list existed).
     """
 
     id: str
@@ -681,6 +709,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     created_at: float
+    activity: list[ActivityItemOut] | None = None
 
 
 # --- Memory management surface (memory.md section 7) -----------------------

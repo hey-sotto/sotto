@@ -33,6 +33,7 @@ from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrideError, MemoryOverrides
 from orchestrator.project_notes import NOTES_TOKEN_CAP, estimate_tokens, render_notes_block
 from orchestrator.schemas import (
+    ActivityItemOut,
     ChatCreate,
     ChatOut,
     ChatUpdate,
@@ -388,6 +389,11 @@ def _message_out(message: Message) -> MessageOut:
         role=message.role,
         content=message.content,
         created_at=message.created_at,
+        activity=(
+            None
+            if message.activity is None
+            else [ActivityItemOut.model_validate(item) for item in message.activity]
+        ),
     )
 
 
