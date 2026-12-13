@@ -94,9 +94,10 @@ extension SettingsPane {
         _ title: String,
         field: SettingsField,
         placeholder: String,
+        help: String? = nil,
         value: Binding<String>
     ) -> some View {
-        fieldRow(title, field: field, help: nil) {
+        fieldRow(title, field: field, help: help) {
             TextField(placeholder, text: value)
                 .textFieldStyle(.plain)
                 .frame(width: 240)

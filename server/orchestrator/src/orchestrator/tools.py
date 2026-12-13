@@ -1105,6 +1105,10 @@ def effective_enabled(descriptor: ToolDescriptor, policy: ResolvedToolPolicy) ->
     return policy.enabled_global.get(name, False)
 
 
+NO_SEARCH_BACKEND = "no_search_backend"
+"""The ``unavailable_reason`` code for ``web_search`` while no backend is configured."""
+
+
 def is_withheld(descriptor: ToolDescriptor, *, web_search_configured: bool) -> bool:
     """Whether a tool is withheld from the model and from effective policy.
 
@@ -1120,6 +1124,23 @@ def is_withheld(descriptor: ToolDescriptor, *, web_search_configured: bool) -> b
         True when the tool must not be offered or reported as callable.
     """
     return descriptor.name == "web_search" and not web_search_configured
+
+
+def unavailable_reason(descriptor: ToolDescriptor, *, web_search_configured: bool) -> str | None:
+    """Why this Mac cannot run a tool, as a short machine code.
+
+    Derived from ``is_withheld`` so the rule stays in one place.
+
+    Arguments:
+        descriptor: The registry descriptor to test.
+        web_search_configured: Whether a web search backend is configured.
+
+    Returns:
+        ``NO_SEARCH_BACKEND`` when the tool is withheld, otherwise None.
+    """
+    if is_withheld(descriptor, web_search_configured=web_search_configured):
+        return NO_SEARCH_BACKEND
+    return None
 
 
 def resolve_turn_tools(

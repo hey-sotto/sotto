@@ -450,6 +450,10 @@ class ToolCatalogEntry(BaseModel):
         backed_by: The OS permission, Shizuku capability, or ``server``.
         capability: The capability key the phone reports as granted, or null for a
             Mac-side tool.
+        unavailable_reason: Null when this Mac can run the tool; otherwise a short
+            machine code (``no_search_backend``). Clients treat an unknown code as
+            a generic "unavailable". It is a fact about this Mac's configuration, not
+            about enablement.
     """
 
     name: str
@@ -459,6 +463,7 @@ class ToolCatalogEntry(BaseModel):
     executor: str
     backed_by: str
     capability: str | None
+    unavailable_reason: str | None = None
 
 
 class ToolCatalog(BaseModel):

@@ -67,6 +67,11 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
 - A pinned image (exact tag, never `latest`), published on `127.0.0.1:8888` only. The orchestrator
   and SearXNG must run on the same Mac. Nothing launches the stack yet; start it by hand on the
   mini.
+- The Mac app probes `127.0.0.1:8888` at launch and when Settings opens, only while its "Web search
+  (SearXNG URL)" setting is empty. A JSON search that returns a `results` array fills the setting;
+  a URL the user set is never overwritten. The app never installs or runs SearXNG.
+- A hand-added `SOTTO_SEARXNG_URL` in the plist is dropped by the next plist write unless that
+  setting holds the same URL. A running orchestrator needs Restart to pick up a new URL.
 - The image runs as root and never drops privileges, and root with no capabilities cannot write
   the searxng-owned cache volume. So the compose file runs it as uid 977 with every capability
   dropped. Do not "simplify" to the default user.

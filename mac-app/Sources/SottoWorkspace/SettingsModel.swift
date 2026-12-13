@@ -33,7 +33,7 @@ public final class SettingsModel: ObservableObject {
     /// The values the controls edit.
     @Published public var draft: SottoSettings
     /// What was last persisted, which is what "dirty" is measured against.
-    @Published public private(set) var saved: SottoSettings
+    @Published public internal(set) var saved: SottoSettings
     /// The tool registry, in declaration order. Empty without an orchestrator seam.
     @Published public private(set) var tools: [ToolCatalogEntry] = []
     /// Set instead of an error when the brain has no policy route, so the Tools group can
@@ -43,10 +43,26 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var phase: SettingsPhase = .idle
     /// The last failure, in words safe to show, or nil.
     @Published public private(set) var errorMessage: String?
+    /// A one-line "found it" note under the web search row after a detected URL was saved,
+    /// or nil. It lasts until the user saves a different URL.
+    @Published public internal(set) var searxngNotice: String?
 
-    private let store: SettingsStore
-    private let applier: SettingsApplier
+    /// The "found it" note, only while the field still holds the URL it describes.
+    public var visibleSearxngNotice: String? {
+        draft.searxngURL == detectedURL ? searxngNotice : nil
+    }
+
+    let store: SettingsStore
+    let applier: SettingsApplier
     private let toolPolicy: ToolPolicyService?
+    let searxng: SearxngProbing?
+    var detection: Task<String?, Never>?
+    /// How many callers are awaiting a probe another caller started. Tests wait on it.
+    var searxngDetectionWaiters = 0
+    /// Whether the VoiceOver announcement for the last saving detection is still unspoken.
+    var announcementPending = false
+    /// The URL `detectSearxng` last saved, which the notice describes.
+    var detectedURL: String?
     /// The orchestrator's global policy read, by tool name. Empty until the first read.
     @Published private var policy: [String: ToolPolicyEntry] = [:]
 
@@ -57,10 +73,17 @@ public final class SettingsModel: ObservableObject {
     ///   - applier: What a save does to the fleet and the login item.
     ///   - tools: The orchestrator seam behind the Tools group, or nil to leave the
     ///     group out (a preview, or a Mac whose brain has never been reached).
-    public init(store: SettingsStore, applier: SettingsApplier, tools: ToolPolicyService? = nil) {
+    ///   - searxng: Finds a SearXNG already running on this Mac, or nil to never look.
+    public init(
+        store: SettingsStore,
+        applier: SettingsApplier,
+        tools: ToolPolicyService? = nil,
+        searxng: SearxngProbing? = nil
+    ) {
         self.store = store
         self.applier = applier
         toolPolicy = tools
+        self.searxng = searxng
         let loaded = store.load()
         draft = loaded
         saved = loaded
@@ -148,6 +171,9 @@ public final class SettingsModel: ObservableObject {
         draft = clean
         saved = clean
         errorMessage = nil
+        if clean.searxngURL != detectedURL {
+            searxngNotice = nil
+        }
 
         await applyEffects(of: clean, replacing: previous)
         phase = .saved
@@ -200,7 +226,7 @@ public final class SettingsModel: ObservableObject {
     ///
     /// A login-item failure is the one partial outcome, and it is reported rather than
     /// rolled back, since it says nothing about the ports the operator just changed.
-    private func applyEffects(of clean: SottoSettings, replacing previous: SottoSettings) async {
+    func applyEffects(of clean: SottoSettings, replacing previous: SottoSettings) async {
         if clean.startAtLogin != previous.startAtLogin {
             do {
                 try await applier.setLoginItem(enabled: clean.startAtLogin)
@@ -270,17 +296,22 @@ public final class SettingsModel: ObservableObject {
         await refreshPolicy(from: toolPolicy)
     }
 
-    /// A short reason a switch that is on is not in effect, or nil when nothing needs
-    /// saying. Today that is `web_search` stored on while no SearXNG URL is configured:
-    /// the orchestrator withholds it, so the toggle alone would promise a search that
-    /// cannot happen.
+    /// A short reason the Mac cannot run a tool right now, or nil when nothing needs
+    /// saying. It follows the catalog's `unavailable_reason`, so it shows whether the
+    /// switch is on or off. `web_search` with no backend says it needs a SearXNG URL, or,
+    /// once one is saved, that the running orchestrator must restart to pick it up.
     ///
     /// - Parameter name: The tool's registry name.
     public func toolNote(_ name: String) -> String? {
-        guard name == "web_search", let entry = policy[name], entry.row?.enabled == true, !entry.effective else {
+        guard let reason = tools.first(where: { $0.name == name })?.unavailableReason else {
             return nil
         }
-        return "needs a SearXNG URL"
+        guard reason == "no_search_backend" else {
+            return "not available on this Mac right now"
+        }
+        return saved.searxngURL.isEmpty
+            ? "needs a SearXNG URL"
+            : "saved, restart the orchestrator in Services to turn it on"
     }
 
     private func refreshPolicy(from toolPolicy: ToolPolicyService) async {

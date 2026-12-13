@@ -67,6 +67,15 @@ data class ToolsListState(
     /** The row note explaining that [tool] needs the assistant role, or null when it does not. */
     fun assistantNoteOf(tool: CatalogTool): String? = ASSISTANT_NOTE.takeIf { needsRole(tool) }
 
+    /** The row note for a tool the Mac withholds, or null (see [unavailableNote]). */
+    fun unavailableNoteOf(tool: CatalogTool): String? = unavailableNote(tool)
+
+    /** Whether [tool]'s switch reads on: the stored toggle, unless the Mac withholds the tool. */
+    fun isOn(
+        tool: CatalogTool,
+        stored: Boolean,
+    ): Boolean = stored && !tool.unavailable
+
     private fun needsRole(tool: CatalogTool) = !assistantHeld && tool.needsAssistantRole()
 }
 
@@ -152,7 +161,8 @@ class ToolsListViewModel(
     }
 
     /**
-     * Flip a tool's enablement: persist it locally and write it through to the Mac.
+     * Flip a tool's enablement: persist it locally and write it through to the Mac. A tool the
+     * Mac currently withholds is left alone, so its stored toggle survives until it returns.
      *
      * Arguments:
      *     tool: The tool's canonical registry `name`.
@@ -162,6 +172,7 @@ class ToolsListViewModel(
         tool: String,
         enabled: Boolean,
     ) {
+        if (mutableState.value.tools.any { it.name == tool && it.unavailable }) return
         viewModelScope.launch { persist(tool, enabled) }
     }
 

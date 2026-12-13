@@ -55,7 +55,20 @@ public struct SettingsPane: View {
         }
         .background(SottoColor.surface0)
         .task {
+            // Detect first so the tool note below reads the saved URL.
+            await model.detectSearxng()
+            announceSearxng()
             await model.loadTools()
+        }
+        .onChange(of: model.visibleSearxngNotice) { _, _ in
+            announceSearxng()
+        }
+    }
+
+    /// Speaks the "found it" note once, however many times it appears or panes ask.
+    private func announceSearxng() {
+        if let notice = model.takeSearxngAnnouncement() {
+            AccessibilityNotification.Announcement(notice).post()
         }
     }
 
@@ -129,11 +142,18 @@ public struct SettingsPane: View {
                 set: model.setToolsEnabled
             )
             textRow(
-                "SearXNG URL",
+                "Web search (SearXNG URL)",
                 field: .searxngURL,
                 placeholder: "no web search",
+                help: "Web search needs a SearXNG on this Mac. "
+                    + "Setup steps: github.com/hey-sotto/sotto/tree/main/deploy/searxng",
                 value: $model.draft.searxngURL
             )
+            if let found = model.visibleSearxngNotice {
+                Text(found)
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.slate)
+            }
             if let notice = model.toolsNotice {
                 Text(notice)
                     .font(SottoFont.body(size: 12))

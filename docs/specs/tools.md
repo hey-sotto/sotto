@@ -859,20 +859,29 @@ renders a toggle that could not do anything.
       "risk": "high",
       "executor": "phone",
       "backed_by": "android.permission.SEND_SMS",
-      "capability": "sms"
+      "capability": "sms",
+      "unavailable_reason": null
     }
   ]
 }
 ```
 
-Each entry is the descriptor's section 1.1 fields **minus `parameters`**: the
+Each entry is the descriptor's section 1.1 fields **minus `parameters`**, plus
+`unavailable_reason`: the
 callable JSON Schema exists so the model can invoke the tool, and a toggle list
 has no use for it. Enablement is deliberately not part of the answer, because
 there is no single answer: it is resolved per scope (section 4.2), and a caller
 that needs it reads or writes the policy for the scope it cares about.
 
-The route is read-only and carries no per-deployment state, so it is safe on the
-same peer-authenticated data plane as the rest of the surface.
+`unavailable_reason` is null when this Mac can run the tool, and otherwise a short
+machine code. The one code today is `no_search_backend`, reported on `web_search`
+while `SOTTO_SEARXNG_URL` is unset. A client treats an unknown code as a generic
+"unavailable". The field is a fact about this Mac's configuration, so it does not
+vary by scope and says nothing about enablement. It is additive: an older client
+ignores it.
+
+The route is read-only and its answer depends only on the Mac's configuration, so it
+is safe on the same peer-authenticated data plane as the rest of the surface.
 
 ---
 

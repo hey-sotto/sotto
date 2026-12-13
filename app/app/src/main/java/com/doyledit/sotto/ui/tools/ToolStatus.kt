@@ -69,3 +69,17 @@ fun catalogNotice(list: ToolsListState): String? =
         list.fromCache -> "Your Mac is out of reach. This is the list it last sent."
         else -> null
     }
+
+/**
+ * The note under a tool the Mac is withholding, or null when the Mac offers it. A reason this
+ * build does not know still gets the generic line, since any reason means unavailable.
+ */
+fun unavailableNote(tool: CatalogTool): String? =
+    when {
+        !tool.unavailable -> null
+        tool.unavailableReason == NO_SEARCH_BACKEND ->
+            "Off until your Mac has a search server. See Web search in sotto's settings on your Mac."
+        else -> "Not available on your Mac right now."
+    }
+
+private const val NO_SEARCH_BACKEND = "no_search_backend"

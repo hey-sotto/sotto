@@ -11,7 +11,9 @@ struct DependencyProbeTests {
     /// A probe over a temporary trusted directory, so "installed" means a real file.
     private func makeProbe(
         installed: [String],
-        models: @escaping @Sendable () async throws -> [String] = { ["gemma4:26b"] }
+        models: @escaping @Sendable () async throws -> [String] = { ["gemma4:26b"] },
+        savedURL: String = "",
+        searxng: SearxngProbing? = nil
     ) throws -> (probe: NativeDependencyProbe, directory: URL) {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("sotto-deps-\(UUID().uuidString)", isDirectory: true)
@@ -23,14 +25,19 @@ struct DependencyProbeTests {
         }
         let probe = NativeDependencyProbe(
             locator: ExecutableLocator(trustedDirectories: [directory]),
-            installedModels: models
+            installedModels: models,
+            savedSearxngURL: { savedURL },
+            searxng: searxng
         )
         return (probe, directory)
     }
 
     @Test("a fully staged Mac reports every dependency satisfied")
     func everythingPresent() async throws {
-        let (probe, directory) = try makeProbe(installed: ["ollama", "sotto-orchestrator", "sotto-sidecar"])
+        let (probe, directory) = try makeProbe(
+            installed: ["ollama", "sotto-orchestrator", "sotto-sidecar"],
+            savedURL: "http://fake-search.invalid:1"
+        )
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let report = await probe.probe()
@@ -122,6 +129,112 @@ struct DependencyProbeTests {
             #expect(!id.title.isEmpty)
             #expect(!id.remedy.isEmpty)
             #expect(!id.systemImage.isEmpty)
+        }
+    }
+}
+
+@Suite("Dependency probe web search")
+struct DependencyProbeWebSearchTests {
+    private static let found = URL(string: "http://fake-search.invalid:1")!
+
+    private func makeProbe(
+        savedURL: String,
+        searxng: SearxngProbing?
+    ) -> NativeDependencyProbe {
+        NativeDependencyProbe(
+            locator: ExecutableLocator(trustedDirectories: []),
+            installedModels: { ["fake-model:1b"] },
+            savedSearxngURL: { savedURL },
+            searxng: searxng
+        )
+    }
+
+    @Test("a saved URL satisfies web search with no probe call")
+    func savedURLSkipsTheProbe() async {
+        let fake = FakeSearxngProbe(result: Self.found)
+        let report = await makeProbe(savedURL: "  http://fake-search.invalid:2  ", searxng: fake).probe()
+
+        let check = report.check(.webSearch)
+        #expect(check?.status == .satisfied)
+        #expect(check?.detail == "http://fake-search.invalid:2")
+        #expect(fake.calls == 0)
+    }
+
+    @Test("an empty URL and a probe hit is satisfied, naming where it was found")
+    func probeHit() async {
+        let fake = FakeSearxngProbe(result: Self.found)
+        let report = await makeProbe(savedURL: "", searxng: fake).probe()
+
+        #expect(report.check(.webSearch)?.status == .satisfied)
+        #expect(report.check(.webSearch)?.detail == "found at http://fake-search.invalid:1")
+        #expect(fake.calls == 1)
+    }
+
+    @Test("an empty URL and no answer is missing")
+    func probeMiss() async {
+        let fake = FakeSearxngProbe(result: nil)
+        let report = await makeProbe(savedURL: "   ", searxng: fake).probe()
+
+        #expect(report.check(.webSearch)?.status == .missing)
+        #expect(fake.calls == 1)
+    }
+
+    @Test("no probe seam and no URL is missing")
+    func noSeam() async {
+        let report = await makeProbe(savedURL: "", searxng: nil).probe()
+        #expect(report.check(.webSearch)?.status == .missing)
+    }
+
+    @Test("web search is last, never blocks, and is ignored by isSatisfied")
+    func neverBlocks() async {
+        let report = await makeProbe(savedURL: "", searxng: nil).probe()
+
+        #expect(DependencyID.allCases.last == .webSearch)
+        #expect(report.check(.webSearch)?.status == .missing)
+        #expect(!report.blocking.contains { $0.id == .webSearch })
+
+        let others = DependencyID.allCases.filter { $0 != .webSearch }
+        let ready = DependencyReport(checks: DependencyID.allCases.map {
+            DependencyCheck(id: $0, status: others.contains($0) ? .satisfied : .missing, detail: "x")
+        })
+        #expect(ready.blocking.isEmpty)
+        #expect(ready.isSatisfied)
+    }
+
+    @Test("a missing engine still blocks beside a missing web search")
+    func engineStillBlocks() {
+        let report = DependencyReport(checks: DependencyID.allCases.map {
+            DependencyCheck(id: $0, status: $0 == .ollama || $0 == .webSearch ? .missing : .satisfied, detail: "x")
+        })
+        #expect(report.blocking.map(\.id) == [.ollama])
+        #expect(!report.isSatisfied)
+    }
+
+    @Test("the copy is exact and points at the public setup steps, not a repo path")
+    func copy() {
+        #expect(DependencyID.webSearch.title == "Web search (optional)")
+        #expect(DependencyID.webSearch.blurb == "Lets the model look things up online. Needs a SearXNG on this Mac.")
+        let remedy = "Optional. Set up SearXNG with the steps at "
+            + "https://github.com/hey-sotto/sotto/tree/main/deploy/searxng, then check again."
+        #expect(DependencyID.webSearch.remedy == remedy)
+        let stripped = remedy.replacingOccurrences(
+            of: "https://github.com/hey-sotto/sotto/tree/main/deploy/searxng", with: ""
+        )
+        #expect(!stripped.contains("deploy/searxng"))
+    }
+
+    @Test("the spoken row reads the title, the status, what it is for and the remedy")
+    func accessibility() {
+        let missing = DependencyCheck(id: .webSearch, status: .missing, detail: "No SearXNG answered.")
+        #expect(missing.accessibilitySummary.hasPrefix("Web search (optional), optional, not set up."))
+        #expect(missing.accessibilitySummary.contains(DependencyID.webSearch.remedy))
+        let ready = DependencyCheck(id: .webSearch, status: .satisfied, detail: "http://fake-search.invalid:1")
+        #expect(ready.accessibilitySummary.contains("ready"))
+        let engine = DependencyCheck(id: .ollama, status: .missing, detail: "gone")
+        #expect(engine.accessibilitySummary.contains("missing"))
+        for id in DependencyID.allCases {
+            let spoken = DependencyCheck(id: id, status: .satisfied, detail: "ok").accessibilitySummary
+            #expect(spoken.contains(id.blurb), "\(id) must read its blurb")
         }
     }
 }

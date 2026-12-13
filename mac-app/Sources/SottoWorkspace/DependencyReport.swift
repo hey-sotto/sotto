@@ -14,6 +14,8 @@ public enum DependencyID: String, Sendable, CaseIterable, Identifiable {
     case sidecar
     /// At least one model pulled, so a turn has something to run on.
     case model
+    /// A local SearXNG, so the model can look things up online. Optional: never blocks.
+    case webSearch
 
     public var id: String {
         rawValue
@@ -26,6 +28,7 @@ public enum DependencyID: String, Sendable, CaseIterable, Identifiable {
         case .orchestrator: "Orchestrator"
         case .sidecar: "Transport (sidecar)"
         case .model: "A downloaded model"
+        case .webSearch: "Web search (optional)"
         }
     }
 
@@ -36,6 +39,7 @@ public enum DependencyID: String, Sendable, CaseIterable, Identifiable {
         case .orchestrator: "The brain: the agent loop, tools, and memory."
         case .sidecar: "The encrypted link your phone dials."
         case .model: "The weights every answer is generated from."
+        case .webSearch: "Lets the model look things up online. Needs a SearXNG on this Mac."
         }
     }
 
@@ -48,7 +52,15 @@ public enum DependencyID: String, Sendable, CaseIterable, Identifiable {
             "Reinstall sotto: this helper ships inside the app bundle."
         case .model:
             "Choose and download one in the next step."
+        case .webSearch:
+            "Optional. Set up SearXNG with the steps at "
+                + "https://github.com/hey-sotto/sotto/tree/main/deploy/searxng, then check again."
         }
+    }
+
+    /// Whether the appliance runs fine without it, so a miss is neutral rather than a failure.
+    public var isOptional: Bool {
+        self == .webSearch
     }
 
     /// The SF Symbol for the row.
@@ -58,6 +70,7 @@ public enum DependencyID: String, Sendable, CaseIterable, Identifiable {
         case .orchestrator: "brain"
         case .sidecar: "point.3.connected.trianglepath.dotted"
         case .model: "shippingbox"
+        case .webSearch: "magnifyingglass"
         }
     }
 }
@@ -102,6 +115,20 @@ public struct DependencyCheck: Sendable, Equatable, Identifiable {
         id.remedy
     }
 
+    /// What VoiceOver reads for the row: title, status, what the dependency is for, then the
+    /// detail and the remedy when something is off. The blurb is spoken because the row hides
+    /// its children from VoiceOver, and sighted users see it.
+    public var accessibilitySummary: String {
+        switch status {
+        case .satisfied:
+            "\(title), ready. \(id.blurb) \(detail)"
+        case .missing:
+            "\(title), \(id.isOptional ? "optional, not set up" : "missing"). \(id.blurb) \(detail) \(remedy)"
+        case .unknown:
+            "\(title), not checked yet. \(id.blurb) \(detail)"
+        }
+    }
+
     /// This check with the engine comparison attached.
     ///
     /// - Parameter engine: How the engine compares with the pin.
@@ -129,6 +156,8 @@ public struct DependencyReport: Sendable, Equatable {
 
     /// The dependencies known to be absent, which is what onboarding stops on.
     ///
+    /// A missing optional dependency (web search) never blocks either.
+    ///
     /// A missing model never blocks: the Model step after this one owns the download, and a
     /// fresh Ollama with no models is the normal first install.
     ///
@@ -136,11 +165,11 @@ public struct DependencyReport: Sendable, Equatable {
     /// not running yet, and refusing to move on would strand the operator on a check
     /// that only turns green after the fleet starts.
     public var blocking: [DependencyCheck] {
-        checks.filter { $0.status == .missing && $0.id != .model }
+        checks.filter { $0.status == .missing && $0.id != .model && !$0.id.isOptional }
     }
 
-    /// Whether every dependency is satisfied.
+    /// Whether every required dependency is satisfied. Optional ones are ignored.
     public var isSatisfied: Bool {
-        checks.allSatisfy { $0.status == .satisfied }
+        checks.allSatisfy { $0.id.isOptional || $0.status == .satisfied }
     }
 }

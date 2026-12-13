@@ -62,8 +62,10 @@ final class FakeToolPolicyService: ToolPolicyService, @unchecked Sendable {
     var writeFailure: Error?
 
     private(set) var writes: [(tool: String, enabled: Bool)] = []
+    private(set) var catalogReads = 0
 
     func catalog() async throws -> [ToolCatalogEntry] {
+        catalogReads += 1
         if let catalogFailure {
             throw catalogFailure
         }
@@ -128,7 +130,11 @@ final class FakeOnboardingStore: OnboardingStateStore, @unchecked Sendable {
 }
 
 /// Builds a catalog entry without a round trip.
-func makeToolEntry(_ name: String, risk: ToolRisk = .high) -> ToolCatalogEntry {
+func makeToolEntry(
+    _ name: String,
+    risk: ToolRisk = .high,
+    unavailableReason: String? = nil
+) -> ToolCatalogEntry {
     ToolCatalogEntry(
         name: name,
         displayName: name.replacingOccurrences(of: "_", with: " ").capitalized,
@@ -136,7 +142,8 @@ func makeToolEntry(_ name: String, risk: ToolRisk = .high) -> ToolCatalogEntry {
         risk: risk,
         executor: "phone",
         backedBy: "android.permission.SEND_SMS",
-        capability: name
+        capability: name,
+        unavailableReason: unavailableReason
     )
 }
 
@@ -153,4 +160,58 @@ func makePolicyEntry(
         row: row.map { .init(enabled: $0) },
         effective: effective
     )
+}
+
+/// A scripted `SearxngProbing`: a call counter, a settable answer, and a hook that runs
+/// while the probe is "in flight", so a test can race another call or a save against it.
+final class FakeSearxngProbe: SearxngProbing, @unchecked Sendable {
+    var result: URL?
+    var onDetect: (@MainActor @Sendable () async -> Void)?
+    private(set) var calls = 0
+
+    init(result: URL? = nil) {
+        self.result = result
+    }
+
+    func detect() async -> URL? {
+        calls += 1
+        await onDetect?()
+        return result
+    }
+}
+
+/// Holds a probe "in flight" until the test releases it, and counts how often it was entered.
+@MainActor
+final class ProbeGate {
+    private(set) var entered = 0
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    /// Called by the probe: suspends until `release()`.
+    func hold() async {
+        entered += 1
+        if released {
+            return
+        }
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func release() {
+        released = true
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+/// Polls `condition` on the main actor until it holds, failing the wait after ten seconds.
+@MainActor
+func waitUntil(_ condition: @MainActor () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !condition() {
+        if ContinuousClock.now > deadline {
+            return false
+        }
+        await Task.yield()
+    }
+    return true
 }

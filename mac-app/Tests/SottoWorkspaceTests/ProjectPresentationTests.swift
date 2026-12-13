@@ -67,6 +67,20 @@ struct ProjectPresentationTests {
         )
     }
 
+    @Test("the override editor says why a tool is off on this Mac, and only then")
+    func overrideRowNamesAnUnavailableTool() {
+        func entry(_ reason: String?) -> ToolCatalogEntry {
+            makeToolEntry("web_search", risk: .low, unavailableReason: reason)
+        }
+
+        #expect(
+            ToolOverrideRow.unavailableNote(entry("no_search_backend"))
+                == "Off on this Mac until a SearXNG URL is set in Settings and the orchestrator restarts."
+        )
+        #expect(ToolOverrideRow.unavailableNote(entry("other")) == "Not available on this Mac right now.")
+        #expect(ToolOverrideRow.unavailableNote(entry(nil)) == nil)
+    }
+
     @Test("an override state round-trips through its stored map value")
     func overrideStateRoundTrip() {
         for state in ToolOverrideState.allCases {

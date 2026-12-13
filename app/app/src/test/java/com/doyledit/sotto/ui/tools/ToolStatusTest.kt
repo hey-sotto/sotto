@@ -6,7 +6,9 @@ package com.doyledit.sotto.ui.tools
 import com.doyledit.sotto.tools.CatalogTool
 import com.doyledit.sotto.tools.control.Risk
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The permission line and the catalog notice on the Tools screen. */
@@ -39,5 +41,43 @@ class ToolStatusTest {
             catalogNotice(ToolsListState(loading = false, tools = tools, fromCache = true)),
         )
         assertNull(catalogNotice(ToolsListState(loading = false, tools = tools)))
+    }
+
+    private val searchGone = phone(null).copy(executor = "mac", unavailableReason = "no_search_backend")
+
+    @Test
+    fun unavailableNoteIsNullForAToolTheMacOffers() {
+        assertNull(unavailableNote(phone("sms")))
+    }
+
+    @Test
+    fun unavailableNoteSaysTheMacNeedsASearchServer() {
+        assertEquals(
+            "Off until your Mac has a search server. See Web search in sotto's settings on your Mac.",
+            unavailableNote(searchGone),
+        )
+    }
+
+    @Test
+    fun unavailableNoteIsGenericForAReasonThisBuildDoesNotKnow() {
+        assertEquals(
+            "Not available on your Mac right now.",
+            unavailableNote(searchGone.copy(unavailableReason = "something_new")),
+        )
+    }
+
+    @Test
+    fun anUnavailableToolShowsOffEvenWhenItsStoredToggleIsOn() {
+        val list = ToolsListState(tools = listOf(searchGone))
+        assertFalse(list.isOn(searchGone, stored = true))
+        assertEquals(unavailableNote(searchGone), list.unavailableNoteOf(searchGone))
+    }
+
+    @Test
+    fun anAvailableToolShowsItsStoredToggle() {
+        val list = ToolsListState(tools = listOf(phone("sms")))
+        assertTrue(list.isOn(phone("sms"), stored = true))
+        assertFalse(list.isOn(phone("sms"), stored = false))
+        assertNull(list.unavailableNoteOf(phone("sms")))
     }
 }
