@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.5] - 2026-12-13
+
+### Changed
+
+- feat(app): show the activity header from the start of a turn (#88) (@doyled-it)
+
 ## [0.46.4] - 2026-12-13
 
 ### Changed
