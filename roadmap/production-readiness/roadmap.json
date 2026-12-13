@@ -2413,7 +2413,7 @@
       "date": "2026-12-12",
       "author": "claude",
       "title": "Web search setup added (Version 16)",
-      "text": "The owner's phone showed the model saying it had no search tool. The mini's orchestrator had no SearXNG URL, because the Mac app's setting was blank and it rewrote the plist without the hand-added one. The mini is fixed by hand. #77 (web-search-setup) joins the install epic for v1.0 so a default install either has working web search or says it needs setup, and the first release waits on it."
+      "text": "The owner's phone showed the model saying it had no search tool. The mini's orchestrator had no SearXNG URL, because the Mac app's setting was blank and it rewrote the plist without the hand-added one. The mini is fixed by hand. With the owner's agreement, #77 (web-search-setup) joins the install epic for v1.0 so a default install either has working web search or says it needs setup, and the first release waits on it."
     }
   ],
   "agreed_by": "the owner",
