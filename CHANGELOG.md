@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.0] - 2026-12-13
+
+### Changed
+
+- feat: show a live, expandable list of what the agent did on each turn (#83) (@doyled-it)
+
 ## [0.45.14] - 2026-12-13
 
 ### Changed
