@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.45.11] - 2026-12-13
+
+### Changed
+
+- docs(roadmap): record the phone reconnect device check (Version 15) (#76) (@doyled-it)
+
 ## [0.45.10] - 2026-12-12
 
 ### Changed
