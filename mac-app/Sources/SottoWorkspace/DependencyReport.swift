@@ -115,15 +115,17 @@ public struct DependencyCheck: Sendable, Equatable, Identifiable {
         id.remedy
     }
 
-    /// What VoiceOver reads for the row: title, status, then the remedy when something is off.
+    /// What VoiceOver reads for the row: title, status, what the dependency is for, then the
+    /// detail and the remedy when something is off. The blurb is spoken because the row hides
+    /// its children from VoiceOver, and sighted users see it.
     public var accessibilitySummary: String {
         switch status {
         case .satisfied:
-            "\(title), ready. \(detail)"
+            "\(title), ready. \(id.blurb) \(detail)"
         case .missing:
-            "\(title), \(id.isOptional ? "optional, not set up" : "missing"). \(detail) \(remedy)"
+            "\(title), \(id.isOptional ? "optional, not set up" : "missing"). \(id.blurb) \(detail) \(remedy)"
         case .unknown:
-            "\(title), not checked yet. \(detail)"
+            "\(title), not checked yet. \(id.blurb) \(detail)"
         }
     }
 

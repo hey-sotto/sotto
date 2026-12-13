@@ -223,7 +223,7 @@ struct DependencyProbeWebSearchTests {
         #expect(!stripped.contains("deploy/searxng"))
     }
 
-    @Test("the spoken row reads the title, the status and the remedy")
+    @Test("the spoken row reads the title, the status, what it is for and the remedy")
     func accessibility() {
         let missing = DependencyCheck(id: .webSearch, status: .missing, detail: "No SearXNG answered.")
         #expect(missing.accessibilitySummary.hasPrefix("Web search (optional), optional, not set up."))
@@ -232,6 +232,10 @@ struct DependencyProbeWebSearchTests {
         #expect(ready.accessibilitySummary.contains("ready"))
         let engine = DependencyCheck(id: .ollama, status: .missing, detail: "gone")
         #expect(engine.accessibilitySummary.contains("missing"))
+        for id in DependencyID.allCases {
+            let spoken = DependencyCheck(id: id, status: .satisfied, detail: "ok").accessibilitySummary
+            #expect(spoken.contains(id.blurb), "\(id) must read its blurb")
+        }
     }
 }
 
