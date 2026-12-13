@@ -110,8 +110,7 @@ class ActivityTextTest {
     }
 
     @Test
-    fun servedOnlyHeaderStaysOnAnOnDeviceReplySoSettlingMovesNoText() {
-        assertTrue(hasHeader(listOf(served), live = false))
+    fun aSettledTurnWithAnyItemKeepsItsHeader() {
         assertTrue(hasHeader(listOf(served), live = false))
         assertTrue(hasHeader(listOf(search, served), live = false))
     }
