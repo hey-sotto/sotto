@@ -26,6 +26,7 @@ from orchestrator.fast_replies import render_duration, screen_request, template_
 from orchestrator.main import app, get_model_client
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
+    ActivityUpdate,
     AssistantTextDelta,
     ModelMessage,
     ToolCall,
@@ -331,6 +332,9 @@ async def test_plain_timer_request_replies_from_the_template_in_one_model_pass()
     ]
 
     assert len(client.calls) == 1
+    # The tool's activity items ride the stream ahead of the templated sentence.
+    assert [e.item.state for e in events if isinstance(e, ActivityUpdate)] == ["running", "done"]
+    events = [e for e in events if not isinstance(e, ActivityUpdate)]
     assert events[0] == AssistantTextDelta("Timer set for five minutes.")
     assert isinstance(events[-1], TurnCompleted)
     assert events[-1].finish_reason == "stop"

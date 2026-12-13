@@ -619,6 +619,8 @@ Notes:
 - Streaming is real: `AssistantTextDelta` is yielded as tokens arrive, before any tool handling, so TTS can start on the first sentence.
 - A turn that mixes server and client tool calls surfaces the client calls and ends; the app re-submits, and on the resumed request the server calls (now in history) are already resolved or will be re-driven. Keep tools single-executor per turn where possible; the loop handles the mixed case by prioritizing client surfacing.
 - Cancellation: if the consumer stops iterating (barge-in), the `async for` over `client.stream` is cancelled, which tears down the backend stream per Section 4.
+- Tool activity: around each dispatched call the loop yields `ActivityUpdate` items (`kind="tool"`, `id=tool_<round>_<index>`, the round being the model step and the index the call's position across the whole turn, the same key as `turn_tool_calls`). A `running` item goes out before the dispatch and the same id settles after it (`done` for `ok`, `skipped` with summary `Declined` for a human decline, else `failed`). The dispatch runs as a task, and when the channel reports a confirmation card (`on_confirm_wait`) the loop yields the same id `running` with the label `Waiting for your confirmation` while the dispatch is still pending. A call reused from the ledger on a rerun yields one settled `done` item, never a running one, and is not dispatched. An unknown tool and an invalid-argument call yield one `failed` item. The template fast-reply exit yields its call's items the same way. Items are timed by an injectable `clock` (default `time.time`).
+- Activity emission never delays a content delta and never awaits the client. If the consumer closes the generator while a dispatch is pending, the dispatch task is cancelled and awaited before the generator exits.
 
 ### 8.2 Wire format the FastAPI surface emits
 
@@ -635,6 +637,8 @@ data: {"id":"chatcmpl-abc","object":"chat.completion.chunk","created":1719446400
 ```
 data: {"id":"chatcmpl-abc","object":"chat.completion.chunk","created":1719446400,"model":"gemma4:26b","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"send_sms","arguments":"{\"to\":\"+15551234567\",\"body\":\"running late\"}"}}]},"finish_reason":null}]}
 ```
+
+`ActivityUpdate` is not an OpenAI chunk. `sse.py` frames it as an out-of-band `data: {"object":"sotto.activity","item":{...}}` event, and a client that does not know the object ignores it.
 
 `TurnCompleted` to the final chunk and sentinel:
 
