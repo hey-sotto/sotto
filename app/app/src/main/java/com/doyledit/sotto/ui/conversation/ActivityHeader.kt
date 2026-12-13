@@ -71,9 +71,9 @@ internal fun ActivityHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!hasHeader(items, servedOnDevice = false, live = live)) return
+    if (!hasHeader(items, live = live)) return
     // A settled turn answered by the phone alone has only the served item; its label is the line.
-    val line = headerLine(items, live).ifEmpty { if (live) "" else servedLine(items).orEmpty() }
+    val line = headerLine(items, live).ifEmpty { servedLine(items).orEmpty() }
     val failed = failedCount(items)
     val suffix = if (live) null else settledSuffix(items)
     Column(modifier = modifier.fillMaxWidth()) {

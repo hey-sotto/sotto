@@ -102,19 +102,38 @@ class ActivityTextTest {
 
     @Test
     fun noItemsMeansNoHeader() {
-        assertEquals("", headerLine(emptyList(), live = true))
         assertEquals("", headerLine(emptyList(), live = false))
         assertNull(servedLine(emptyList()))
         assertEquals(0, failedCount(emptyList()))
-        assertFalse(hasHeader(emptyList(), servedOnDevice = false, live = false))
-        assertTrue(hasHeader(listOf(served), servedOnDevice = false, live = false))
+        assertFalse(hasHeader(emptyList(), live = false))
+        assertTrue(hasHeader(listOf(served), live = false))
     }
 
     @Test
-    fun servedOnlyHeaderIsHiddenWhenTheOnDeviceLabelAlreadySaysIt() {
-        assertTrue(hasHeader(listOf(served), servedOnDevice = false, live = false))
-        assertFalse(hasHeader(listOf(served), servedOnDevice = true, live = false))
-        assertTrue(hasHeader(listOf(search, served), servedOnDevice = true, live = false))
+    fun servedOnlyHeaderStaysOnAnOnDeviceReplySoSettlingMovesNoText() {
+        assertTrue(hasHeader(listOf(served), live = false))
+        assertTrue(hasHeader(listOf(served), live = false))
+        assertTrue(hasHeader(listOf(search, served), live = false))
+    }
+
+    @Test
+    fun aStreamingTurnShowsALiveWorkingHeaderBeforeAnyStep() {
+        assertTrue(hasHeader(emptyList(), live = true))
+        assertEquals("Working...", headerLine(emptyList(), live = true))
+        assertEquals("Working...", headerLine(listOf(served), live = true))
+    }
+
+    @Test
+    fun theFirstStepReplacesTheWorkingLine() {
+        assertEquals(search.label, headerLine(listOf(served, search), live = true))
+        assertEquals("Working...", headerLine(listOf(served), live = true))
+    }
+
+    @Test
+    fun aSettledPlainTurnShowsTheServedLineNotWorking() {
+        assertEquals("", headerLine(listOf(served), live = false))
+        assertEquals(served.label, servedLine(listOf(served)))
+        assertTrue(hasHeader(listOf(served), live = false))
     }
 
     @Test
@@ -137,13 +156,11 @@ class ActivityTextTest {
     ) = item("tool_${n}_0", "Searched the web for q$n", state).copy(tool = "web_search")
 
     @Test
-    fun liveTurnHidesTheServedRowAndHeader() {
+    fun liveTurnHidesTheServedRow() {
         val items = listOf(served)
         assertEquals(emptyList<ActivityItem>(), visibleRows(items, live = true))
-        assertFalse(hasHeader(items, servedOnDevice = false, live = true))
         assertFalse(hasStep(items))
-        assertEquals("", headerLine(items, live = true))
-        assertTrue(hasHeader(listOf(search, served), servedOnDevice = false, live = true))
+        assertTrue(hasHeader(listOf(search, served), live = true))
         assertTrue(hasStep(listOf(served, search)))
     }
 
