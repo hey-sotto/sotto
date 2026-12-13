@@ -247,7 +247,7 @@ Only the first turn titles a chat: a chat that has a title (given at creation or
 
 ### 7.7 Voice turns and retries: `X-Sotto-Voice` and `X-Sotto-Turn-Id`
 
-Optional request headers mark a turn the phone's voice mode sends, or ask for reasoning on a typed one. Neither grants anything: tool enablement, confirmation policy, and the peer check are the same with or without them.
+Optional request headers mark a turn the phone's voice mode sends, or ask for reasoning on a typed one. None of them grants anything: tool enablement, confirmation policy, and the peer check are the same with or without them.
 
 | Header | Meaning |
 | --- | --- |
