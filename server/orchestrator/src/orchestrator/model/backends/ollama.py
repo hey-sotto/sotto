@@ -31,6 +31,7 @@ from orchestrator.model.types import (
     ModelMessage,
     ModelRequest,
     TextDelta,
+    ThinkingDelta,
     ToolCall,
     ToolCallEmitted,
 )
@@ -107,11 +108,12 @@ def _serialize_message(message: ModelMessage) -> dict[str, Any]:
 
 
 def _build_body(request: ModelRequest) -> dict[str, Any]:
-    """Build the native ``/api/chat`` request body, thinking disabled.
+    """Build the native ``/api/chat`` request body.
 
-    ``think: false`` is the whole point of using the native endpoint: it keeps
-    time-to-first-token in the voice budget by skipping Gemma 4's reasoning phase
-    (docs/benchmarks/model-tiers.md). Sampling knobs move under ``options`` in the
+    ``think`` follows the request and is false by default: that is the whole point
+    of using the native endpoint, since it keeps time-to-first-token in the voice
+    budget by skipping Gemma 4's reasoning phase (docs/benchmarks/model-tiers.md).
+    Sampling knobs move under ``options`` in the
     native schema.
     """
     options: dict[str, Any] = {"temperature": request.temperature, "top_p": request.top_p}
@@ -124,7 +126,7 @@ def _build_body(request: ModelRequest) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": request.model,
         "messages": [_serialize_message(m) for m in request.messages],
-        "think": False,
+        "think": request.think,
         "stream": True,
         "options": options,
     }
@@ -289,7 +291,10 @@ class OllamaModelClient:
         return f"{self._base_url}{path}"
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
-        """Stream a completion over native ``/api/chat``, thinking disabled.
+        """Stream a completion over native ``/api/chat``.
+
+        Thinking is off unless ``request.think`` is set; then reasoning arrives as
+        ThinkingDelta events ahead of the reply text.
 
         Always terminates in exactly one Completed event. Any backend failure
         (non-2xx, transport error, malformed chunk, an ``error`` chunk, or a tool
@@ -303,7 +308,7 @@ class OllamaModelClient:
             request: The completion request.
 
         Yields:
-            TextDelta and ToolCallEmitted events, then one Completed.
+            ThinkingDelta, TextDelta and ToolCallEmitted events, then one Completed.
         """
         usage = Usage()
         # A well-formed native stream ends with a ``done: true`` chunk. Its absence
@@ -334,6 +339,9 @@ class OllamaModelClient:
                         return
 
                     message = data.get("message") or {}
+                    thinking = message.get("thinking")
+                    if thinking:
+                        yield ThinkingDelta(thinking)
                     content = message.get("content")
                     if content:
                         yield TextDelta(content)

@@ -86,6 +86,17 @@ class ToolSpec:
 
 
 @dataclass(slots=True)
+class ThinkingDelta:
+    """A fragment of the model's reasoning, never part of the reply text.
+
+    Arguments:
+        text: One reasoning fragment; concatenation yields the full reasoning.
+    """
+
+    text: str
+
+
+@dataclass(slots=True)
 class TextDelta:
     """A run of generated text. Concatenation yields the full content.
 
@@ -120,7 +131,7 @@ class Completed:
     usage: Usage = field(default_factory=Usage)
 
 
-type ModelEvent = TextDelta | ToolCallEmitted | Completed
+type ModelEvent = ThinkingDelta | TextDelta | ToolCallEmitted | Completed
 
 
 @dataclass(slots=True)
@@ -139,6 +150,9 @@ class ModelRequest:
         expect_cold: True when the caller expects the backend to read the whole
             prompt without its cache (the prompt-cache anchor), so the backend does
             not log the read as a cold prompt.
+        think: True asks the backend to reason before answering and to stream the
+            reasoning as ThinkingDelta events. Off by default, since reasoning
+            delays the first spoken word by seconds.
     """
 
     model: str
@@ -150,6 +164,7 @@ class ModelRequest:
     stop: list[str] = field(default_factory=list)
     seed: int | None = None
     expect_cold: bool = False
+    think: bool = False
 
 
 @dataclass(slots=True)

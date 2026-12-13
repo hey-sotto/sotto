@@ -22,6 +22,7 @@ from orchestrator.model.types import (
     ModelEvent,
     ModelRequest,
     TextDelta,
+    ThinkingDelta,
     ToolCall,
     ToolCallEmitted,
 )
@@ -33,6 +34,8 @@ class ScriptedStep:
     """One scripted model turn: what stream() yields on the next call.
 
     Arguments:
+        thinking: Emitted as one or more ThinkingDelta before any text or tool
+            call, split by chunk_size.
         text: Emitted as one or more TextDelta, split by chunk_size.
         tool_calls: Emitted as ToolCallEmitted after the text.
         finish_reason: The terminal finish reason.
@@ -40,6 +43,7 @@ class ScriptedStep:
         chunk_size: Characters per TextDelta, to exercise streaming.
     """
 
+    thinking: str = ""
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: Literal["stop", "tool_calls", "length", "error"] = "stop"
@@ -84,6 +88,8 @@ class ScriptedModelClient:
         """Yield the next scripted step as normalized events."""
         self.calls.append(request)
         step = self._next(request)
+        for i in range(0, len(step.thinking), step.chunk_size):
+            yield ThinkingDelta(step.thinking[i : i + step.chunk_size])
         for i in range(0, len(step.text), step.chunk_size):
             yield TextDelta(step.text[i : i + step.chunk_size])
         for call in step.tool_calls:
