@@ -81,6 +81,7 @@ from orchestrator.tools import (
     is_phone_tool,
     is_registered_tool,
     is_withheld,
+    unavailable_reason,
 )
 
 router = APIRouter(prefix="/v1", tags=["projects", "chats", "messages"])
@@ -1373,9 +1374,13 @@ def list_tools() -> ToolCatalog:
     live registry and so is omitted, keeping a toggle off the screen for something
     that could only answer ``unavailable`` (section 6.3).
 
+    Each entry carries ``unavailable_reason``: null when this Mac can run the tool,
+    else a machine code (``no_search_backend`` for ``web_search`` with no backend).
+
     Returns:
         The live registry in declaration order, without the callable JSON Schema.
     """
+    web_search_configured = load_tools_config().searxng_url is not None
     return ToolCatalog(
         tools=[
             ToolCatalogEntry(
@@ -1386,6 +1391,9 @@ def list_tools() -> ToolCatalog:
                 executor=descriptor.executor,
                 backed_by=descriptor.backed_by,
                 capability=descriptor.capability,
+                unavailable_reason=unavailable_reason(
+                    descriptor, web_search_configured=web_search_configured
+                ),
             )
             for descriptor in TOOL_REGISTRY
         ]

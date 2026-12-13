@@ -145,7 +145,8 @@ word. Rules (agent-loop.md 7.1, 7.3):
 
 ### Web search
 
-`SearxngBackend` (`search.py`) needs `SOTTO_SEARXNG_URL` (empty withholds `web_search`). A weather
+`SearxngBackend` (`search.py`) needs `SOTTO_SEARXNG_URL` (empty withholds `web_search`, and `GET /v1/tools` then reports
+`unavailable_reason: "no_search_backend"` for it, derived from `is_withheld` via `unavailable_reason`). A weather
 question also queries `engines=openmeteo` with just the place (only a bare name geocodes,
 `weather_candidates`). SearXNG stamps forecast hours in naive local time, so compose pins `TZ=UTC`.
 
