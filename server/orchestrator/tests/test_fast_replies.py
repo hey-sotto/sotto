@@ -12,6 +12,7 @@ not a plain success must make two.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 import httpx
@@ -284,6 +285,7 @@ class _Dispatcher:
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         self.seen.append(call)
         return self._result
@@ -474,6 +476,7 @@ async def test_two_calls_in_one_step_take_the_second_model_pass() -> None:
             *,
             requires_confirmation: bool,
             peer_id: str | None = None,
+            on_confirm_wait: Callable[[], None] | None = None,
         ) -> ToolResult:
             return _TIMER_OK if call.name == "set_timer" else _ok({"on": True})
 
@@ -505,6 +508,7 @@ async def test_second_step_call_after_an_uncovered_first_step_uses_the_model() -
             *,
             requires_confirmation: bool,
             peer_id: str | None = None,
+            on_confirm_wait: Callable[[], None] | None = None,
         ) -> ToolResult:
             return _TIMER_OK if call.name == "set_timer" else _ok({"events": []})
 

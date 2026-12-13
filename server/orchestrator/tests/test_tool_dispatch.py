@@ -13,6 +13,7 @@ legacy single-step behavior (no dispatcher) keeps its own coverage in
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
 from orchestrator.audit import InMemoryAuditLog
@@ -74,6 +75,7 @@ class RecordingDispatcher:
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Record the call and return the canned result for its name."""
         self.seen.append((call, requires_confirmation))

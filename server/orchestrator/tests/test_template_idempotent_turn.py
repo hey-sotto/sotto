@@ -10,7 +10,7 @@ stores one reply and never runs the tool again.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import httpx
 import pytest
@@ -34,7 +34,13 @@ class _Dispatcher:
         self.calls: list[str] = []
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool, peer_id: str | None
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         self.calls.append(call.name)
         return ToolResult(status="ok", output=dict(_OUTPUT))

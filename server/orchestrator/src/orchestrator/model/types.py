@@ -12,7 +12,7 @@ never depends on a concrete backend.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol
@@ -405,6 +405,7 @@ class ToolDispatcher(Protocol):
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Execute one tool call and return its terminal result.
 
@@ -416,6 +417,10 @@ class ToolDispatcher(Protocol):
             peer_id: The verified peer id of the phone that drove the turn, so a
                 client tool runs on that phone and no other; None when the turn
                 named no phone.
+            on_confirm_wait: Called at most once, synchronously and without blocking,
+                when the phone raises the first confirmation card for this call, so
+                the loop can show that the turn is waiting on a person. A channel that
+                never asks for confirmation (and a server tool) never calls it.
 
         Returns:
             The terminal :class:`ToolResult` for the call.

@@ -289,6 +289,109 @@ async def test_confirm_request_extends_past_the_tool_timeout() -> None:
     await channel.aclose()
 
 
+async def test_invoke_calls_on_confirm_wait_once_when_confirm_request_arrives() -> None:
+    stream = FakeControlStream()
+    channel = await _channel(stream, tool_timeout=0.05, human_timeout=2.0)
+    waits: list[int] = []
+    call = ToolCall(id="call_w", name="send_sms", arguments={})
+    task = asyncio.create_task(
+        channel.invoke(
+            call,
+            _spec("send_sms", risk="high"),
+            requires_confirmation=True,
+            on_confirm_wait=lambda: waits.append(1),
+        )
+    )
+    invoke = await _next_invoke(stream)
+    turn_id = invoke["turn_id"]
+    assert waits == []
+    for _ in range(2):
+        stream.push(
+            {
+                "type": "tool.confirm_request",
+                "turn_id": turn_id,
+                "invocation_id": "call_w",
+                "prompt": "?",
+            }
+        )
+    await _wait_for(lambda: bool(waits), "the confirm wait callback")
+    await asyncio.sleep(0.05)
+    assert waits == [1]
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": turn_id,
+            "invocation_id": "call_w",
+            "status": "ok",
+            "output": {},
+            "error": None,
+        }
+    )
+    assert (await asyncio.wait_for(task, 1.0)).status == "ok"
+    await channel.aclose()
+
+
+async def test_invoke_without_confirmation_never_calls_on_confirm_wait() -> None:
+    stream = FakeControlStream()
+    channel = await _channel(stream)
+    waits: list[int] = []
+    call = ToolCall(id="call_n", name="get_battery", arguments={})
+    task = asyncio.create_task(
+        channel.invoke(
+            call,
+            _spec("get_battery"),
+            requires_confirmation=False,
+            on_confirm_wait=lambda: waits.append(1),
+        )
+    )
+    invoke = await _next_invoke(stream)
+    stream.push(_ok_result(invoke))
+    assert (await asyncio.wait_for(task, 1.0)).status == "ok"
+    assert waits == []
+    await channel.aclose()
+
+
+async def test_a_raising_on_confirm_wait_does_not_break_the_reader() -> None:
+    stream = FakeControlStream()
+    channel = await _channel(stream, tool_timeout=0.05, human_timeout=2.0)
+
+    def boom() -> None:
+        raise RuntimeError("boom")
+
+    call = ToolCall(id="call_b", name="send_sms", arguments={})
+    task = asyncio.create_task(
+        channel.invoke(
+            call,
+            _spec("send_sms", risk="high"),
+            requires_confirmation=True,
+            on_confirm_wait=boom,
+        )
+    )
+    invoke = await _next_invoke(stream)
+    turn_id = invoke["turn_id"]
+    stream.push(
+        {
+            "type": "tool.confirm_request",
+            "turn_id": turn_id,
+            "invocation_id": "call_b",
+            "prompt": "?",
+        }
+    )
+    await asyncio.sleep(0.1)
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": turn_id,
+            "invocation_id": "call_b",
+            "status": "ok",
+            "output": {},
+            "error": None,
+        }
+    )
+    assert (await asyncio.wait_for(task, 1.0)).status == "ok"
+    await channel.aclose()
+
+
 async def test_unavailable_when_no_stream_attaches() -> None:
     attacher = ScriptedAttacher(*(ConnectionError("no phone") for _ in range(50)))
     channel = SidecarControlChannel(

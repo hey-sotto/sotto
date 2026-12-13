@@ -49,6 +49,7 @@ class ToolChannel(Protocol):
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Round-trip one client tool call to the phone and return its result.
 
@@ -59,6 +60,10 @@ class ToolChannel(Protocol):
                 recorded human approval before it runs.
             peer_id: The verified peer id of the phone that drove the turn. The call
                 runs on that phone only; None means the turn named no phone.
+            on_confirm_wait: Called at most once, synchronously and without blocking,
+                when the phone raises the first confirmation card for this call, so
+                the loop can show that the turn is waiting on a person. A channel that
+                never asks for confirmation (and a server tool) never calls it.
 
         Returns:
             The terminal :class:`ToolResult` the phone reported.
@@ -97,6 +102,7 @@ class SidecarToolDispatcher:
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Dispatch one tool call to its executor and return the terminal result.
 
@@ -107,6 +113,10 @@ class SidecarToolDispatcher:
                 approval before it runs, as resolved by the orchestrator.
             peer_id: The verified peer id of the phone that drove the turn, passed to
                 the channel so a client tool runs on that phone.
+            on_confirm_wait: Called at most once, synchronously and without blocking,
+                when the phone raises the first confirmation card for this call, so
+                the loop can show that the turn is waiting on a person. A channel that
+                never asks for confirmation (and a server tool, which ignores it) never calls it.
 
         Returns:
             The terminal :class:`ToolResult`, ``unavailable`` when the tool has no
@@ -133,5 +143,9 @@ class SidecarToolDispatcher:
                 },
             )
         return await self._channel.invoke(
-            call, spec, requires_confirmation=requires_confirmation, peer_id=peer_id
+            call,
+            spec,
+            requires_confirmation=requires_confirmation,
+            peer_id=peer_id,
+            on_confirm_wait=on_confirm_wait,
         )
