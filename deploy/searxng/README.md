@@ -44,8 +44,14 @@ curl -s 'http://127.0.0.1:8888/search?q=Lisbon&format=json&engines=openmeteo' | 
 
 Then point the orchestrator at it. In `deploy/mac-mini/sotto-mini.env` set
 `SOTTO_SEARXNG_URL=http://127.0.0.1:8888` and re-run `deploy/mac-mini/install.sh`
-(or, in the Mac app, fill the Settings "SearXNG URL" field). Ask the phone "what is
+(or, in the Mac app, fill the "Web search (SearXNG URL)" setting). Ask the phone "what is
 the weather in Lisbon today" to confirm the end to end path.
+
+The Mac app also looks for this instance on `127.0.0.1:8888`. When its "Web search
+(SearXNG URL)" setting is empty and a search answers there, the app fills the setting in.
+A URL already set is kept. Restart the orchestrator (Services > Orchestrator) afterward so
+it picks the URL up. If you set `SOTTO_SEARXNG_URL` in the plist by hand, also set the app's
+Web search setting, or the next plist write drops it.
 
 ## How weather works
 
