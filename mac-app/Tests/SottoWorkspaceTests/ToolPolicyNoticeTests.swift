@@ -18,33 +18,71 @@ struct ToolPolicyNoticeTests {
         code: nil
     )
 
-    @Test("a web search switch that is on but withheld says it needs a SearXNG URL")
-    func withheldWebSearchNamesTheMissingURL() async {
+    private func loadedModel(
+        reason: String?,
+        toggleOn: Bool,
+        searxngURL: String = "",
+        tool: String = "web_search"
+    ) async -> SettingsModel {
         let tools = FakeToolPolicyService()
-        tools.catalog = [makeToolEntry("web_search", risk: .low), makeToolEntry("get_battery", risk: .low)]
+        tools.catalog = [
+            makeToolEntry(tool, risk: .low, unavailableReason: reason),
+            makeToolEntry("get_battery", risk: .low),
+        ]
         tools.policy = [
-            makePolicyEntry("web_search", row: true, effective: false),
+            makePolicyEntry(tool, row: toggleOn, effective: false),
             makePolicyEntry("get_battery", row: true, effective: true),
         ]
-        let model = SettingsModel(store: FakeSettingsStore(), applier: FakeSettingsApplier(), tools: tools)
-
+        var settings = SottoSettings()
+        settings.searxngURL = searxngURL
+        let model = SettingsModel(
+            store: FakeSettingsStore(settings: settings),
+            applier: FakeSettingsApplier(),
+            tools: tools
+        )
         await model.loadTools()
+        return model
+    }
 
-        #expect(model.isToolEnabled("web_search"))
+    @Test("web search with no backend says it needs a SearXNG URL while the toggle is on")
+    func noBackendNoteWhenOn() async {
+        let model = await loadedModel(reason: "no_search_backend", toggleOn: true)
+
         #expect(model.toolNote("web_search") == "needs a SearXNG URL")
         #expect(model.toolNote("get_battery") == nil)
     }
 
-    @Test("a web search switch that is in effect carries no note")
-    func effectiveWebSearchHasNoNote() async {
-        let tools = FakeToolPolicyService()
-        tools.catalog = [makeToolEntry("web_search", risk: .low)]
-        tools.policy = [makePolicyEntry("web_search", row: true, effective: true)]
-        let model = SettingsModel(store: FakeSettingsStore(), applier: FakeSettingsApplier(), tools: tools)
+    @Test("web search with no backend says it needs a SearXNG URL while the toggle is off")
+    func noBackendNoteWhenOff() async {
+        let model = await loadedModel(reason: "no_search_backend", toggleOn: false)
 
-        await model.loadTools()
+        #expect(model.toolNote("web_search") == "needs a SearXNG URL")
+    }
+
+    @Test("a saved URL the running brain has not picked up says to restart the orchestrator")
+    func savedURLSaysRestart() async {
+        let model = await loadedModel(
+            reason: "no_search_backend",
+            toggleOn: true,
+            searxngURL: "http://127.0.0.1:8888"
+        )
+
+        #expect(model.toolNote("web_search") == "saved, restart the orchestrator in Services to turn it on")
+    }
+
+    @Test("an unknown reason code gets the generic wording")
+    func unknownReasonIsGeneric() async {
+        let model = await loadedModel(reason: "future_reason", toggleOn: true)
+
+        #expect(model.toolNote("web_search") == "not available on this Mac right now")
+    }
+
+    @Test("a tool with no reason carries no note, whatever its policy says")
+    func nilReasonHasNoNote() async {
+        let model = await loadedModel(reason: nil, toggleOn: true)
 
         #expect(model.toolNote("web_search") == nil)
+        #expect(model.toolNote("ghost_tool") == nil)
     }
 
     @Test("Settings tells the owner the brain is older when it has no policy route")

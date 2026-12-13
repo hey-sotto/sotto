@@ -270,17 +270,22 @@ public final class SettingsModel: ObservableObject {
         await refreshPolicy(from: toolPolicy)
     }
 
-    /// A short reason a switch that is on is not in effect, or nil when nothing needs
-    /// saying. Today that is `web_search` stored on while no SearXNG URL is configured:
-    /// the orchestrator withholds it, so the toggle alone would promise a search that
-    /// cannot happen.
+    /// A short reason the Mac cannot run a tool right now, or nil when nothing needs
+    /// saying. It follows the catalog's `unavailable_reason`, so it shows whether the
+    /// switch is on or off. `web_search` with no backend says it needs a SearXNG URL, or,
+    /// once one is saved, that the running orchestrator must restart to pick it up.
     ///
     /// - Parameter name: The tool's registry name.
     public func toolNote(_ name: String) -> String? {
-        guard name == "web_search", let entry = policy[name], entry.row?.enabled == true, !entry.effective else {
+        guard let reason = tools.first(where: { $0.name == name })?.unavailableReason else {
             return nil
         }
-        return "needs a SearXNG URL"
+        guard reason == "no_search_backend" else {
+            return "not available on this Mac right now"
+        }
+        return saved.searxngURL.isEmpty
+            ? "needs a SearXNG URL"
+            : "saved, restart the orchestrator in Services to turn it on"
     }
 
     private func refreshPolicy(from toolPolicy: ToolPolicyService) async {

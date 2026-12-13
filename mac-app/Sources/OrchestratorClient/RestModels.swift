@@ -197,6 +197,10 @@ public struct ToolCatalogEntry: Sendable, Decodable, Identifiable, Equatable {
     public let backedBy: String
     /// The capability key the phone reports as granted, or nil for a Mac-side tool.
     public let capability: String?
+    /// Why this Mac cannot run the tool right now, or nil when it can. Any non-nil value
+    /// means unavailable; `no_search_backend` is `web_search` with no SearXNG URL set
+    /// (tools.md section 4.5). An unrecognized code still means unavailable.
+    public let unavailableReason: String?
 
     /// The registry name is the identity, so a list renders without a synthetic id.
     public var id: String {
@@ -212,7 +216,8 @@ public struct ToolCatalogEntry: Sendable, Decodable, Identifiable, Equatable {
         risk: ToolRisk,
         executor: String,
         backedBy: String,
-        capability: String?
+        capability: String?,
+        unavailableReason: String? = nil
     ) {
         self.name = name
         self.displayName = displayName
@@ -221,6 +226,7 @@ public struct ToolCatalogEntry: Sendable, Decodable, Identifiable, Equatable {
         self.executor = executor
         self.backedBy = backedBy
         self.capability = capability
+        self.unavailableReason = unavailableReason
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -231,6 +237,7 @@ public struct ToolCatalogEntry: Sendable, Decodable, Identifiable, Equatable {
         case executor
         case backedBy = "backed_by"
         case capability
+        case unavailableReason = "unavailable_reason"
     }
 }
 

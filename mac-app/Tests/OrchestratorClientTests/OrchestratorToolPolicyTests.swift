@@ -152,4 +152,25 @@ final class OrchestratorToolPolicyTests: XCTestCase {
             XCTAssertEqual(code, "not_found")
         }
     }
+
+    private func decodeEntry(extra: String) throws -> ToolCatalogEntry {
+        let json = """
+        {"name":"web_search","display_name":"Web search","description":"d","risk":"low",
+        "executor":"mac","backed_by":"server","capability":null\(extra)}
+        """
+        return try JSONDecoder().decode(ToolCatalogEntry.self, from: Data(json.utf8))
+    }
+
+    func testCatalogEntryDecodesUnavailableReason() throws {
+        let entry = try decodeEntry(extra: #","unavailable_reason":"no_search_backend""#)
+        XCTAssertEqual(entry.unavailableReason, "no_search_backend")
+    }
+
+    func testCatalogEntryDecodesNullUnavailableReason() throws {
+        XCTAssertNil(try decodeEntry(extra: #","unavailable_reason":null"#).unavailableReason)
+    }
+
+    func testCatalogEntryDecodesWithoutUnavailableReason() throws {
+        XCTAssertNil(try decodeEntry(extra: "").unavailableReason)
+    }
 }

@@ -36,6 +36,12 @@ struct ToolOverrideRow: View {
                         .foregroundStyle(SottoColor.slateDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let note = ToolOverrideRow.unavailableNote(tool) {
+                    Text(note)
+                        .font(SottoFont.body(size: 10))
+                        .foregroundStyle(SottoColor.slateDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 8)
             Picker(
@@ -56,6 +62,15 @@ struct ToolOverrideRow: View {
 
     /// The line under a phone tool's row: why it has no On segment.
     static let phoneToolNote = "Phone tools follow the phone's setting; a project can only turn them off."
+
+    /// The line under a tool this Mac cannot run right now, or nil when it can.
+    static func unavailableNote(_ tool: ToolCatalogEntry) -> String? {
+        switch tool.unavailableReason {
+        case nil: nil
+        case "no_search_backend": "Off on this Mac until a SearXNG URL is set in Settings."
+        default: "Not available on this Mac right now."
+        }
+    }
 
     /// The design's three risk dots (`docs/specs/tools.md` section 5): teal, amber, coral.
     ///

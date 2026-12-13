@@ -146,16 +146,16 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - `SettingsPane` renders in the workspace and in the Cmd-, scene from one model, so they cannot
   drift. Edit only knobs with a published contract in config-and-secrets.md section 4: a field no
   service reads is a switch that silently does nothing. No model-tag field (Models owns it).
-- **Empty means unset**: an empty relay leaves the variable out of the spec.
-- Values reach the fleet through `ServiceConfiguration` and `ServiceSpec.defaults(configuration:)`
-  plus `Supervisor.reconfigure(specs:)`; a save lands at each service's next start.
-- The sidecar's `SOTTO_SIDECAR_BACKEND` must track the orchestrator port, or peer streams are
-  bridged to a closed port while every local health check reads green.
-- `ServiceConfiguration` decodes with `decodeIfPresent` so older saved configs load (tools on).
-- Tool toggles write through to `PUT /v1/tools/policy` at once, then re-read
-  `GET /v1/tools/policy`, so the pane shows the store, not an echo. A `404` shows "the brain is
-  older than this app" instead of all-off toggles. `SOTTO_SEARXNG_URL` empty means no
-  `web_search`; an enabled-but-withheld switch says "needs a SearXNG URL".
+- **Empty means unset**: an empty relay leaves the variable out of the spec. Values reach the
+  fleet via `ServiceConfiguration`, `ServiceSpec.defaults(configuration:)` and
+  `Supervisor.reconfigure(specs:)` at the next start; `decodeIfPresent` keeps old configs loading.
+- `SOTTO_SIDECAR_BACKEND` must track the orchestrator port, or peer streams reach a closed port
+  while every local health check reads green.
+- Tool toggles write through to `PUT /v1/tools/policy`, then re-read `GET /v1/tools/policy`, so
+  the pane shows the store, not an echo. A `404` shows "the brain is older than this app" instead
+  of all-off toggles. The note comes from the catalog's `unavailable_reason`, on or off: "needs a
+  SearXNG URL", or once saved "saved, restart the orchestrator in Services to turn it on". The
+  override editor shows it too.
 - First run is a sheet (`welcome, dependencies, model, launch, pairing, ready`) whose dependency
   check resolves helpers with `ExecutableLocator`, the same trusted-directory rule the runner
   launches by (bundle, Homebrew, system directories, and the official app's

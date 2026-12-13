@@ -128,7 +128,11 @@ final class FakeOnboardingStore: OnboardingStateStore, @unchecked Sendable {
 }
 
 /// Builds a catalog entry without a round trip.
-func makeToolEntry(_ name: String, risk: ToolRisk = .high) -> ToolCatalogEntry {
+func makeToolEntry(
+    _ name: String,
+    risk: ToolRisk = .high,
+    unavailableReason: String? = nil
+) -> ToolCatalogEntry {
     ToolCatalogEntry(
         name: name,
         displayName: name.replacingOccurrences(of: "_", with: " ").capitalized,
@@ -136,7 +140,8 @@ func makeToolEntry(_ name: String, risk: ToolRisk = .high) -> ToolCatalogEntry {
         risk: risk,
         executor: "phone",
         backedBy: "android.permission.SEND_SMS",
-        capability: name
+        capability: name,
+        unavailableReason: unavailableReason
     )
 }
 

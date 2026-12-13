@@ -129,9 +129,11 @@ public struct SettingsPane: View {
                 set: model.setToolsEnabled
             )
             textRow(
-                "SearXNG URL",
+                "Web search (SearXNG URL)",
                 field: .searxngURL,
                 placeholder: "no web search",
+                help: "Web search needs a SearXNG on this Mac. "
+                    + "Setup steps: github.com/hey-sotto/sotto/tree/main/deploy/searxng",
                 value: $model.draft.searxngURL
             )
             if let notice = model.toolsNotice {
