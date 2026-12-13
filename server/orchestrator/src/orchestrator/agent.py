@@ -38,7 +38,7 @@ from typing import Any, Literal, Protocol
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
-from orchestrator.activity import make_item, tool_item_id
+from orchestrator.activity import context_items, make_item, think_item_id, tool_item_id
 from orchestrator.audit import AuditLog, ToolInvocation
 from orchestrator.fast_replies import screen_request, template_reply
 from orchestrator.model.types import (
@@ -51,6 +51,7 @@ from orchestrator.model.types import (
     ModelRequest,
     RiskTier,
     TextDelta,
+    ThinkingDelta,
     ToolCall,
     ToolCallEmitted,
     ToolDispatcher,
@@ -523,6 +524,64 @@ class ToolLedger(Protocol):
         ...
 
 
+class _Thinking:
+    """Tracks one round's reasoning as a ``think_<round>`` activity item."""
+
+    def __init__(self, round: int, clock: Callable[[], float]) -> None:
+        self._round = round
+        self._clock = clock
+        self._parts: list[str] = []
+        self._started: float | None = None
+        self._open = False
+
+    def delta(self, text: str) -> ActivityUpdate | None:
+        """Take a reasoning fragment.
+
+        Arguments:
+            text: The fragment.
+
+        Returns:
+            The running item on the round's first fragment, else None.
+        """
+        self._parts.append(text)
+        if self._open:
+            return None
+        self._open = True
+        self._started = self._clock()
+        return ActivityUpdate(
+            make_item(
+                id=think_item_id(self._round),
+                kind="thinking",
+                state="running",
+                label="Thinking...",
+                started_at=self._started,
+            )
+        )
+
+    def settle(self) -> ActivityUpdate | None:
+        """Settle the item once output begins.
+
+        Returns:
+            The done item, or None when no reasoning arrived or it already settled.
+        """
+        if not self._open or self._started is None:
+            return None
+        self._open = False
+        ended = self._clock()
+        seconds = max(0, round(ended - self._started))
+        return ActivityUpdate(
+            make_item(
+                id=think_item_id(self._round),
+                kind="thinking",
+                state="done",
+                label=f"Thought for {seconds}s",
+                started_at=self._started,
+                ended_at=ended,
+                detail="".join(self._parts),
+            )
+        )
+
+
 async def run_agent_turn(
     ctx: TurnContext,
     *,
@@ -589,8 +648,15 @@ async def run_agent_turn(
     """
     base_messages, tools = assembler.build(ctx, model=model)
 
+    # Context items go out before the first model call, built synchronously so
+    # they add no latency to the first token.
+    if ctx.project_notes or ctx.memories:
+        for context_item in context_items(ctx, now=clock()):
+            yield ActivityUpdate(context_item)
+
     if dispatcher is None:
-        request = ModelRequest(model=model, messages=base_messages, tools=tools)
+        request = ModelRequest(model=model, messages=base_messages, tools=tools, think=ctx.think)
+        thinking = _Thinking(0, clock)
         finish_reason: str = "stop"
         usage = Usage()
         # aclosing makes backend-stream teardown deterministic on barge-in or a
@@ -599,13 +665,21 @@ async def run_agent_turn(
         async with aclosing(client.stream(request)) as stream:
             async for event in stream:
                 match event:
+                    case ThinkingDelta(text):
+                        if (update := thinking.delta(text)) is not None:
+                            yield update
                     case TextDelta(text):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         yield AssistantTextDelta(text)
                     case ToolCallEmitted():
                         # Seam: without a dispatcher, tool calls are not executed
                         # or surfaced (agent-loop.md section 8).
-                        continue
+                        if (update := thinking.settle()) is not None:
+                            yield update
                     case Completed(reason, completed_usage):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         finish_reason = reason
                         usage = completed_usage
         yield TurnCompleted(finish_reason, usage)  # type: ignore[arg-type]
@@ -617,19 +691,29 @@ async def run_agent_turn(
     usage = Usage()
     next_index = 0
     for step in range(ctx.max_tool_iterations):
-        request = ModelRequest(model=model, messages=messages, tools=tools)
+        request = ModelRequest(model=model, messages=messages, tools=tools, think=ctx.think)
+        thinking = _Thinking(step, clock)
         text_parts: list[str] = []
         calls: list[ToolCall] = []
         finish_reason = "stop"
         async with aclosing(client.stream(request)) as stream:
             async for event in stream:
                 match event:
+                    case ThinkingDelta(text):
+                        if (update := thinking.delta(text)) is not None:
+                            yield update
                     case TextDelta(text):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         text_parts.append(text)
                         yield AssistantTextDelta(text)
                     case ToolCallEmitted(call):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         calls.append(call)
                     case Completed(reason, completed_usage):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         finish_reason = reason
                         # Accumulate rather than overwrite: a turn makes one model
                         # round-trip per dispatch iteration, so the reported usage

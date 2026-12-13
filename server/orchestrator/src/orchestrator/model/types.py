@@ -258,6 +258,7 @@ class TurnContext:
     dispatch_enabled: bool = True
     memo_generation: int | None = None
     permission_needed: frozenset[str] = field(default_factory=frozenset)
+    think: bool = False
 
 
 @dataclass(slots=True)

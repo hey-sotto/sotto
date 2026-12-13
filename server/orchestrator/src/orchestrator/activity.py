@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from orchestrator.model.types import ActivityItem, ActivityKind, ActivityState
+from orchestrator.model.types import ActivityItem, ActivityKind, ActivityState, TurnContext
 
 LABEL_MAX = 80
 SUMMARY_MAX = 80
@@ -160,6 +160,49 @@ def served_item(model: str, *, now: float) -> ActivityItem:
         started_at=now,
         ended_at=now,
     )
+
+
+def context_items(ctx: TurnContext, *, now: float) -> list[ActivityItem]:
+    """Build the settled items for the context the turn started with.
+
+    The labels only count; the notes text and memory texts ride in ``detail``.
+
+    Arguments:
+        ctx: The turn context.
+        now: Unix seconds, used as both start and end.
+
+    Returns:
+        A ``ctx_notes`` item when there are project notes, then a ``ctx_memory``
+        item when there are recalled memories, each already ``done``.
+    """
+    items: list[ActivityItem] = []
+    if ctx.project_notes:
+        items.append(
+            make_item(
+                id=CTX_NOTES_ID,
+                kind="context",
+                state="done",
+                label="Used project notes",
+                started_at=now,
+                ended_at=now,
+                detail=ctx.project_notes,
+            )
+        )
+    if ctx.memories:
+        count = len(ctx.memories)
+        noun = "memory" if count == 1 else "memories"
+        items.append(
+            make_item(
+                id=CTX_MEMORY_ID,
+                kind="context",
+                state="done",
+                label=f"Recalled {count} {noun}",
+                started_at=now,
+                ended_at=now,
+                detail="\n".join(ctx.memories),
+            )
+        )
+    return items
 
 
 class ActivityCollector:

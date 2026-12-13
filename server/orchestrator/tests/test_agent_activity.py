@@ -292,3 +292,161 @@ async def test_cancelling_the_consumer_cancels_the_pending_dispatch(
     leaked = [t for t in asyncio.all_tasks() - before if not t.done()]
     assert leaked == []
     assert not [w for w in recwarn if "never retrieved" in str(w.message)]
+
+
+def _ctx_with(**kw: object) -> TurnContext:
+    ctx = _ctx([_spec("web_search")])
+    for key, value in kw.items():
+        setattr(ctx, key, value)
+    return ctx
+
+
+class _OrderClient(ScriptedModelClient):
+    """Records how many context items were yielded when each model call began."""
+
+    def __init__(self, steps: list[ScriptedStep], seen: list[object]) -> None:
+        super().__init__(steps)
+        self.seen = seen
+        self.at_call: list[int] = []
+
+    async def stream(self, request):  # type: ignore[no-untyped-def]
+        self.at_call.append(len([e for e in self.seen if isinstance(e, ActivityUpdate)]))
+        async for event in super().stream(request):
+            yield event
+
+
+async def test_context_items_emit_before_the_first_model_call() -> None:
+    ctx = _ctx_with(project_notes="## Project notes\n- a", memories=["likes tea"])
+    seen: list[object] = []
+    client = _OrderClient([ScriptedStep(text="Hi.")], seen)
+    async for ev in run_agent_turn(ctx, client=client, model=_MODEL, dispatcher=_Dispatcher()):  # type: ignore[arg-type]
+        seen.append(ev)
+    assert client.at_call == [2]
+    assert [i.id for i in _items(seen)] == ["ctx_notes", "ctx_memory"]
+
+
+async def test_notes_item_detail_is_the_notes_text() -> None:
+    notes = "## Project notes\n- the build is blue"
+    events = await _run(
+        _ctx_with(project_notes=notes),
+        ScriptedModelClient([ScriptedStep(text="Hi.")]),
+        _Dispatcher(),
+    )
+    (item,) = _items(events)
+    assert (item.id, item.kind, item.label, item.detail) == (
+        "ctx_notes",
+        "context",
+        "Used project notes",
+        notes,
+    )
+
+
+async def test_memory_item_label_counts_memories_and_detail_lists_them() -> None:
+    client = ScriptedModelClient([ScriptedStep(text="Hi.")])
+    (two,) = _items(
+        await _run(_ctx_with(memories=["likes tea", "has a dog"]), client, _Dispatcher())
+    )
+    assert two.label == "Recalled 2 memories" and two.detail == "likes tea\nhas a dog"
+    client = ScriptedModelClient([ScriptedStep(text="Hi.")])
+    (one,) = _items(await _run(_ctx_with(memories=["likes tea"]), client, _Dispatcher()))
+    assert one.label == "Recalled 1 memory"
+    assert "tea" not in one.label
+
+
+async def test_no_context_items_when_notes_and_memories_empty() -> None:
+    client = ScriptedModelClient([ScriptedStep(text="Hi.")])
+    ctx = _ctx_with(project_notes="", memories=[])
+    assert _items(await _run(ctx, client, _Dispatcher())) == []
+
+
+async def test_context_item_is_sent_once_already_done() -> None:
+    ctx = _ctx_with(memories=["a"])
+    client = _two_steps()
+    items = _items(await _run(ctx, client, _Dispatcher()))
+    memory = [i for i in items if i.id == "ctx_memory"]
+    assert len(memory) == 1 and memory[0].state == "done"
+    assert memory[0].started_at is not None and memory[0].ended_at is not None
+
+
+async def test_think_flag_reaches_every_model_round() -> None:
+    client = _two_steps()
+    await _run(_ctx_with(think=True), client, _Dispatcher())
+    assert [r.think for r in client.calls] == [True, True]
+    client = _two_steps()
+    await _run(_ctx_with(), client, _Dispatcher())
+    assert [r.think for r in client.calls] == [False, False]
+
+
+def _think_items(events: list[object]) -> list:
+    return [i for i in _items(events) if i.kind == "thinking"]
+
+
+async def test_thinking_item_runs_then_settles_when_text_begins() -> None:
+    client = ScriptedModelClient([ScriptedStep(thinking="hmm", text="Hi.")])
+    ticks = iter([100.0, 106.0])
+    events = await _run(_ctx_with(think=True), client, _Dispatcher(), clock=ticks.__next__)
+    running, done = _think_items(events)
+    assert (running.id, running.state, running.label) == ("think_0", "running", "Thinking...")
+    assert (done.id, done.state, done.label) == ("think_0", "done", "Thought for 6s")
+    assert done.detail == "hmm"
+    texts = [e.text for e in events if isinstance(e, AssistantTextDelta)]
+    assert "".join(texts) == "Hi."
+
+
+async def test_thinking_item_settles_when_a_tool_call_begins_the_output() -> None:
+    client = ScriptedModelClient(
+        [
+            ScriptedStep(thinking="plan", tool_calls=[_call()], finish_reason="tool_calls"),
+            ScriptedStep(text="Done."),
+        ]
+    )
+    events = await _run(_ctx_with(think=True), client, _Dispatcher())
+    states = [(i.id, i.state) for i in _think_items(events)]
+    assert states == [("think_0", "running"), ("think_0", "done")]
+    first_done = next(
+        n
+        for n, e in enumerate(events)
+        if isinstance(e, ActivityUpdate) and e.item.id == "think_0" and e.item.state == "done"
+    )
+    first_tool = next(
+        n for n, e in enumerate(events) if isinstance(e, ActivityUpdate) and e.item.kind == "tool"
+    )
+    assert first_done < first_tool
+
+
+async def test_thinking_item_settles_on_completed_when_no_output() -> None:
+    client = ScriptedModelClient([ScriptedStep(thinking="only thoughts")])
+    events = await _run(_ctx_with(think=True), client, _Dispatcher())
+    assert [i.state for i in _think_items(events)] == ["running", "done"]
+
+
+async def test_each_round_gets_its_own_thinking_item() -> None:
+    client = ScriptedModelClient(
+        [
+            ScriptedStep(thinking="one", tool_calls=[_call()], finish_reason="tool_calls"),
+            ScriptedStep(thinking="two", text="Done."),
+        ]
+    )
+    events = await _run(_ctx_with(think=True), client, _Dispatcher())
+    done = [i for i in _think_items(events) if i.state == "done"]
+    assert [(i.id, i.detail) for i in done] == [("think_0", "one"), ("think_1", "two")]
+
+
+async def test_5000_char_reasoning_detail_is_4000_chars() -> None:
+    client = ScriptedModelClient([ScriptedStep(thinking="x" * 5000, text="Hi.", chunk_size=500)])
+    events = await _run(_ctx_with(think=True), client, _Dispatcher())
+    done = next(i for i in _think_items(events) if i.state == "done")
+    assert len(done.detail) == 4000
+
+
+async def test_no_thinking_item_when_the_model_returns_no_reasoning() -> None:
+    client = ScriptedModelClient([ScriptedStep(text="Hi.")])
+    events = await _run(_ctx_with(think=True), client, _Dispatcher())
+    assert _think_items(events) == []
+
+
+async def test_reasoning_never_enters_reply_text() -> None:
+    client = ScriptedModelClient([ScriptedStep(thinking="secret plan", text="Answer.")])
+    events = await _run(_ctx_with(think=True), client, _Dispatcher())
+    text = "".join(e.text for e in events if isinstance(e, AssistantTextDelta))
+    assert text == "Answer."
