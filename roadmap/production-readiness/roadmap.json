@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 14",
+  "version": "Version 15",
   "date": "2026-12-11",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -711,9 +711,9 @@
     {
       "id": "phone-reconnect",
       "title": "Phone reconnects after the Mac sidecar restarts",
-      "detail": "The phone stays on Reconnecting, with every dial failing the handshake, until the app is force-stopped. The cause was not reproduced in code, so the phone sidecar rebuilds its iroh endpoint after a run of consecutive dial or handshake failures (what a force-stop does) and logs the failure detail, so the next occurrence shows the cause. Merged in PR #70; U waits for a device check that the phone reconnects after a real Mac sidecar restart.",
+      "detail": "The phone stayed on Reconnecting, with every dial failing the handshake, until the app was force-stopped. The cause was not reproduced in code, so the phone sidecar rebuilds its iroh endpoint after a run of consecutive dial or handshake failures (what a force-stop does) and logs the failure detail. Merged in PR #70. The device check passed: after a real Mac sidecar restart the phone reconnected over the relay in about a minute with no force-stop.",
       "epic": "reliability",
-      "status": "in_review",
+      "status": "done",
       "depends_on": [],
       "gates": [
         {
@@ -726,7 +726,13 @@
           "passed": true,
           "evidence": "https://github.com/hey-sotto/sotto/pull/70"
         },
-        "U"
+        {
+          "gate": "U",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/issues/68#issuecomment-7662944240",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-12"
+        }
       ],
       "ref": "hey-sotto/sotto#68",
       "url": "https://github.com/hey-sotto/sotto/issues/68",
@@ -2377,6 +2383,12 @@
       "author": "claude",
       "title": "Sync seq race fixed (Version 14)",
       "text": "PR #74 merged: on SQLite each sync apply takes the write lock through the sync store's own meta table before it reads seq, and the busy timeout is explicit, so concurrent writers no longer refuse a change. Opus 4.8 reviewed it and every finding was fixed. #67 is done; #68 still waits on the device check."
+    },
+    {
+      "date": "2026-12-12",
+      "author": "claude",
+      "title": "Phone reconnect verified (Version 15)",
+      "text": "The #68 device check passed on the owner's phone with a build containing PR #70: after a Mac sidecar restart the phone reconnected over the relay in about a minute, with no force-stop, and a chat turn worked. #68 is closed and phone-reconnect is done."
     }
   ],
   "agreed_by": "the owner",
