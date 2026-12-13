@@ -162,6 +162,12 @@ async def test_non_streamed_completion_matches_schema_and_echoes_ids(
     assert body["model"] == "sotto-test-model:latest"
     assert "system_fingerprint" not in body
 
+    # The OpenAI-required keys are unchanged by the additive sotto_activity field.
+    assert {"id", "object", "created", "model", "choices", "usage"} <= body.keys()
+    assert body["choices"][0].keys() == {"index", "message", "finish_reason"}
+    assert body["choices"][0]["message"].keys() == {"role", "content"}
+    assert body["sotto_activity"][-1]["kind"] == "served"
+
     assert body["project_id"] and body["chat_id"]
     assert response.headers["X-Sotto-Project-Id"] == body["project_id"]
     assert response.headers["X-Sotto-Chat-Id"] == body["chat_id"]

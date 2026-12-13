@@ -613,6 +613,7 @@ def test_every_sealed_column_is_probed() -> None:
         "chats.notes_block",
         "project_notes.content",
         "messages.content",
+        "messages.activity",
         "tool_invocations.arguments",
         "memory.content",
         "sync_records.fields",

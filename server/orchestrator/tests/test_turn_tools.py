@@ -9,7 +9,7 @@ from the ``tool_policy`` rows through :func:`orchestrator.turn_tools.apply_turn_
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 
 import httpx
 import pytest
@@ -206,6 +206,7 @@ class _RecordingDispatcher:
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         self.seen.append((call, requires_confirmation))
         return ToolResult(status="ok", output={"sent": True})

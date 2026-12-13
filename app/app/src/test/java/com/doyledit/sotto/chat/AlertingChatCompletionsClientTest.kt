@@ -33,6 +33,7 @@ class AlertingChatCompletionsClientTest {
                 voice: Boolean,
                 turnId: String?,
                 binding: ChatBinding?,
+                think: Boolean,
             ): Flow<StreamEvent> = flow(body)
         }
 

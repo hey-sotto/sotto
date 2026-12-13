@@ -18,8 +18,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StringConstraints,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -136,6 +138,8 @@ class ChatCompletionResponse(BaseModel):
         project_id: sotto routing extension: the resolved owning project (api.md 7).
         chat_id: sotto routing extension: the resolved target chat (api.md 7), or
             None for a ``store: false`` turn that resolved no chat (api.md 7.5).
+        sotto_activity: sotto extension: the turn's activity items, the ``served``
+            item last. Omitted from the JSON (not null) when the turn had none.
     """
 
     id: str = Field(default_factory=lambda: f"chatcmpl-{uuid.uuid4().hex}")
@@ -146,6 +150,15 @@ class ChatCompletionResponse(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     project_id: str
     chat_id: str | None
+    sotto_activity: list[ActivityItemOut] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_activity(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        """Drop ``sotto_activity`` from the output when there is none."""
+        data: dict[str, object] = handler(self)
+        if data.get("sotto_activity") is None:
+            data.pop("sotto_activity", None)
+        return data
 
 
 # --- Projects / chats / messages REST surface (data-and-rest.md sections 3-4) ---
@@ -665,6 +678,32 @@ class NotesOut(BaseModel):
     token_cap: int
 
 
+class ActivityItemOut(BaseModel):
+    """One item of a turn's activity list (data-and-rest.md section 3.3).
+
+    Arguments:
+        id: The item id, stable within the turn (``tool_0_1``, ``ctx_notes``).
+        kind: ``tool``, ``context``, ``thinking`` or ``served``.
+        state: ``running``, ``done``, ``failed`` or ``skipped``.
+        label: The plain-text title, at most 80 characters.
+        tool: The tool name for a tool item, else null.
+        started_at: Unix seconds the item began, or null.
+        ended_at: Unix seconds the item settled, or null.
+        summary: A one-line outcome, at most 80 characters, or null.
+        detail: A longer plain-text body, at most 4000 characters, or null.
+    """
+
+    id: str
+    kind: str
+    state: str
+    label: str
+    tool: str | None = None
+    started_at: float | None = None
+    ended_at: float | None = None
+    summary: str | None = None
+    detail: str | None = None
+
+
 class MessageOut(BaseModel):
     """Response body for a message (data-and-rest.md section 3.3).
 
@@ -674,6 +713,8 @@ class MessageOut(BaseModel):
         role: One of system, user, assistant, tool.
         content: The textual content; may be empty, never null.
         created_at: Unix timestamp (seconds) when the message was recorded.
+        activity: The turn's activity items on an assistant reply, else null (a
+            user message, or a reply stored before the list existed).
     """
 
     id: str
@@ -681,6 +722,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     created_at: float
+    activity: list[ActivityItemOut] | None = None
 
 
 # --- Memory management surface (memory.md section 7) -----------------------
@@ -895,3 +937,6 @@ class Page[ItemT](BaseModel):
 
     items: list[ItemT]
     next_cursor: str | None = None
+
+
+ChatCompletionResponse.model_rebuild()

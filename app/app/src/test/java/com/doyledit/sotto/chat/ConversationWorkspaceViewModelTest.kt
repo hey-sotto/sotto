@@ -50,6 +50,7 @@ class ConversationWorkspaceViewModelTest {
                 voice: Boolean,
                 turnId: String?,
                 binding: ChatBinding?,
+                think: Boolean,
             ): Flow<StreamEvent> = emptyFlow()
         }
 

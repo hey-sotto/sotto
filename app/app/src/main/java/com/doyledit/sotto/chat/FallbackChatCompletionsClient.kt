@@ -42,14 +42,16 @@ class FallbackChatCompletionsClient(
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): Flow<StreamEvent> =
         flow {
-            val outcome = forwardPrimary(messages, voice, turnId, binding)
+            val outcome = forwardPrimary(messages, voice, turnId, binding, think)
             when {
                 // Settled by the Mac: never reroute, but do not swallow a failure that
                 // arrived after the terminal chunk (a stream cut between it and [DONE]).
                 outcome.settled -> outcome.failure?.let { emit(it) }
-                outcome.canReroute && local.isReady() -> emitAll(local.stream(messages, voice))
+                outcome.canReroute && local.isReady() ->
+                    emitAll(local.stream(messages, voice, turnId, binding, think))
                 // No terminal event and nowhere to reroute to. The code matters: the
                 // conversation reads it to decide the link is worth re-checking (#291), and
                 // a stream that died with nothing at all is an unreachable Mac by
@@ -69,12 +71,13 @@ class FallbackChatCompletionsClient(
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): PrimaryOutcome {
         var streamedContent = false
         var settled = false
         var failure: StreamEvent.Failed? = null
         try {
-            primary.stream(messages, voice, turnId, binding).collect { event ->
+            primary.stream(messages, voice, turnId, binding, think).collect { event ->
                 when (event) {
                     is StreamEvent.Failed -> failure = event
                     is StreamEvent.Delta -> {

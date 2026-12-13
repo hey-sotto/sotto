@@ -42,6 +42,10 @@ import com.doyledit.sotto.transport.LinkStatus
  * marked), which the drawer groups chats under and the move picker offers. They are empty until
  * the first read lands, or when it failed, and the drawer then lists every chat under Recents.
  *
+ * [thinkNext] is the "Think harder" toggle: the next typed turn asks the model to reason first. It
+ * is off by default, resets after every send, is cleared while the link is [LinkStatus.Offline],
+ * and is never persisted. Voice turns never use it.
+ *
  * [turnsStarted] counts the turns this conversation has started, so a surface that sent one
  * (the voice loop) can tell when the state it reads already reflects that turn.
  *
@@ -70,6 +74,7 @@ data class ConversationUiState(
     val drawerProjects: List<ProjectInfo> = emptyList(),
     val actionError: String? = null,
     val notesRemoval: NotesRemoval? = null,
+    val thinkNext: Boolean = false,
 ) {
     /**
      * The chat every turn of this conversation is sent to, or null before its first turn. A new
@@ -96,6 +101,10 @@ data class ConversationUiState(
                 !isStreaming &&
                 loadingChatId == null &&
                 (linkStatus != LinkStatus.Offline || edgeFallbackReady)
+
+    /** True when the toggle can be used: the Mac, which does the thinking, is not known to be down. */
+    val canThink: Boolean
+        get() = linkStatus != LinkStatus.Offline
 
     /**
      * True when the error on screen can be retried. A chat or project gone from the Mac cannot:
@@ -155,7 +164,17 @@ data class NotesRemoval(
 fun reduceLinkStatus(
     state: ConversationUiState,
     status: LinkStatus,
-): ConversationUiState = state.copy(linkStatus = status)
+): ConversationUiState = state.copy(linkStatus = status, thinkNext = state.thinkNext && status != LinkStatus.Offline)
+
+/**
+ * Flips the "Think harder" toggle for the next typed turn. Ignored while the Mac is known to be
+ * unreachable, since the phone's own model has no thinking mode.
+ *
+ * @param state the current state.
+ * @return the next state.
+ */
+fun reduceToggleThink(state: ConversationUiState): ConversationUiState =
+    if (state.canThink) state.copy(thinkNext = !state.thinkNext) else state
 
 /**
  * Applies one [StreamEvent] to the state, returning the next immutable state.
@@ -176,8 +195,8 @@ fun reduceStreamEvent(
     when (event) {
         StreamEvent.RoleStarted -> state
         is StreamEvent.Routed -> state.adoptRouting(event)
-        // The served model feeds the model badge, not the transcript.
-        is StreamEvent.ServedBy -> state
+        is StreamEvent.ServedBy -> state.upsertActivity(ActivityItem.served(ActivityItem.macServedLabel(event.model)))
+        is StreamEvent.Activity -> state.upsertActivity(event.item)
         StreamEvent.ServedLocally -> state.markStreamingTurnLocal()
         is StreamEvent.Delta -> state.appendToStreamingTurn(event.content)
         is StreamEvent.Completed -> state.finalizeStreamingTurn()
@@ -297,12 +316,6 @@ private fun ConversationUiState.chatGone(): ConversationUiState =
         isStreaming = false,
         error = if (selectedChatId == null && selectedChatProjectId != null) PROJECT_GONE_NOTICE else CHAT_GONE_NOTICE,
     )
-
-private fun ConversationUiState.markStreamingTurnLocal(): ConversationUiState {
-    val last = messages.lastOrNull()
-    if (last == null || !last.isStreaming) return this
-    return copy(messages = messages.dropLast(1) + last.copy(servedOnDevice = true))
-}
 
 private fun ConversationUiState.appendToStreamingTurn(fragment: String): ConversationUiState {
     val last = messages.lastOrNull()

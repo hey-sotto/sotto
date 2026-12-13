@@ -6,7 +6,7 @@
 The orchestrator owns the single source of truth for tools: the **sotto tool
 descriptor** (docs/specs/tools.md section 1.1). Every tool is defined once as a
 :class:`ToolDescriptor`; both the OpenAI function schema handed to the model
-(section 1.2) and the runtime :class:`~orchestrator.model.types.ToolSpec` the
+(section 1.3) and the runtime :class:`~orchestrator.model.types.ToolSpec` the
 agent loop consumes (agent-loop.md section 3.2) are *derived* from it. The two
 vocabularies differ on purpose: the descriptor speaks ``mac``/``phone`` and
 ``low``/``medium``/``high``; the derived spec speaks ``server``/``client`` and
@@ -43,10 +43,20 @@ downgrade a high one. The orchestrator computes it and ships it to the phone in
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from orchestrator.model.types import ConfirmPolicy, RiskTier, ToolExecutor, ToolSpec
+from orchestrator.activity import DETAIL_MAX, LABEL_MAX, SUMMARY_MAX, clamp
+from orchestrator.model.types import (
+    ActivityState,
+    ConfirmPolicy,
+    RiskTier,
+    ToolCall,
+    ToolExecutor,
+    ToolResult,
+    ToolSpec,
+)
 
 if TYPE_CHECKING:
     from orchestrator.store import ResolvedToolPolicy
@@ -89,7 +99,7 @@ _SHIZUKU_CAPABILITY = "shizuku"
 class ToolDescriptor:
     """The sotto tool descriptor: the single source of truth for one tool.
 
-    Defined once in the orchestrator; the OpenAI function schema (section 1.2)
+    Defined once in the orchestrator; the OpenAI function schema (section 1.3)
     and the runtime ``ToolSpec`` are both derived from it. Construction validates
     the field contract in tools.md section 1.1 so a malformed tool cannot enter
     the registry.
@@ -519,10 +529,320 @@ DECLARED_TOOLS: list[ToolDescriptor] = [
 TOOL_REGISTRY: list[ToolDescriptor] = [d for d in DECLARED_TOOLS if d.available]
 
 
+# ---------------------------------------------------------------------------
+# Activity display functions (tools.md section 1.2)
+# ---------------------------------------------------------------------------
+
+_DIGIT_RUN = re.compile(r"\d{3,}")
+_CONTACT_FALLBACK = "a contact"
+_SUBJECT_MAX = 40
+_SEARCH_DETAIL_MAX_RESULTS = 20
+
+
+@dataclass(frozen=True, slots=True)
+class ToolLabels:
+    """The display text for one tool call in the activity list.
+
+    Arguments:
+        label: A present-tense sentence while running, past tense once settled.
+        summary: A short outcome, or None while running.
+        detail: An optional longer plain-text body.
+    """
+
+    label: str
+    summary: str | None = None
+    detail: str | None = None
+
+
+# ``result`` is None while the call is running.
+type DisplayFn = Callable[[ToolCall, ToolResult | None], ToolLabels]
+
+
+def item_state_for(result: ToolResult) -> ActivityState:
+    """Map a tool result to the activity item state.
+
+    Arguments:
+        result: The settled tool result.
+
+    Returns:
+        ``done`` for ``ok``, ``skipped`` for a human-declined call, ``failed`` otherwise.
+    """
+    if result.status == "ok":
+        return "done"
+    if result.status == "denied" and result.decision == "denied":
+        return "skipped"
+    return "failed"
+
+
+def recipient_phrase(arg: object) -> str:
+    """Name a recipient for a label, or ``a contact`` when it could be a number.
+
+    The Mac normally holds only a contact name, but a model can write a number into
+    a call argument. Any run of three or more digits is treated as a number.
+
+    Arguments:
+        arg: The model-written recipient argument.
+
+    Returns:
+        The trimmed argument when it is text with no digit run of 3 or more,
+        otherwise ``a contact``.
+    """
+    if not isinstance(arg, str):
+        return _CONTACT_FALLBACK
+    text = " ".join(arg.split())
+    if not text or _DIGIT_RUN.search(text):
+        return _CONTACT_FALLBACK
+    return clamp(text, _SUBJECT_MAX) or _CONTACT_FALLBACK
+
+
+def _safe_text(value: object, fallback: str) -> str:
+    """Echo a short argument into a label unless it holds a digit run of 3 or more."""
+    if not isinstance(value, str):
+        return fallback
+    text = " ".join(value.split())
+    if not text or _DIGIT_RUN.search(text):
+        return fallback
+    return clamp(text, _SUBJECT_MAX) or fallback
+
+
+def _duration_phrase(seconds: object) -> str:
+    """Spell a duration in hours, minutes and seconds, never a long digit run."""
+    fallback = "the requested time"
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float) or seconds <= 0:
+        return fallback
+    total = int(seconds)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours >= 100:
+        return fallback
+    parts = [
+        f"{n} {word}{'' if n == 1 else 's'}"
+        for n, word in ((hours, "hour"), (minutes, "minute"), (secs, "second"))
+        if n
+    ]
+    return " ".join(parts) or fallback
+
+
+def _status_summary(result: ToolResult) -> str:
+    """Summarize a result that did not run to completion."""
+    if result.status == "denied":
+        return "Declined" if result.decision == "denied" else "Not allowed"
+    if result.status == "unavailable":
+        return "Not available"
+    if result.status == "timeout":
+        return "Timed out"
+    return "Failed"
+
+
+def _templated(
+    present: str,
+    past: str,
+    neutral: str,
+    subject: Callable[[ToolCall], str] | None = None,
+    ok_summary: str | Callable[[ToolCall], str] | None = None,
+) -> DisplayFn:
+    """Build a display function from three label templates.
+
+    The templates take one ``{s}`` placeholder filled from call arguments only.
+    ``present`` is used while running, ``past`` once ok, ``neutral`` (an imperative
+    that makes no claim about the outcome) once settled any other way.
+    """
+
+    def display(call: ToolCall, result: ToolResult | None) -> ToolLabels:
+        s = subject(call) if subject else ""
+        if result is None:
+            return ToolLabels(present.format(s=s))
+        if result.status != "ok":
+            return ToolLabels(neutral.format(s=s), _status_summary(result))
+        summary = ok_summary(call) if callable(ok_summary) else ok_summary
+        return ToolLabels(past.format(s=s), summary)
+
+    return display
+
+
+def _on_off(value: object) -> str:
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    return ""
+
+
+def _web_search_display(call: ToolCall, result: ToolResult | None) -> ToolLabels:
+    """Label a web search; the one display function that reads the tool output."""
+    query = " ".join(str(call.arguments.get("query", "")).split()) or "the web"
+    if result is None:
+        return ToolLabels(f"Searching the web for {query}")
+    if result.status != "ok":
+        return ToolLabels(f"Search the web for {query}", _status_summary(result))
+    raw = (result.output or {}).get("results")
+    found = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+    lines = [
+        f"{str(r.get('title') or '').strip()}\n{str(r.get('url') or '').strip()}"
+        for r in found[:_SEARCH_DETAIL_MAX_RESULTS]
+    ]
+    n = len(found)
+    return ToolLabels(
+        f"Searched the web for {query}",
+        f"{n} result{'' if n == 1 else 's'}",
+        "\n\n".join(lines) or None,
+    )
+
+
+def _knowledge_search_display(call: ToolCall, result: ToolResult | None) -> ToolLabels:
+    query = " ".join(str(call.arguments.get("query", "")).split()) or "your documents"
+    return _templated(
+        f"Searching your documents for {query}",
+        f"Searched your documents for {query}",
+        f"Search your documents for {query}",
+    )(call, result)
+
+
+def _args(call: ToolCall, key: str) -> object:
+    return call.arguments.get(key)
+
+
+# Phone tools: every function here reads call.arguments and ToolResult.status only,
+# never result.output, and echoes an argument only through the digit-guarded helpers.
+TOOL_DISPLAY: dict[str, DisplayFn] = {
+    "send_sms": _templated(
+        "Sending a text to {s}",
+        "Sent a text to {s}",
+        "Send a text to {s}",
+        lambda c: recipient_phrase(_args(c, "to")),
+        "Sent",
+    ),
+    "place_call": _templated(
+        "Calling {s}",
+        "Called {s}",
+        "Call {s}",
+        lambda c: recipient_phrase(_args(c, "to")),
+        "Call started",
+    ),
+    "set_timer": _templated(
+        "Setting a timer for {s}",
+        "Set a timer for {s}",
+        "Set a timer for {s}",
+        lambda c: _duration_phrase(_args(c, "duration_seconds")),
+        lambda c: f"Timer set for {_duration_phrase(_args(c, 'duration_seconds'))}",
+    ),
+    "set_alarm": _templated(
+        "Setting an alarm for {s}",
+        "Set an alarm for {s}",
+        "Set an alarm for {s}",
+        lambda c: _safe_text(_args(c, "time"), "the requested time"),
+        lambda c: f"Alarm set for {_safe_text(_args(c, 'time'), 'the requested time')}",
+    ),
+    "read_notifications": _templated(
+        "Reading your notifications", "Read your notifications", "Read your notifications"
+    ),
+    "calendar_read": _templated(
+        "Reading your calendar", "Read your calendar", "Read your calendar"
+    ),
+    "calendar_write": _templated(
+        "Adding {s} to your calendar",
+        "Added {s} to your calendar",
+        "Add {s} to your calendar",
+        lambda c: _safe_text(_args(c, "title"), "an event"),
+    ),
+    "open_app": _templated(
+        "Opening {s}",
+        "Opened {s}",
+        "Open {s}",
+        lambda c: _safe_text(_args(c, "app"), "an app"),
+    ),
+    "start_navigation": _templated(
+        "Starting navigation to {s}",
+        "Started navigation to {s}",
+        "Start navigation to {s}",
+        lambda c: _safe_text(_args(c, "destination"), "your destination"),
+    ),
+    "share_content": _templated(
+        "Opening the share sheet", "Opened the share sheet", "Open the share sheet"
+    ),
+    "read_clipboard": _templated(
+        "Reading the clipboard", "Read the clipboard", "Read the clipboard"
+    ),
+    "write_clipboard": _templated(
+        "Copying to the clipboard", "Copied to the clipboard", "Copy to the clipboard"
+    ),
+    "get_battery": _templated("Checking the battery", "Checked the battery", "Check the battery"),
+    "media_control": _templated(
+        "Controlling media ({s})",
+        "Controlled media ({s})",
+        "Control media ({s})",
+        lambda c: _safe_text(_args(c, "action"), "playback"),
+    ),
+    "toggle_flashlight": _templated(
+        "Turning the flashlight {s}",
+        "Turned the flashlight {s}",
+        "Turn the flashlight {s}",
+        lambda c: _on_off(_args(c, "on")) or "on or off",
+    ),
+    "toggle_setting": _templated(
+        "Turning {s}",
+        "Turned {s}",
+        "Turn {s}",
+        lambda c: " ".join(
+            [_safe_text(_args(c, "setting"), "a setting"), _on_off(_args(c, "enabled"))]
+        ).strip(),
+    ),
+    "app_control": _templated(
+        "Controlling {s}",
+        "Controlled {s}",
+        "Control {s}",
+        lambda c: _safe_text(_args(c, "app"), "an app"),
+    ),
+    "set_location_mode": _templated(
+        "Setting location mode to {s}",
+        "Set location mode to {s}",
+        "Set location mode to {s}",
+        lambda c: _safe_text(_args(c, "mode"), "a new mode"),
+    ),
+    # Mac tools.
+    "web_search": _web_search_display,
+    "knowledge_search": _knowledge_search_display,
+}
+
+
+def _generic_display(call: ToolCall, result: ToolResult | None) -> ToolLabels:
+    """The fallback label for a tool with no display function."""
+    name = call.name
+    if result is None:
+        return ToolLabels(f"Using `{name}`")
+    if result.status != "ok":
+        return ToolLabels(f"Used `{name}`", _status_summary(result))
+    return ToolLabels(f"Used `{name}`")
+
+
+def display_for(call: ToolCall, result: ToolResult | None) -> ToolLabels:
+    """Build the bounded display text for a tool call.
+
+    Falls back to a generic label for an unknown tool or a display function that
+    raises on malformed arguments, so a model-written argument can never break a turn.
+
+    Arguments:
+        call: The tool call.
+        result: Its settled result, or None while it is running.
+
+    Returns:
+        Labels with the label at most 80 characters, the summary at most 80 and
+        the detail at most 4000.
+    """
+    fn = TOOL_DISPLAY.get(call.name, _generic_display)
+    try:
+        labels = fn(call, result)
+    except Exception:
+        labels = _generic_display(call, result)
+    return ToolLabels(
+        label=clamp(labels.label, LABEL_MAX) or "",
+        summary=clamp(labels.summary, SUMMARY_MAX),
+        detail=clamp(labels.detail, DETAIL_MAX),
+    )
+
+
 def to_openai_function(descriptor: ToolDescriptor) -> dict[str, Any]:
     """Derive the OpenAI function-calling tool object for an enabled tool.
 
-    Produces exactly the tools.md section 1.2 shape: the descriptor-only metadata
+    Produces exactly the tools.md section 1.3 shape: the descriptor-only metadata
     (display name, risk, executor, capability) never crosses the model boundary,
     only the machine name, description, and the closed parameter schema.
 
@@ -681,7 +1001,7 @@ class ToolExposure:
     permission_needed: frozenset[str] = field(default_factory=frozenset)
 
     def openai_functions(self) -> list[dict[str, Any]]:
-        """Derive one OpenAI function object per callable tool (section 1.2)."""
+        """Derive one OpenAI function object per callable tool (section 1.3)."""
         return [to_openai_function(d) for d in self.callable]
 
     def callable_specs(self) -> list[ToolSpec]:

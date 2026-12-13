@@ -5,12 +5,14 @@ package com.doyledit.sotto.chat
 
 import com.doyledit.sotto.projects.StubProjectsClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
+import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.StubLinkStatusSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -59,6 +61,7 @@ class ConversationViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             captured = messages
             capturedVoice = voice
@@ -188,17 +191,180 @@ class ConversationViewModelTest {
     /** Records the turn id each send handed the client, through the turn-aware overload. */
     private class TurnRecordingClient : ChatCompletionsClient {
         val turnIds = mutableListOf<String?>()
+        val thinks = mutableListOf<Boolean>()
 
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             turnIds += turnId
+            thinks += think
             return emptyFlow()
         }
     }
+
+    @Test
+    fun viewModelPassesThinkFalseForVoiceSends() =
+        runTest(dispatcher) {
+            // Thinking is a typed-only toggle (Task 16 adds it); a spoken send never asks for it.
+            val fake = TurnRecordingClient()
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.InputChanged("Text Mom that I'm on my way home"))
+            viewModel.onIntent(ConversationIntent.Send(voice = true, turnId = "0b7c6d2e-1f3a-4c5b-9d8e-7f6a5b4c3d2e"))
+            advanceUntilIdle()
+
+            assertEquals(listOf(false), fake.thinks)
+        }
+
+    @Test
+    fun viewModelPassesThinkFalseForTypedSends() =
+        runTest(dispatcher) {
+            // Pins the default until Task 16 adds the typed toggle.
+            val fake = TurnRecordingClient()
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.InputChanged("What's the weather?"))
+            viewModel.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals(listOf(false), fake.thinks)
+        }
+
+    @Test
+    fun toggleThinkFlipsTheFlag() =
+        runTest(dispatcher) {
+            val viewModel = ConversationViewModel(TurnRecordingClient(), StubProjectsClient)
+            assertFalse(viewModel.state.value.thinkNext)
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            assertTrue(viewModel.state.value.thinkNext)
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            assertFalse(viewModel.state.value.thinkNext)
+        }
+
+    @Test
+    fun typedSendPassesThinkAndResetsIt() =
+        runTest(dispatcher) {
+            val fake = TurnRecordingClient()
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            viewModel.onIntent(ConversationIntent.InputChanged("Plan my week"))
+            viewModel.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            assertFalse(viewModel.state.value.thinkNext)
+
+            viewModel.onIntent(ConversationIntent.InputChanged("And Friday?"))
+            viewModel.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals(listOf(true, false), fake.thinks)
+        }
+
+    @Test
+    fun voiceSendNeverPassesThink() =
+        runTest(dispatcher) {
+            val fake = TurnRecordingClient()
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            viewModel.onIntent(ConversationIntent.InputChanged("Set a timer"))
+            viewModel.onIntent(ConversationIntent.Send(voice = true, turnId = "0b7c6d2e-1f3a-4c5b-9d8e-7f6a5b4c3d2e"))
+            advanceUntilIdle()
+
+            assertEquals(listOf(false), fake.thinks)
+            assertFalse(viewModel.state.value.thinkNext)
+        }
+
+    @Test
+    fun toggleIsIgnoredWhileOffline() =
+        runTest(dispatcher) {
+            val link = Channel<LinkStatus>(Channel.UNLIMITED)
+            val viewModel = ConversationViewModel(TurnRecordingClient(), StubProjectsClient) { link.receiveAsFlow() }
+            link.send(LinkStatus.Offline)
+            advanceUntilIdle()
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+
+            assertFalse(viewModel.state.value.thinkNext)
+            assertFalse(viewModel.state.value.canThink)
+        }
+
+    @Test
+    fun goingOfflineClearsTheToggle() =
+        runTest(dispatcher) {
+            val link = Channel<LinkStatus>(Channel.UNLIMITED)
+            val viewModel = ConversationViewModel(TurnRecordingClient(), StubProjectsClient) { link.receiveAsFlow() }
+            link.send(LinkStatus.Online)
+            advanceUntilIdle()
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            assertTrue(viewModel.state.value.thinkNext)
+
+            link.send(LinkStatus.Offline)
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.value.thinkNext)
+        }
+
+    @Test
+    fun thinkOffByDefaultOnANewConversation() =
+        runTest(dispatcher) {
+            val viewModel = ConversationViewModel(TurnRecordingClient(), StubProjectsClient)
+            assertFalse(viewModel.state.value.thinkNext)
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            viewModel.onIntent(ConversationIntent.NewChat)
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.value.thinkNext)
+        }
+
+    @Test
+    fun openingAnExistingChatClearsTheToggle() =
+        runTest(dispatcher) {
+            val viewModel = ConversationViewModel(TurnRecordingClient(), StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            assertTrue(viewModel.state.value.thinkNext)
+            viewModel.onIntent(ConversationIntent.SelectChat("c1"))
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.value.thinkNext)
+        }
+
+    @Test
+    fun retryReusesTheFailedTurnsThinkValue() =
+        runTest(dispatcher) {
+            val thinks = mutableListOf<Boolean>()
+            val client =
+                object : ChatCompletionsClient {
+                    override fun stream(
+                        messages: List<ChatMessage>,
+                        voice: Boolean,
+                        turnId: String?,
+                        binding: ChatBinding?,
+                        think: Boolean,
+                    ): Flow<StreamEvent> {
+                        thinks += think
+                        return flowOf(StreamEvent.Failed("model backend disconnected", "backend_down"))
+                    }
+                }
+            val viewModel = ConversationViewModel(client, StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.ToggleThink)
+            viewModel.onIntent(ConversationIntent.InputChanged("Why is the sky blue?"))
+            viewModel.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            viewModel.onIntent(ConversationIntent.Retry)
+            advanceUntilIdle()
+
+            assertEquals(listOf(true, true), thinks)
+        }
 
     @Test
     fun aVoiceSendKeepsItsTurnIdAndATypedSendMintsItsOwn() =

@@ -86,12 +86,20 @@ def _clean_state() -> Iterator[None]:
 
 
 def _seed_all(store: SqlChatStore, key: bytes) -> None:
-    """Seal one row in each of the ten sealed columns under ``key``, hold it, add a canary."""
+    """Seal one row in each of the eleven sealed columns under ``key``, hold it, add a canary."""
     crypto.configure(enabled=True)
     crypto.unlock(key)
     project = store.create_project("p", instructions="sealed instructions")
     chat = store.create_chat(project_id=project.id, title="sealed title")
     store.append_message(chat.id, Message(role="user", content="sealed body"))
+    store.append_message(
+        chat.id,
+        Message(
+            role="assistant",
+            content="sealed reply",
+            activity=[{"id": "served", "kind": "served", "state": "done", "label": "sealed"}],
+        ),
+    )
     store.add_note(project.id, None, "sealed note")
     store.put_turn_tool_call(
         chat.id, "01JROTATE00000000000000001", 0, TurnToolCall("send_sms", {"to": "x"}, "ok")
@@ -211,7 +219,9 @@ async def test_rotation_reseals_every_column_and_the_canary(
     assert response.json() == {"status": "rotated"}
     after = _raw(sql_store)
     sealed = _envelopes(after)
-    assert len(sealed) == len(_envelopes(before)) == 11  # ten columns plus the canary
+    assert (
+        len(sealed) == len(_envelopes(before)) == 13
+    )  # eleven columns, a second message body, and the canary
     assert all(_opens(NEW, e) for e in sealed)
     assert not any(_opens(OLD, e) for e in sealed)
     assert {k: len(v) for k, v in after.items()} == {k: len(v) for k, v in before.items()}

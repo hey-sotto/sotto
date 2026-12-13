@@ -247,12 +247,13 @@ Only the first turn titles a chat: a chat that has a title (given at creation or
 
 ### 7.7 Voice turns and retries: `X-Sotto-Voice` and `X-Sotto-Turn-Id`
 
-Two optional request headers mark a turn the phone's voice mode sends. Neither grants anything: tool enablement, confirmation policy, and the peer check are the same with or without them.
+Optional request headers mark a turn the phone's voice mode sends, or ask for reasoning on a typed one. None of them grants anything: tool enablement, confirmation policy, and the peer check are the same with or without them.
 
 | Header | Meaning |
 | --- | --- |
 | `X-Sotto-Voice` | `1`, `true`, or `yes` when the reply will be spoken. The note on the turn's user message then says the reply will be spoken, so the model answers in plain, brief speech instead of Markdown; the system message is the same either way (agent-loop.md 7.1). |
 | `X-Sotto-Turn-Id` | The phone's own id for this turn. The phone sends it on every turn, typed ones included, and a retry of a turn resends the same id (with the same `X-Sotto-Voice`). A client that sends none gets the behavior below for an unkeyed turn. |
+| `X-Sotto-Think` | `1`, `true`, or `yes` (case-insensitive, surrounding whitespace ignored) to ask the model to reason on this turn: `think: true` goes on every model round of the turn, and the reasoning appears as a `thinking` activity item. For typed turns only: it is ignored when `X-Sotto-Voice` is also set. A blank value is treated as absent; any other value is a `400` `invalid_request_error` with `code` `invalid_think` and `param` `X-Sotto-Think`, returned before any side effect, on a retried turn as on a fresh one. Absent, the turn sends `think: false`. |
 
 `X-Sotto-Turn-Id` must be 8 to 64 characters, each an ASCII letter, digit, or hyphen (a ULID or a hyphenated UUID fits). A blank or whitespace-only value is treated as absent, as for the routing headers in 7.3. Any other malformed value is a `400` `invalid_request_error` with `code` `invalid_turn_id` and `param` `X-Sotto-Turn-Id`, returned before any side effect: no chat is created and no message is written. A valid value becomes the `turn_id` of every `tool.invoke` the turn dispatches, and of any `turn.cancel` for it, streamed or buffered (tools.md section 3.2). The phone speaks a confirmation request only for a `turn_id` it sent by voice. When the header is absent, each `tool.invoke` gets a fresh `turn_id`, as before.
 
@@ -348,6 +349,7 @@ The single field `stream` selects the response form. Everything else about the r
 | `usage` | object | Always present. `{prompt_tokens, completion_tokens, total_tokens}`. |
 | `project_id` | string | sotto extension. Resolved project id. |
 | `chat_id` | string or null | sotto extension. Resolved chat id, or null for a `store: false` turn that resolved no chat (7.5). |
+| `sotto_activity` | array | sotto extension. The turn's activity items (same object as the streamed `sotto.activity` `item`), settled, in first-seen order, the `served` item last. Omitted (not null) when the turn had no activity, as on a retried turn whose stored reply predates the list. A retried turn (7.7) returns the stored items. Stock clients ignore it; `choices[0].message.content` is unchanged. |
 
 Each choice:
 
@@ -395,9 +397,17 @@ Each `choices[0]` element is a delta:
 { "index": 0, "delta": { ... }, "finish_reason": null }
 ```
 
+Between the role-first and terminal chunks the stream may also carry activity events, each its own `data:` line, not chunk-shaped:
+
+```json
+{ "object": "sotto.activity", "item": { "id": "tool_0_0", "kind": "tool", "state": "running", "label": "Searching the web", "tool": "web_search", "started_at": 1782950401.2, "ended_at": null, "summary": null, "detail": null } }
+```
+
+`item` always has exactly these nine keys. `kind` is `tool`, `context`, `thinking` or `served`; `state` is `running`, `done`, `failed` or `skipped`. `label` is at most 80 characters, `summary` at most 80, `detail` at most 4000, all plain text, cut with a trailing `...`. An item that starts `running` is sent twice with the same `id`; one settled when first known is sent once. A client replaces by `id` and keeps first-seen order.
+
 ### 8.3 Required chunk sequence
 
-A conforming stream MUST emit chunks in exactly this order:
+A conforming stream MUST emit these steps in this order, with one addition: zero or more `sotto.activity` events (8.4) may appear between the role-first chunk and the terminal chunk, interleaved with the content chunks.
 
 1. Role-first chunk. The very first chunk's delta announces the role and carries no content: `"delta": {"role": "assistant"}` (it MAY also carry `"content": ""`). `finish_reason` is `null`.
 2. Content chunks. Zero or more chunks, each `"delta": {"content": "<fragment>"}`, `finish_reason` `null`. Concatenating every `content` fragment in order yields the full assistant message. Fragment boundaries are not semantically meaningful; clients MUST NOT assume one fragment equals one token or one word. The server SHOULD flush on sentence boundaries so the phone can begin TTS on the first sentence.
@@ -412,6 +422,8 @@ The server SHOULD send chunks as they are produced and MUST NOT buffer the whole
 ### 8.4 Heartbeats
 
 To keep the iroh stream and any intermediary from idling out during model think time, the server MAY emit SSE comment lines (a line beginning with `:`) as heartbeats, for example `: ping\n\n`. Clients MUST ignore any line that is an SSE comment and any `data:` payload that is not valid chunk JSON and is not `[DONE]`.
+
+A `sotto.activity` event is one a stock client ignores: it is valid JSON whose `object` is not `chat.completion.chunk` and which has no `choices`. Clients MUST NOT count it as a chunk.
 
 ### 8.5 Usage accounting in streams
 
@@ -453,6 +465,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 400 | `invalid_request_error` | `messages_empty` | `messages` missing or empty. |
 | 400 | `invalid_request_error` | `id_conflict` | Header and body id disagree (7.3). |
 | 400 | `invalid_request_error` | `invalid_stream_options` | Malformed `stream_options`. |
+| 400 | `invalid_request_error` | `invalid_think` | A non-blank `X-Sotto-Think` is not `1`, `true`, or `yes` (7.7). A blank one is treated as absent. |
 | 400 | `invalid_request_error` | `invalid_turn_id` | A non-blank `X-Sotto-Turn-Id` is not 8 to 64 letters, digits, or hyphens (7.7). A blank one is treated as absent. |
 | 400 | `invalid_request_error` | `invalid_origin` | A non-blank `X-Sotto-Origin` other than `wake` (7.8), or a chat origin other than `app` or `wake` reached the store. A blank header is treated as absent. |
 | 400 | `invalid_request_error` | `invalid_key` | `POST /v1/rotate-key` (or unlock): a key is not base64 of exactly 32 bytes, or `new_key` equals `old_key`. `param` names the field (`old_key`, `new_key`, or `key`). |
@@ -689,7 +702,8 @@ A server implementation conforms when:
 
 - [ ] `GET /health` returns `{"status":"ok","version":"<semver>"}`.
 - [ ] Non-streamed responses match section 8.1, including `project_id`, `chat_id`, and `usage`, with `object` `chat.completion`.
-- [ ] Streamed responses follow the exact five-step sequence in 8.3 with `object` `chat.completion.chunk`, terminating in `data: [DONE]`.
+- [ ] Streamed responses follow the five-step sequence in 8.3 (plus interleaved activity events) with `object` `chat.completion.chunk`, terminating in `data: [DONE]`.
+- [ ] Activity events (`object` `sotto.activity`) never break a stock client: they sit between the role-first and terminal chunks, are not chunk-shaped, and an OpenAI SDK reads the reply and the single `finish_reason` unchanged.
 - [ ] The role-first chunk carries `delta.role` and no content; content chunks carry only `delta.content`; the terminal chunk carries `delta: {}` and the only non-null `finish_reason`.
 - [ ] `stream_options.include_usage` is honored exactly per 8.5 (usage-only chunk present iff true).
 - [ ] A completion with `model` `"sotto"` runs on the selected model and reports its backend tag in the body and every chunk; any other `model` returns `404 model_not_found` (section 6).

@@ -757,3 +757,69 @@ async def test_non_streaming_never_captures_even_when_enabled(
     # Only the chat turn (and the new chat's title, #396) hit the backend: capture
     # did not run on this path.
     assert len([call for call in backend.calls if not is_title_request(call)]) == 1
+
+
+async def test_activity_events_sit_between_role_chunk_and_terminal_chunk() -> None:
+    """Activity events frame as sotto.activity data events between role and terminal."""
+    from orchestrator.activity import ActivityCollector
+    from orchestrator.model.types import ActivityItem, ActivityUpdate
+
+    running = ActivityItem(id="tool_0_0", kind="tool", state="running", label="Search")
+    done = ActivityItem(id="tool_0_0", kind="tool", state="done", label="Search")
+
+    async def events() -> AsyncIterator[AgentEvent]:
+        yield ActivityUpdate(running)
+        yield AssistantTextDelta("Hi")
+        yield ActivityUpdate(done)
+        yield TurnCompleted(finish_reason="stop")
+
+    collector = ActivityCollector()
+    body = "".join(
+        [
+            c
+            async for c in sse_chat_stream(
+                events(),
+                completion_id="chatcmpl-a",
+                created=1,
+                model="m",
+                collector=collector,
+            )
+        ]
+    )
+    payloads = _parse_sse(body)
+    assert payloads[-1] == "[DONE]"
+    objs = [json.loads(p) for p in payloads[:-1]]
+    assert objs[0]["choices"][0]["delta"] == {"role": "assistant"}
+    assert [o["object"] for o in objs] == [
+        "chat.completion.chunk",
+        "sotto.activity",
+        "chat.completion.chunk",
+        "sotto.activity",
+        "chat.completion.chunk",
+    ]
+    assert [o["item"]["state"] for o in objs if o["object"] == "sotto.activity"] == [
+        "running",
+        "done",
+    ]
+    chunks = [o for o in objs if o["object"] == "chat.completion.chunk"]
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    assert [o for o in chunks if o["choices"][0]["finish_reason"]] == [chunks[-1]]
+    assert [i.state for i in collector.settled(now=0.0)] == ["done"]
+
+
+async def test_activity_event_does_not_delay_a_following_content_chunk() -> None:
+    """A content chunk after an activity event arrives after one await, no timer."""
+    from orchestrator.model.types import ActivityItem, ActivityUpdate
+
+    async def events() -> AsyncIterator[AgentEvent]:
+        yield ActivityUpdate(ActivityItem(id="a", kind="context", state="done", label="L"))
+        yield AssistantTextDelta("first")
+        yield TurnCompleted(finish_reason="stop")
+
+    stream = sse_chat_stream(events(), completion_id="c", created=1, model="m")
+    await anext(stream)  # role
+    activity = await anext(stream)
+    assert "sotto.activity" in activity
+    content = await anext(stream)
+    assert json.loads(content[len("data: ") :])["choices"][0]["delta"] == {"content": "first"}
+    await stream.aclose()

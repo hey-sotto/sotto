@@ -126,3 +126,8 @@ markers = [
     "postgres: schema/migration checks needing an ephemeral Postgres (set SOTTO_TEST_PG_URL; skipped locally)",
     "integration: cross-component tests that drive the real sotto-sidecar binary; skip when it is not built",
 ]
+
+[dependency-groups]
+dev = [
+    "openai>=3.68.0",
+]

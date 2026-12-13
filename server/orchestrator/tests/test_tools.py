@@ -216,7 +216,7 @@ def test_descriptor_rejects_a_mac_tool_with_a_capability() -> None:
         )
 
 
-# --- Derived OpenAI function schema (section 1.2) ----------------------------
+# --- Derived OpenAI function schema (section 1.3) ----------------------------
 
 
 def test_to_openai_function_derives_the_canonical_shape() -> None:

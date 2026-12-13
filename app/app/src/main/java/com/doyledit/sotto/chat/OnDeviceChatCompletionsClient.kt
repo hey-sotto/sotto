@@ -39,12 +39,14 @@ class OnDeviceChatCompletionsClient(
 ) : LocalCompletions {
     override fun isReady(): Boolean = llm.isReady()
 
-    // The phone's own model never reaches the Mac, so the turn id and chat binding are ignored.
+    // The phone's own model never reaches the Mac, so the turn id, chat binding and think flag are
+    // ignored: this model has no thinking channel, and the reply is the same with or without it.
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): Flow<StreamEvent> =
         flow {
             if (!llm.isReady()) {

@@ -294,6 +294,41 @@ class TunnelingChatCompletionsClientTest {
             assertFalse(connector.sent.toByteArray().decodeToString().contains("X-Sotto-Turn-Id"))
         }
 
+    /** What a turn sends with the think flag set as [think] (the voice flag as [voice]). */
+    private fun sentWithThink(
+        think: Boolean,
+        voice: Boolean,
+    ): String {
+        val connector =
+            FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")))
+        runBlocking {
+            TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                .stream(
+                    listOf(ChatMessage(Role.User, "why is the sky blue")),
+                    voice = voice,
+                    turnId = null,
+                    binding = null,
+                    think = think,
+                ).toList()
+        }
+        return connector.sent.toByteArray().decodeToString()
+    }
+
+    @Test
+    fun completionRequestSendsXSottoThinkWhenThinking() {
+        assertTrue(sentWithThink(think = true, voice = false).contains("X-Sotto-Think: 1\r\n"))
+    }
+
+    @Test
+    fun completionRequestOmitsTheThinkHeaderByDefault() {
+        assertFalse(sentWithThink(think = false, voice = false).contains("X-Sotto-Think"))
+    }
+
+    @Test
+    fun completionRequestNeverSendsThinkOnAVoiceTurn() {
+        assertFalse(sentWithThink(think = true, voice = true).contains("X-Sotto-Think"))
+    }
+
     /** A 200 SSE response whose head carries the routing ids the Mac echoes (api.md 7.4). */
     private fun routedResponse(
         headers: String,
@@ -313,7 +348,13 @@ class TunnelingChatCompletionsClientTest {
             FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")))
         runBlocking {
             TunnelingChatCompletionsClient(connector, MacPeer(MAC))
-                .stream(listOf(ChatMessage(Role.User, "ping")), voice = false, turnId = null, binding = binding)
+                .stream(
+                    listOf(ChatMessage(Role.User, "ping")),
+                    voice = false,
+                    turnId = null,
+                    binding = binding,
+                    think = false,
+                )
                 .toList()
         }
         return connector.sent.toByteArray().decodeToString()
@@ -361,7 +402,13 @@ class TunnelingChatCompletionsClientTest {
             }
         runBlocking {
             client
-                .stream(listOf(ChatMessage(Role.User, "set a timer")), voice = voice, turnId = null, binding = null)
+                .stream(
+                    listOf(ChatMessage(Role.User, "set a timer")),
+                    voice = voice,
+                    turnId = null,
+                    binding = null,
+                    think = false,
+                )
                 .toList()
         }
         return connector.sent.toByteArray().decodeToString()
@@ -452,7 +499,13 @@ class TunnelingChatCompletionsClientTest {
         val binding = ChatBinding(chatId = "c-1", projectId = "p-default")
         return runBlocking {
             TunnelingChatCompletionsClient(connector, MacPeer(MAC))
-                .stream(listOf(ChatMessage(Role.User, "hi")), voice = false, turnId = null, binding = binding)
+                .stream(
+                    listOf(ChatMessage(Role.User, "hi")),
+                    voice = false,
+                    turnId = null,
+                    binding = binding,
+                    think = false,
+                )
                 .toList()
                 .single() as StreamEvent.Failed
         }

@@ -67,6 +67,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker, undefer
 
 from orchestrator import crypto, key_rotation
+from orchestrator.activity import local_served_item
 from orchestrator.crypto import ENVELOPE_PREFIX
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
 from orchestrator.encrypted_types import EncryptedJSON, EncryptedText
@@ -675,6 +676,7 @@ class SqlChatStore(ChatStore):
                     created_at=message.created_at,
                     turn_id=message.turn_id,
                     finish_reason=message.finish_reason,
+                    **_activity_kwargs(message.activity),
                 )
             )
         return message
@@ -711,6 +713,7 @@ class SqlChatStore(ChatStore):
                             created_at=message.created_at,
                             turn_id=turn_id,
                             finish_reason=message.finish_reason,
+                            **_activity_kwargs(message.activity),
                         )
                     )
             except IntegrityError:
@@ -773,6 +776,7 @@ class SqlChatStore(ChatStore):
                         role=role,
                         content=content,
                         created_at=at,
+                        **_activity_kwargs([local_served_item()] if role == "assistant" else None),
                     )
                 )
             session.execute(
@@ -806,7 +810,7 @@ class SqlChatStore(ChatStore):
             ).scalar_one_or_none()
             if following is None or following.role != "assistant":
                 return None
-            return TurnReply(following.content, following.finish_reason)
+            return TurnReply(following.content, following.finish_reason, following.activity)
 
     def list_turn_tool_calls(self, chat_id: ChatId, turn_id: str) -> dict[int, TurnToolCall]:
         """Return a keyed turn's recorded calls. See ChatStore.list_turn_tool_calls."""
@@ -1923,7 +1927,24 @@ def _to_message(row: MessageRow) -> Message:
         created_at=row.created_at,
         turn_id=row.turn_id,
         finish_reason=row.finish_reason,
+        activity=row.activity,
     )
+
+
+def _activity_kwargs(activity: list[dict[str, object]] | None) -> dict[str, object]:
+    """Return the ``activity`` column value for a new row, or nothing when there is none.
+
+    Left unset, the column stores SQL NULL. A bare ``None`` would be written as a JSON
+    ``null`` by the JSON type, which the unlock proof and rotation would read as a
+    value.
+
+    Arguments:
+        activity: The message's wire-shaped activity items, or None.
+
+    Returns:
+        ``{"activity": activity}`` when set, else an empty dict.
+    """
+    return {} if activity is None else {"activity": activity}
 
 
 def build_store(db_url: str | None = None, *, require_existing: bool | None = None) -> ChatStore:

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import httpx
@@ -489,6 +489,7 @@ class _NullDispatcher:
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         return ToolResult(status="ok", output={})
 

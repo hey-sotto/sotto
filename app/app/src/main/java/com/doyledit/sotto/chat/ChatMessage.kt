@@ -23,6 +23,8 @@ enum class Role { User, Assistant }
  *
  * [silent] marks a phone-handled reply the voice loop must not speak (a media key that worked
  * plays an earcon instead). The text is still stored and shown.
+ *
+ * [activity] is what the agent did for this turn, in first-seen order, one entry per id.
  */
 data class ChatMessage(
     val role: Role,
@@ -30,4 +32,5 @@ data class ChatMessage(
     val isStreaming: Boolean = false,
     val servedOnDevice: Boolean = false,
     val silent: Boolean = false,
+    val activity: List<ActivityItem> = emptyList(),
 )

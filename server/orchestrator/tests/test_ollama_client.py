@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 
 import httpx
 import pytest
@@ -27,6 +28,7 @@ from orchestrator.model.types import (
     ModelMessage,
     ModelRequest,
     TextDelta,
+    ThinkingDelta,
     ToolCallEmitted,
 )
 
@@ -513,3 +515,76 @@ async def test_a_request_that_expects_a_cold_read_is_not_logged(
         async for _event in client.stream(request):
             pass
     assert _cold_warnings(caplog) == []
+
+
+_THINK_FIXTURE = Path(__file__).parent / "fixtures" / "ollama_think_stream.ndjson"
+
+
+def _think_request(*, think: bool) -> ModelRequest:
+    return ModelRequest(
+        model="test-model:1b",
+        messages=[ModelMessage(role="user", content="hi")],
+        tools=[],
+        think=think,
+    )
+
+
+async def _captured_body(request: ModelRequest) -> dict:
+    captured: dict = {}
+
+    def handler(http_request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(http_request.content))
+        return httpx.Response(200, content=_DONE_CHUNK)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
+    client = OllamaModelClient(base_url="http://test", http_client=http)
+    _ = [ev async for ev in client.stream(request)]
+    return captured
+
+
+async def test_think_true_request_body_sends_think_true() -> None:
+    captured = await _captured_body(_think_request(think=True))
+
+    assert captured["think"] is True
+
+
+async def test_default_request_body_still_sends_think_false() -> None:
+    captured = await _captured_body(_think_request(think=False))
+
+    assert captured["think"] is False
+    assert ModelRequest(model="test-model:1b", messages=[]).think is False
+
+
+async def test_stream_yields_thinking_deltas_before_text_from_recorded_fixture() -> None:
+    raw_lines = [line for line in _THINK_FIXTURE.read_text().splitlines() if line.strip()]
+    expected = "".join(
+        json.loads(line).get("message", {}).get("thinking", "") for line in raw_lines
+    )
+    client = _client_with_ndjson(*raw_lines)
+
+    events = [ev async for ev in client.stream(_think_request(think=True))]
+
+    kinds = [type(e).__name__ for e in events]
+    assert kinds[-1] == "Completed" and kinds.count("Completed") == 1
+    body = kinds[:-1]
+    # Zero or more ThinkingDelta, then TextDelta only.
+    first_text = body.index("TextDelta")
+    assert set(body[:first_text]) <= {"ThinkingDelta"}
+    assert set(body[first_text:]) == {"TextDelta"}
+    thinking = "".join(e.text for e in events if isinstance(e, ThinkingDelta))
+    assert thinking == expected
+    assert thinking
+    assert all("<think>" not in e.text for e in events if isinstance(e, TextDelta))
+
+
+async def test_thinking_text_never_enters_text_deltas() -> None:
+    client = _client_with_ndjson(
+        '{"message":{"role":"assistant","content":"","thinking":"secret plan"},"done":false}',
+        '{"message":{"role":"assistant","content":"Hello."},"done":false}',
+        '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}',
+    )
+
+    events = [ev async for ev in client.stream(_think_request(think=True))]
+
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "Hello."
+    assert [e.text for e in events if isinstance(e, ThinkingDelta)] == ["secret plan"]

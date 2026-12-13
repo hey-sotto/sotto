@@ -20,6 +20,9 @@ private const val CHAT_HEADER = "X-Sotto-Chat-Id"
 /** The header that says a turn came from the wake-word overlay (api.md 7.8). */
 private const val ORIGIN_HEADER = "X-Sotto-Origin"
 
+/** The header that asks the Mac to let the model think before it answers. */
+private const val THINK_HEADER = "X-Sotto-Think"
+
 /**
  * The routing id values the phone sends or adopts. The Mac's ids are UUIDs; anything that is
  * not plain visible text could break the header block, so it is neither sent nor adopted.
@@ -119,6 +122,8 @@ internal fun httpFailure(
  * @param turnId the voice surface's turn id, or null.
  * @param binding the chat the conversation is bound to, or null for a new conversation.
  * @param origin the surface the turn came from; only the wake-word overlay sends a header.
+ * @param think true when the user asked for a deliberate answer. Sent as `X-Sotto-Think: 1`
+ *     only on a typed turn: a voice turn never thinks, so the header is never sent with it.
  * @return the request head and body, ready to write to the tunnel.
  */
 @Suppress("LongParameterList") // one value per request field; grouping them adds nothing
@@ -130,6 +135,7 @@ internal fun completionRequest(
     turnId: String?,
     binding: ChatBinding?,
     origin: ChatOrigin = ChatOrigin.APP,
+    think: Boolean = false,
 ): String {
     val body =
         json.encodeToString(
@@ -145,6 +151,9 @@ internal fun completionRequest(
         // Only the overlay says where the turn came from (api.md 7.8): a chat it starts stays
         // out of the chat list. In-app voice and typed turns send nothing.
         origin.header?.let { append("$ORIGIN_HEADER: $it\r\n") }
+        // Thinking is a typed-turn choice: a spoken reply is never deliberated, so the header is
+        // absent on every voice turn, whatever the caller asked for.
+        if (think && !voice) append("$THINK_HEADER: 1\r\n")
         // Only a well-formed id: the Mac refuses anything else with a 400, and a value that is
         // not plain text must never reach the header block.
         val sendableTurnId = turnId?.takeIf(TunnelingChatCompletionsClient.TURN_ID_FORMAT::matches)

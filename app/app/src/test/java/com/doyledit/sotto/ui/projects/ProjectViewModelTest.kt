@@ -503,6 +503,7 @@ class ProjectViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             bindings += binding
             return flowOf(StreamEvent.Done)

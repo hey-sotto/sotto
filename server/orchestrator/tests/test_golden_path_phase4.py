@@ -23,6 +23,7 @@ and a runner can close on it (testing.md section 2).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from orchestrator.agent import run_agent_turn_buffered
@@ -66,6 +67,7 @@ class FakePhoneDispatcher:
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Return the canned result for the tool, gating client tools on consent."""
         self.seen.append((call.name, requires_confirmation))

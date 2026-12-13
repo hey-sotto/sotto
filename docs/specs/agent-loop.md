@@ -101,6 +101,10 @@ The `ModelClient` normalizes every backend into one event stream. Backends diffe
 
 ```python
 @dataclass(slots=True)
+class ThinkingDelta:
+    text: str                       # one reasoning fragment; never part of the reply text
+
+@dataclass(slots=True)
 class TextDelta:
     text: str                       # one token or a token run; concatenation yields the full content
 
@@ -113,10 +117,10 @@ class Completed:
     finish_reason: Literal["stop", "tool_calls", "length", "error"]
     usage: Usage                    # reuse orchestrator.schemas.Usage
 
-type ModelEvent = TextDelta | ToolCallEmitted | Completed
+type ModelEvent = ThinkingDelta | TextDelta | ToolCallEmitted | Completed
 ```
 
-Ordering guarantee from any `ModelClient`: zero or more `TextDelta`, then zero or more `ToolCallEmitted`, then exactly one `Completed`, in that order, for a single `stream()` call. A turn that only calls tools yields no `TextDelta`. If `finish_reason == "tool_calls"` there is at least one `ToolCallEmitted`. The loop must not assume text and tool calls interleave.
+Ordering guarantee from any `ModelClient`: zero or more `ThinkingDelta`, then zero or more `TextDelta`, then zero or more `ToolCallEmitted`, then exactly one `Completed`, in that order, for a single `stream()` call. A turn that only calls tools yields no `TextDelta`. If `finish_reason == "tool_calls"` there is at least one `ToolCallEmitted`. The loop must not assume text and tool calls interleave.
 
 ### 3.4 Request to the model client
 
@@ -131,6 +135,7 @@ class ModelRequest:
     max_tokens: int | None = None
     stop: list[str] = field(default_factory=list)
     seed: int | None = None         # set in tests for reproducibility; backends pass it through
+    think: bool = False             # reason before answering, streamed as ThinkingDelta; sent as the native `think` flag
 ```
 
 ## 4. The ModelClient protocol (the mockable boundary)
@@ -159,10 +164,10 @@ This protocol is the single seam that keeps CI GPU-free. Nothing above this line
 
 ### 4.1 OllamaModelClient (reference backend, not exercised in CI)
 
-Talks to Ollama's **native** endpoint `POST {OLLAMA_HOST}/api/chat` with `stream: true` and **`think: false`**, not the OpenAI-compatible `/v1/chat/completions`. Native is required because Gemma 4 reasons for hundreds of tokens before any content and **no field on Ollama's OpenAI endpoint disables that** (`think`, `reasoning_effort`, `reasoning`, and `chat_template_kwargs` were all measured to have no effect); only the native `think` flag does, cutting first-content-token from seconds to tens of milliseconds (docs/benchmarks/model-tiers.md). Reasoning is disabled unconditionally: it is not a user-selectable option, since a turn that stalls seconds before speaking is never the intended behavior. It maps:
+Talks to Ollama's **native** endpoint `POST {OLLAMA_HOST}/api/chat` with `stream: true` and **`think: false`** by default, not the OpenAI-compatible `/v1/chat/completions`. Native is required because Gemma 4 reasons for hundreds of tokens before any content and **no field on Ollama's OpenAI endpoint disables that** (`think`, `reasoning_effort`, `reasoning`, and `chat_template_kwargs` were all measured to have no effect); only the native `think` flag does, cutting first-content-token from seconds to tens of milliseconds (docs/benchmarks/model-tiers.md). Reasoning is off unless `X-Sotto-Think` asks for it on a typed turn, per request (`ModelRequest.think`), since a turn that stalls seconds before speaking is never the intended behavior on voice. It maps:
 
 - request `messages`, `tools`, `model` and (`temperature`, `top_p`, `num_predict` from `max_tokens`, `stop`, `seed` under `options`) to the native body. Native messages differ from OpenAI: tool-call `arguments` are a JSON **object** (not a stringified JSON), an assistant tool-call turn carries `content: ""` (not null), and a tool result is correlated by `tool_name` (not `tool_call_id`); the OpenAI shape is rejected with HTTP 400.
-- streamed chunks `message.content` to `TextDelta`.
+- streamed chunks `message.thinking` to `ThinkingDelta` (before the same chunk's content) and `message.content` to `TextDelta`.
 - streamed `message.tool_calls[]` (whole objects, `function.arguments` already an object, `id` supplied by native or synthesized when absent) to `ToolCallEmitted`. No fragment reassembly.
 - the terminal `done: true` chunk to `Completed`: finish reason is `tool_calls` when any call was emitted, else `done_reason` mapped (`stop`/`length`, any other treated as error), with usage from `prompt_eval_count`/`eval_count`.
 
@@ -614,6 +619,8 @@ Notes:
 - Streaming is real: `AssistantTextDelta` is yielded as tokens arrive, before any tool handling, so TTS can start on the first sentence.
 - A turn that mixes server and client tool calls surfaces the client calls and ends; the app re-submits, and on the resumed request the server calls (now in history) are already resolved or will be re-driven. Keep tools single-executor per turn where possible; the loop handles the mixed case by prioritizing client surfacing.
 - Cancellation: if the consumer stops iterating (barge-in), the `async for` over `client.stream` is cancelled, which tears down the backend stream per Section 4.
+- Tool activity: around each dispatched call the loop yields `ActivityUpdate` items (`kind="tool"`, `id=tool_<round>_<index>`, the round being the model step and the index the call's position across the whole turn, the same key as `turn_tool_calls`). A `running` item goes out before the dispatch and the same id settles after it (`done` for `ok`, `skipped` with summary `Declined` for a human decline, else `failed`). The dispatch runs as a task, and when the channel reports a confirmation card (`on_confirm_wait`) the loop yields the same id `running` with the label `Waiting for your confirmation` while the dispatch is still pending. A call reused from the ledger on a rerun yields one settled `done` item, never a running one, and is not dispatched. An unknown tool and an invalid-argument call yield one `failed` item. The template fast-reply exit yields its call's items the same way. Items are timed by an injectable `clock` (default `time.time`).
+- Activity emission never delays a content delta and never awaits the client. If the consumer closes the generator while a dispatch is pending, the dispatch task is cancelled and awaited before the generator exits.
 
 ### 8.2 Wire format the FastAPI surface emits
 
@@ -630,6 +637,8 @@ data: {"id":"chatcmpl-abc","object":"chat.completion.chunk","created":1719446400
 ```
 data: {"id":"chatcmpl-abc","object":"chat.completion.chunk","created":1719446400,"model":"gemma4:26b","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"send_sms","arguments":"{\"to\":\"+15551234567\",\"body\":\"running late\"}"}}]},"finish_reason":null}]}
 ```
+
+`ActivityUpdate` is not an OpenAI chunk. `sse.py` frames it as an out-of-band `data: {"object":"sotto.activity","item":{...}}` event, and a client that does not know the object ignores it.
 
 `TurnCompleted` to the final chunk and sentinel:
 
@@ -665,6 +674,7 @@ The orchestrator does not call back into the phone. The phone owns the loop acro
 @dataclass(slots=True)
 class ScriptedStep:
     """One scripted model turn: what stream() yields on the Nth call."""
+    thinking: str = ""                              # emitted as one or more ThinkingDelta, before text and tool calls
     text: str = ""                                  # emitted as one or more TextDelta
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: Literal["stop", "tool_calls", "length", "error"] = "stop"

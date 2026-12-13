@@ -12,6 +12,7 @@ not a plain success must make two.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 import httpx
@@ -25,6 +26,7 @@ from orchestrator.fast_replies import render_duration, screen_request, template_
 from orchestrator.main import app, get_model_client
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
+    ActivityUpdate,
     AssistantTextDelta,
     ModelMessage,
     ToolCall,
@@ -284,6 +286,7 @@ class _Dispatcher:
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         self.seen.append(call)
         return self._result
@@ -329,6 +332,9 @@ async def test_plain_timer_request_replies_from_the_template_in_one_model_pass()
     ]
 
     assert len(client.calls) == 1
+    # The tool's activity items ride the stream ahead of the templated sentence.
+    assert [e.item.state for e in events if isinstance(e, ActivityUpdate)] == ["running", "done"]
+    events = [e for e in events if not isinstance(e, ActivityUpdate)]
     assert events[0] == AssistantTextDelta("Timer set for five minutes.")
     assert isinstance(events[-1], TurnCompleted)
     assert events[-1].finish_reason == "stop"
@@ -474,6 +480,7 @@ async def test_two_calls_in_one_step_take_the_second_model_pass() -> None:
             *,
             requires_confirmation: bool,
             peer_id: str | None = None,
+            on_confirm_wait: Callable[[], None] | None = None,
         ) -> ToolResult:
             return _TIMER_OK if call.name == "set_timer" else _ok({"on": True})
 
@@ -505,6 +512,7 @@ async def test_second_step_call_after_an_uncovered_first_step_uses_the_model() -
             *,
             requires_confirmation: bool,
             peer_id: str | None = None,
+            on_confirm_wait: Callable[[], None] | None = None,
         ) -> ToolResult:
             return _TIMER_OK if call.name == "set_timer" else _ok({"events": []})
 

@@ -60,6 +60,7 @@ from starlette.types import Receive, Scope, Send
 
 from orchestrator import crypto, key_rotation, models_rest, panic, unlock_check
 from orchestrator.__about__ import __version__
+from orchestrator.activity import ActivityCollector, item_from_wire, item_to_wire, served_item
 from orchestrator.agent import (
     _DEFAULT_ASSEMBLER,
     LEDGER_STATUSES,
@@ -132,6 +133,8 @@ from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.backends.ollama import OllamaModelClient
 from orchestrator.model.types import (
+    ActivityItem,
+    ActivityUpdate,
     AssistantTextDelta,
     ModelClient,
     ModelEvent,
@@ -161,6 +164,7 @@ from orchestrator.prompt_anchor import warm_key
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
     SERVED_MODEL_ALIAS,
+    ActivityItemOut,
     ChatCompletionChoice,
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -179,6 +183,7 @@ from orchestrator.store import (
     Message,
     Project,
     StoreBusy,
+    TurnReply,
     TurnToolCall,
 )
 from orchestrator.sync import Change
@@ -2110,6 +2115,32 @@ def _check_turn_id(value: str | None) -> str | None:
     return value
 
 
+def _check_think(raw: str | None) -> bool:
+    """Return whether the ``X-Sotto-Think`` header asks for reasoning, refusing a bad value.
+
+    Arguments:
+        raw: The header value, or None when the header is absent.
+
+    Returns:
+        True for ``1``, ``true`` or ``yes`` (case-insensitive, trimmed); False when
+        the header is absent or blank.
+
+    Raises:
+        APIError: 400 ``invalid_think`` for any other non-blank value.
+    """
+    if raw is None or not raw.strip():
+        return False
+    if raw.strip().lower() in {"1", "true", "yes"}:
+        return True
+    raise APIError(
+        status_code=400,
+        message="X-Sotto-Think must be 1, true, or yes",
+        type_="invalid_request_error",
+        param="X-Sotto-Think",
+        code="invalid_think",
+    )
+
+
 def _origin_from_header(value: str | None) -> ChatOrigin:
     """Return where a turn came from, from its ``X-Sotto-Origin`` header (api.md 7.8).
 
@@ -2953,8 +2984,46 @@ def _latest_user_text(history: list[ModelMessage]) -> str | None:
     return latest.content if latest is not None else None
 
 
+def _turn_activity(collector: ActivityCollector, model: str) -> list[dict[str, object]]:
+    """Return a turn's activity as stored: settled items, then the served item.
+
+    A still-running item is stored as failed ("Interrupted"), so no stored row ever
+    replays as live.
+
+    Arguments:
+        collector: The turn's collector.
+        model: The backend tag that served the turn.
+
+    Returns:
+        Wire-shaped items in first-seen order, the ``served`` item last.
+    """
+    now = time.time()
+    return _activity_wire(collector.settled(now=now), model, now=now)
+
+
+def _activity_wire(
+    settled: list[ActivityItem], model: str, *, now: float
+) -> list[dict[str, object]]:
+    """Render settled items plus the served item (last) as wire dicts.
+
+    Arguments:
+        settled: The turn's settled activity items, in first-seen order.
+        model: The backend tag that served the turn.
+        now: Unix seconds stamped on the served item as both start and end. Pass
+            the same reading that settled ``settled``.
+
+    Returns:
+        Wire-shaped items in order, the ``served`` item last.
+    """
+    return [item_to_wire(item) for item in [*settled, served_item(model, now=now)]]
+
+
 def _persist_assistant_message(
-    chat_id: str | None, text: str, finish_reason: str | None = None
+    chat_id: str | None,
+    text: str,
+    finish_reason: str | None = None,
+    *,
+    activity: list[dict[str, object]] | None = None,
 ) -> None:
     """Persist a completed assistant reply to the resolved chat.
 
@@ -2967,11 +3036,13 @@ def _persist_assistant_message(
             ``store: false`` turn, which records nothing (api.md 7.5).
         text: The full assistant reply text.
         finish_reason: Why the reply ended, kept so a retried turn replays it.
+        activity: The turn's settled activity items from ``_turn_activity``, or None.
     """
     if chat_id is None:
         return
     store.append_message(
-        chat_id, Message(role="assistant", content=text, finish_reason=finish_reason)
+        chat_id,
+        Message(role="assistant", content=text, finish_reason=finish_reason, activity=activity),
     )
 
 
@@ -3201,6 +3272,7 @@ async def chat_completions(
     x_sotto_peer: str | None = Header(default=None),
     x_sotto_turn_id: str | None = Header(default=None),
     x_sotto_origin: str | None = Header(default=None),
+    x_sotto_think: str | None = Header(default=None),
 ) -> ChatCompletionResponse | StreamingResponse:
     """Complete a chat conversation (api.md sections 5-8).
 
@@ -3226,6 +3298,8 @@ async def chat_completions(
             every ``tool.invoke`` the turn dispatches, or None for a fresh id each.
         x_sotto_origin: ``wake`` when the phone's wake overlay sent the turn
             (api.md 7.8), which hides a chat it creates, or None.
+        x_sotto_think: ``1``, ``true`` or ``yes`` to turn on the model's reasoning for
+            this typed turn (api.md 7.7); ignored on a voice turn.
 
     Returns:
         An OpenAI-compatible chat completion response, or a streaming SSE response
@@ -3234,7 +3308,8 @@ async def chat_completions(
     Raises:
         APIError: 400 ``messages_empty`` for empty messages, 400 ``invalid_turn_id``
             for a malformed ``X-Sotto-Turn-Id``, 400 ``invalid_origin`` for an
-            ``X-Sotto-Origin`` other than ``wake``, 404 ``model_not_found`` for a
+            ``X-Sotto-Origin`` other than ``wake``, 400 ``invalid_think`` for a bad
+            ``X-Sotto-Think``, 404 ``model_not_found`` for a
             ``model`` other than ``"sotto"``, or the routing errors from
             ``_resolve_routing``.
     """
@@ -3249,6 +3324,8 @@ async def chat_completions(
     # Refused before any routing side effect, so a bad id never leaves a chat behind.
     turn_id = _check_turn_id(x_sotto_turn_id)
     origin = _origin_from_header(x_sotto_origin)
+    think = _check_think(x_sotto_think)
+    voice = (x_sotto_voice or "").strip().lower() in {"1", "true", "yes"}
 
     history = [ModelMessage(role=m.role, content=m.content) for m in request.messages]
     # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice,
@@ -3260,7 +3337,8 @@ async def chat_completions(
         history=history,
         enabled_tools=[],
         disabled_tools=[],
-        voice=(x_sotto_voice or "").strip().lower() in {"1", "true", "yes"},
+        voice=voice,
+        think=think and not voice,
         now=current_turn_now(),
     )
 
@@ -3772,13 +3850,26 @@ async def _run_routed_turn(
 
 
 def _replay_events(
-    reply: str, finish_reason: str
-) -> AsyncIterator[AssistantTextDelta | TurnCompleted]:
-    """Yield a stored reply as the agent events of a finished turn."""
+    reply: TurnReply,
+) -> AsyncIterator[ActivityUpdate | AssistantTextDelta | TurnCompleted]:
+    """Yield a stored reply as the agent events of a finished turn.
 
-    async def events() -> AsyncIterator[AssistantTextDelta | TurnCompleted]:
-        yield AssistantTextDelta(reply)
-        yield TurnCompleted(finish_reason, Usage())  # type: ignore[arg-type]
+    The stored items come first, each once and settled, except ``served``, which the
+    phone draws itself from the chunk's model field.
+
+    Arguments:
+        reply: The stored reply of the keyed turn.
+
+    Returns:
+        The replayed events.
+    """
+
+    async def events() -> AsyncIterator[ActivityUpdate | AssistantTextDelta | TurnCompleted]:
+        for wire in reply.activity or []:
+            if wire.get("kind") != "served":
+                yield ActivityUpdate(item_from_wire(wire))
+        yield AssistantTextDelta(reply.text)
+        yield TurnCompleted(reply.finish_reason or "stop", Usage())  # type: ignore[arg-type]
 
     return events()
 
@@ -3841,8 +3932,7 @@ async def _run_routed_turn_once(
                 request,
                 response,
                 history,
-                replayed.text,
-                finish_reason=replayed.finish_reason or "stop",
+                replayed,
                 project_id=project_id,
                 chat_id=chat_id,
                 pending=pending,
@@ -3894,6 +3984,7 @@ async def _run_routed_turn_once(
         else None
     )
 
+    collector = ActivityCollector()
     if request.stream:
         events = run_agent_turn(
             ctx,
@@ -3911,8 +4002,9 @@ async def _run_routed_turn_once(
             model=model,
             include_usage=include_usage,
             on_complete=lambda text, reason, _usage: _persist_assistant_message(
-                record_chat_id, text, reason
+                record_chat_id, text, reason, activity=_turn_activity(collector, model)
             ),
+            collector=collector,
             on_capture=lambda text: _capture_proposals(
                 ctx, text, project.memory_overrides, client=client, model=model
             ),
@@ -3952,6 +4044,8 @@ async def _run_routed_turn_once(
                 dispatcher=_tool_dispatcher,
                 audit=_audit_log,
                 ledger=ledger,
+                collector=collector,
+                clock=_wall_clock,
             )
         # A backend that failed mid-turn yields finish_reason "error". Surface it as
         # a 502 rather than a 200 with empty content, and return before persisting
@@ -3970,7 +4064,8 @@ async def _run_routed_turn_once(
         # completed turn is saved under its resolved chat regardless of response
         # form, so a client that reuses the returned chat_id finds the reply in its
         # history.
-        _persist_assistant_message(record_chat_id, reply, turn.finish_reason)
+        activity = _activity_wire(turn.activity, model, now=turn.ended_at)
+        _persist_assistant_message(record_chat_id, reply, turn.finish_reason, activity=activity)
         if title_chat is not None:
             await title_chat(reply)
     finally:
@@ -3988,6 +4083,7 @@ async def _run_routed_turn_once(
         model=model,
         project_id=project_id,
         chat_id=chat_id,
+        activity=activity,
     )
 
 
@@ -4018,8 +4114,24 @@ def _buffered_completion(
     model: str,
     project_id: str,
     chat_id: str | None,
+    activity: list[dict[str, object]] | None = None,
 ) -> ChatCompletionResponse:
-    """Build the non-streamed completion body and set its echoed id headers."""
+    """Build the non-streamed completion body and set its echoed id headers.
+
+    Arguments:
+        response: The response object, for the echoed id headers.
+        history: The request's messages as model messages.
+        reply: The reply text.
+        finish_reason: The turn's finish reason.
+        model: The backend tag that served the turn.
+        project_id: The resolved project id.
+        chat_id: The resolved chat id, or None.
+        activity: The turn's wire-shaped activity items, the served one last, or
+            None or empty to omit ``sotto_activity``.
+
+    Returns:
+        The completion body.
+    """
     prompt_tokens = sum(len((m.content or "").split()) for m in history)
     completion_tokens = len(reply.split())
 
@@ -4030,6 +4142,7 @@ def _buffered_completion(
         model=model,
         project_id=project_id,
         chat_id=chat_id,
+        sotto_activity=[ActivityItemOut(**wire) for wire in activity] if activity else None,  # type: ignore[arg-type]
         choices=[
             ChatCompletionChoice(
                 index=0,
@@ -4049,9 +4162,8 @@ async def _replay_turn(
     request: ChatCompletionRequest,
     response: Response,
     history: list[ModelMessage],
-    reply: str,
+    stored: TurnReply,
     *,
-    finish_reason: str,
     project_id: str,
     chat_id: str | None,
     pending: PendingTitle | None,
@@ -4068,8 +4180,8 @@ async def _replay_turn(
         request: The chat completion request body.
         response: The response object, for the echoed id headers.
         history: The request's messages as model messages.
-        reply: The stored assistant text.
-        finish_reason: The finish reason stored with it (``stop`` when none was).
+        stored: The stored reply: its text, finish reason (``stop`` when none was)
+            and settled activity items.
         project_id: The resolved project id.
         chat_id: The resolved chat id.
         pending: The record of the chat's pending title, ended with the response.
@@ -4080,10 +4192,12 @@ async def _replay_turn(
     Returns:
         The streamed or aggregated reply.
     """
+    reply = stored.text
+    finish_reason = stored.finish_reason or "stop"
     if request.stream:
         include_usage = request.stream_options is not None and request.stream_options.include_usage
         body = sse_chat_stream(
-            _replay_events(reply, finish_reason),
+            _replay_events(stored),
             completion_id=f"chatcmpl-{uuid.uuid4().hex}",
             created=int(time.time()),
             model=model,
@@ -4113,6 +4227,7 @@ async def _replay_turn(
             model=model,
             project_id=project_id,
             chat_id=chat_id,
+            activity=stored.activity,
         )
     finally:
         if pending is not None:

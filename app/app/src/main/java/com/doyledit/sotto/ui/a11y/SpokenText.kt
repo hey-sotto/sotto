@@ -22,6 +22,7 @@ import com.doyledit.sotto.transport.LinkStatus
  * Pure functions over plain values, so they are unit-testable off-device: the Compose layer
  * only attaches the result via [readsAs] and friends in `Semantics.kt`.
  */
+@Suppress("TooManyFunctions") // a phrasebook: one small pure phrase per spoken string, pinned by tests
 object SpokenText {
     /**
      * Attributes the user's own turn, which is otherwise marked only by its right alignment.
@@ -38,6 +39,28 @@ object SpokenText {
 
     /** What a screen's back arrow is called. */
     const val BACK: String = "Back"
+
+    /** What the "Think harder" toggle beside the composer is called. */
+    const val THINK_HARDER: String = "Think harder"
+
+    /** What the "Think harder" toggle announces while the next typed message will think first. */
+    const val THINK_HARDER_ON: String = "On"
+
+    /** What the "Think harder" toggle announces while it is off. */
+    const val THINK_HARDER_OFF: String = "Off"
+
+    /**
+     * The activity header above a reply: the one line, and a failed count when any step failed.
+     * Rows are deliberately absent so a reader hears the header only; they are reached by expanding it.
+     *
+     * Arguments:
+     *     line: The collapsed header line.
+     *     failed: How many steps failed.
+     */
+    fun activityHeader(
+        line: String,
+        failed: Int,
+    ): String = "Activity: $line" + if (failed > 0) ", $failed failed" else ""
 
     /** What the pre-first-token placeholder says, in place of its randomly chosen word. */
     const val THINKING: String = "sotto is thinking"

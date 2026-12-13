@@ -55,6 +55,7 @@ class ConversationEdgeFallbackViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             calls += messages
             val channel = Channel<StreamEvent>(Channel.UNLIMITED)
@@ -178,6 +179,7 @@ class ConversationEdgeFallbackViewModelTest {
             assertEquals("Half past two.", reply.content)
             assertTrue("the transcript must not pass a local reply off as the Mac's", reply.servedOnDevice)
             assertFalse(viewModel.state.value.messages.first().servedOnDevice)
+            assertEquals(listOf(ActivityItem.LOCAL_SERVED_LABEL), reply.activity.map { it.label })
         }
 
     @Test

@@ -24,14 +24,20 @@ object UnpairedChatCompletionsClient : ChatCompletionsClient {
 
     private const val MESSAGE = "Pair with your Mac in Settings to start a conversation."
 
-    // There is no Mac to send the turn id or the chat binding to, so both are ignored.
+    // There is no Mac to send the turn id, the chat binding or the think flag to, so all three
+    // are ignored.
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): Flow<StreamEvent> = flowOf(StreamEvent.Failed(MESSAGE, NOT_PAIRED))
 }
+
+/** Builds the completions client for a pairing state; [completionsClientFor] in production. */
+typealias DelegateFactory =
+    (MacPeer?, String, LocalCompletions?, ChatOrigin, LinkEventCollapser) -> ChatCompletionsClient
 
 /**
  * The conversation's completions client, resolved against the pairing state on every
@@ -46,6 +52,7 @@ object UnpairedChatCompletionsClient : ChatCompletionsClient {
  * @property origin the surface this conversation's turns come from (the wake overlay's sends
  *     `X-Sotto-Origin: wake`; every other surface sends none).
  * @property linkEvents where each turn's link outcome is recorded in the diagnostics log.
+ * @property buildDelegate builds the client for a pairing state; a test injects a recorder.
  * @property macPeer reads the currently paired Mac, or null when unpaired.
  */
 class PairingAwareChatCompletionsClient(
@@ -53,17 +60,19 @@ class PairingAwareChatCompletionsClient(
     private val edge: LocalCompletions? = null,
     private val origin: ChatOrigin = ChatOrigin.APP,
     private val linkEvents: LinkEventCollapser = LinkEventCollapser.None,
+    private val buildDelegate: DelegateFactory = ::completionsClientFor,
     private val macPeer: () -> MacPeer?,
 ) : ChatCompletionsClient {
     /** The client this turn streams through, for the pairing state right now. */
-    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath, edge, origin, linkEvents)
+    fun delegate(): ChatCompletionsClient = buildDelegate(macPeer(), socketPath, edge, origin, linkEvents)
 
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
-    ): Flow<StreamEvent> = delegate().stream(messages, voice, turnId, binding)
+        think: Boolean,
+    ): Flow<StreamEvent> = delegate().stream(messages, voice, turnId, binding, think)
 }
 
 /**

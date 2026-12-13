@@ -12,7 +12,7 @@ never depends on a concrete backend.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol
@@ -86,6 +86,17 @@ class ToolSpec:
 
 
 @dataclass(slots=True)
+class ThinkingDelta:
+    """A fragment of the model's reasoning, never part of the reply text.
+
+    Arguments:
+        text: One reasoning fragment; concatenation yields the full reasoning.
+    """
+
+    text: str
+
+
+@dataclass(slots=True)
 class TextDelta:
     """A run of generated text. Concatenation yields the full content.
 
@@ -120,7 +131,7 @@ class Completed:
     usage: Usage = field(default_factory=Usage)
 
 
-type ModelEvent = TextDelta | ToolCallEmitted | Completed
+type ModelEvent = ThinkingDelta | TextDelta | ToolCallEmitted | Completed
 
 
 @dataclass(slots=True)
@@ -139,6 +150,9 @@ class ModelRequest:
         expect_cold: True when the caller expects the backend to read the whole
             prompt without its cache (the prompt-cache anchor), so the backend does
             not log the read as a cold prompt.
+        think: True asks the backend to reason before answering and to stream the
+            reasoning as ThinkingDelta events. Off by default, since reasoning
+            delays the first spoken word by seconds.
     """
 
     model: str
@@ -150,6 +164,7 @@ class ModelRequest:
     stop: list[str] = field(default_factory=list)
     seed: int | None = None
     expect_cold: bool = False
+    think: bool = False
 
 
 @dataclass(slots=True)
@@ -243,6 +258,7 @@ class TurnContext:
     dispatch_enabled: bool = True
     memo_generation: int | None = None
     permission_needed: frozenset[str] = field(default_factory=frozenset)
+    think: bool = False
 
 
 @dataclass(slots=True)
@@ -281,7 +297,49 @@ class TurnCompleted:
     usage: Usage = field(default_factory=Usage)
 
 
-type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
+type ActivityKind = Literal["tool", "context", "thinking", "served"]
+type ActivityState = Literal["running", "done", "failed", "skipped"]
+
+
+@dataclass(frozen=True, slots=True)
+class ActivityItem:
+    """One entry in a turn's activity list (what the agent did).
+
+    Arguments:
+        id: Stable id within the turn; a later update with the same id replaces it.
+        kind: The category of the item.
+        state: Where the item is in its life.
+        label: Short plain-text title, at most 80 characters.
+        tool: The tool name for a tool item, else None.
+        started_at: Unix seconds the item began, when known.
+        ended_at: Unix seconds the item settled, when known.
+        summary: One-line plain-text outcome, at most 80 characters.
+        detail: Longer plain-text body, at most 4000 characters.
+    """
+
+    id: str
+    kind: ActivityKind
+    state: ActivityState
+    label: str
+    tool: str | None = None
+    started_at: float | None = None
+    ended_at: float | None = None
+    summary: str | None = None
+    detail: str | None = None
+
+
+@dataclass(slots=True)
+class ActivityUpdate:
+    """An out-of-band activity item the stream adapter frames as ``sotto.activity``.
+
+    Arguments:
+        item: The new or updated item.
+    """
+
+    item: ActivityItem
+
+
+type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted | ActivityUpdate
 
 
 class ModelClient(Protocol):
@@ -348,6 +406,7 @@ class ToolDispatcher(Protocol):
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Execute one tool call and return its terminal result.
 
@@ -359,6 +418,10 @@ class ToolDispatcher(Protocol):
             peer_id: The verified peer id of the phone that drove the turn, so a
                 client tool runs on that phone and no other; None when the turn
                 named no phone.
+            on_confirm_wait: Called at most once, synchronously and without blocking,
+                when the phone raises the first confirmation card for this call, so
+                the loop can show that the turn is waiting on a person. A channel that
+                never asks for confirmation (and a server tool) never calls it.
 
         Returns:
             The terminal :class:`ToolResult` for the call.

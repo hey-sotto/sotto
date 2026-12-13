@@ -71,6 +71,7 @@ class ScriptedDispatcher:
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Record the call and return the next canned result for its tool."""
         self.recorded.append({"name": call.name, "arguments": dict(call.arguments)})

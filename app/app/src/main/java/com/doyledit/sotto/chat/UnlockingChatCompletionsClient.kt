@@ -45,11 +45,12 @@ class UnlockingChatCompletionsClient(
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): Flow<StreamEvent> =
         flow {
             var contentEmitted = false
             var failure: StreamEvent.Failed? = null
-            delegate.stream(messages, voice, turnId, binding).collect { event ->
+            delegate.stream(messages, voice, turnId, binding, think).collect { event ->
                 if (event is StreamEvent.Failed) {
                     failure = event
                 } else {
@@ -66,7 +67,8 @@ class UnlockingChatCompletionsClient(
                     null
                 }
             when (outcome) {
-                Outcome.Delivered, Outcome.AlreadyUnlocked -> emitAll(delegate.stream(messages, voice, turnId, binding))
+                Outcome.Delivered, Outcome.AlreadyUnlocked ->
+                    emitAll(delegate.stream(messages, voice, turnId, binding, think))
                 // The Mac refused this phone's key: say so, rather than the opaque HTTP 503. The
                 // code stays, so the alerting and fallback decorators treat the turn as before.
                 Outcome.KeyMismatch -> emit(StreamEvent.Failed(KEY_MISMATCH_MESSAGE, pending.code))

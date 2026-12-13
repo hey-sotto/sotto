@@ -25,20 +25,31 @@ client-tool surfacing remain separate slices.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
+from orchestrator.activity import (
+    ActivityCollector,
+    context_items,
+    make_item,
+    think_item_id,
+    tool_item_id,
+)
 from orchestrator.audit import AuditLog, ToolInvocation
 from orchestrator.fast_replies import screen_request, template_reply
 from orchestrator.model.types import (
+    ActivityItem,
+    ActivityUpdate,
     AgentEvent,
     AssistantTextDelta,
     Completed,
@@ -47,6 +58,7 @@ from orchestrator.model.types import (
     ModelRequest,
     RiskTier,
     TextDelta,
+    ThinkingDelta,
     ToolCall,
     ToolCallEmitted,
     ToolDispatcher,
@@ -59,7 +71,7 @@ from orchestrator.model.types import (
 from orchestrator.project_notes import one_line
 from orchestrator.prompt_notes import NOTES_HEADING, NotesLookup, load_prompt_notes
 from orchestrator.schemas import Usage
-from orchestrator.tools import requires_confirmation_spec
+from orchestrator.tools import display_for, item_state_for, requires_confirmation_spec
 from orchestrator.turn_notes import TurnNoteMemo, turn_note_key
 
 logger = logging.getLogger(__name__)
@@ -519,6 +531,69 @@ class ToolLedger(Protocol):
         ...
 
 
+class _Thinking:
+    """Tracks one round's reasoning as a ``think_<round>`` activity item."""
+
+    def __init__(self, round: int, clock: Callable[[], float]) -> None:
+        self._round = round
+        self._clock = clock
+        self._parts: list[str] = []
+        self._started: float | None = None
+        self._open = False
+        self._settled = False
+
+    def delta(self, text: str) -> ActivityUpdate | None:
+        """Take a reasoning fragment.
+
+        Arguments:
+            text: The fragment.
+
+        Returns:
+            The running item on the round's first fragment, else None. Once the
+            round has settled, a late fragment is ignored and nothing is emitted.
+        """
+        if self._settled:
+            return None
+        self._parts.append(text)
+        if self._open:
+            return None
+        self._open = True
+        self._started = self._clock()
+        return ActivityUpdate(
+            make_item(
+                id=think_item_id(self._round),
+                kind="thinking",
+                state="running",
+                label="Thinking...",
+                started_at=self._started,
+            )
+        )
+
+    def settle(self) -> ActivityUpdate | None:
+        """Settle the item once output begins.
+
+        Returns:
+            The done item, or None when no reasoning arrived or it already settled.
+        """
+        if not self._open or self._started is None:
+            return None
+        self._open = False
+        self._settled = True
+        ended = self._clock()
+        seconds = max(0, int(ended - self._started))
+        return ActivityUpdate(
+            make_item(
+                id=think_item_id(self._round),
+                kind="thinking",
+                state="done",
+                label=f"Thought for {seconds}s",
+                started_at=self._started,
+                ended_at=ended,
+                detail="".join(self._parts),
+            )
+        )
+
+
 async def run_agent_turn(
     ctx: TurnContext,
     *,
@@ -528,6 +603,7 @@ async def run_agent_turn(
     dispatcher: ToolDispatcher | None = None,
     audit: AuditLog | None = None,
     ledger: ToolLedger | None = None,
+    clock: Callable[[], float] = time.time,
 ) -> AsyncIterator[AgentEvent]:
     """Drive one assistant turn, streaming events to the caller.
 
@@ -573,15 +649,26 @@ async def run_agent_turn(
             stored result and the audit row is marked reused. A dispatched call that
             reached a definite outcome (``LEDGER_STATUSES``) is recorded. None for a
             turn with no client turn id.
+        clock: Returns Unix seconds, stamped on activity items. Injectable for tests.
 
     Yields:
-        ``AssistantTextDelta`` per streamed text run, then exactly one
-        ``TurnCompleted`` carrying the finish reason and usage.
+        ``AssistantTextDelta`` per streamed text run, ``ActivityUpdate`` per tool
+        call state (a running item before dispatch and the same id settled after, a
+        waiting item while a confirmation is pending, one settled item for a reused,
+        unknown or invalid call), then exactly one ``TurnCompleted`` carrying the
+        finish reason and usage.
     """
     base_messages, tools = assembler.build(ctx, model=model)
 
+    # Context items go out before the first model call, built synchronously so
+    # they add no latency to the first token.
+    if ctx.project_notes or ctx.memories:
+        for context_item in context_items(ctx, now=clock()):
+            yield ActivityUpdate(context_item)
+
     if dispatcher is None:
-        request = ModelRequest(model=model, messages=base_messages, tools=tools)
+        request = ModelRequest(model=model, messages=base_messages, tools=tools, think=ctx.think)
+        thinking = _Thinking(0, clock)
         finish_reason: str = "stop"
         usage = Usage()
         # aclosing makes backend-stream teardown deterministic on barge-in or a
@@ -590,13 +677,21 @@ async def run_agent_turn(
         async with aclosing(client.stream(request)) as stream:
             async for event in stream:
                 match event:
+                    case ThinkingDelta(text):
+                        if (update := thinking.delta(text)) is not None:
+                            yield update
                     case TextDelta(text):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         yield AssistantTextDelta(text)
                     case ToolCallEmitted():
                         # Seam: without a dispatcher, tool calls are not executed
                         # or surfaced (agent-loop.md section 8).
-                        continue
+                        if (update := thinking.settle()) is not None:
+                            yield update
                     case Completed(reason, completed_usage):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         finish_reason = reason
                         usage = completed_usage
         yield TurnCompleted(finish_reason, usage)  # type: ignore[arg-type]
@@ -608,19 +703,29 @@ async def run_agent_turn(
     usage = Usage()
     next_index = 0
     for step in range(ctx.max_tool_iterations):
-        request = ModelRequest(model=model, messages=messages, tools=tools)
+        request = ModelRequest(model=model, messages=messages, tools=tools, think=ctx.think)
+        thinking = _Thinking(step, clock)
         text_parts: list[str] = []
         calls: list[ToolCall] = []
         finish_reason = "stop"
         async with aclosing(client.stream(request)) as stream:
             async for event in stream:
                 match event:
+                    case ThinkingDelta(text):
+                        if (update := thinking.delta(text)) is not None:
+                            yield update
                     case TextDelta(text):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         text_parts.append(text)
                         yield AssistantTextDelta(text)
                     case ToolCallEmitted(call):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         calls.append(call)
                     case Completed(reason, completed_usage):
+                        if (update := thinking.settle()) is not None:
+                            yield update
                         finish_reason = reason
                         # Accumulate rather than overwrite: a turn makes one model
                         # round-trip per dispatch iteration, so the reported usage
@@ -638,11 +743,24 @@ async def run_agent_turn(
             return
         dispatched: list[_Dispatched] = []
         for call in calls:
-            dispatched.append(
-                await _dispatch_call(
-                    call, specs_by_name, dispatcher, audit, ctx, ledger=ledger, index=next_index
+            async with aclosing(
+                _dispatch_call(
+                    call,
+                    specs_by_name,
+                    dispatcher,
+                    audit,
+                    ctx,
+                    ledger=ledger,
+                    index=next_index,
+                    step=step,
+                    clock=clock,
                 )
-            )
+            ) as outcomes:
+                async for outcome in outcomes:
+                    if isinstance(outcome, ActivityUpdate):
+                        yield outcome
+                    else:
+                        dispatched.append(outcome)
             next_index += 1
         messages.extend(item.message for item in dispatched)
         if step == 0 and not text_parts:
@@ -705,7 +823,7 @@ def _validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> st
 
     The descriptor carries a closed draft 2020-12 JSON Schema (``type: object``
     with ``additionalProperties: false`` plus ``required``/``type``/``enum``
-    constraints, tools.md section 1.2). This enforces it at dispatch time so an
+    constraints, tools.md section 1.3). This enforces it at dispatch time so an
     out-of-schema call the model produced (a missing required field, a wrong type,
     or an injected extra property) is caught before it reaches the executor.
 
@@ -769,6 +887,64 @@ def _result_content(result: ToolResult) -> str:
     return json.dumps({"status": result.status, "message": message})
 
 
+_WAITING_LABEL = "Waiting for your confirmation"
+
+
+async def _dispatch_with_wait(
+    dispatcher: ToolDispatcher,
+    call: ToolCall,
+    spec: ToolSpec,
+    *,
+    requires_confirmation: bool,
+    peer_id: str | None,
+) -> AsyncIterator[ToolResult | None]:
+    """Run one dispatch as a task and report a confirmation wait while it is pending.
+
+    The dispatch runs concurrently so the loop can yield the waiting item the moment
+    the phone raises its confirmation card, without waiting for the dispatch to
+    return. If the consumer closes this generator (or is cancelled) while the task is
+    pending, the task is cancelled and awaited here, so no orphan task is left.
+
+    Arguments:
+        dispatcher: The tool-dispatch port.
+        call: The call to dispatch.
+        spec: The call's resolved spec.
+        requires_confirmation: Whether the call needs human confirmation.
+        peer_id: The verified peer id of the turn's phone, or None.
+
+    Yields:
+        None once when a confirmation wait begins, then the terminal ``ToolResult``.
+    """
+    waits: asyncio.Queue[None] = asyncio.Queue()
+    task = asyncio.ensure_future(
+        dispatcher.dispatch(
+            call,
+            spec,
+            requires_confirmation=requires_confirmation,
+            peer_id=peer_id,
+            on_confirm_wait=lambda: waits.put_nowait(None),
+        )
+    )
+    getter: asyncio.Future[None] | None = None
+    try:
+        while not task.done():
+            getter = asyncio.ensure_future(waits.get())
+            await asyncio.wait({task, getter}, return_when=asyncio.FIRST_COMPLETED)
+            if getter.done() and not getter.cancelled():
+                getter = None
+                yield None
+            else:
+                getter.cancel()
+                getter = None
+        yield task.result()
+    finally:
+        pending = [t for t in (task, getter) if t is not None and not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+
 @dataclass(frozen=True, slots=True)
 class _Dispatched:
     """The outcome of one dispatched call, kept so the loop can inspect it.
@@ -795,8 +971,16 @@ async def _dispatch_call(
     *,
     ledger: ToolLedger | None = None,
     index: int = 0,
-) -> _Dispatched:
+    step: int = 0,
+    clock: Callable[[], float] = time.time,
+) -> AsyncIterator[ActivityUpdate | _Dispatched]:
     """Dispatch one tool call, record the audit row, and build its result message.
+
+    Yields the call's activity items as it goes and ends with its ``_Dispatched``. A
+    dispatched call yields a ``running`` item first, a waiting item when the phone
+    raises a confirmation card (while the dispatch is still pending), and the same id
+    settled once the result is known. A reused, unknown or invalid call yields one
+    settled item and no running one.
 
     A call to a tool that is not currently callable (absent from the turn's
     enabled tools) is never dispatched; it resolves to an ``unavailable`` result
@@ -819,12 +1003,17 @@ async def _dispatch_call(
             the per-scope confirm overrides.
         ledger: The turn's record of calls it already ran, or None.
         index: The call's position within the turn, the ledger key.
+        step: The model round, the first part of the activity item id.
+        clock: Returns Unix seconds for the item timestamps.
 
-    Returns:
-        The tool message to append to the model input, with the result it carries.
+    Yields:
+        ``ActivityUpdate`` items, then the tool message to append to the model
+        input with the result it carries.
     """
     spec = specs_by_name.get(call.name)
     reused = False
+    item_id = tool_item_id(step, index)
+    started_at = clock()
     if spec is None:
         requires_confirmation = False
         result = ToolResult(
@@ -860,13 +1049,43 @@ async def _dispatch_call(
                 result = stored
                 reused = True
             else:
-                result = await dispatcher.dispatch(
-                    call,
-                    spec,
-                    requires_confirmation=requires_confirmation,
-                    peer_id=ctx.peer_id,
+                yield ActivityUpdate(
+                    make_item(
+                        id=item_id,
+                        kind="tool",
+                        state="running",
+                        label=display_for(call, None).label,
+                        tool=call.name,
+                        started_at=started_at,
+                    )
                 )
-                result = _enforce_consent(result, requires_confirmation)
+                pending: ToolResult | None = None
+                async with aclosing(
+                    _dispatch_with_wait(
+                        dispatcher,
+                        call,
+                        spec,
+                        requires_confirmation=requires_confirmation,
+                        peer_id=ctx.peer_id,
+                    )
+                ) as dispatching:
+                    async for outcome in dispatching:
+                        if isinstance(outcome, ToolResult):
+                            pending = outcome
+                        else:
+                            yield ActivityUpdate(
+                                make_item(
+                                    id=item_id,
+                                    kind="tool",
+                                    state="running",
+                                    label=_WAITING_LABEL,
+                                    tool=call.name,
+                                    started_at=started_at,
+                                )
+                            )
+                if pending is None:  # pragma: no cover - the helper always ends with a result
+                    raise RuntimeError("dispatch produced no result")
+                result = _enforce_consent(pending, requires_confirmation)
                 if ledger is not None and result.status in LEDGER_STATUSES:
                     # Best effort: the tool has already run, so a ledger failure (the
                     # chat was deleted during a confirmation, the store is locked)
@@ -881,6 +1100,21 @@ async def _dispatch_call(
                             call.name,
                             exc_info=True,
                         )
+
+    labels = display_for(call, result)
+    yield ActivityUpdate(
+        make_item(
+            id=item_id,
+            kind="tool",
+            state=item_state_for(result),
+            label=labels.label,
+            tool=call.name,
+            started_at=started_at,
+            ended_at=clock(),
+            summary=labels.summary,
+            detail=labels.detail,
+        )
+    )
 
     if audit is not None:
         audit.record_invocation(
@@ -906,7 +1140,7 @@ async def _dispatch_call(
         tool_call_id=call.id,
         name=call.name,
     )
-    return _Dispatched(message, result, spec, requires_confirmation)
+    yield _Dispatched(message, result, spec, requires_confirmation)
 
 
 @dataclass(slots=True)
@@ -920,11 +1154,16 @@ class BufferedTurn:
             200), report ``length`` rather than a defaulted ``stop``, and gate
             persistence on a real completion (api.md sections 8, 9).
         usage: Token accounting reported by the backend.
+        ended_at: The ``clock`` reading the activity was settled at, Unix seconds.
+        activity: The turn's settled activity items in first-seen order (a
+            still-running item is settled as interrupted), empty without a collector.
     """
 
     text: str
     finish_reason: Literal["stop", "tool_calls", "length", "error"]
     usage: Usage
+    ended_at: float
+    activity: list[ActivityItem] = field(default_factory=list)
 
 
 async def run_agent_turn_buffered(
@@ -936,6 +1175,8 @@ async def run_agent_turn_buffered(
     dispatcher: ToolDispatcher | None = None,
     audit: AuditLog | None = None,
     ledger: ToolLedger | None = None,
+    collector: ActivityCollector | None = None,
+    clock: Callable[[], float] = time.time,
 ) -> BufferedTurn:
     """Collect one turn into text plus its terminal reason and usage.
 
@@ -953,6 +1194,9 @@ async def run_agent_turn_buffered(
             None, tool calls are not dispatched.
         audit: The append-only audit trail, forwarded to ``run_agent_turn``.
         ledger: The turn's tool-call record, forwarded to ``run_agent_turn``.
+        collector: When given, every activity update is added to it as it passes.
+        clock: Returns Unix seconds, forwarded to ``run_agent_turn`` for the item
+            timestamps and used to settle the returned activity.
 
     Returns:
         A ``BufferedTurn`` with the reply text (empty when the turn produced only
@@ -969,10 +1213,22 @@ async def run_agent_turn_buffered(
         dispatcher=dispatcher,
         audit=audit,
         ledger=ledger,
+        clock=clock,
     ):
         if isinstance(event, AssistantTextDelta):
             parts.append(event.text)
+        elif isinstance(event, ActivityUpdate):
+            if collector is not None:
+                collector.add(event.item)
         elif isinstance(event, TurnCompleted):
             finish_reason = event.finish_reason
             usage = event.usage
-    return BufferedTurn(text="".join(parts), finish_reason=finish_reason, usage=usage)
+    ended_at = clock()
+    activity = collector.settled(now=ended_at) if collector is not None else []
+    return BufferedTurn(
+        text="".join(parts),
+        finish_reason=finish_reason,
+        usage=usage,
+        ended_at=ended_at,
+        activity=activity,
+    )

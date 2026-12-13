@@ -74,6 +74,7 @@ fun reduceNewChat(
         selectedChatId = null,
         selectedChatProjectId = projectId,
         loadingChatId = null,
+        thinkNext = false,
     )
 
 /**
@@ -97,6 +98,7 @@ fun reduceChatSelected(
         selectedChatId = id,
         selectedChatProjectId = projectId ?: state.chats.firstOrNull { it.id == id }?.projectId,
         loadingChatId = id,
+        thinkNext = false,
         messages = emptyList(),
         error = null,
         isStreaming = false,

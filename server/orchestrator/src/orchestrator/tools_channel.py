@@ -216,6 +216,7 @@ class _Invocation:
     stream: ControlStreamLike
     confirm_received: bool = False
     decision: ConfirmDecision | None = None
+    on_confirm_wait: Callable[[], None] | None = None
 
 
 class SidecarControlChannel:
@@ -380,6 +381,7 @@ class SidecarControlChannel:
         *,
         requires_confirmation: bool,
         peer_id: str | None = None,
+        on_confirm_wait: Callable[[], None] | None = None,
     ) -> ToolResult:
         """Round-trip one client tool call to the phone and return its result.
 
@@ -397,6 +399,10 @@ class SidecarControlChannel:
                 recorded human approval before it runs.
             peer_id: The verified peer id of the phone that drove the turn, or None
                 for a turn that named no phone.
+            on_confirm_wait: Called at most once, synchronously and without blocking,
+                when the phone raises the first confirmation card for this call, so
+                the loop can show that the turn is waiting on a person. A channel that
+                never asks for confirmation (and a server tool) never calls it.
 
         Returns:
             The terminal :class:`ToolResult`. ``unavailable`` when the target phone
@@ -447,6 +453,7 @@ class SidecarControlChannel:
             requires_confirmation=requires_confirmation,
             future=future,
             stream=stream,
+            on_confirm_wait=on_confirm_wait,
         )
         self._pending[invocation_id] = inv
 
@@ -713,7 +720,14 @@ class SidecarControlChannel:
         if message_type == appctrl.TOOL_CONFIRM_REQUEST:
             inv = self._pending_on(stream, invocation_id)
             if inv is not None:
+                first = not inv.confirm_received
                 inv.confirm_received = True
+                if first and inv.on_confirm_wait is not None:
+                    # Must never break the reader loop, so swallow and log the type only.
+                    try:
+                        inv.on_confirm_wait()
+                    except Exception as exc:
+                        _logger.warning("the confirm-wait callback failed: %s", type(exc).__name__)
                 if self._narrator is not None:
                     prompt = message.get("prompt")
                     task = asyncio.create_task(

@@ -31,6 +31,7 @@ class FallbackChatCompletionsClientTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> =
             flow {
                 calls += 1
@@ -45,6 +46,9 @@ class FallbackChatCompletionsClientTest {
     ) : LocalCompletions {
         var calls = 0
         var voiceCalls = 0
+        val seenTurnIds = mutableListOf<String?>()
+        val seenBindings = mutableListOf<ChatBinding?>()
+        val seenThinks = mutableListOf<Boolean>()
 
         override fun isReady(): Boolean = ready
 
@@ -53,9 +57,13 @@ class FallbackChatCompletionsClientTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> =
             flow {
                 calls += 1
+                seenTurnIds += turnId
+                seenBindings += binding
+                seenThinks += think
                 if (voice) voiceCalls += 1
                 emit(StreamEvent.ServedLocally)
                 emit(StreamEvent.Delta("local answer"))
@@ -80,7 +88,7 @@ class FallbackChatCompletionsClientTest {
                     local,
                 )
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals(listOf(StreamEvent.RoleStarted, StreamEvent.Delta("Yes"), StreamEvent.Done), events)
             assertEquals(0, local.calls)
@@ -97,12 +105,26 @@ class FallbackChatCompletionsClientTest {
                     local,
                 )
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals(1, local.calls)
             assertTrue(events.contains(StreamEvent.ServedLocally))
             assertEquals(listOf("local answer"), events.filterIsInstance<StreamEvent.Delta>().map { it.content })
             assertTrue("a recovered turn must not also report an error", events.none { it is StreamEvent.Failed })
+        }
+
+    @Test
+    fun theLocalRerouteReceivesTheThinkFlagTurnIdAndBinding() =
+        runBlocking {
+            val local = ScriptedLocal()
+            val bound = ChatBinding(chatId = "c-1", projectId = "p-default")
+            val client = FallbackChatCompletionsClient(ScriptedPrimary(listOf(UNREACHABLE)), local)
+
+            client.stream(turn, voice = false, turnId = "turn-9", binding = bound, think = true).toList()
+
+            assertEquals(listOf<String?>("turn-9"), local.seenTurnIds)
+            assertEquals(listOf<ChatBinding?>(bound), local.seenBindings)
+            assertEquals(listOf(true), local.seenThinks)
         }
 
     @Test
@@ -115,7 +137,7 @@ class FallbackChatCompletionsClientTest {
                     local,
                 )
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals(1, local.calls)
             assertTrue(events.contains(StreamEvent.ServedLocally))
@@ -129,7 +151,7 @@ class FallbackChatCompletionsClientTest {
             val local = ScriptedLocal()
             val client = FallbackChatCompletionsClient(ScriptedPrimary(listOf(StreamEvent.RoleStarted)), local)
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals(1, local.calls)
             assertEquals(StreamEvent.Done, events.last())
@@ -142,7 +164,7 @@ class FallbackChatCompletionsClientTest {
             val primary = ScriptedPrimary(emptyList(), thrown = IOException("no route"))
             val client = FallbackChatCompletionsClient(primary, local)
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals(1, local.calls)
             assertTrue(events.contains(StreamEvent.ServedLocally))
@@ -158,7 +180,7 @@ class FallbackChatCompletionsClientTest {
                     local,
                 )
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals("the half-written reply owns the turn", 0, local.calls)
             assertEquals(listOf("The answer is "), events.filterIsInstance<StreamEvent.Delta>().map { it.content })
@@ -171,7 +193,7 @@ class FallbackChatCompletionsClientTest {
             val local = ScriptedLocal(ready = false)
             val client = FallbackChatCompletionsClient(ScriptedPrimary(listOf(UNREACHABLE)), local)
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals(0, local.calls)
             assertEquals(UNREACHABLE, events.last())
@@ -186,7 +208,7 @@ class FallbackChatCompletionsClientTest {
             val local = ScriptedLocal(ready = false)
             val client = FallbackChatCompletionsClient(ScriptedPrimary(emptyList()), local)
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             val failure = events.last() as StreamEvent.Failed
             assertEquals(TunnelingChatCompletionsClient.MAC_UNREACHABLE, failure.code)
@@ -201,7 +223,7 @@ class FallbackChatCompletionsClientTest {
             val refusal = StreamEvent.Failed("no such model", "model_not_found")
             val client = FallbackChatCompletionsClient(ScriptedPrimary(listOf(refusal)), local)
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals(0, local.calls)
             assertEquals(refusal, events.last())
@@ -215,7 +237,7 @@ class FallbackChatCompletionsClientTest {
             val local = ScriptedLocal()
             val client = FallbackChatCompletionsClient(ScriptedPrimary(listOf(StreamEvent.Completed("stop"))), local)
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals(0, local.calls)
             assertEquals(StreamEvent.Completed("stop"), events.last())
@@ -233,10 +255,26 @@ class FallbackChatCompletionsClientTest {
                     local,
                 )
 
-            val events = client.stream(turn).toList()
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = false).toList()
 
             assertEquals(0, local.calls)
             assertEquals(UNREACHABLE, events.last())
+        }
+
+    @Test
+    fun fallbackToOnDeviceIgnoresThinkSilently() =
+        runBlocking {
+            // The phone's model has no thinking channel: a thinking turn that falls back streams
+            // the local answer and raises no error about the flag.
+            val local = ScriptedLocal()
+            val client = FallbackChatCompletionsClient(ScriptedPrimary(listOf(UNREACHABLE)), local)
+
+            val events = client.stream(turn, voice = false, turnId = null, binding = null, think = true).toList()
+
+            assertEquals(1, local.calls)
+            assertTrue(events.contains(StreamEvent.ServedLocally))
+            assertEquals(listOf("local answer"), events.filterIsInstance<StreamEvent.Delta>().map { it.content })
+            assertTrue("thinking must not fail the fallback", events.none { it is StreamEvent.Failed })
         }
 
     @Test
@@ -245,7 +283,7 @@ class FallbackChatCompletionsClientTest {
             val local = ScriptedLocal()
             val client = FallbackChatCompletionsClient(ScriptedPrimary(listOf(UNREACHABLE)), local)
 
-            client.stream(turn, voice = true).toList()
+            client.stream(turn, voice = true, turnId = null, binding = null, think = false).toList()
 
             assertEquals(1, local.voiceCalls)
         }

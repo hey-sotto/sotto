@@ -27,15 +27,18 @@ class ChatBindingForwardingTest {
     private class BindingRecorder(private val reply: List<StreamEvent>) : ChatCompletionsClient {
         val bindings = mutableListOf<ChatBinding?>()
         val turnIds = mutableListOf<String?>()
+        val thinks = mutableListOf<Boolean>()
 
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             bindings += binding
             turnIds += turnId
+            thinks += think
             return flowOf(*reply.toTypedArray())
         }
     }
@@ -49,6 +52,7 @@ class ChatBindingForwardingTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> = error("the local model must not be asked")
     }
 
@@ -57,12 +61,55 @@ class ChatBindingForwardingTest {
     private suspend fun forwards(wrap: (ChatCompletionsClient) -> ChatCompletionsClient) {
         val inner = BindingRecorder(reply)
 
-        val events = wrap(inner).stream(history, voice = true, turnId = "0b7c6d2e-1f3a", binding = binding).toList()
+        val events =
+            wrap(inner)
+                .stream(history, voice = true, turnId = "0b7c6d2e-1f3a", binding = binding, think = true)
+                .toList()
 
         assertEquals(listOf<ChatBinding?>(binding), inner.bindings)
         assertEquals(listOf<String?>("0b7c6d2e-1f3a"), inner.turnIds)
+        assertEquals(listOf(true), inner.thinks)
         assertEquals(routed, events.first())
     }
+
+    /** What the recorder behind [wrap] saw for a think flag of each value, in order. */
+    private suspend fun thinkSeen(wrap: (ChatCompletionsClient) -> ChatCompletionsClient): List<Boolean> =
+        listOf(true, false).map { think ->
+            val inner = BindingRecorder(reply)
+            wrap(inner).stream(history, voice = false, turnId = null, binding = null, think = think).toList()
+            inner.thinks.single()
+        }
+
+    @Test
+    fun everyDecoratorForwardsTheThinkFlag() =
+        runTest {
+            assertEquals(
+                "alerting forwards think",
+                listOf(true, false),
+                thinkSeen { AlertingChatCompletionsClient(it, AlertCenter(RecordingNotifier())) },
+            )
+            assertEquals(
+                "unlocking forwards think",
+                listOf(true, false),
+                thinkSeen { UnlockingChatCompletionsClient(it) { Outcome.Delivered } },
+            )
+            assertEquals(
+                "pairing-aware forwards think",
+                listOf(true, false),
+                thinkSeen { inner ->
+                    PairingAwareChatCompletionsClient(
+                        socketPath = "unused",
+                        buildDelegate = { _, _, _, _, _ -> inner },
+                        macPeer = { null },
+                    )
+                },
+            )
+            assertEquals(
+                "fallback forwards think",
+                listOf(true, false),
+                thinkSeen { FallbackChatCompletionsClient(it, NeverReadyLocal) },
+            )
+        }
 
     @Test
     fun theAlertingDecoratorForwardsTheBinding() =
@@ -96,6 +143,7 @@ class ChatBindingForwardingTest {
                         voice: Boolean,
                         turnId: String?,
                         binding: ChatBinding?,
+                        think: Boolean,
                     ): Flow<StreamEvent> {
                         bindings += binding
                         return if (call++ == 0) flowOf(locked) else flowOf(*reply.toTypedArray())
@@ -103,17 +151,43 @@ class ChatBindingForwardingTest {
                 }
 
             UnlockingChatCompletionsClient(inner) { Outcome.Delivered }
-                .stream(history, voice = false, turnId = null, binding = binding)
+                .stream(history, voice = false, turnId = null, binding = binding, think = false)
                 .toList()
 
             assertEquals(listOf<ChatBinding?>(binding, binding), bindings)
         }
 
     @Test
+    fun theUnlockingRetryKeepsTheThinkFlag() =
+        runTest {
+            val locked = StreamEvent.Failed("locked", TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED)
+            val thinks = mutableListOf<Boolean>()
+            val inner =
+                object : ChatCompletionsClient {
+                    override fun stream(
+                        messages: List<ChatMessage>,
+                        voice: Boolean,
+                        turnId: String?,
+                        binding: ChatBinding?,
+                        think: Boolean,
+                    ): Flow<StreamEvent> {
+                        thinks += think
+                        return if (thinks.size == 1) flowOf(locked) else flowOf(*reply.toTypedArray())
+                    }
+                }
+
+            UnlockingChatCompletionsClient(inner) { Outcome.Delivered }
+                .stream(history, voice = false, turnId = null, binding = null, think = true)
+                .toList()
+
+            assertEquals(listOf(true, true), thinks)
+        }
+
+    @Test
     fun aClientWithNoMacBehindItIgnoresTheBinding() =
         runTest {
             // The default overload drops the binding and the turn id and streams as before.
-            val events = UnpairedChatCompletionsClient.stream(history, false, null, binding).toList()
+            val events = UnpairedChatCompletionsClient.stream(history, false, null, binding, false).toList()
 
             assertEquals(UnpairedChatCompletionsClient.NOT_PAIRED, (events.single() as StreamEvent.Failed).code)
         }

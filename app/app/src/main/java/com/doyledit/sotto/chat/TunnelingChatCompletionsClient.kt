@@ -69,12 +69,13 @@ class TunnelingChatCompletionsClient(
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): Flow<StreamEvent> =
         flow {
             // Set once the response starts, so a reset mid-stream can still log its lifetime.
             val started = LongArray(1) { NOT_STARTED }
             emitAll(
-                exchange(messages, voice, turnId, binding, started)
+                exchange(messages, voice, turnId, binding, think, started)
                     .catch { cause ->
                         // Logging skips a cancellation; the failure event is emitted exactly as before.
                         if (cause !is CancellationException) {
@@ -94,6 +95,7 @@ class TunnelingChatCompletionsClient(
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
         started: LongArray,
     ): Flow<StreamEvent> =
         flow {
@@ -112,7 +114,8 @@ class TunnelingChatCompletionsClient(
                     return@useConnection
                 }
 
-                output.write(completionRequest(json, model, messages, voice, turnId, binding, origin).toByteArray())
+                val request = completionRequest(json, model, messages, voice, turnId, binding, origin, think)
+                output.write(request.toByteArray())
                 output.flush()
                 started[0] = clock()
                 streamHttpResponse(reader, started[0])

@@ -15,6 +15,7 @@ from orchestrator.model.types import (
     ModelMessage,
     ModelRequest,
     TextDelta,
+    ThinkingDelta,
     ToolCall,
     ToolCallEmitted,
 )
@@ -102,3 +103,31 @@ async def test_matcher_selects_step_by_request() -> None:
 
 async def test_health_is_true() -> None:
     assert await ScriptedModelClient([]).health() is True
+
+
+async def test_scripted_step_thinking_emits_thinking_delta_first() -> None:
+    client = ScriptedModelClient(
+        [
+            ScriptedStep(
+                thinking="abcdefghij",
+                text="hello",
+                tool_calls=[ToolCall(id="c1", name="t", arguments={})],
+                finish_reason="tool_calls",
+                chunk_size=4,
+            )
+        ]
+    )
+
+    events = await _drain(client, _request())
+
+    kinds = [type(e).__name__ for e in events]
+    assert kinds == [
+        "ThinkingDelta",
+        "ThinkingDelta",
+        "ThinkingDelta",
+        "TextDelta",
+        "TextDelta",
+        "ToolCallEmitted",
+        "Completed",
+    ]
+    assert "".join(e.text for e in events if isinstance(e, ThinkingDelta)) == "abcdefghij"
