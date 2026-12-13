@@ -21,14 +21,13 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
 - The prefs file defaults to `model_prefs.json` in `db.default_data_dir`, never the working directory
   (launchd starts in `/`), and a configured path must be absolute. `ModelPrefs` writes the file before
   updating its cache, so an unsaved pick is never served. `GET /v1/models` lists only chat models.
-- `POST /v1/models/active` (api.md 6.1) pins, then persists, serialized by a lock, then unloads the
-  previous model so two are never resident.
-- **The unload is deferred until the previous model is idle.** Every turn holds the tag it read
-  through the `model_usage` registry for its whole run (tool-loop steps, voice reply, memory
+- `POST /v1/models/active` (api.md 6.1) pins, persists, then unloads the previous model, so two are
+  never resident. **The unload is deferred until that model is idle.** Every turn holds the tag it
+  read through the `model_usage` registry for its whole run (tool-loop steps, voice reply, memory
   capture); without it a multi-step turn reloads the old model and, with `OLLAMA_KEEP_ALIVE=-1`,
   leaves two resident. Take the hold in the same synchronous step as `selected_model()` (no `await`
   between); a streamed turn's hold rides `_LeaseReleasingStreamingResponse`. Cleanup is bounded by
-  `_CLEANUP_TIMEOUT_S` and skipped for a tag sharing the new one's digest (same weights).
+  `_CLEANUP_TIMEOUT_S` and skipped for a tag sharing the new one's digest.
 - **`pin` verifies residency.** A `200` from `/api/generate` proves nothing (an unpulled tag, or an
   `*-mlx` tag on an Ollama without MLX, answers without loading), so `pin` re-reads `/api/ps` and
   raises if the model is not resident (exact compare, not a prefix; a matching digest counts).
@@ -36,10 +35,12 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
   expiry). `/health` answers at once; `/health/ready` reports the model as `loading`, `loaded` or
   `failed` with a fixed `code` (`timeout`, `not_pulled`, `not_resident`, `unreachable`, `error`),
   never exception text, since the route is peer-exempt.
-- **The LLM backend streams over Ollama's native `/api/chat` with `think: false`.** With reasoning
-  on, Gemma 4 takes about 7 s to the first spoken word. No field on the OpenAI-compatible endpoint
-  disables it; only the native `think` flag does (about 60 ms). Thinking is off unconditionally.
-  Native tool calls arrive whole (arguments already an object, correlated by `tool_name`); OpenAI-shaped tool messages to `/api/chat` are `400` (agent-loop.md 4.1).
+- **The LLM backend streams over Ollama's native `/api/chat`, `think: false` by default.** With
+  reasoning on, Gemma 4 takes about 7 s to the first spoken word. No field on the OpenAI-compatible
+  endpoint disables it; only the native `think` flag does (about 60 ms). Thinking stays off unless
+  `X-Sotto-Think` (`1`, `true`, `yes`; else `400 invalid_think` before side effects; ignored with
+  `X-Sotto-Voice`) asks for it on a typed turn: the backend then sends `think: true` on every model
+  round of that turn only, and Ollama's `message.thinking` becomes `ThinkingDelta`, never reply text. Native tool calls arrive whole (arguments already an object, correlated by `tool_name`); OpenAI-shaped tool messages to `/api/chat` are `400` (agent-loop.md 4.1).
 
 ## Prompt cache layout (fragile, keep it)
 
@@ -138,15 +139,31 @@ word. Rules (agent-loop.md 7.1, 7.3):
   The veto list, screen rulings and reply vocabulary are locked to `docs/specs/fast-path.json` by
   `test_fast_path_contract.py`: edit both together, and the phone copies them. The screen reads the
   raw `ctx.history`, never the assembler's noted copy, or it would veto everything.
-- Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
-  log is built. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET
-  /v1/audit/status`). Append-only: export and clear only. `ToolInvocation.source` is `mac` or `phone`.
+- Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default) gates whether the log is built.
+  Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET /v1/audit/status`).
+  Append-only (export and clear only). `ToolInvocation.source` is `mac` or `phone`.
 
 ### Web search
 
 `SearxngBackend` (`search.py`) needs `SOTTO_SEARXNG_URL` (empty withholds `web_search`). A weather
 question also queries `engines=openmeteo` with just the place (only a bare name geocodes,
 `weather_candidates`). SearXNG stamps forecast hours in naive local time, so compose pins `TZ=UTC`.
+
+## Activity
+
+- The loop yields an `ActivityUpdate` agent event; ids are deterministic (`ctx_notes`, `ctx_memory`,
+  `think_<round>`, `tool_<round>_<index>`, `served`), so a client replaces by id. `ActivityCollector` keeps the
+  settled items. Label and summary cap at 80 characters, detail at 4000.
+- Tool labels come from the display functions in `tools.py` (`TOOL_DISPLAY`; `display_for` falls back to a generic
+  one), which read only `ToolResult.status` and, for a phone tool, the Mac's own call arguments. **No label may
+  carry a phone number:** a digit run of 3 or more becomes "a contact" or generic wording. Labels and details are
+  never logged.
+- `messages.activity` is a sealed (`EncryptedJSON`) column in the pinned sealed set. An errored or cancelled turn
+  persists no assistant message, so a running item is never stored (`_turn_activity` turns a still-running one into
+  failed "Interrupted"). Stored replay emits settled items but skips `served` (the phone draws it from the chunk
+  model).
+- `sotto.activity` events sit between the role-first and terminal chunks; stock OpenAI clients ignore them (tested
+  with the `openai` SDK, a dev-only dependency). Non-streamed `sotto_activity` is omitted when empty.
 
 ## Chats
 
@@ -330,62 +347,49 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   `db.preflight_store`, which aborts when the SQLite store file is absent, so an unmounted relocated
   volume cannot make a fresh store on the boot disk. It checks the file, not the parent dir. Run
   (config-and-secrets.md 8.1).
-- **Unlock proves the key (`unlock_check.prove_offered_key`, from `POST /v1/unlock` before `panic.unlock`, only when encryption is on and a key is offered).**
-  The canary is one row in `store_canary` (id 1, plain `Text`, made with `crypto.encrypt_with_key`, so it
-  reads while locked; no REST route, never in the sync log). The offered key is tried with
-  `crypto.decrypt_with_key`, so the process key is never set until proven. A miss is `409 key_mismatch`
-  (`param` `key`): still locked, no key held, no epoch bump, the acceptor not resumed.
-- **Adopt on first unlock.** With no canary the key must first open real sealed data: `sealed_samples`
-  reads the newest 8 and oldest 4 well-formed envelopes (de-duplicated) from EVERY sealed column
-  (`sealed_columns()`, from the model metadata; a test pins the list). Any sample opening accepts (a store
-  that lived through a key change holds rows under both), none opening is `409`, and a store with no
-  sealed value adopts. The canary is then written (before `panic.unlock`; a write failure is `500`, still
-  locked); a racing writer is re-read and the loser held to its canary. Traps: the prefix test is a
-  `substr` compare and a candidate must be base64 of at least nonce plus tag, so look-alike plaintext is
-  never evidence; `EncryptedJSON` holds a quoted JSON string; the in-memory store seals nothing.
-- **A damaged canary** (not an envelope, or a corrupted body) falls back to the samples. A well-formed
-  canary that fails needs 1+ samples and EVERY one to open (a consistent store repairs it by
-  compare-and-swap, never mid-rotation: `409 rotation_in_progress`); a store mixing two keys is decided
-  by its canary. A missing or non-envelope one adopts on any sample. A canary that opens under the key vouches for it. If no key opens a corrupted canary
-  plus every sample, delete the `store_canary` row, then unlock with the current key FIRST (adoption
-  also accepts the retired one).
-- **Stale keys are dropped, never held.** `key_rotation.held_key_is_stale(store)` applies those rules
-  (failing canary: the key opens not all samples; missing or non-envelope: none; no samples keeps it) at
-  startup (`_open_stores`) and on a keyless `/v1/unlock` (`400 key_required`). `/v1/rotate-key` over a
-  corrupted canary is `500 rotation_failed` until a keyed unlock repairs it.
-- **Key rotation** (`key_rotation.py`, `POST /v1/rotate-key`, api.md 9.3; in neither exempt set). The
-  flag is claimed and `old_key` checked (`crypto.key_matches`) with no `await` between. The acceptor
-  and background work pause; requests drain (30 s); the hub's detached writes (`SyncHub.wait_idle`)
-  and every `store_call` thread (`wait_store_calls`, kept until the thread ends even if its awaiter was cancelled: jobs, sweeps, project routes) finish (10 s); a timeout is `503 busy_retry`. Then
-  `crypto.pause_sealing()` makes `crypto.encrypt` raise `SealingPausedError` (SQLAlchemy wraps it in a
-  `StatementError`; `errors.is_sealing_paused` unwraps it into a retryable `503 rotation_in_progress`),
-  so a straggler fails instead of sealing under the old key. `switch_key` lifts it with the key switch,
-  bumps the generation even when holding the key fails, and `_release_after_rotation` runs every
-  step guarded, including the prompt anchor a rotation parked. After the commit every step is guarded
-  and logged, so the answer stays `200` (a failed key switch locks via `crypto.lock()`, then a guarded
-  `panic.lock()` (sets the panic flag, so the middleware and acceptor still refuse); `encrypt` with no key raises, never writes plaintext): a `500` is only
-  `rotation_failed`. A sealing pause with no rotation running is lifted by the first refused seal in an
-  HTTP handler only (`key_rotation.lift_stale_sealing_pause`, under the flag's lock; a sync push does
-  not). A panic is re-checked after the drain, after the wait, before the copy and before the commit
-  (`503 orchestrator_locked`).
-- `ChatStore.rotate_sealed` runs ONE transaction over `sealed_columns()` (raw `cast(Text)` reads, writes
-  bound with `column.type.impl`), verified before commit: per-column counts, a SHA-256 digest of every
-  (row key, plaintext) before and after, and the canary. Failure is `500 rotation_failed` naming the
-  column, and a rollback (an envelope under a third key never rotates: fix or delete that row). Legacy
-  plaintext is left alone. Engines set `hide_parameters=True`, so no driver error prints an envelope.
-- **`RotationGate` is pure ASGI** (`BaseHTTPMiddleware` returns at the headers, while a streamed turn
-  still uses the store): it counts requests to the end of the body and answers `503
-  rotation_in_progress`; a request the peer check will refuse passes uncounted and gets its 403.
-  Sweepers and background work stand down on `in_progress()`. `/v1/unlock` is `409
-  rotation_in_progress` before it proves a key, and its hold runs under `key_switch_lock` against the
-  generation read at its start, so a key proved before the commit is never put back after it
-  (`/v1/lock` stays reachable). After the commit `_switch_key_after_commit` (skipped under a panic
-  lock, re-locked if one raced it) then `panic.bump_epoch`.
-- **SQLite copy `<store>.pre-rotation`** (`VACUUM INTO`, `0600`, sealed with the OLD key) is made before
-  the transaction, replaced by a later rotation, removed on failure. It must not outlive a proven
-  rotation: `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not lock-exempt; the held key AND
-  the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens
-  the canary deletes it. `{"probe": true}` (strict bool; the body forbids extra fields) runs the same checks, never deletes, answers `verified`. A restart changes nothing and every start warns while it exists. Never a
-  symlink. Postgres: no copy. Any unlock with the new key (restart, lock) deletes the copy before
-  the backup if the phone has not confirmed. A second phone fails closed with `key_mismatch`
-  until it restores from phone A's backup (config-and-secrets.md 8.2).
+- **Unlock proves the key** (`unlock_check.prove_offered_key`, before `panic.unlock`; the rules are
+  config-and-secrets.md 8.2). The canary is one plain-`Text` `store_canary` row made with `crypto.encrypt_with_key`,
+  so it reads while locked; the offered key is tried with `crypto.decrypt_with_key`, so the process key is never set
+  until proven. A miss is `409 key_mismatch`: still locked, no key held, no epoch bump.
+- **Adopt on first unlock.** With no canary the key must open real sealed data: `sealed_samples` reads the newest 8
+  and oldest 4 well-formed envelopes from EVERY sealed column (`sealed_columns()`, from the model metadata; a test
+  pins the list). Any sample opening accepts, none is `409`, no sealed value adopts. The canary is written before
+  `panic.unlock` (a write failure is `500`, still locked). Traps: the prefix test is a `substr` compare and a
+  candidate must be base64 of at least nonce plus tag (look-alike plaintext is never evidence); `EncryptedJSON`
+  holds a quoted JSON string; the in-memory store seals nothing.
+- **A damaged canary** falls back to the samples. A well-formed canary that fails needs 1+ samples and EVERY one to
+  open (a consistent store repairs it by compare-and-swap, never mid-rotation: `409 rotation_in_progress`); a store
+  mixing two keys is decided by its canary. If no key opens a corrupted canary plus every sample, delete the
+  `store_canary` row, then unlock with the current key FIRST (adoption also accepts the retired one). **Stale keys
+  are dropped, never held:** `key_rotation.held_key_is_stale(store)` applies these rules (no samples keeps the key)
+  at startup (`_open_stores`) and on a keyless `/v1/unlock` (`400 key_required`); `/v1/rotate-key` over a corrupted
+  canary is `500 rotation_failed` until a keyed unlock repairs it.
+- **Key rotation** (`key_rotation.py`, `POST /v1/rotate-key`, api.md 9.3; in neither exempt set). The flag is
+  claimed and `old_key` checked (`crypto.key_matches`) with no `await` between. The acceptor and background work
+  pause; requests drain (30 s); the hub's detached writes (`SyncHub.wait_idle`) and every `store_call` thread
+  (`wait_store_calls`, tracked until the thread ends even if its awaiter was cancelled) finish (10 s); a timeout is
+  `503 busy_retry`. Then `crypto.pause_sealing()` makes `crypto.encrypt` raise `SealingPausedError`
+  (`errors.is_sealing_paused` unwraps SQLAlchemy's `StatementError` into a retryable `503 rotation_in_progress`), so
+  a straggler fails instead of sealing under the old key. `switch_key` lifts it and bumps the generation even when
+  holding the key fails. After the commit every step is guarded and logged (`_release_after_rotation`, the parked
+  prompt anchor), so the answer stays `200`; a failed key switch locks via `crypto.lock()` then a guarded
+  `panic.lock()` (the flag keeps the middleware and acceptor refusing; `encrypt` with no key raises, never writes
+  plaintext). A `500` is only `rotation_failed`. A sealing pause with no rotation running is lifted by the first
+  refused seal in an HTTP handler only (`key_rotation.lift_stale_sealing_pause`, under the flag's lock; not a sync
+  push). A panic is re-checked after the drain, after the wait, before the copy and before the commit.
+- `ChatStore.rotate_sealed` is ONE verified transaction over `sealed_columns()` (raw `cast(Text)` reads, writes bound with `column.type.impl`); failure is `500 rotation_failed`
+  and a rollback (an envelope under a third key never rotates: fix or delete that row). Engines set
+  `hide_parameters=True`, so no driver error prints an envelope.
+- **`RotationGate` is pure ASGI** (`BaseHTTPMiddleware` returns at the headers, while a streamed turn still uses the
+  store): it counts requests to the end of the body and answers `503 rotation_in_progress`; a request the peer check
+  will refuse passes uncounted and gets its 403. Sweepers and background work stand down on `in_progress()`.
+  `/v1/unlock` is `409 rotation_in_progress` before it proves a key, and its hold runs under `key_switch_lock`
+  against the generation read at its start, so a key proved before the commit is never put back after it (`/v1/lock` stays reachable). After the
+  commit `_switch_key_after_commit` (skipped under a panic lock, re-locked if one raced it) then `panic.bump_epoch`.
+- **SQLite copy `<store>.pre-rotation`** (`VACUUM INTO`, `0600`, sealed with the OLD key, never a symlink; Postgres
+  has none) must not outlive a proven rotation. `POST /v1/rotate-key/confirm {"key"}` (peer-authenticated, not
+  lock-exempt; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens the canary deletes
+  it; `{"probe": true}` runs the same checks, never deletes, answers `verified`. A restart changes nothing and every
+  start warns while it exists. Any unlock with the new key deletes it before the backup if the phone has not
+  confirmed. A second phone fails closed with `key_mismatch` until it restores from phone A's backup
+  (config-and-secrets.md 8.2).

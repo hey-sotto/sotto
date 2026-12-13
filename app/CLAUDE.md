@@ -26,8 +26,10 @@ actions. The root `CLAUDE.md` still applies. Code lives under
   `IllegalStateException` for a transport fault or a reply with no status line. Tell them apart by
   type, never by message.
 - Decorators over `ChatCompletionsClient` (alerting, unlocking, fallback, pairing-aware) must forward
-  every argument, binding and turn id included: `stream(messages, voice, turnId, binding)` is the one
-  abstract method so no implementation can drop the ids.
+  every argument (binding, turn id and `think` included): `stream(messages, voice, turnId, binding, think)`
+  is the one abstract method so no implementation can drop them. `completionRequest` adds `X-Sotto-Think: 1`
+  only when `think && !voice`; the on-device and stub clients ignore it; the fallback client forwards think,
+  turn id and binding to the local client. `PairingAwareChatCompletionsClient` has a `buildDelegate` test seam.
 - Gate: `./gradlew ktlintCheck detekt test`. JVM tests pass on software Keystore keys and fake audio,
   so several traps below only show on a device. Gradle's build cache replays a passed test task, so
   loop a flaky test with `--no-build-cache` (and `cleanTestDebugUnitTest`).
@@ -72,6 +74,21 @@ Voice, wake word, overlay and spoken confirmation: read
 - Only the wake overlay's `ConversationViewModel` (`transportFactory(appContext, origin =
   ChatOrigin.WAKE)`) sends `X-Sotto-Origin: wake`. Each wake is a new hidden chat; the session's
   follow-ups share it. The phone still resends its whole transcript as `messages`.
+
+### Activity
+
+- `StreamEvent.Activity` replaces by id and keeps first-seen order. An unknown `kind` or `state` decodes to
+  `Unknown`, and a malformed activity event never drops the reply (`ChatStreamParser` checks the cheap substring
+  first). `ActivityItemWire.toActivityItem()` is the one mapper (stream and
+  `TunnelingChatsClient.MessageWire.activity`).
+- `ServedBy` upserts the `served` item; `ServedLocally` REPLACES the whole list with just the local `served` item
+  (dropping the failed Mac attempt's items). The header shows only with a non-served step or a reply that is not
+  `servedOnDevice` (`hasHeader`); `served` is the last expanded row.
+- No Compose test rule exists, so the logic lives in `ActivityText.kt` and the TalkBack and visual check is manual.
+  Labels are never logged.
+- The "Think harder" toggle (`ThinkToggle.kt`, label "Think", spoken "Think harder") is armed per message and
+  cleared by new chat, chat select, going offline and any send; a voice send consumes it without using it. It never
+  reaches voice, the overlay or the outbox.
 
 ### Drawer, projects, notes
 
@@ -150,8 +167,8 @@ Voice, wake word, overlay and spoken confirmation: read
 - Preconditions are tools.md 6.4 (tool half: `FastPathToolGate`); each decline is silent and the turn
   goes to the Mac. The contact book is read only after a match. Execution is `ToolLoop.localRunner` (`LocalToolRunner` over `GuardedToolExecution`, the handler's
   own precheck and execute guard, through `AlertingToolExecutor`). Once attempted, a failure is
-  answered from the failure template and never retried on the Mac. The reply is an unlabeled
-  assistant message (not `servedOnDevice`); a media success is `ChatMessage.silent` plus
+  answered from the failure template and never retried on the Mac. The reply carries only the local
+  `served` item (header "Answered on the phone"; still not `servedOnDevice`); a media success is `ChatMessage.silent` plus
   `VoiceEarcon.playDone`, and the loop never speaks a silent reply.
 - `FastPathEvent` logs intent, outcome, step name and duration only.
 - Phone-handled exchanges reach their Mac chat through the outbox (`outbox/`): read `outbox/CLAUDE.md` first.
@@ -291,106 +308,85 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
 
 - `KeyVault` holds the key in a Keystore-KEK-wrapped, generate-once blob (plain-file fallback where
   the Keystore is unusable). It fails loud rather than regenerating an unreadable key, which would
-  orphan the Mac's ciphertext. `DeferredKeyVault` defers the build-time round-trip proof to the first
-  key operation, off the main thread.
+  orphan the Mac's ciphertext. `DeferredKeyVault` defers the build-time proof to the first key operation, off the main thread.
 - `StoreKeyDeliverer` delivers the key only when the Mac reports `orchestrator_locked`
   (`TunnelingStoreUnlockClient`). It detects locked first because `/v1/unlock` bumps the sync epoch
   every call, and a mutex serializes callers so the on-connect trigger and a turn cannot double-bump.
   `UnlockingChatCompletionsClient` retries a turn that hit `orchestrator_locked`.
-- **Key mismatch.** `StoreUnlockClient.unlock` returns `UnlockResult` (`Unlocked`, `KeyMismatch`, `Failed`).
-  Only a `409` whose `error.code` is `key_mismatch` is a mismatch; any other 409 is a plain failure. The
-  deliverer then holds the refusal for the Mac (node id) and key (SHA-256 digest, in memory, never logged)
-  that were refused: `ensureUnlocked` returns `Outcome.KeyMismatch` without probing or sending, so a wrong
-  key is not re-offered on every poll. A different Mac or key never inherits the hold, and a 409 that lands
-  after the Mac or key changed, or after any clear (a generation check under one lock), is not held. The
-  hold check reads with `KeyVault.peekStoreKey`, which never creates a key, so the mismatch path cannot
-  write to an erased vault. `redeliver()` (Retry, restore), `forgetMismatch()` (unpair, erase) and
-  `revalidate()` (Settings resume, so a re-pair is noticed) clear it. `StoreKeyDelivery.forContext` is the
-  one process-wide deliverer, shared by the conversation and Settings.
-- `UnlockingChatCompletionsClient` fails a turn with `KEY_MISMATCH_MESSAGE` on `Outcome.KeyMismatch`
-  (keeping the locked code). Settings' Store key section shows the same message, a Retry with
-  visible status (message kept up while sending; a result is dropped when a restore, re-pair, erase or
-  another delivery changes the state, and a Retry still running then does not write its result back),
-  and hides a "Restored" notice while the mismatch still stands. Onboarding's restore
-  does not clear the hold (nothing is paired there); the keyed hold covers any other install path.
+- **Key mismatch.** `StoreUnlockClient.unlock` returns `UnlockResult` (`Unlocked`, `KeyMismatch`, `Failed`). Only a
+  `409` whose `error.code` is `key_mismatch` is a mismatch; any other 409 is a plain failure. The deliverer then
+  holds the refusal for the Mac (node id) and key (SHA-256 digest, in memory, never logged) that were refused:
+  `ensureUnlocked` returns `Outcome.KeyMismatch` without probing or sending, so a wrong key is not re-offered on
+  every poll. A different Mac or key never inherits the hold, and a 409 that lands after the Mac or key changed, or
+  after any clear (a generation check under one lock), is not held. The hold check reads with
+  `KeyVault.peekStoreKey`, which never creates a key, so it cannot write to an erased vault. `redeliver()` (Retry,
+  restore), `forgetMismatch()` (unpair, erase) and `revalidate()` (Settings resume, so a re-pair is noticed) clear
+  it. `StoreKeyDelivery.forContext` is the one process-wide deliverer, shared by the conversation and Settings.
+- `UnlockingChatCompletionsClient` fails a turn with `KEY_MISMATCH_MESSAGE` on `Outcome.KeyMismatch` (keeping the
+  locked code). Settings' Store key section shows the same message and a Retry with visible status (a result is
+  dropped when a restore, re-pair, erase or another delivery changes the state, and a Retry still running then does
+  not write its result back), and hides a "Restored" notice while the mismatch stands. Onboarding's restore does not clear the hold (nothing is paired there).
 - **Build any new Keystore-backed blob on `AndroidKeystoreKek.provenWrapper`**, which always sets
-  `setRandomizedEncryptionRequired(false)`. The default randomized-IV mode refuses the
-  caller-supplied nonce `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw on
-  a device while JVM tests on a software key passed. A JVM test cannot catch the flag's absence.
-- `selectStoreKeyWrapper`: replace a stale KEK only when no wrapped blob exists (a refusing KEK can
-  never have sealed one); with a blob present, keep its KEK. A bare 32-byte blob is the old plaintext
-  fallback, read as the key and rewrapped by the next install.
-- **A Keystore failure with a wrapped blob on disk fails closed (`RefusingKeyWrapper`)**, never
-  falling back to the plaintext wrapper, or a restore would overwrite the wrapped blob with the key
-  unencrypted. `DeferredKeyVault` rebuilds a refusing vault before every key operation (it never
-  writes), so a recovered Keystore or erased blob clears it without a process restart. A working
-  vault, which owns the blob's mutex, is never rebuilt.
-- Backup: Settings -> "Store key" seals the key into a one-line passphrase envelope
-  (`Pbkdf2GcmEnvelope`: PBKDF2-HMAC-SHA256 at 600k rounds, AES-256-GCM, salt and work factor bound as
-  associated data and range-checked before derivation, so a hostile file cannot cheapen or stall it)
-  via the Storage Access Framework. Restore uses `KeyVault.install` (32 bytes only, atomic, under the
-  vault mutex). `KeyBackupController` owns the rules; Settings and onboarding each hold one privately.
-  Passphrase fields carry autofill content types, and backing out cancels the autofill session so an
-  abandoned passphrase is never offered for saving.
-- Both vaults share `writeAtomically`: seal first, then `fsync` the temp file before the rename. A
-  power cut can otherwise leave a zero-length blob in place of the only copy of the key.
-- A restored key reaches a Mac only while it is locked (the deliverer never sends to an unlocked
-  Mac); Settings offers it right after a restore.
-- **Rotation (#468, `KeyRotationController`, `StoreRotationClient`).** `KeyVault` keeps a PENDING slot
-  (`store-key.enc.pending`, sealed like the active blob): `beginRotation` (refused with no active key or one
-  already pending), `promotePending` (one same-directory rename, so a crash leaves old-active plus pending
-  or new-active alone), `discardPending`. The active key is never rewritten before the Mac answers `200
-  {"status":"rotated"}` on `POST /v1/rotate-key`. The controller runs it in its own process-lifetime scope
-  (`startRotation`; the ViewModel only observes, so leaving Settings never drops the Mac's answer), under
-  `StoreKeyDeliverer.exclusive`, and refuses unless paired, Ready (15 s probe deadline) and no #372 hold.
-  Pending is discarded ONLY on a (status, code) pair the contract calls nothing-changed (`400 invalid_key`;
-  `409 encryption_disabled`, `key_mismatch`, `rotation_in_progress`; `503 orchestrator_locked`,
-  `busy_retry`; `500 rotation_failed`) or a request that never left (`NotSent`). Everything else (unknown
-  code, cut-off or non-JSON body, 502, other 4xx or 5xx, a 2xx without the body) is `Unknown`: the Mac may
-  have committed, so pending is kept. The client reads for up to 65 s; its watchdog closes the socket on a
-  timeout AND on a cancel, because a blocking read ignores coroutine cancel and would hold the lock.
-- **Settling an unresolved rotation.** A pending key is settled by (a) the deliverer offering it ONCE
-  when the Mac answers the active key `key_mismatch` (accepted: promote; refused: discard, hold the
-  ordinary mismatch), and (b) `settlePending()` on Settings resume and link-online, which probes a
-  Mac that stayed Ready with `client.probe(pending)` (`confirm` with `probe: true`; the Mac checks the
-  key against its live one and deletes nothing): `verified` promotes with the confirm owed (sent only
-  after the backup, below), `key_mismatch` discards, else it stays unresolved and no new rotation
-  runs. Settling never sends the deleting confirm. Pending is scoped to the Mac it was made for
-  (`RotationStateStore.pendingPeer`): another Mac neither gets it offered nor discards it.
-- **Promotion** (both sites) runs in `NonCancellable`, and writes both owed flags with a flushed
-  `commit()` (`PreferenceBackend.putBooleanNow`) BEFORE the rename: a kill then leaves at worst a
-  needless nag, never a lost backup obligation. A promote that fails after the Mac's 200 is
-  `PromoteFailed` (pending kept, honest text), never "nothing was changed".
-- **Backup and confirm.** After promotion the Settings flow opens the backup export. The Mac is told to
-  delete its old-key copy (`POST /v1/rotate-key/confirm`, new key) only once `backupOwed` is false
-  (`confirmMayBeSent`, one line): the copy is the only data the owner's existing backup can open.
-  Retried 2 s, 5 s, 15 s on transport failure or `rotation_in_progress` (status `finishing`), and
-  again on link-online while `confirmOwed`, but only to the Mac that rotated
-  (`RotationStateStore.owedPeer`, set from `pendingPeer` by `owePromotion`; another Mac leaves the
-  obligation in place). Any other answer ends it. `backupOwed` clears only on a written backup file
-  whose key digest equals the active key's (`backupDone`). Export is off while a rotation is in flight
-  or unresolved. Restore, Erase and Unpair are off only while one is in flight
-  (`RotationStatus.destructiveBlocked`), never while unresolved or finishing, so a Mac that never
-  answers cannot trap the owner. Erase and Unpair run under `exclusive` (they wait for a promotion or
-  settle), and the eraser deletes the blobs under the vault's file mutex. The erase dialog adds a
-  sentence when a rotation is unresolved (the Mac may already use a new key the erase loses), and the
-  restore prompt adds one while `backupOwed` (restoring over the only copy of the new key).
-  The controller reads the pending slot when built and again before the 15 s settle
-  (`SettingsViewModel.refresh()` calls `rotation.refresh()` first), so `unresolved` is set before a
-  slow probe. A vault fault reading the slot counts as unresolved (`keyStoreUnreadable`: export off,
-  nothing probed or sent), never "no pending key". The `UNRESOLVED` note is true while unpaired too.
-  The "Back up new key" button and note stay until `backupDone`; the export dialog opens at most once
-  per Settings visit (`owedBackupOffered`), only while `backupOwed`, through `startExport()` like the
-  button (never mid-rotation or while unresolved). The `Rotated` line says "backed up" once nothing
-  is owed (`backupLine`). `selectStoreKeyWrapper` counts a wrapped pending blob as sealed, so a KEK
-  reset can never orphan it.
-- A chat turn answered `503 rotation_in_progress` shows `ROTATION_MESSAGE`. Erase deletes the pending
-  blob and every owed flag and peer; unpair keeps the pending key (it may be the only record of a key
-  the Mac committed).
+  `setRandomizedEncryptionRequired(false)`. The default randomized-IV mode refuses the caller-supplied nonce
+  `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw on a device while JVM tests on a
+  software key passed. A JVM test cannot catch the flag's absence.
+- `selectStoreKeyWrapper`: replace a stale KEK only when no wrapped blob exists (a refusing KEK can never have
+  sealed one); with a blob present, keep its KEK. A bare 32-byte blob is the old plaintext fallback, rewrapped by the next install.
+- **A Keystore failure with a wrapped blob on disk fails closed (`RefusingKeyWrapper`)**, never falling back to the
+  plaintext wrapper, or a restore would overwrite the wrapped blob with the key unencrypted. `DeferredKeyVault`
+  rebuilds a refusing vault before every key operation (it never writes), so a recovered Keystore or erased blob
+  clears it without a process restart. A working vault, which owns the blob's mutex, is never rebuilt.
+- Backup: Settings -> "Store key" seals the key into a one-line passphrase envelope (`Pbkdf2GcmEnvelope`:
+  PBKDF2-HMAC-SHA256 at 600k rounds, AES-256-GCM, salt and work factor bound as associated data and range-checked
+  before derivation, so a hostile file cannot cheapen or stall it) via the Storage Access Framework. Restore uses
+  `KeyVault.install` (32 bytes only, atomic, under the vault mutex). `KeyBackupController` owns the rules; Settings
+  and onboarding each hold one privately. Passphrase fields carry autofill content types; backing out cancels the autofill session.
+- Both vaults share `writeAtomically`: seal first, then `fsync` the temp file before the rename (a power cut could
+  otherwise leave a zero-length blob in place of the only copy of the key). A restored key reaches a Mac only while
+  it is locked; Settings offers it right after a restore.
+- **Rotation (`KeyRotationController`, `StoreRotationClient`).** `KeyVault` keeps a PENDING slot
+  (`store-key.enc.pending`, sealed like the active blob): `beginRotation` (refused with no active key or one already
+  pending), `promotePending` (one same-directory rename, so a crash leaves old-active plus pending or new-active
+  alone), `discardPending`. The active key is never rewritten before the Mac answers `200 {"status":"rotated"}` on
+  `POST /v1/rotate-key`. The controller runs it in its own process-lifetime scope (`startRotation`; the ViewModel
+  only observes, so leaving Settings never drops the Mac's answer), under `StoreKeyDeliverer.exclusive`, and refuses
+  unless paired, Ready (15 s probe deadline) and no mismatch hold. Pending is discarded ONLY on a (status, code)
+  pair api.md 9.3 marks nothing-changed (every answer but the `200`) or a request that never left (`NotSent`).
+  Everything else (unknown code, cut-off or non-JSON body, 502, other 4xx or 5xx, a 2xx without the body) is
+  `Unknown`: the Mac may have committed, so pending is kept. The client reads up to 65 s; its watchdog closes the
+  socket on a timeout AND on a cancel, because a blocking read ignores coroutine cancel and would hold the lock.
+- **Settling an unresolved rotation.** A pending key is settled by (a) the deliverer offering it ONCE when the Mac
+  answers the active key `key_mismatch` (accepted: promote; refused: discard, hold the ordinary mismatch), and (b)
+  `settlePending()` on Settings resume and link-online, which probes a Mac that stayed Ready with
+  `client.probe(pending)` (`confirm` with `probe: true`; deletes nothing): `verified` promotes with the confirm
+  owed, `key_mismatch` discards, else it stays unresolved and no new rotation runs. Settling never sends the
+  deleting confirm. Pending is scoped to the Mac it was made for (`RotationStateStore.pendingPeer`): no other Mac gets it or discards it.
+- **Promotion** (both sites) runs in `NonCancellable` and writes both owed flags with a flushed `commit()`
+  (`PreferenceBackend.putBooleanNow`) BEFORE the rename: a kill leaves at worst a needless nag, never a lost backup
+  obligation. A promote that fails after the Mac's 200 is `PromoteFailed` (pending kept), never "nothing was changed".
+- **Backup and confirm.** After promotion the Settings flow opens the backup export. The Mac is told to delete its
+  old-key copy (`POST /v1/rotate-key/confirm`, new key) only once `backupOwed` is false (`confirmMayBeSent`): the
+  copy is the only data the owner's existing backup can open. Retried 2 s, 5 s, 15 s on transport failure or
+  `rotation_in_progress` (status `finishing`), and again on link-online while `confirmOwed`, but only to the Mac
+  that rotated (`RotationStateStore.owedPeer`, set from `pendingPeer` by `owePromotion`); any other answer ends it.
+  `backupOwed` clears only on a written backup file whose key digest equals the active key's (`backupDone`). Export
+  is off while a rotation is in flight or unresolved. Restore, Erase and Unpair are off only while one is in flight
+  (`RotationStatus.destructiveBlocked`), never while unresolved or finishing, so a Mac that never answers cannot
+  trap the owner; Erase and Unpair run under `exclusive`, and the eraser deletes the blobs under the vault's file
+  mutex. The erase dialog adds a sentence when a rotation is unresolved (the Mac may already use a new key the erase
+  loses), the restore prompt one while `backupOwed` (restoring over the only copy of the new key).
+- The controller reads the pending slot when built and again before the 15 s settle (`SettingsViewModel.refresh()`
+  calls `rotation.refresh()` first), so `unresolved` is set before a slow probe. A vault fault reading the slot
+  counts as unresolved (`keyStoreUnreadable`: export off, nothing probed or sent), never "no pending key". The
+  `UNRESOLVED` note is true while unpaired too. The "Back up new key" button and note stay until `backupDone`; the
+  export dialog opens at most once per Settings visit (`owedBackupOffered`), only while `backupOwed`, through
+  `startExport()` (never mid-rotation or while unresolved). `Rotated` says "backed up" once nothing is owed (`backupLine`).
+  `selectStoreKeyWrapper` counts a wrapped pending blob as sealed, so a KEK reset cannot orphan it.
+- A turn answered `503 rotation_in_progress` shows `ROTATION_MESSAGE`. Erase deletes the pending blob and
+  every owed flag and peer; unpair keeps the pending key (it may be the only record of a committed key).
 - A new rotation is refused (button off via `RotationStatus.rotateAllowed`) while `backupOwed`
-  (`RotationOutcome.BackupOwed`) or `confirmOwed` (`RotationOutcome.ConfirmOwed`): the Mac replaces
-  its old-key copy on the next rotate, and that copy is the only data the owner's backup can still
-  open. A `confirmOwed` owed to a Mac that is no longer paired (`owedPeer != peerId()`) does not
-  refuse (`confirmHolds()`), so a re-pair never traps the owner; `backupOwed` refuses whichever Mac
-  is paired.
+  (`RotationOutcome.BackupOwed`) or `confirmOwed` (`RotationOutcome.ConfirmOwed`): the Mac replaces its old-key copy
+  on the next rotate, and that copy is the only data the owner's backup can still open. A `confirmOwed` owed to a
+  Mac no longer paired (`owedPeer != peerId()`) does not refuse (`confirmHolds()`), so a re-pair never traps the
+  owner; `backupOwed` refuses whichever Mac is paired.
 - Open gap: a recovery phrase instead of a file.
