@@ -46,7 +46,7 @@ class ToolStatusTest {
     private val searchGone = phone(null).copy(executor = "mac", unavailableReason = "no_search_backend")
 
     @Test
-    fun unavailableNoteIsNullForAToolTheTheMacOffers() {
+    fun unavailableNoteIsNullForAToolTheMacOffers() {
         assertNull(unavailableNote(phone("sms")))
     }
 
