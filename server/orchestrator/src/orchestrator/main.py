@@ -2110,6 +2110,32 @@ def _check_turn_id(value: str | None) -> str | None:
     return value
 
 
+def _check_think(raw: str | None) -> bool:
+    """Return whether the ``X-Sotto-Think`` header asks for reasoning, refusing a bad value.
+
+    Arguments:
+        raw: The header value, or None when the header is absent.
+
+    Returns:
+        True for ``1``, ``true`` or ``yes`` (case-insensitive, trimmed); False when
+        the header is absent or blank.
+
+    Raises:
+        APIError: 400 ``invalid_think`` for any other non-blank value.
+    """
+    if raw is None or not raw.strip():
+        return False
+    if raw.strip().lower() in {"1", "true", "yes"}:
+        return True
+    raise APIError(
+        status_code=400,
+        message="X-Sotto-Think must be 1, true, or yes",
+        type_="invalid_request_error",
+        param="X-Sotto-Think",
+        code="invalid_think",
+    )
+
+
 def _origin_from_header(value: str | None) -> ChatOrigin:
     """Return where a turn came from, from its ``X-Sotto-Origin`` header (api.md 7.8).
 
@@ -3201,6 +3227,7 @@ async def chat_completions(
     x_sotto_peer: str | None = Header(default=None),
     x_sotto_turn_id: str | None = Header(default=None),
     x_sotto_origin: str | None = Header(default=None),
+    x_sotto_think: str | None = Header(default=None),
 ) -> ChatCompletionResponse | StreamingResponse:
     """Complete a chat conversation (api.md sections 5-8).
 
@@ -3226,6 +3253,8 @@ async def chat_completions(
             every ``tool.invoke`` the turn dispatches, or None for a fresh id each.
         x_sotto_origin: ``wake`` when the phone's wake overlay sent the turn
             (api.md 7.8), which hides a chat it creates, or None.
+        x_sotto_think: ``1``, ``true`` or ``yes`` to turn on the model's reasoning for
+            this typed turn (api.md 7.7); ignored on a voice turn.
 
     Returns:
         An OpenAI-compatible chat completion response, or a streaming SSE response
@@ -3234,7 +3263,8 @@ async def chat_completions(
     Raises:
         APIError: 400 ``messages_empty`` for empty messages, 400 ``invalid_turn_id``
             for a malformed ``X-Sotto-Turn-Id``, 400 ``invalid_origin`` for an
-            ``X-Sotto-Origin`` other than ``wake``, 404 ``model_not_found`` for a
+            ``X-Sotto-Origin`` other than ``wake``, 400 ``invalid_think`` for a bad
+            ``X-Sotto-Think``, 404 ``model_not_found`` for a
             ``model`` other than ``"sotto"``, or the routing errors from
             ``_resolve_routing``.
     """
@@ -3249,6 +3279,8 @@ async def chat_completions(
     # Refused before any routing side effect, so a bad id never leaves a chat behind.
     turn_id = _check_turn_id(x_sotto_turn_id)
     origin = _origin_from_header(x_sotto_origin)
+    think = _check_think(x_sotto_think)
+    voice = (x_sotto_voice or "").strip().lower() in {"1", "true", "yes"}
 
     history = [ModelMessage(role=m.role, content=m.content) for m in request.messages]
     # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice,
@@ -3260,7 +3292,8 @@ async def chat_completions(
         history=history,
         enabled_tools=[],
         disabled_tools=[],
-        voice=(x_sotto_voice or "").strip().lower() in {"1", "true", "yes"},
+        voice=voice,
+        think=think and not voice,
         now=current_turn_now(),
     )
 

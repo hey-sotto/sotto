@@ -247,12 +247,13 @@ Only the first turn titles a chat: a chat that has a title (given at creation or
 
 ### 7.7 Voice turns and retries: `X-Sotto-Voice` and `X-Sotto-Turn-Id`
 
-Two optional request headers mark a turn the phone's voice mode sends. Neither grants anything: tool enablement, confirmation policy, and the peer check are the same with or without them.
+Optional request headers mark a turn the phone's voice mode sends, or ask for reasoning on a typed one. Neither grants anything: tool enablement, confirmation policy, and the peer check are the same with or without them.
 
 | Header | Meaning |
 | --- | --- |
 | `X-Sotto-Voice` | `1`, `true`, or `yes` when the reply will be spoken. The note on the turn's user message then says the reply will be spoken, so the model answers in plain, brief speech instead of Markdown; the system message is the same either way (agent-loop.md 7.1). |
 | `X-Sotto-Turn-Id` | The phone's own id for this turn. The phone sends it on every turn, typed ones included, and a retry of a turn resends the same id (with the same `X-Sotto-Voice`). A client that sends none gets the behavior below for an unkeyed turn. |
+| `X-Sotto-Think` | `1`, `true`, or `yes` (case-insensitive, surrounding whitespace ignored) to ask the model to reason on this turn: `think: true` goes on every model round of the turn, and the reasoning appears as a `thinking` activity item. For typed turns only: it is ignored when `X-Sotto-Voice` is also set. A blank value is treated as absent; any other value is a `400` `invalid_request_error` with `code` `invalid_think` and `param` `X-Sotto-Think`, returned before any side effect, on a retried turn as on a fresh one. Absent, the turn sends `think: false`. |
 
 `X-Sotto-Turn-Id` must be 8 to 64 characters, each an ASCII letter, digit, or hyphen (a ULID or a hyphenated UUID fits). A blank or whitespace-only value is treated as absent, as for the routing headers in 7.3. Any other malformed value is a `400` `invalid_request_error` with `code` `invalid_turn_id` and `param` `X-Sotto-Turn-Id`, returned before any side effect: no chat is created and no message is written. A valid value becomes the `turn_id` of every `tool.invoke` the turn dispatches, and of any `turn.cancel` for it, streamed or buffered (tools.md section 3.2). The phone speaks a confirmation request only for a `turn_id` it sent by voice. When the header is absent, each `tool.invoke` gets a fresh `turn_id`, as before.
 
@@ -463,6 +464,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 400 | `invalid_request_error` | `messages_empty` | `messages` missing or empty. |
 | 400 | `invalid_request_error` | `id_conflict` | Header and body id disagree (7.3). |
 | 400 | `invalid_request_error` | `invalid_stream_options` | Malformed `stream_options`. |
+| 400 | `invalid_request_error` | `invalid_think` | A non-blank `X-Sotto-Think` is not `1`, `true`, or `yes` (7.7). A blank one is treated as absent. |
 | 400 | `invalid_request_error` | `invalid_turn_id` | A non-blank `X-Sotto-Turn-Id` is not 8 to 64 letters, digits, or hyphens (7.7). A blank one is treated as absent. |
 | 400 | `invalid_request_error` | `invalid_origin` | A non-blank `X-Sotto-Origin` other than `wake` (7.8), or a chat origin other than `app` or `wake` reached the store. A blank header is treated as absent. |
 | 400 | `invalid_request_error` | `invalid_key` | `POST /v1/rotate-key` (or unlock): a key is not base64 of exactly 32 bytes, or `new_key` equals `old_key`. `param` names the field (`old_key`, `new_key`, or `key`). |
