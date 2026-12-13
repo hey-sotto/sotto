@@ -62,8 +62,10 @@ final class FakeToolPolicyService: ToolPolicyService, @unchecked Sendable {
     var writeFailure: Error?
 
     private(set) var writes: [(tool: String, enabled: Bool)] = []
+    private(set) var catalogReads = 0
 
     func catalog() async throws -> [ToolCatalogEntry] {
+        catalogReads += 1
         if let catalogFailure {
             throw catalogFailure
         }

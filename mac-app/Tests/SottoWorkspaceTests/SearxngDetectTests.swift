@@ -118,20 +118,87 @@ struct SearxngDetectTests {
         #expect(model.isDirty)
     }
 
-    @Test("a second call while one probe runs does not probe again")
-    func doesNotProbeConcurrently() async {
+    @Test("a second call while one probe runs shares it and returns its URL")
+    func sharesTheInFlightProbe() async {
+        let probe = FakeSearxngProbe(result: Self.found)
+        let rig = make(probe: probe)
+        let model = rig.model, applier = rig.applier
+        probe.onDetect = { await Task.yield() }
+
+        async let first = model.detectSearxng()
+        async let second = model.detectSearxng()
+        let urls = await [first, second]
+
+        #expect(probe.calls == 1)
+        #expect(urls == ["http://127.0.0.1:8888", "http://127.0.0.1:8888"])
+        #expect(applier.configurations.count == 1)
+    }
+
+    @Test("a URL typed while the probe runs is kept: nothing saved, no notice, no reconfigure")
+    func typedDuringProbeWins() async {
         let probe = FakeSearxngProbe(result: Self.found)
         let rig = make(probe: probe)
         let model = rig.model, store = rig.store, applier = rig.applier
-        let inner = InnerResult()
-        probe.onDetect = {
-            await inner.set(model.detectSearxng())
-        }
+        probe.onDetect = { model.draft.searxngURL = "http://typed.local:1" }
+
+        let url = await model.detectSearxng()
+
+        #expect(url == nil)
+        #expect(store.saved == nil)
+        #expect(applier.configurations.isEmpty)
+        #expect(model.searxngNotice == nil)
+        #expect(model.visibleSearxngNotice == nil)
+        #expect(model.draft.searxngURL == "http://typed.local:1")
+    }
+
+    @Test("a whitespace-only draft does not block detection")
+    func whitespaceDraftIsEmpty() async {
+        let probe = FakeSearxngProbe(result: Self.found)
+        let rig = make(probe: probe)
+        let model = rig.model, store = rig.store
+        model.draft.searxngURL = "  "
+
+        let url = await model.detectSearxng()
+
+        #expect(url == "http://127.0.0.1:8888")
+        #expect(store.saved?.searxngURL == "http://127.0.0.1:8888")
+    }
+
+    @Test("a detected save reloads the tool catalog so its note reads the new URL")
+    func reloadsToolsAfterASave() async {
+        let probe = FakeSearxngProbe(result: Self.found)
+        let tools = FakeToolPolicyService()
+        tools.catalog = [makeToolEntry("web_search", unavailableReason: "no_search_backend")]
+        let model = SettingsModel(
+            store: FakeSettingsStore(settings: SottoSettings()),
+            applier: FakeSettingsApplier(),
+            tools: tools,
+            searxng: probe
+        )
+        await model.loadTools()
+        #expect(model.toolNote("web_search") == "needs a SearXNG URL")
+        #expect(tools.catalogReads == 1)
 
         _ = await model.detectSearxng()
 
-        #expect(probe.calls == 1)
-        #expect(await inner.value == nil)
+        #expect(tools.catalogReads == 2)
+        #expect(model.toolNote("web_search") == "saved, restart the orchestrator in Services to turn it on")
+    }
+
+    @Test("the note shows only while the field still holds the detected URL")
+    func noticeVisibility() async {
+        let probe = FakeSearxngProbe(result: Self.found)
+        let rig = make(probe: probe)
+        let model = rig.model
+        #expect(model.visibleSearxngNotice == nil)
+        _ = await model.detectSearxng()
+        #expect(model.visibleSearxngNotice == Self.notice)
+
+        model.draft.searxngURL = "http://mine.local:5"
+        #expect(model.visibleSearxngNotice == nil)
+
+        model.draft.searxngURL = "http://127.0.0.1:8888"
+        #expect(model.visibleSearxngNotice == Self.notice)
     }
 
     @Test("a URL saved while the probe runs is kept and nothing else is written")
@@ -175,12 +242,5 @@ struct SearxngDetectTests {
         model.draft.searxngURL = "http://mine.local:5"
         await model.save()
         #expect(model.searxngNotice == nil)
-    }
-}
-
-private actor InnerResult {
-    private(set) var value: String?
-    func set(_ new: String?) {
-        value = new
     }
 }

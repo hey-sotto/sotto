@@ -37,8 +37,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 ## Transport to the orchestrator
 
 - The app reaches the orchestrator on **loopback**, never through the `sotto/data/1` ALPN. The Mac
-  sidecar is the listener and its `tunnel.open` is dialer-only (transport.md 2.6); that ALPN
-  carries the phone.
+  sidecar listens and its `tunnel.open` is dialer-only (transport.md 2.6); that ALPN is the phone's.
 - It still takes its identity from the transport: `SidecarPeerIdentity` reads the Mac's own
   EndpointId from the sidecar for the `X-Sotto-Peer` header. This keeps the orchestrator's
   fail-closed peer check armed. Do not switch it off with `SOTTO_ALLOW_MISSING_PEER`.
@@ -63,8 +62,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   never shown as a project, never in the move menu or Memory scope pickers. The server data is
   untouched. The Projects pane refuses to create or rename a project to `default`.
 - A move always names a project id. "No project" names the real default project
-  (`Project.isDefault`). When none is known, re-read the projects first. With still none, show an
-  error, never send a null project.
+  (`Project.isDefault`). With none known, re-read projects; if still none, error, never send a null
+  project.
 - `load()` auto-opens the newest listed chat, never a hidden one. Opening a hidden chat sends no
   `PATCH`; only Keep (`"hidden": false`) promotes. Pin on a hidden chat sends `pinned: true` and
   `hidden: false` in one patch, since a pin on a hidden chat shows nowhere.
@@ -88,15 +87,14 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - `DELETE` cascades to chats, messages, scoped `tool_policy` rows, and project memories (sync.md
   9.1). Two paths for one user action must converge.
 - Project tool overrides are `tool_policy` rows. A phone tool's picker offers only Default and Off
-  (the server answers `422 invalid_tool_policy` to a project `true`), a stored project `true`
-  reads as Default, and the Default segment names its resolved value ("Default (on)") from the
-  global `GET /v1/tools/policy` `effective` field.
+  (a project `true` gets `422 invalid_tool_policy`), a stored `true` reads as Default, and Default
+  names its resolved value ("Default (on)") from the global `GET /v1/tools/policy` `effective`.
 - `setOverride` is refused when the tool catalog could not be read (the endpoint replaces the
   whole map). It drops a stale phone-tool `true` and any key the catalog lacks before sending.
 - The pane lists no default project and tags each chat Shared or Private.
 - Project notes (`ProjectNotesSection`): the meter is the server's `tokens_used` / `token_cap`,
-  notes group by source chat (`groupNotes`: newest group and note first). `NoteRowMetrics` centers
-  the dot on the first line.
+  notes group by source chat as the phone does (`groupNotes`: newest group first, newest note
+  first). `NoteRowMetrics` centers the dot on the first line.
 - The note edit sheet stays open until the write lands, shows the error otherwise, and refuses
   more than 500 code points counted the server's way (whitespace runs collapsed).
 - A notes `404` with code `not_found` means the project is gone: reload the project list. A
@@ -110,12 +108,10 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - Runs on `/v1/memories` (memory.md 7). Scope moves as one `MemoryScopeAssignment` (`global` or
   `project(id)`), never two independent fields: the store reads a lone `project_id: null` as
   "unchanged", so a two-step move can strand a row in an invalid pairing.
-- "Unsaved" is measured against the last text seeded from the store, not the current row, or a
-  row edited from the phone makes an untouched draft look typed-in and Save overwrites the newer
-  edit with stale text.
-- The pane surfaces a memory whose project is gone (the project delete cascade is not atomic
-  across the two stores). Scope pickers leave out the default project and its leftover copies
-  (`MemoriesModel.scopeProjects`).
+- "Unsaved" is measured against the last text seeded from the store, not the current row, or a phone
+  edit makes an untouched draft look typed-in and Save overwrites the newer edit with stale text.
+- The pane shows a memory whose project is gone (the delete cascade is not atomic across both
+  stores). Scope pickers omit the default project and its leftovers (`MemoriesModel.scopeProjects`).
 
 ## Models
 
@@ -148,14 +144,19 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - **Empty means unset**: an empty relay leaves the variable out of the spec. Values reach the fleet
   via `ServiceConfiguration`, `ServiceSpec.defaults` and `Supervisor.reconfigure(specs:)` at the next
   start; `decodeIfPresent` keeps old configs loading.
-- `SOTTO_SIDECAR_BACKEND` must track the orchestrator port, or peer streams hit a closed port.
+- `SOTTO_SIDECAR_BACKEND` must track the orchestrator port, or peer streams hit a closed port while
+  every local health check reads green.
 - Tool toggles write through to `PUT /v1/tools/policy`, then re-read `GET /v1/tools/policy`, so the
-  pane shows the store, not an echo. A `404` shows "the brain is older than this app", not all-off. The note follows the catalog's `unavailable_reason`: "needs a SearXNG URL", or
-  once saved "saved, restart the orchestrator in Services to turn it on". Overrides show it too.
+  pane shows the store, not an echo. A `404` shows "the brain is older than this app", not all-off.
+  The note follows the catalog's `unavailable_reason`, on or off: "needs a SearXNG URL", or once
+  saved "saved, restart the orchestrator in Services to turn it on". Overrides show it too.
 - `SettingsModel.detectSearxng` (launch, Settings open) fills `searxngURL` only while the saved and
-  typed URLs are empty (the probe is a real search SearXNG forwards upstream). It saves just that field
-  and reconfigures (an empty setting drops a hand-added env var at the next plist write); a running
-  brain needs Restart. Never overwrites; the app never installs or runs SearXNG.
+  typed URLs are empty, rechecked after the probe (a real search SearXNG forwards upstream); callers
+  share one probe. It saves just that field, reloads the tool note and reconfigures (an empty
+  setting drops a hand-added env var at the next plist write). A running brain needs Restart, and
+  launchd agents written earlier start at login on their old plist environment, so a found URL
+  reaches a service only after Start or Restart rewrites its plist. The notice shows only while the
+  field holds it. Never installs SearXNG.
 - First run is a sheet (`welcome, dependencies, model, launch, pairing, ready`) whose dependency
   check resolves helpers with `ExecutableLocator`, the runner's own trusted-directory rule (bundle,
   Homebrew, system directories, `/Applications/Ollama.app/Contents/Resources`). Unreachable engine is
@@ -245,9 +246,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   restart the wrong service in a loop. Sidecar uses the control-socket `status` and passes only
   on `bound: true`. Windows are per-spec (`readinessTimeout`: orchestrator 120 s, speech 180 s,
   Ollama and sidecar 30 s). Keep the orchestrator's 120 s: cold imports take real time.
-- Telemetry: **`ri_user_time` / `ri_system_time` are mach absolute time units, not nanoseconds**
-  Reading them as ns reports CPU about 42x too low; `LibprocSamplerTests` guards it. Unmeasured
-  renders `--`, never `0`.
+- Telemetry: **`ri_user_time` / `ri_system_time` are mach absolute time units, not nanoseconds**.
+  Read as ns, CPU is 42x too low; `LibprocSamplerTests` guards it. Unmeasured shows `--`, never `0`.
 - `ServiceTelemetry.restarts` (shown, operator-reset) is deliberately not `Supervisor.restartCount`
   (the consecutive-failure budget, reset on every healthy tick).
 

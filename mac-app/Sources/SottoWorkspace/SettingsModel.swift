@@ -47,11 +47,16 @@ public final class SettingsModel: ObservableObject {
     /// or nil. It lasts until the user saves a different URL.
     @Published public private(set) var searxngNotice: String?
 
+    /// The "found it" note, only while the field still holds the URL it describes.
+    public var visibleSearxngNotice: String? {
+        draft.searxngURL == detectedURL ? searxngNotice : nil
+    }
+
     private let store: SettingsStore
     private let applier: SettingsApplier
     private let toolPolicy: ToolPolicyService?
     private let searxng: SearxngProbing?
-    private var isDetecting = false
+    private var detection: Task<String?, Never>?
     /// The URL `detectSearxng` last saved, which the notice describes.
     private var detectedURL: String?
     /// The orchestrator's global policy read, by tool name. Empty until the first read.
@@ -226,18 +231,30 @@ public final class SettingsModel: ObservableObject {
         if !saved.searxngURL.isEmpty {
             return saved.searxngURL
         }
-        guard let searxng, !isDetecting,
-              draft.searxngURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
+        if let detection {
+            return await detection.value
+        }
+        guard let searxng, !draftHoldsURL else {
             return nil
         }
-        isDetecting = true
-        defer { isDetecting = false }
+        let task = Task { await runDetection(with: searxng) }
+        detection = task
+        let url = await task.value
+        detection = nil
+        return url
+    }
+
+    /// Whether the user has typed something into the SearXNG field.
+    private var draftHoldsURL: Bool {
+        !draft.searxngURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func runDetection(with searxng: SearxngProbing) async -> String? {
         let found = await searxng.detect()
         guard saved.searxngURL.isEmpty else {
             return saved.searxngURL
         }
-        guard let found else {
+        guard !draftHoldsURL, let found else {
             return nil
         }
         var url = found.absoluteString
@@ -252,12 +269,11 @@ public final class SettingsModel: ObservableObject {
         let previous = saved
         store.save(clean)
         saved = clean
-        if draft.searxngURL.isEmpty {
-            draft.searxngURL = url
-        }
+        draft.searxngURL = url
         detectedURL = url
         searxngNotice = "Found a SearXNG at \(url) and filled it in."
         await applyEffects(of: clean, replacing: previous)
+        await loadTools()
         return url
     }
 

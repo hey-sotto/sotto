@@ -59,6 +59,11 @@ public struct SettingsPane: View {
             await model.detectSearxng()
             await model.loadTools()
         }
+        .onChange(of: model.visibleSearxngNotice) { _, notice in
+            if let notice {
+                AccessibilityNotification.Announcement(notice).post()
+            }
+        }
     }
 
     // MARK: - Groups
@@ -138,7 +143,7 @@ public struct SettingsPane: View {
                     + "Setup steps: github.com/hey-sotto/sotto/tree/main/deploy/searxng",
                 value: $model.draft.searxngURL
             )
-            if let found = model.searxngNotice {
+            if let found = model.visibleSearxngNotice {
                 Text(found)
                     .font(SottoFont.body(size: 11))
                     .foregroundStyle(SottoColor.slate)
