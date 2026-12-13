@@ -10,7 +10,7 @@ private const val TRAILING_PUNCTUATION = ".,;:!?)]}'"
  * The ranges of every http and https link in [detail]. Trailing sentence punctuation and an
  * unmatched closing bracket are left out of the link. Other schemes are never linked.
  */
-fun urlsIn(detail: String): List<IntRange> =
+internal fun urlsIn(detail: String): List<IntRange> =
     URL_PATTERN.findAll(detail).mapNotNull { match ->
         var end = match.range.last
         while (end > match.range.first && detail[end] in TRAILING_PUNCTUATION) end--
