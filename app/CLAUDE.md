@@ -130,7 +130,9 @@ Voice, wake word, overlay and spoken confirmation: read
 - The Tools screen renders the Mac's `GET /v1/tools` catalog (`ToolCatalogClient`,
   `ToolsListViewModel`) grouped by risk, cached in a DataStore (`ToolCatalogSource`) so it renders
   offline, and refetched once per drained sync session (`CatalogRefreshingListener`). The permission
-  requested on enable comes from the catalog's `capability` key.
+  requested on enable comes from the catalog's `capability` key. A tool with a non-null
+  `unavailable_reason` (web search with no SearXNG) shows off and disabled with a note; its stored
+  toggle is untouched and `setEnabled` is a no-op for it.
 - Toggles persist in a DataStore-backed `ToolPolicyStore` (the loop's veto and the Tools screen share
   one instance), each with its own `updated_at` and `confirm`. They sync both ways as `tool_toggle`
   records (sync.md 7.4): after each drain the phone seeds every stored toggle that beats the mirror's

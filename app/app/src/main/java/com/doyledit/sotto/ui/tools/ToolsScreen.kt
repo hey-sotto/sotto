@@ -239,8 +239,9 @@ private fun ToolGroup(
     Card(modifier = Modifier.fillMaxWidth()) {
         Column {
             group.tools.forEach { tool ->
-                val enabled = isEnabled(tool.name)
-                ToolRow(tool, enabled, list.statusOf(tool)) { onToggle(tool, it) }
+                val unavailableNote = list.unavailableNoteOf(tool)
+                val enabled = list.isOn(tool, isEnabled(tool.name))
+                ToolRow(tool, enabled, list.statusOf(tool), unavailableNote) { onToggle(tool, it) }
                 list.assistantNoteOf(tool)?.let { note ->
                     TextButton(
                         onClick = onOpenAssistantSettings,
@@ -263,8 +264,12 @@ private fun ToolRow(
     tool: CatalogTool,
     enabled: Boolean,
     status: String,
+    unavailableNote: String?,
     onToggle: (Boolean) -> Unit,
 ) {
+    val spoken =
+        listOfNotNull(SpokenText.tool(tool.displayName, tool.risk), tool.description, status, unavailableNote)
+            .joinToString(", ")
     // One row, one reader stop: the risk dot, the name, the grant it costs, and the switch all
     // describe a single decision. Toggling the row is how a screen reader flips it, so the
     // toggle lives on the row and the switch itself is left out of the traversal.
@@ -272,13 +277,20 @@ private fun ToolRow(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle)
+                .then(
+                    // A tool the Mac withholds is shown off and cannot be flipped; its stored toggle stays.
+                    if (unavailableNote == null) {
+                        Modifier.toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle)
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 // No stateDescription: `toggleable` already exposes the on/off state, in the
                 // system's own language, which a hardcoded English pair would override.
                 .semantics(mergeDescendants = true) {
                     contentDescription =
-                        SpokenText.tool(tool.displayName, tool.risk) + ", " + tool.description + ", " + status
+                        spoken
                 },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -303,8 +315,15 @@ private fun ToolRow(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            unavailableNote?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        Switch(checked = enabled, onCheckedChange = null)
+        Switch(checked = enabled, onCheckedChange = null, enabled = unavailableNote == null)
     }
 }
 

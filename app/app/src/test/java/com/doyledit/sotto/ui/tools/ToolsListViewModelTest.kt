@@ -77,6 +77,18 @@ class ToolsListViewModelTest {
     )
 
     @Test
+    fun settingAnUnavailableToolIsANoOp() =
+        runTest {
+            val gone = webSearch.copy(unavailableReason = "no_search_backend")
+            val vm = viewModel(FakeClient(listOf(gone, battery)))
+
+            vm.setEnabled("web_search", true)
+            vm.setEnabled("get_battery", true)
+
+            assertEquals(listOf("get_battery" to true), persisted)
+        }
+
+    @Test
     fun rendersEveryCatalogTool() =
         runTest {
             val vm = viewModel(FakeClient(everything))
