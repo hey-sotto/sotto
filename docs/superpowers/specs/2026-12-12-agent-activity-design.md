@@ -29,7 +29,9 @@ and trustworthy without cluttering the conversation.
 
 - The Mac app's Chats pane. It keeps its current rendering; parity is a follow-up issue.
 - Spoken activity. Voice turns get the same visual list, and nothing extra is spoken.
-- Showing raw tool input or output. Every label and detail is written by the Mac for display.
+- Showing raw tool input or output payloads. Every label, summary and detail is written by the
+  Mac for display; a detail may carry bounded result fields (search result titles and URLs),
+  never a raw payload.
 - Turning thinking on by default, or for any voice turn.
 
 ## Anti-goals (a failure even if it works)
@@ -86,8 +88,13 @@ chunk, out-of-band `data:` events of this shape:
 
 - `kind` is one of `tool`, `context`, `thinking`, `served`.
 - `state` is `running`, `done`, `failed`, or `skipped` (a declined confirmation).
-- An item is sent at least twice, once when it starts and once when it ends, with the same
-  `id`. A client replaces the item with the same id. Items keep their first-seen order.
+- An item that starts `running` is sent again when it settles, with the same `id`. An item
+  already settled when it is first known (a `context` item, a replayed call) is sent once. A
+  client replaces the item with the same id. Items keep their first-seen order.
+- Ids are deterministic within a turn: `ctx_notes` and `ctx_memory` for context,
+  `think_<round>` for thinking, `tool_<round>_<index>` for tool calls (the index as
+  `turn_tool_calls` keys calls), and `served` for the stored served item. A rerun or replay
+  therefore produces the ids the phone already saw and never duplicates a row.
 - `label` is a present-tense sentence while running and past tense once settled ("Searched the
   web for ..."), at most 80 characters, written by the Mac.
 - `summary` is a short result ("5 results", "Timer set for 10 minutes", "Declined"), at most
@@ -114,9 +121,6 @@ chunk, out-of-band `data:` events of this shape:
   model tag that answered) among the turn's settled items, so history shows it. Fast-path and
   offline turns, which never reach the Mac, show only this item ("Answered on the phone"),
   including a turn the phone answered after a failed Mac attempt.
-- **Item ids** are deterministic within a turn (derived from the model round and the call
-  index, as `turn_tool_calls` keys calls), so a rerun or replay produces the same ids the phone
-  already saw and never duplicates a row.
 - **Retries**: a retried turn (same `X-Sotto-Turn-Id`) that hits the stored-reply replay path
   emits the stored settled items before the replayed content. One that reruns and reuses
   `turn_tool_calls` emits the replayed calls as `done` with their recorded summary, never as a
@@ -124,7 +128,9 @@ chunk, out-of-band `data:` events of this shape:
 
 Labels are built from a per-tool display function next to each tool's definition in
 `tools.py`, so a new tool supplies its own label and summary. A tool with no display function
-gets a generic label ("Used `tool_name`").
+gets a generic label ("Used `tool_name`"). A display function for a phone tool reads only the
+result's status and the Mac's own call arguments, never other fields of the phone's result, so
+nothing the phone resolved locally can reach a label, summary or detail.
 
 ### Thinking toggle
 
@@ -171,9 +177,10 @@ gets a generic label ("Used `tool_name`").
   follows the turn, not each item, so the header does not flicker between steps.
 - When settled, it reads in past tense with a count ("Searched the web, used project notes"),
   plus a quiet "1 failed" when any step failed. The `served` item shows as the header's last
-  line ("Answered by gemma4:31b-mlx on your Mac").
+  line ("Answered by <model> on your Mac", with the served model tag).
 - Expanded, each step is a row: an icon by kind, the label, the summary, and the elapsed time.
-  A row with `detail` expands again to show it; URLs in web search detail are tappable.
+  A row with `detail` expands again to show it; URLs in web search detail are tappable. A
+  `skipped` row shows its summary ("Declined") with a neutral icon and does not count as failed.
 - Expanded state is remembered per message for the session. TalkBack announces the header
   only (a polite live region), never each row.
 - Reply text renders below the header, so header updates never move text already shown.
@@ -187,7 +194,7 @@ gets a generic label ("Used `tool_name`").
     notes   Used project notes                    0.0s  >
     search  Searched the web for cheap jewelry     1.8s  >
             5 results
-    served  Answered by gemma4:31b-mlx on your Mac
+    served  Answered by <model> on your Mac
 ```
 
 ## Constraints
@@ -196,7 +203,14 @@ gets a generic label ("Used `tool_name`").
   out before the model call starts.
 - Contracts change first: `docs/specs/api.md` (8.2, 8.3, 7.7, the messages surface),
   `docs/specs/agent-loop.md` (thinking and activity emission) and `docs/specs/tools.md` (display
-  functions) are updated in the same change as the code they govern.
+  functions) are updated in the same change as the code they govern. Two existing rules are
+  reversed and must be rewritten, not appended to: agent-loop.md section 4 says reasoning is
+  "disabled unconditionally" and not user-selectable (it becomes off unless `X-Sotto-Think` asks
+  for it on a typed turn), and api.md 8.3 says chunks come in "exactly this order" (it gains the
+  `sotto.activity` interleaving rule).
+- Stock-client safety is tested, not assumed: a test streams a turn with activity events
+  through the official `openai` Python SDK's streaming parser and asserts the reply text is
+  intact and no error is raised.
 - No phone number or other value the phone resolved locally may appear in a label or detail
   sent from the Mac; the Mac only ever had the contact name.
 - Component guides for every touched area are read first: `server/orchestrator/CLAUDE.md`,

@@ -1909,7 +1909,7 @@
         {
           "gate": "D",
           "passed": true,
-          "evidence": "https://github.com/hey-sotto/sotto/blob/main/docs/superpowers/specs/2026-12-12-agent-activity-design.md",
+          "evidence": "https://github.com/hey-sotto/sotto/issues/79#issuecomment-7668015078",
           "approved_by": "the owner",
           "approved_on": "2026-12-12"
         },
@@ -1935,6 +1935,7 @@
       "gates": [
         "D",
         "R",
+        "S",
         "M"
       ],
       "ref": "hey-sotto/sotto#80",
@@ -2464,7 +2465,7 @@
       "date": "2026-12-12",
       "author": "claude",
       "title": "Agent activity list added (Version 17)",
-      "text": "The owner asked for a live, expandable list of what the agent did on each turn, like Orca and Claude Code show agent work. The owner approved the design (approach: the Mac streams activity items; steps cover tools, notes and memories, thinking behind a per-turn toggle, and where the turn was answered) and placed it in v1.0, so the first release waits on #79 (agent-activity). The Mac app's Chats pane follows in v1.1 as #80 (mac-activity)."
+      "text": "The owner asked for a live, expandable list of what the agent did on each turn, like Orca and Claude Code show agent work. The owner approved the design (approach: the Mac streams activity items; steps cover tools, notes and memories, thinking behind a per-turn toggle, and where the turn was answered) and placed it in v1.0, so the first release waits on #79 (agent-activity). The Mac app's Chats pane follows in v1.1 as #80 (mac-activity). first-release keeps its passed R and M gates, which cover the release mechanics; it still cannot finish until agent-activity is done."
     }
   ],
   "agreed_by": "the owner",
