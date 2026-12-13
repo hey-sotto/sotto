@@ -290,6 +290,24 @@ async def test_nonstreamed_turn_returns_sotto_activity_array(
     assert [i["id"] for i in reply.activity or []] == ["tool_0_0", "served"]
 
 
+async def test_nonstreamed_served_item_is_stamped_by_the_turn_clock(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    wire: Callable[..., _Dispatcher],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixed = 1_800_000_000.0
+    monkeypatch.setattr(main, "_wall_clock", lambda: fixed)
+    wire(_battery_then(ScriptedStep(text="It is at 80.")))
+
+    response = await _post_buffered(client)
+
+    served = response.json()["sotto_activity"][-1]
+    assert served["id"] == "served"
+    assert served["started_at"] == fixed
+    assert served["ended_at"] == fixed
+
+
 async def test_nonstreamed_turn_without_activity_omits_field(
     client: httpx.AsyncClient, isolated_store: ChatStore, wire: Callable[..., _Dispatcher]
 ) -> None:

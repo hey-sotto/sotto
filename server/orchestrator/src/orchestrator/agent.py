@@ -1154,6 +1154,7 @@ class BufferedTurn:
             200), report ``length`` rather than a defaulted ``stop``, and gate
             persistence on a real completion (api.md sections 8, 9).
         usage: Token accounting reported by the backend.
+        ended_at: The ``clock`` reading the activity was settled at, Unix seconds.
         activity: The turn's settled activity items in first-seen order (a
             still-running item is settled as interrupted), empty without a collector.
     """
@@ -1161,6 +1162,7 @@ class BufferedTurn:
     text: str
     finish_reason: Literal["stop", "tool_calls", "length", "error"]
     usage: Usage
+    ended_at: float
     activity: list[ActivityItem] = field(default_factory=list)
 
 
@@ -1221,7 +1223,12 @@ async def run_agent_turn_buffered(
         elif isinstance(event, TurnCompleted):
             finish_reason = event.finish_reason
             usage = event.usage
-    activity = collector.settled(now=clock()) if collector is not None else []
+    ended_at = clock()
+    activity = collector.settled(now=ended_at) if collector is not None else []
     return BufferedTurn(
-        text="".join(parts), finish_reason=finish_reason, usage=usage, activity=activity
+        text="".join(parts),
+        finish_reason=finish_reason,
+        usage=usage,
+        ended_at=ended_at,
+        activity=activity,
     )

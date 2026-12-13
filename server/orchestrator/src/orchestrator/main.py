@@ -3004,7 +3004,17 @@ def _turn_activity(collector: ActivityCollector, model: str) -> list[dict[str, o
 def _activity_wire(
     settled: list[ActivityItem], model: str, *, now: float
 ) -> list[dict[str, object]]:
-    """Render settled items plus the served item (last) as wire dicts."""
+    """Render settled items plus the served item (last) as wire dicts.
+
+    Arguments:
+        settled: The turn's settled activity items, in first-seen order.
+        model: The backend tag that served the turn.
+        now: Unix seconds stamped on the served item as both start and end. Pass
+            the same reading that settled ``settled``.
+
+    Returns:
+        Wire-shaped items in order, the ``served`` item last.
+    """
     return [item_to_wire(item) for item in [*settled, served_item(model, now=now)]]
 
 
@@ -4035,6 +4045,7 @@ async def _run_routed_turn_once(
                 audit=_audit_log,
                 ledger=ledger,
                 collector=collector,
+                clock=_wall_clock,
             )
         # A backend that failed mid-turn yields finish_reason "error". Surface it as
         # a 502 rather than a 200 with empty content, and return before persisting
@@ -4053,7 +4064,7 @@ async def _run_routed_turn_once(
         # completed turn is saved under its resolved chat regardless of response
         # form, so a client that reuses the returned chat_id finds the reply in its
         # history.
-        activity = _activity_wire(turn.activity, model, now=time.time())
+        activity = _activity_wire(turn.activity, model, now=turn.ended_at)
         _persist_assistant_message(record_chat_id, reply, turn.finish_reason, activity=activity)
         if title_chat is not None:
             await title_chat(reply)
