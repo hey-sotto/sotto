@@ -315,8 +315,7 @@ fun ConversationContent(
         newChatInProjectHint(state)?.let { NewChatInProjectLine(it) }
         TranscriptPreview(voice)
         Composer(
-            input = state.input,
-            canSend = state.canSend,
+            state = state,
             voice = voice,
             onEnterVoiceMode = onEnterVoiceMode,
             onIntent = onIntent,
@@ -440,8 +439,7 @@ private fun UserBubble(
 
 @Composable
 private fun Composer(
-    input: String,
-    canSend: Boolean,
+    state: ConversationUiState,
     voice: VoiceControls,
     onEnterVoiceMode: () -> Unit,
     onIntent: (ConversationIntent) -> Unit,
@@ -457,16 +455,21 @@ private fun Composer(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         OutlinedTextField(
-            value = input,
+            value = state.input,
             onValueChange = { onIntent(ConversationIntent.InputChanged(it)) },
             modifier = Modifier.weight(1f),
             placeholder = { Text(text = "Message sotto") },
             shape = RoundedCornerShape(24.dp),
             maxLines = 5,
         )
+        ThinkToggle(
+            on = state.thinkNext,
+            enabled = state.canThink,
+            onClick = { onIntent(ConversationIntent.ToggleThink) },
+        )
         MicButton(voice)
         // Empty draft: offer voice mode (like Claude); with text, a round Send matching the mic.
-        if (canSend) {
+        if (state.canSend) {
             RoundIconButton(
                 icon = Icons.AutoMirrored.Filled.Send,
                 description = "Send",

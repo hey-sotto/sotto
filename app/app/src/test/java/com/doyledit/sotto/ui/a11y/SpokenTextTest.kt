@@ -94,6 +94,13 @@ class SpokenTextTest {
     }
 
     @Test
+    fun thinkHarderIsNamedWithItsState() {
+        assertEquals("Think harder", SpokenText.THINK_HARDER)
+        assertEquals("On", SpokenText.THINK_HARDER_ON)
+        assertEquals("Off", SpokenText.THINK_HARDER_OFF)
+    }
+
+    @Test
     fun aNoteIsReadAsANote() {
         assertEquals("Note: The launch moved to June.", SpokenText.Project.note("The launch moved to June."))
     }

@@ -74,6 +74,7 @@ fun reduceNewChat(
         selectedChatId = null,
         selectedChatProjectId = projectId,
         loadingChatId = null,
+        thinkNext = false,
     )
 
 /**

@@ -39,6 +39,15 @@ object SpokenText {
     /** What a screen's back arrow is called. */
     const val BACK: String = "Back"
 
+    /** What the "Think harder" toggle beside the composer is called. */
+    const val THINK_HARDER: String = "Think harder"
+
+    /** What the "Think harder" toggle announces while the next typed message will think first. */
+    const val THINK_HARDER_ON: String = "On"
+
+    /** What the "Think harder" toggle announces while it is off. */
+    const val THINK_HARDER_OFF: String = "Off"
+
     /** What the pre-first-token placeholder says, in place of its randomly chosen word. */
     const val THINKING: String = "sotto is thinking"
 

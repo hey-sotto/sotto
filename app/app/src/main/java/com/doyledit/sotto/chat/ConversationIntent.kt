@@ -23,6 +23,9 @@ sealed interface ConversationIntent {
         val rawTranscript: String? = null,
     ) : ConversationIntent
 
+    /** Flip the "Think harder" toggle for the next typed turn; it resets after that send. */
+    data object ToggleThink : ConversationIntent
+
     /** Retry the last turn (or load) after a failure, without retyping. */
     data object Retry : ConversationIntent
 

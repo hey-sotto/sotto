@@ -176,6 +176,7 @@ class ConversationViewModel(
      */
     private var sentTurnId: String? = null
     private var sentTurnVoice = false
+    private var sentTurnThink = false
 
     /** Names this conversation to the outbox; replaced whenever the open chat changes. */
     private var conversationKey: String? = outbox?.newKey()
@@ -236,7 +237,7 @@ class ConversationViewModel(
 
     fun onIntent(intent: ConversationIntent) {
         when (intent) {
-            is ConversationIntent.InputChanged -> _state.update { it.copy(input = intent.text) }
+            is ConversationIntent.InputChanged, ConversationIntent.ToggleThink -> editDraft(intent)
             is ConversationIntent.Send -> send(intent.voice, intent.turnId, intent.rawTranscript)
             ConversationIntent.Retry -> retry()
             ConversationIntent.Reconnect -> linkStatusSource.recheck()
@@ -249,6 +250,15 @@ class ConversationViewModel(
             is ConversationIntent.Organize -> chatOrganizer.onIntent(intent)
             ConversationIntent.DrawerOpened -> chatOrganizer.refreshLists()
             is ConversationIntent.ProjectChange -> chatOrganizer.onProjectChange(intent)
+        }
+    }
+
+    /** The composer's own controls: the draft text and the "Think harder" toggle. */
+    private fun editDraft(intent: ConversationIntent) {
+        when (intent) {
+            is ConversationIntent.InputChanged -> _state.update { it.copy(input = intent.text) }
+            ConversationIntent.ToggleThink -> _state.update(::reduceToggleThink)
+            else -> Unit
         }
     }
 
@@ -387,9 +397,11 @@ class ConversationViewModel(
         val current = _state.value
         if (!current.canSend) return
         val history = current.messages + ChatMessage(Role.User, current.input.trim())
-        _state.update { it.copy(input = "") }
+        // The toggle covers this one typed send and resets either way; a spoken turn never thinks.
+        val think = current.thinkNext && current.canThink && !voice
+        _state.update { it.copy(input = "", thinkNext = false) }
         // Every send names its turn; the voice loop's own id is kept, a typed one is minted.
-        startTurn(history, voice, turnId ?: UUID.randomUUID().toString())
+        startTurn(history, voice, turnId ?: UUID.randomUUID().toString(), think = think)
     }
 
     private fun retry() {
@@ -397,7 +409,7 @@ class ConversationViewModel(
         if (current.linkStatus == LinkStatus.Offline && !current.edgeFallbackReady) return
         val history = retryHistory
         if (history != null) {
-            startTurn(history, sentTurnVoice, sentTurnId, beginTimer = true)
+            startTurn(history, sentTurnVoice, sentTurnId, beginTimer = true, think = sentTurnThink)
             return
         }
         if (_state.value.error != null) loadWorkspace()
@@ -408,8 +420,10 @@ class ConversationViewModel(
         voice: Boolean,
         turnId: String?,
         beginTimer: Boolean = !voice,
+        think: Boolean = false,
     ) {
         retryHistory = null
+        sentTurnThink = think
         sentTurnId = turnId
         sentTurnVoice = voice
         // A voice turn was begun by the voice loop when the owner invoked it; typed sends and
@@ -430,7 +444,7 @@ class ConversationViewModel(
         val binding = _state.value.binding
         val serial = turnTimer.serial
         val key = conversationKey
-        streamJob = viewModelScope.launch { collectStream(history, voice, turnId, binding, serial, key) }
+        streamJob = viewModelScope.launch { collectStream(history, voice, turnId, binding, serial, key, think) }
     }
 
     private suspend fun collectStream(
@@ -440,12 +454,12 @@ class ConversationViewModel(
         binding: ChatBinding?,
         serial: Long,
         key: String?,
+        think: Boolean,
     ) {
         val progress = TurnProgress(startedBound = binding?.chatId != null)
-        // No send asks for thinking yet. The per-message toggle on typed sends sets it later, and a
-        // voice send never does.
+        // Only a typed send with the toggle on asks for thinking; a voice send never does.
         client
-            .stream(history, voice, turnId, binding, think = false)
+            .stream(history, voice, turnId, binding, think = think)
             .catch { failTurn(history, serial) }
             .collect { event ->
                 progress.observe(event)

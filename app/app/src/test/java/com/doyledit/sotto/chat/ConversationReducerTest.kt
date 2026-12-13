@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.transport.LinkStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -24,6 +25,23 @@ class ConversationReducerTest {
                 ),
             isStreaming = true,
         )
+
+    @Test
+    fun toggleThinkFlipsOnlyWhenTheMacCanBeReached() {
+        val on = reduceToggleThink(ConversationUiState())
+        assertTrue(on.thinkNext)
+        assertFalse(reduceToggleThink(on).thinkNext)
+
+        val offline = ConversationUiState(linkStatus = LinkStatus.Offline)
+        assertFalse(reduceToggleThink(offline).thinkNext)
+    }
+
+    @Test
+    fun theLinkGoingOfflineClearsTheToggle() {
+        val armed = ConversationUiState(thinkNext = true)
+        assertFalse(reduceLinkStatus(armed, LinkStatus.Offline).thinkNext)
+        assertTrue(reduceLinkStatus(armed, LinkStatus.Connecting).thinkNext)
+    }
 
     @Test
     fun roleStartedLeavesStateUnchanged() {
