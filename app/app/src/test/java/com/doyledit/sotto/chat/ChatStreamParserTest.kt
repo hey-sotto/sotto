@@ -107,4 +107,78 @@ class ChatStreamParserTest {
                 .joinToString("") { it.content }
         assertEquals("Hello there friend", text)
     }
+
+    @Test
+    fun parseLineDecodesAnActivityEvent() {
+        val line =
+            """data: {"object":"sotto.activity","item":{"id":"tool_0_0","kind":"tool","state":"running",""" +
+                """"label":"Searching the web","tool":"web_search","started_at":1797125800.12,""" +
+                """"ended_at":null,"summary":null,"detail":null}}"""
+        val expected =
+            ActivityItem(
+                id = "tool_0_0",
+                kind = ActivityKind.Tool,
+                state = ActivityState.Running,
+                label = "Searching the web",
+                tool = "web_search",
+                startedAt = 1797125800.12,
+            )
+        assertEquals(StreamEvent.Activity(expected), ChatStreamParser.parseLine(line))
+    }
+
+    @Test
+    fun parseLineDecodesASettledActivityEvent() {
+        val line =
+            """data: {"object":"sotto.activity","item":{"id":"ctx_notes","kind":"context","state":"done",""" +
+                """"label":"Used project notes","started_at":1.5,"ended_at":2.5,""" +
+                """"summary":"3 notes","detail":"the notes"}}"""
+        val event = ChatStreamParser.parseLine(line) as StreamEvent.Activity
+        assertEquals(ActivityKind.Context, event.item.kind)
+        assertEquals(ActivityState.Done, event.item.state)
+        assertEquals(2.5, event.item.endedAt)
+        assertEquals("3 notes", event.item.summary)
+        assertEquals("the notes", event.item.detail)
+    }
+
+    @Test
+    fun servedModelIgnoresAnActivityEvent() {
+        val line =
+            """data: {"object":"sotto.activity","model":"test-model:1b","item":{"id":"a","kind":"tool",""" +
+                """"state":"done","label":"x"}}"""
+        assertNull(ChatStreamParser.servedModel(line))
+    }
+
+    @Test
+    fun unknownKindAndStateDecodeToUnknownNotNull() {
+        val line =
+            """data: {"object":"sotto.activity","item":{"id":"a","kind":"hologram","state":"levitating",""" +
+                """"label":"x"}}"""
+        val item = (ChatStreamParser.parseLine(line) as StreamEvent.Activity).item
+        assertEquals(ActivityKind.Unknown, item.kind)
+        assertEquals(ActivityState.Unknown, item.state)
+    }
+
+    @Test
+    fun anActivityEventMissingItsIdIsIgnored() {
+        assertNull(
+            ChatStreamParser.parseLine(
+                """data: {"object":"sotto.activity","item":{"kind":"tool","state":"done","label":"x"}}""",
+            ),
+        )
+        assertNull(
+            ChatStreamParser.parseLine(
+                """data: {"object":"sotto.activity","item":{"id":"a","kind":"tool","state":"done"}}""",
+            ),
+        )
+        assertNull(ChatStreamParser.parseLine("""data: {"object":"sotto.activity","item":"nope"}"""))
+        assertNull(ChatStreamParser.parseLine("""data: {"object":"sotto.activity"}"""))
+    }
+
+    @Test
+    fun anActivityEventDoesNotDisturbChunkParsing() {
+        val activity = """data: {"object":"sotto.activity","item":{"kind":"tool"}}"""
+        assertNull(ChatStreamParser.parseLine(activity))
+        val content = """data: {"choices":[{"delta":{"content":"hi"}}]}"""
+        assertEquals(StreamEvent.Delta("hi"), ChatStreamParser.parseLine(content))
+    }
 }

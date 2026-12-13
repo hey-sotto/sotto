@@ -45,6 +45,9 @@ sealed interface StreamEvent {
     /** A mid-stream error envelope; the turn has failed and the stream is over. */
     data class Failed(val message: String, val code: String?) : StreamEvent
 
+    /** An agent-activity item from a `sotto.activity` event; replaces any earlier item with its id. */
+    data class Activity(val item: ActivityItem) : StreamEvent
+
     /** The `[DONE]` sentinel: the stream completed successfully. */
     data object Done : StreamEvent
 }

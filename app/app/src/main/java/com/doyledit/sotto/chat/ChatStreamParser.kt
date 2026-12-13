@@ -4,6 +4,9 @@
 package com.doyledit.sotto.chat
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Decodes the Server-Sent Events of a streamed chat completion into [StreamEvent]s.
@@ -18,6 +21,9 @@ object ChatStreamParser {
     private const val DATA_PREFIX = "data:"
     private const val DONE_SENTINEL = "[DONE]"
 
+    private const val OBJECT_KEY = "object"
+    private const val ACTIVITY_OBJECT = "sotto.activity"
+
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
@@ -31,6 +37,7 @@ object ChatStreamParser {
         return when {
             payload.isEmpty() -> null
             payload == DONE_SENTINEL -> StreamEvent.Done
+            isActivity(payload) -> decodeActivity(payload)
             else -> decodeChunk(payload)
         }
     }
@@ -43,7 +50,7 @@ object ChatStreamParser {
      */
     fun servedModel(line: String): String? =
         dataPayload(line)
-            ?.takeUnless { it.isEmpty() || it == DONE_SENTINEL }
+            ?.takeUnless { it.isEmpty() || it == DONE_SENTINEL || isActivity(it) }
             ?.let(::decode)
             ?.model
             ?.takeIf(String::isNotBlank)
@@ -54,6 +61,21 @@ object ChatStreamParser {
         if (!trimmed.startsWith(DATA_PREFIX)) return null
         return trimmed.removePrefix(DATA_PREFIX).trim()
     }
+
+    /** True for an out-of-band `sotto.activity` event; a cheap check before any decode. */
+    private fun isActivity(payload: String): Boolean =
+        runCatching {
+            (json.parseToJsonElement(payload) as? JsonObject)
+                ?.get(OBJECT_KEY)
+                ?.jsonPrimitive
+                ?.contentOrNull == ACTIVITY_OBJECT
+        }.getOrDefault(false)
+
+    /** Decodes an activity event; a malformed one yields `null` and leaves the stream alive. */
+    private fun decodeActivity(payload: String): StreamEvent? =
+        runCatching {
+            json.decodeFromString(ActivityEventWire.serializer(), payload).item.toActivityItem()
+        }.getOrNull()?.let { StreamEvent.Activity(it) }
 
     private fun decodeChunk(payload: String): StreamEvent? = decode(payload)?.toEvent()
 

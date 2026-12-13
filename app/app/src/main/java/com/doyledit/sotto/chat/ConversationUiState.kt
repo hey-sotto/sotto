@@ -178,6 +178,8 @@ fun reduceStreamEvent(
         is StreamEvent.Routed -> state.adoptRouting(event)
         // The served model feeds the model badge, not the transcript.
         is StreamEvent.ServedBy -> state
+        // Folded into the in-flight message once the transcript carries activity.
+        is StreamEvent.Activity -> state
         StreamEvent.ServedLocally -> state.markStreamingTurnLocal()
         is StreamEvent.Delta -> state.appendToStreamingTurn(event.content)
         is StreamEvent.Completed -> state.finalizeStreamingTurn()
