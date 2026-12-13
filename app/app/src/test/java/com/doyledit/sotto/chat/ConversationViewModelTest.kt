@@ -219,6 +219,20 @@ class ConversationViewModelTest {
         }
 
     @Test
+    fun viewModelPassesThinkFalseForTypedSends() =
+        runTest(dispatcher) {
+            // Pins the default until Task 16 adds the typed toggle.
+            val fake = TurnRecordingClient()
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.InputChanged("What's the weather?"))
+            viewModel.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals(listOf(false), fake.thinks)
+        }
+
+    @Test
     fun aVoiceSendKeepsItsTurnIdAndATypedSendMintsItsOwn() =
         runTest(dispatcher) {
             val fake = TurnRecordingClient()

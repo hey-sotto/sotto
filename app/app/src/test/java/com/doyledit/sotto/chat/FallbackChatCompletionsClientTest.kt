@@ -46,6 +46,9 @@ class FallbackChatCompletionsClientTest {
     ) : LocalCompletions {
         var calls = 0
         var voiceCalls = 0
+        val seenTurnIds = mutableListOf<String?>()
+        val seenBindings = mutableListOf<ChatBinding?>()
+        val seenThinks = mutableListOf<Boolean>()
 
         override fun isReady(): Boolean = ready
 
@@ -58,6 +61,9 @@ class FallbackChatCompletionsClientTest {
         ): Flow<StreamEvent> =
             flow {
                 calls += 1
+                seenTurnIds += turnId
+                seenBindings += binding
+                seenThinks += think
                 if (voice) voiceCalls += 1
                 emit(StreamEvent.ServedLocally)
                 emit(StreamEvent.Delta("local answer"))
@@ -105,6 +111,20 @@ class FallbackChatCompletionsClientTest {
             assertTrue(events.contains(StreamEvent.ServedLocally))
             assertEquals(listOf("local answer"), events.filterIsInstance<StreamEvent.Delta>().map { it.content })
             assertTrue("a recovered turn must not also report an error", events.none { it is StreamEvent.Failed })
+        }
+
+    @Test
+    fun theLocalRerouteReceivesTheThinkFlagTurnIdAndBinding() =
+        runBlocking {
+            val local = ScriptedLocal()
+            val bound = ChatBinding(chatId = "c-1", projectId = "p-default")
+            val client = FallbackChatCompletionsClient(ScriptedPrimary(listOf(UNREACHABLE)), local)
+
+            client.stream(turn, voice = false, turnId = "turn-9", binding = bound, think = true).toList()
+
+            assertEquals(listOf<String?>("turn-9"), local.seenTurnIds)
+            assertEquals(listOf<ChatBinding?>(bound), local.seenBindings)
+            assertEquals(listOf(true), local.seenThinks)
         }
 
     @Test

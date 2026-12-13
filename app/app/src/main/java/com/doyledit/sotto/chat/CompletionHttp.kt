@@ -19,6 +19,8 @@ private const val CHAT_HEADER = "X-Sotto-Chat-Id"
 
 /** The header that says a turn came from the wake-word overlay (api.md 7.8). */
 private const val ORIGIN_HEADER = "X-Sotto-Origin"
+
+/** The header that asks the Mac to let the model think before it answers. */
 private const val THINK_HEADER = "X-Sotto-Think"
 
 /**
