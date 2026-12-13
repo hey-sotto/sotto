@@ -211,8 +211,11 @@ nothing the phone resolved locally can reach a label, summary or detail.
 - Stock-client safety is tested, not assumed: a test streams a turn with activity events
   through the official `openai` Python SDK's streaming parser and asserts the reply text is
   intact and no error is raised.
-- No phone number or other value the phone resolved locally may appear in a label or detail
-  sent from the Mac; the Mac only ever had the contact name.
+- No phone number may appear in a label, summary or detail sent from the Mac. The Mac normally
+  holds only a contact name, but the model could write a number into a call argument (from a
+  memory, say), so display functions for `send_sms` and `place_call` name the recipient only
+  when the argument contains no digit sequence of 3 or more, and otherwise say "a contact". A
+  test pins both cases.
 - Component guides for every touched area are read first: `server/orchestrator/CLAUDE.md`,
   `app/CLAUDE.md`, and the voice guide for anything near the composer or voice mode.
 
