@@ -1,7 +1,7 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 17",
-  "date": "2026-12-12",
+  "version": "Version 18",
+  "date": "2026-12-13",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
@@ -1883,12 +1883,18 @@
     {
       "id": "web-search-setup",
       "title": "Web search works or says it needs setup on a default install",
-      "detail": "A default install turns tools on but leaves the SearXNG URL blank, so the orchestrator withholds web_search while the policy shows it enabled, and the model tells the user it cannot search. Nothing installs or launches SearXNG yet. Settle whether the Mac app installs and supervises SearXNG, detects an existing one, or only warns; then make the Mac app and the phone's tool settings show the real state.",
+      "detail": "A default install turns tools on but leaves the SearXNG URL blank, so the orchestrator withholds web_search while the policy shows it enabled, and the model tells the user it cannot search. Agreed design: detect and warn. The Mac app probes 127.0.0.1:8888 and fills in the URL when SearXNG answers, the first-run dependencies step lists web search as optional with the compose steps, and the Mac app and the phone's tool settings say plainly when search is off. The app does not install or supervise SearXNG in v1.0.",
       "epic": "install",
       "status": "to_do",
       "depends_on": [],
       "gates": [
-        "D",
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/issues/77#issuecomment-7669001871",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-13"
+        },
         "R",
         "S",
         "M"
@@ -1903,7 +1909,7 @@
       "title": "Live, expandable list of what the agent did on each turn",
       "detail": "The Mac streams sotto.activity items in the reply stream (tool calls, context used, model thinking), each updated in place from running to done or failed. The phone shows one collapsed header per reply that expands to the steps, and a reopened chat shows the same list. A Think harder toggle turns thinking on for one typed turn. The Mac app's Chats pane follows in #80.",
       "epic": "install",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [],
       "gates": [
         {
@@ -2466,6 +2472,12 @@
       "author": "claude",
       "title": "Agent activity list added (Version 17)",
       "text": "The owner asked for a live, expandable list of what the agent did on each turn, like Orca and Claude Code show agent work. The owner approved the design (approach: the Mac streams activity items; steps cover tools, notes and memories, thinking behind a per-turn toggle, and where the turn was answered) and placed it in v1.0, so the first release waits on #79 (agent-activity). The Mac app's Chats pane follows in v1.1 as #80 (mac-activity). first-release keeps its passed R and M gates, which cover the release mechanics; it still cannot finish until agent-activity is done."
+    },
+    {
+      "date": "2026-12-13",
+      "author": "claude",
+      "title": "Web search setup design agreed (Version 18)",
+      "text": "The owner chose detect and warn for #77 (web-search-setup): the Mac app finds a local SearXNG and fills in its URL, and both the Mac app and the phone say when search needs setup. Its D gate passed; R, S and M stay open. Work starts after agent-activity merges, since one epic lead runs at a time. agent-activity is now in progress under its lead."
     }
   ],
   "agreed_by": "the owner",
