@@ -17,7 +17,7 @@ public protocol SearxngProbing: Sendable {
 /// counts, since a real SearXNG with no hits still works). Anything else is nil:
 /// refused connection, timeout, a non-200 status such as 403 when the JSON format is
 /// disabled, an HTML or empty body, or JSON without a `results` array. It never throws
-/// and never logs the query or the body.
+/// and never logs the query or the body. A redirect is treated as no SearXNG.
 public struct NativeSearxngProbe: SearxngProbing {
     private let baseURL: URL
     private let session: URLSession
@@ -53,7 +53,7 @@ public struct NativeSearxngProbe: SearxngProbing {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "GET"
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(for: request, delegate: RedirectRefusingDelegate())
             guard !Task.isCancelled,
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -63,5 +63,18 @@ public struct NativeSearxngProbe: SearxngProbing {
         } catch {
             return nil
         }
+    }
+}
+
+/// Refuses every redirect, so the 3xx answer reaches the status check and fails it.
+private final class RedirectRefusingDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _: URLSession,
+        task _: URLSessionTask,
+        willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest _: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }

@@ -91,7 +91,34 @@ final class SearxngProbeTests: XCTestCase {
         let started = Date()
         let found = await probe(timeout: 0.2).detect()
         XCTAssertNil(found)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0)
+    }
+
+    func testACancelledProbeIsNilAndStopsWaiting() async {
+        let requestStarted = expectation(description: "request started")
+        SearxngStubProtocol.responder = { _ in
+            requestStarted.fulfill()
+            return .delayed(2, 200, Data(#"{"results":[]}"#.utf8))
+        }
+        let subject = probe(timeout: 5)
+        let started = Date()
+        let task = Task { await subject.detect() }
+        await fulfillment(of: [requestStarted], timeout: 1)
+        task.cancel()
+        let found = await task.value
+        XCTAssertNil(found)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0)
+    }
+
+    func testARedirectIsNotSearxng() async {
+        SearxngStubProtocol.responder = { request in
+            if request.url?.path == "/search" {
+                return .redirect(URL(string: "http://127.0.0.1:8888/elsewhere")!)
+            }
+            return .reply(200, Data(#"{"results":[]}"#.utf8))
+        }
+        let found = await probe().detect()
+        XCTAssertNil(found)
     }
 
     func testTheRequestIsAGetForTheJSONSearch() async {
@@ -107,12 +134,14 @@ private enum SearxngStubReply {
     case reply(Int, Data)
     case fail(URLError)
     case delayed(TimeInterval, Int, Data)
+    case redirect(URL)
 }
 
 /// Answers every request from a closure so no test touches a real port.
 private final class SearxngStubProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var responder: (@Sendable (URLRequest) -> SearxngStubReply)?
     nonisolated(unsafe) static var lastRequest: URLRequest?
+    private var pendingDelivery: DispatchWorkItem?
 
     static func reset() {
         responder = nil
@@ -139,9 +168,21 @@ private final class SearxngStubProtocol: URLProtocol, @unchecked Sendable {
         case let .fail(error):
             client?.urlProtocol(self, didFailWithError: error)
         case let .delayed(seconds, status, data):
-            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [self] in
+            let work = DispatchWorkItem { [self] in
                 deliver(status, data)
             }
+            pendingDelivery = work
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: work)
+        case let .redirect(location):
+            guard let url = request.url,
+                  let response = HTTPURLResponse(
+                      url: url,
+                      statusCode: 302,
+                      httpVersion: nil,
+                      headerFields: ["Location": location.absoluteString]
+                  )
+            else { return }
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: location), redirectResponse: response)
         }
     }
 
@@ -154,5 +195,8 @@ private final class SearxngStubProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        pendingDelivery?.cancel()
+        pendingDelivery = nil
+    }
 }
