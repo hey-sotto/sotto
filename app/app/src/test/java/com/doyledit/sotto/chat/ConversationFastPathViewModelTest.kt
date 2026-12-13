@@ -48,6 +48,7 @@ class ConversationFastPathViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             calls++
             return flow {
@@ -297,6 +298,7 @@ class ConversationFastPathViewModelTest {
                 voice: Boolean,
                 turnId: String?,
                 binding: ChatBinding?,
+                think: Boolean,
             ): Flow<StreamEvent> =
                 flow {
                     emit(StreamEvent.Delta("..."))

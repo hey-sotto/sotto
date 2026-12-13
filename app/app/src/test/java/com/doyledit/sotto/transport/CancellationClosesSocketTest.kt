@@ -45,7 +45,7 @@ class CancellationClosesSocketTest {
             )
 
         assertThrows(TimeoutCancellationException::class.java) {
-            runBlocking { withTimeout(DEADLINE_MS) { client.stream(emptyList(), false, null, null).toList() } }
+            runBlocking { withTimeout(DEADLINE_MS) { client.stream(emptyList(), false, null, null, false).toList() } }
         }
 
         assertEquals(1, connection.closeCalls.get())

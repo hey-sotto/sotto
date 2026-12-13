@@ -24,12 +24,14 @@ object StubChatCompletionsClient : ChatCompletionsClient {
             "over the private link.",
         )
 
-    // A canned reply has no Mac behind it, so the turn id and the chat binding are ignored.
+    // A canned reply has no Mac behind it, so the turn id, the chat binding and the think flag
+    // are ignored.
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): Flow<StreamEvent> =
         flow {
             emit(StreamEvent.RoleStarted)

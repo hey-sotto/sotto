@@ -24,12 +24,14 @@ object UnpairedChatCompletionsClient : ChatCompletionsClient {
 
     private const val MESSAGE = "Pair with your Mac in Settings to start a conversation."
 
-    // There is no Mac to send the turn id or the chat binding to, so both are ignored.
+    // There is no Mac to send the turn id, the chat binding or the think flag to, so all three
+    // are ignored.
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): Flow<StreamEvent> = flowOf(StreamEvent.Failed(MESSAGE, NOT_PAIRED))
 }
 
@@ -63,7 +65,8 @@ class PairingAwareChatCompletionsClient(
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
-    ): Flow<StreamEvent> = delegate().stream(messages, voice, turnId, binding)
+        think: Boolean,
+    ): Flow<StreamEvent> = delegate().stream(messages, voice, turnId, binding, think)
 }
 
 /**

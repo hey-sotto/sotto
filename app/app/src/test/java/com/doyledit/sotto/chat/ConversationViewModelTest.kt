@@ -59,6 +59,7 @@ class ConversationViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             captured = messages
             capturedVoice = voice
@@ -188,17 +189,34 @@ class ConversationViewModelTest {
     /** Records the turn id each send handed the client, through the turn-aware overload. */
     private class TurnRecordingClient : ChatCompletionsClient {
         val turnIds = mutableListOf<String?>()
+        val thinks = mutableListOf<Boolean>()
 
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             turnIds += turnId
+            thinks += think
             return emptyFlow()
         }
     }
+
+    @Test
+    fun viewModelPassesThinkFalseForVoiceSends() =
+        runTest(dispatcher) {
+            // Thinking is a typed-only toggle (Task 16 adds it); a spoken send never asks for it.
+            val fake = TurnRecordingClient()
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.InputChanged("Text Mom that I'm on my way home"))
+            viewModel.onIntent(ConversationIntent.Send(voice = true, turnId = "0b7c6d2e-1f3a-4c5b-9d8e-7f6a5b4c3d2e"))
+            advanceUntilIdle()
+
+            assertEquals(listOf(false), fake.thinks)
+        }
 
     @Test
     fun aVoiceSendKeepsItsTurnIdAndATypedSendMintsItsOwn() =

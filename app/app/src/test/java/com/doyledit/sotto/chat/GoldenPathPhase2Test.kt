@@ -174,6 +174,7 @@ class GoldenPathPhase2Test {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             sentTurns += messages
             val lines = Channel<String>(Channel.UNLIMITED)

@@ -89,6 +89,7 @@ class ConversationOutboxViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             calls++
             lastBinding = binding

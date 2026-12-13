@@ -44,6 +44,7 @@ class AlertingChatCompletionsClient(
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): Flow<StreamEvent> =
         flow {
             // A turn is starting, so any failure notification from the last one is stale: the
@@ -52,7 +53,7 @@ class AlertingChatCompletionsClient(
             var settled = false
             emitAll(
                 delegate
-                    .stream(messages, voice, turnId, binding)
+                    .stream(messages, voice, turnId, binding, think)
                     .onEach { event ->
                         when (event) {
                             is StreamEvent.Failed -> {

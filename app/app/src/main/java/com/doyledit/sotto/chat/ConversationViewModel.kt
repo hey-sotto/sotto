@@ -442,8 +442,10 @@ class ConversationViewModel(
         key: String?,
     ) {
         val progress = TurnProgress(startedBound = binding?.chatId != null)
+        // No send asks for thinking yet. The per-message toggle on typed sends sets it later, and a
+        // voice send never does.
         client
-            .stream(history, voice, turnId, binding)
+            .stream(history, voice, turnId, binding, think = false)
             .catch { failTurn(history, serial) }
             .collect { event ->
                 progress.observe(event)

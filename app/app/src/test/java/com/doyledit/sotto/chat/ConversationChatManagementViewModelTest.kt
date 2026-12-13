@@ -54,6 +54,7 @@ class ConversationChatManagementViewModelTest {
                 voice: Boolean,
                 turnId: String?,
                 binding: ChatBinding?,
+                think: Boolean,
             ): Flow<StreamEvent> = emptyFlow()
         }
 
@@ -323,6 +324,7 @@ class ConversationChatManagementViewModelTest {
                 voice: Boolean,
                 turnId: String?,
                 binding: ChatBinding?,
+                think: Boolean,
             ): Flow<StreamEvent> = flowOf(*events)
         }
 

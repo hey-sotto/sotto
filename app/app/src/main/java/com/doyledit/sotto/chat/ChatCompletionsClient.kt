@@ -21,9 +21,9 @@ import kotlinx.coroutines.flow.Flow
 interface ChatCompletionsClient {
     /**
      * Streams the assistant reply for one turn. This is the one method an implementation
-     * writes, so no client can be built that drops the turn id or the chat binding: a
-     * decorator receives both and must forward them, and a client with no Mac behind it (the
-     * on-device model, a stub) says in its own override that it ignores them.
+     * writes, so no client can be built that drops the turn id, the chat binding or the think
+     * flag: a decorator receives all three and must forward them, and a client with no Mac
+     * behind it (the on-device model, a stub) says in its own override that it ignores them.
      *
      * A voice surface mints a fresh [turnId] for each spoken send and the transport sends it
      * as `X-Sotto-Turn-Id`, so the Mac stamps that turn's `tool.invoke` frames with it and the
@@ -41,6 +41,9 @@ interface ChatCompletionsClient {
      *     its plain, brief spoken persona instead of the Markdown text persona.
      * @param turnId the voice surface's turn id, or null for a typed send.
      * @param binding the chat this conversation is bound to, or null for a new conversation.
+     * @param think true when the user asked for a deliberate answer on a typed turn, so the
+     *     server reasons before replying. A voice turn never thinks, whatever this says, and a
+     *     client with no server behind it (the on-device model) ignores it.
      * @return a cold flow of decoded stream events for the assistant's reply.
      */
     fun stream(
@@ -48,6 +51,7 @@ interface ChatCompletionsClient {
         voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
+        think: Boolean,
     ): Flow<StreamEvent>
 
     /**
@@ -61,7 +65,7 @@ interface ChatCompletionsClient {
     fun stream(
         messages: List<ChatMessage>,
         voice: Boolean = false,
-    ): Flow<StreamEvent> = stream(messages, voice, null, null)
+    ): Flow<StreamEvent> = stream(messages, voice, null, null, think = false)
 
     /**
      * Streams a turn that carries a turn id but belongs to no chat yet.
@@ -75,5 +79,5 @@ interface ChatCompletionsClient {
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
-    ): Flow<StreamEvent> = stream(messages, voice, turnId, null)
+    ): Flow<StreamEvent> = stream(messages, voice, turnId, null, think = false)
 }

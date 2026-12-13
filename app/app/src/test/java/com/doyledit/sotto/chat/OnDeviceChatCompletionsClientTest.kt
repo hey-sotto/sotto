@@ -127,4 +127,22 @@ class OnDeviceChatCompletionsClientTest {
             val reply = events.filterIsInstance<StreamEvent.Delta>().joinToString("") { it.content }
             assertEquals("All done", reply)
         }
+
+    @Test
+    fun thinkingChangesNothingOnDevice() =
+        runBlocking {
+            // The phone's model has no thinking channel, so the flag must not reach the prompt
+            // or the stream: the same turn answers identically either way.
+            val plain = FakeLlm(listOf("Done"))
+            val thinking = FakeLlm(listOf("Done"))
+            val history = listOf(ChatMessage(Role.User, "Hi"))
+
+            val plainEvents = OnDeviceChatCompletionsClient(plain).stream(history, false, null, null, false).toList()
+            val thinkingEvents =
+                OnDeviceChatCompletionsClient(thinking).stream(history, false, null, null, true).toList()
+
+            assertEquals(plain.prompts, thinking.prompts)
+            assertEquals(plainEvents, thinkingEvents)
+            assertFalse(thinkingEvents.any { it is StreamEvent.Failed })
+        }
 }

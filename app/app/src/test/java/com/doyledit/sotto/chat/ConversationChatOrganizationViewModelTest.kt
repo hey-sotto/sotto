@@ -56,6 +56,7 @@ class ConversationChatOrganizationViewModelTest {
                 voice: Boolean,
                 turnId: String?,
                 binding: ChatBinding?,
+                think: Boolean,
             ): Flow<StreamEvent> = emptyFlow()
         }
 
@@ -504,6 +505,7 @@ class ConversationChatOrganizationViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             bindings += binding
             return flowOf(StreamEvent.Routed(projectId = "p-work", chatId = "c-new"), StreamEvent.Done)
@@ -575,6 +577,7 @@ class ConversationChatOrganizationViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             bindings += binding
             return flowOf(failure)

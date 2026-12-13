@@ -59,6 +59,7 @@ class ConversationChatThreadViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             sent += Sent(messages, voice, turnId, binding)
             return flowOf(*replies.getOrElse(sent.size - 1) { replies.last() }.toTypedArray())

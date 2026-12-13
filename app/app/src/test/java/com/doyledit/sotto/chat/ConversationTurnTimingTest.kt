@@ -51,6 +51,7 @@ class ConversationTurnTimingTest {
                 voice: Boolean,
                 turnId: String?,
                 binding: ChatBinding?,
+                think: Boolean,
             ): Flow<StreamEvent> = events.receiveAsFlow()
         }
 

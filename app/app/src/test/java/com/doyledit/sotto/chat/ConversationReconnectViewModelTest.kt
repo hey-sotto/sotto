@@ -51,6 +51,7 @@ class ConversationReconnectViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             val channel = Channel<StreamEvent>(Channel.UNLIMITED)
             channels += channel

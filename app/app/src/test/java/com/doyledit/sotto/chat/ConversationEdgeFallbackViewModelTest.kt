@@ -55,6 +55,7 @@ class ConversationEdgeFallbackViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             calls += messages
             val channel = Channel<StreamEvent>(Channel.UNLIMITED)

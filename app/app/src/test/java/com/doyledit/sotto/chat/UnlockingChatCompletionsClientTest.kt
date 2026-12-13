@@ -24,6 +24,7 @@ class UnlockingChatCompletionsClientTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             val i = calls.coerceAtMost(streams.size - 1)
             calls++

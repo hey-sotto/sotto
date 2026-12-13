@@ -53,6 +53,7 @@ class ConversationRetryTurnIdViewModelTest {
             voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
+            think: Boolean,
         ): Flow<StreamEvent> {
             voices += voice
             turnIds += turnId
