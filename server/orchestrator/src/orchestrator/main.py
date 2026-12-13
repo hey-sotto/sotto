@@ -133,6 +133,7 @@ from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.backends.ollama import OllamaModelClient
 from orchestrator.model.types import (
+    ActivityItem,
     ActivityUpdate,
     AssistantTextDelta,
     ModelClient,
@@ -163,6 +164,7 @@ from orchestrator.prompt_anchor import warm_key
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
     SERVED_MODEL_ALIAS,
+    ActivityItemOut,
     ChatCompletionChoice,
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -2996,8 +2998,14 @@ def _turn_activity(collector: ActivityCollector, model: str) -> list[dict[str, o
         Wire-shaped items in first-seen order, the ``served`` item last.
     """
     now = time.time()
-    items = [*collector.settled(now=now), served_item(model, now=now)]
-    return [item_to_wire(item) for item in items]
+    return _activity_wire(collector.settled(now=now), model, now=now)
+
+
+def _activity_wire(
+    settled: list[ActivityItem], model: str, *, now: float
+) -> list[dict[str, object]]:
+    """Render settled items plus the served item (last) as wire dicts."""
+    return [item_to_wire(item) for item in [*settled, served_item(model, now=now)]]
 
 
 def _persist_assistant_message(
@@ -4045,9 +4053,8 @@ async def _run_routed_turn_once(
         # completed turn is saved under its resolved chat regardless of response
         # form, so a client that reuses the returned chat_id finds the reply in its
         # history.
-        _persist_assistant_message(
-            record_chat_id, reply, turn.finish_reason, activity=_turn_activity(collector, model)
-        )
+        activity = _activity_wire(turn.activity, model, now=time.time())
+        _persist_assistant_message(record_chat_id, reply, turn.finish_reason, activity=activity)
         if title_chat is not None:
             await title_chat(reply)
     finally:
@@ -4065,6 +4072,7 @@ async def _run_routed_turn_once(
         model=model,
         project_id=project_id,
         chat_id=chat_id,
+        activity=activity,
     )
 
 
@@ -4095,8 +4103,24 @@ def _buffered_completion(
     model: str,
     project_id: str,
     chat_id: str | None,
+    activity: list[dict[str, object]] | None = None,
 ) -> ChatCompletionResponse:
-    """Build the non-streamed completion body and set its echoed id headers."""
+    """Build the non-streamed completion body and set its echoed id headers.
+
+    Arguments:
+        response: The response object, for the echoed id headers.
+        history: The request's messages as model messages.
+        reply: The reply text.
+        finish_reason: The turn's finish reason.
+        model: The backend tag that served the turn.
+        project_id: The resolved project id.
+        chat_id: The resolved chat id, or None.
+        activity: The turn's wire-shaped activity items, the served one last, or
+            None or empty to omit ``sotto_activity``.
+
+    Returns:
+        The completion body.
+    """
     prompt_tokens = sum(len((m.content or "").split()) for m in history)
     completion_tokens = len(reply.split())
 
@@ -4107,6 +4131,7 @@ def _buffered_completion(
         model=model,
         project_id=project_id,
         chat_id=chat_id,
+        sotto_activity=[ActivityItemOut(**wire) for wire in activity] if activity else None,  # type: ignore[arg-type]
         choices=[
             ChatCompletionChoice(
                 index=0,
@@ -4191,6 +4216,7 @@ async def _replay_turn(
             model=model,
             project_id=project_id,
             chat_id=chat_id,
+            activity=stored.activity,
         )
     finally:
         if pending is not None:

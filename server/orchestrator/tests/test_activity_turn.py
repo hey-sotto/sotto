@@ -23,7 +23,7 @@ from orchestrator.activity import ActivityCollector
 from orchestrator.main import app, get_model_client
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import ActivityItem, ModelRequest, ToolCall, ToolResult, ToolSpec
-from orchestrator.store import ChatStore, Message
+from orchestrator.store import ChatStore, Message, TurnReply
 
 pytestmark = pytest.mark.usefixtures("isolated_memory_store")
 
@@ -260,3 +260,65 @@ async def test_thinking_reasoning_is_not_stored_in_message_content(
     assert len(thinking) == 1
     assert thinking[0]["detail"] == "private musings"
     assert all(i["state"] != "running" for i in reply.activity)
+
+
+async def _post_buffered(
+    client: httpx.AsyncClient, *, chat_id: str | None = None
+) -> httpx.Response:
+    headers = {"X-Sotto-Turn-Id": _TURN}
+    if chat_id is not None:
+        headers["X-Sotto-Chat-Id"] = chat_id
+    body = {"model": "sotto", "messages": [{"role": "user", "content": "battery?"}]}
+    return await client.post("/v1/chat/completions", json=body, headers=headers)
+
+
+async def test_nonstreamed_turn_returns_sotto_activity_array(
+    client: httpx.AsyncClient, isolated_store: ChatStore, wire: Callable[..., _Dispatcher]
+) -> None:
+    wire(_battery_then(ScriptedStep(text="It is at 80.")))
+
+    response = await _post_buffered(client)
+
+    body = response.json()
+    assert body["choices"][0]["message"]["content"] == "It is at 80."
+    items = body["sotto_activity"]
+    assert [i["id"] for i in items] == ["tool_0_0", "served"]
+    assert [i["state"] for i in items] == ["done", "done"]
+    assert items[-1]["kind"] == "served"
+    assert items[-1]["label"] == "Answered by test-model:1b on your Mac"
+    (reply,) = _assistant(isolated_store, body["chat_id"])
+    assert [i["id"] for i in reply.activity or []] == ["tool_0_0", "served"]
+
+
+async def test_nonstreamed_turn_without_activity_omits_field(
+    client: httpx.AsyncClient, isolated_store: ChatStore, wire: Callable[..., _Dispatcher]
+) -> None:
+    wire(_battery_then(ScriptedStep(text="It is at 80.")))
+    first = await _post_buffered(client)
+    chat_id = first.json()["chat_id"]
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(
+        isolated_store, "get_turn_reply", lambda *_a: TurnReply("It is at 80.", "stop", None)
+    )
+    try:
+        replay = await _post_buffered(client, chat_id=chat_id)
+    finally:
+        monkey.undo()
+
+    assert replay.status_code == 200
+    assert replay.json()["choices"][0]["message"]["content"] == "It is at 80."
+    assert "sotto_activity" not in replay.json()
+
+
+async def test_nonstreamed_replay_returns_stored_sotto_activity(
+    client: httpx.AsyncClient, isolated_store: ChatStore, wire: Callable[..., _Dispatcher]
+) -> None:
+    dispatcher = wire(_battery_then(ScriptedStep(text="It is at 80.")))
+    first = await _post_buffered(client)
+    chat_id = first.json()["chat_id"]
+
+    replay = await _post_buffered(client, chat_id=chat_id)
+
+    assert dispatcher.calls == ["get_battery"]
+    assert replay.json()["sotto_activity"] == first.json()["sotto_activity"]
+    assert replay.json()["sotto_activity"][-1]["id"] == "served"

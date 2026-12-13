@@ -18,8 +18,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StringConstraints,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -136,6 +138,8 @@ class ChatCompletionResponse(BaseModel):
         project_id: sotto routing extension: the resolved owning project (api.md 7).
         chat_id: sotto routing extension: the resolved target chat (api.md 7), or
             None for a ``store: false`` turn that resolved no chat (api.md 7.5).
+        sotto_activity: sotto extension: the turn's activity items, the ``served``
+            item last. Omitted from the JSON (not null) when the turn had none.
     """
 
     id: str = Field(default_factory=lambda: f"chatcmpl-{uuid.uuid4().hex}")
@@ -146,6 +150,15 @@ class ChatCompletionResponse(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     project_id: str
     chat_id: str | None
+    sotto_activity: list[ActivityItemOut] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_activity(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        """Drop ``sotto_activity`` from the output when there is none."""
+        data: dict[str, object] = handler(self)
+        if data.get("sotto_activity") is None:
+            data.pop("sotto_activity", None)
+        return data
 
 
 # --- Projects / chats / messages REST surface (data-and-rest.md sections 3-4) ---
@@ -924,3 +937,6 @@ class Page[ItemT](BaseModel):
 
     items: list[ItemT]
     next_cursor: str | None = None
+
+
+ChatCompletionResponse.model_rebuild()

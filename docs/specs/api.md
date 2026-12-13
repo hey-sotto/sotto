@@ -349,6 +349,7 @@ The single field `stream` selects the response form. Everything else about the r
 | `usage` | object | Always present. `{prompt_tokens, completion_tokens, total_tokens}`. |
 | `project_id` | string | sotto extension. Resolved project id. |
 | `chat_id` | string or null | sotto extension. Resolved chat id, or null for a `store: false` turn that resolved no chat (7.5). |
+| `sotto_activity` | array | sotto extension. The turn's activity items (same object as the streamed `sotto.activity` `item`), settled, in first-seen order, the `served` item last. Omitted (not null) when the turn had no activity, as on a retried turn whose stored reply predates the list. A retried turn (7.7) returns the stored items. Stock clients ignore it; `choices[0].message.content` is unchanged. |
 
 Each choice:
 

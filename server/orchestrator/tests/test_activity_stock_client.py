@@ -127,3 +127,41 @@ async def test_openai_sdk_reads_the_real_route_with_a_server_tool_turn(
     assert text == REPLY
     stops = [c for c in chunks if c.choices and c.choices[0].finish_reason == "stop"]
     assert len(stops) == 1
+
+
+@pytest.mark.usefixtures("isolated_memory_store")
+async def test_openai_sdk_nonstreamed_ignores_sotto_activity(
+    isolated_store: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real route's non-streamed body, with sotto_activity, parses through the SDK."""
+
+    def matcher(request: ModelRequest) -> ScriptedStep:
+        if any(m.role == "tool" for m in request.messages):
+            return ScriptedStep(text=REPLY)
+        if request.tools:
+            return ScriptedStep(
+                tool_calls=[ToolCall(id="call_0", name="get_battery", arguments={})],
+                finish_reason="tool_calls",
+            )
+        return ScriptedStep(text="Battery check.")
+
+    isolated_store.set_tool_policy("get_battery", "global", None, True)  # type: ignore[attr-defined]
+    monkeypatch.setattr(main, "_tool_dispatcher", _Dispatcher())
+    monkeypatch.setattr(main, "_audit_log", None)
+    model = ScriptedModelClient(matcher=matcher)
+    app.dependency_overrides[get_model_client] = lambda: model
+    http_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    try:
+        client = openai.AsyncOpenAI(
+            base_url="http://test/v1", api_key="placeholder", http_client=http_client
+        )
+        completion = await client.chat.completions.create(
+            model="sotto", messages=[{"role": "user", "content": "battery?"}]
+        )
+    finally:
+        app.dependency_overrides.pop(get_model_client, None)
+        await http_client.aclose()
+    assert completion.choices[0].message.content == REPLY
+    assert completion.choices[0].finish_reason == "stop"
+    extra = completion.model_extra or {}
+    assert [i["id"] for i in extra["sotto_activity"]] == ["tool_0_0", "served"]

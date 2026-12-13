@@ -31,7 +31,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
@@ -48,6 +48,7 @@ from orchestrator.activity import (
 from orchestrator.audit import AuditLog, ToolInvocation
 from orchestrator.fast_replies import screen_request, template_reply
 from orchestrator.model.types import (
+    ActivityItem,
     ActivityUpdate,
     AgentEvent,
     AssistantTextDelta,
@@ -1153,11 +1154,14 @@ class BufferedTurn:
             200), report ``length`` rather than a defaulted ``stop``, and gate
             persistence on a real completion (api.md sections 8, 9).
         usage: Token accounting reported by the backend.
+        activity: The turn's settled activity items in first-seen order (a
+            still-running item is settled as interrupted), empty without a collector.
     """
 
     text: str
     finish_reason: Literal["stop", "tool_calls", "length", "error"]
     usage: Usage
+    activity: list[ActivityItem] = field(default_factory=list)
 
 
 async def run_agent_turn_buffered(
@@ -1170,6 +1174,7 @@ async def run_agent_turn_buffered(
     audit: AuditLog | None = None,
     ledger: ToolLedger | None = None,
     collector: ActivityCollector | None = None,
+    clock: Callable[[], float] = time.time,
 ) -> BufferedTurn:
     """Collect one turn into text plus its terminal reason and usage.
 
@@ -1188,6 +1193,8 @@ async def run_agent_turn_buffered(
         audit: The append-only audit trail, forwarded to ``run_agent_turn``.
         ledger: The turn's tool-call record, forwarded to ``run_agent_turn``.
         collector: When given, every activity update is added to it as it passes.
+        clock: Returns Unix seconds, forwarded to ``run_agent_turn`` for the item
+            timestamps and used to settle the returned activity.
 
     Returns:
         A ``BufferedTurn`` with the reply text (empty when the turn produced only
@@ -1204,6 +1211,7 @@ async def run_agent_turn_buffered(
         dispatcher=dispatcher,
         audit=audit,
         ledger=ledger,
+        clock=clock,
     ):
         if isinstance(event, AssistantTextDelta):
             parts.append(event.text)
@@ -1213,4 +1221,7 @@ async def run_agent_turn_buffered(
         elif isinstance(event, TurnCompleted):
             finish_reason = event.finish_reason
             usage = event.usage
-    return BufferedTurn(text="".join(parts), finish_reason=finish_reason, usage=usage)
+    activity = collector.settled(now=clock()) if collector is not None else []
+    return BufferedTurn(
+        text="".join(parts), finish_reason=finish_reason, usage=usage, activity=activity
+    )

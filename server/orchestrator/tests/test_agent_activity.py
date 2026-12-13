@@ -11,7 +11,8 @@ from collections.abc import Callable
 
 import pytest
 
-from orchestrator.agent import _Thinking, run_agent_turn
+from orchestrator.activity import ActivityCollector
+from orchestrator.agent import _Thinking, run_agent_turn, run_agent_turn_buffered
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
     ActivityUpdate,
@@ -476,3 +477,21 @@ def test_elapsed_seconds_floor_the_clock_difference() -> None:
         done = thinking.settle()
         assert done is not None
         assert done.item.label == label
+
+
+async def test_buffered_turn_forwards_its_clock_and_returns_settled_activity() -> None:
+    collector = ActivityCollector()
+
+    turn = await run_agent_turn_buffered(
+        _ctx([_spec("web_search")]),
+        client=_two_steps(),
+        model=_MODEL,
+        dispatcher=_Dispatcher(),  # type: ignore[arg-type]
+        collector=collector,
+        clock=lambda: 1234.0,
+    )
+
+    assert turn.text == "Done."
+    (item,) = [i for i in turn.activity if i.kind == "tool"]
+    assert item.state == "done"
+    assert item.started_at == 1234.0 and item.ended_at == 1234.0
