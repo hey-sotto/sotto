@@ -196,7 +196,12 @@ private fun ChatWire.toChat() =
 private fun MessageWire.toMessage(): ChatMessage? =
     when (role) {
         "user" -> ChatMessage(Role.User, content)
-        "assistant" -> ChatMessage(Role.Assistant, content)
+        "assistant" ->
+            ChatMessage(
+                Role.Assistant,
+                content,
+                activity = activity.orEmpty().mapNotNull(ActivityItemWire::toActivityItem),
+            )
         else -> null // system and tool turns are not rendered (see Role).
     }
 
@@ -221,7 +226,11 @@ private data class ChatPage(
 )
 
 @Serializable
-private data class MessageWire(val role: String, val content: String)
+private data class MessageWire(
+    val role: String,
+    val content: String,
+    val activity: List<ActivityItemWire>? = null,
+)
 
 @Serializable
 private data class MessagePage(

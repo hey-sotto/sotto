@@ -321,6 +321,87 @@ class TunnelingChatsClientTest {
         }
 
     @Test
+    fun messagesMapsActivityOntoAssistantMessages() =
+        runBlocking {
+            val page =
+                """{"items":[""" +
+                    """{"role":"user","content":"hi"},""" +
+                    """{"role":"assistant","content":"hello","activity":[""" +
+                    """{"id":"tool_0_0","kind":"tool","state":"done","label":"Searched the web",""" +
+                    """"tool":"web_search","started_at":1.5,"ended_at":2.5,"summary":"3 results","detail":"d"},""" +
+                    """{"id":"served","kind":"served","state":"done",""" +
+                    """"label":"Answered by test-model:1b on your Mac"}""" +
+                    """]}],"next_cursor":null}"""
+            val (chats, _) = client(server(response("200 OK", page)))
+
+            val result = chats.messages("c1")
+
+            assertEquals(
+                listOf(
+                    ActivityItem(
+                        "tool_0_0",
+                        ActivityKind.Tool,
+                        ActivityState.Done,
+                        "Searched the web",
+                        tool = "web_search",
+                        startedAt = 1.5,
+                        endedAt = 2.5,
+                        summary = "3 results",
+                        detail = "d",
+                    ),
+                    ActivityItem.served("Answered by test-model:1b on your Mac"),
+                ),
+                result[1].activity,
+            )
+        }
+
+    @Test
+    fun messagesWithoutActivityHaveAnEmptyList() =
+        runBlocking {
+            val page =
+                """{"items":[""" +
+                    """{"role":"assistant","content":"a"},""" +
+                    """{"role":"assistant","content":"b","activity":null}""" +
+                    """],"next_cursor":null}"""
+            val (chats, _) = client(server(response("200 OK", page)))
+
+            assertEquals(listOf(emptyList<ActivityItem>(), emptyList()), chats.messages("c1").map { it.activity })
+        }
+
+    @Test
+    fun messagesDropsActivityOnUserMessages() =
+        runBlocking {
+            val page =
+                """{"items":[{"role":"user","content":"hi","activity":[""" +
+                    """{"id":"served","kind":"served","state":"done","label":"x"}]}],"next_cursor":null}"""
+            val (chats, _) = client(server(response("200 OK", page)))
+
+            assertEquals(emptyList<ActivityItem>(), chats.messages("c1").single().activity)
+        }
+
+    @Test
+    fun messagesToleratesUnknownKindsAndStates() =
+        runBlocking {
+            val page =
+                """{"items":[{"role":"assistant","content":"a","activity":[""" +
+                    """{"id":"x1","kind":"hologram","state":"paused","label":"Odd","extra":1},""" +
+                    """{"id":"","kind":"tool","state":"done","label":"no id"},""" +
+                    """{"id":"served","kind":"served","state":"done","label":"Done"}""" +
+                    """]}],"next_cursor":null}"""
+            val (chats, _) = client(server(response("200 OK", page)))
+
+            val activity = chats.messages("c1").single().activity
+
+            assertEquals(
+                listOf(
+                    ActivityItem("x1", ActivityKind.Unknown, ActivityState.Unknown, "Odd"),
+                    ActivityItem.served("Done"),
+                ),
+                activity,
+            )
+        }
+
+    @Test
     fun messagesFollowTheCursorToTheNewestMessages() =
         runBlocking {
             // A long chat spans several oldest-first pages; reopening it must reach the latest
