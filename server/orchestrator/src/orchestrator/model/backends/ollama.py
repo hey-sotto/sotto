@@ -110,11 +110,10 @@ def _serialize_message(message: ModelMessage) -> dict[str, Any]:
 def _build_body(request: ModelRequest) -> dict[str, Any]:
     """Build the native ``/api/chat`` request body.
 
-    ``think`` follows the request and is false by default: that is the whole point
-    of using the native endpoint, since it keeps time-to-first-token in the voice
-    budget by skipping Gemma 4's reasoning phase (docs/benchmarks/model-tiers.md).
-    Sampling knobs move under ``options`` in the
-    native schema.
+    ``think`` follows the request, defaulting to false. A false value is the point of
+    the native endpoint: it keeps time-to-first-token in the voice budget by skipping
+    Gemma 4's reasoning phase (docs/benchmarks/model-tiers.md). Sampling knobs move
+    under ``options`` in the native schema.
     """
     options: dict[str, Any] = {"temperature": request.temperature, "top_p": request.top_p}
     if request.max_tokens is not None:
