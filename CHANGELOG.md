@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.2] - 2026-12-13
+
+### Changed
+
+- feat: say when web search needs setup and find a local SearXNG (#85) (@doyled-it)
+
 ## [0.46.1] - 2026-12-13
 
 ### Changed
