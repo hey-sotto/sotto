@@ -175,7 +175,6 @@ async def test_phase4_golden_path() -> None:
                 ],
                 finish_reason="tool_calls",
             ),
-            ScriptedStep(text="Okay, I will not send that text.", finish_reason="stop"),
         ]
     )
     deny_reply = await run_agent_turn_buffered(
@@ -185,10 +184,9 @@ async def test_phase4_golden_path() -> None:
         dispatcher=dispatcher,
         audit=audit,
     )
-    assert deny_reply.text == "Okay, I will not send that text."
+    assert deny_reply.text == "Okay."
     assert dispatcher.seen[-1] == ("send_sms", True)
-    denied_msg = next(m for m in deny_client.calls[1].messages if m.role == "tool")
-    assert json.loads(denied_msg.content or "")["status"] == "denied"
+    assert len(deny_client.calls) == 1
 
     # 5. Same high-risk call, consent granted: it runs.
     dispatcher.consent = "approved"

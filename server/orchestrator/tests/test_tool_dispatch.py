@@ -145,6 +145,111 @@ async def test_server_tool_result_feeds_back_into_reply() -> None:
     assert rec.invocation_id == "call_1"
 
 
+_DECLINED = ToolResult(
+    status="denied", decision="denied", error={"code": "user_denied", "message": "User declined."}
+)
+
+
+async def _run_declined_scenario(
+    first: ScriptedStep, results: dict[str, ToolResult], tools: list[ToolSpec]
+):
+    client = ScriptedModelClient([first, ScriptedStep(text="Handled.", finish_reason="stop")])
+    reply = await run_agent_turn_buffered(
+        _ctx([ModelMessage(role="user", content="text mom")], tools),
+        client=client,
+        model=_MODEL,
+        dispatcher=RecordingDispatcher(results),
+        audit=InMemoryAuditLog(),
+    )
+    return reply, client
+
+
+async def test_policy_refusal_still_goes_back_to_the_model() -> None:
+    """A denial that is not the owner's decline is not answered with the fixed line."""
+    sms = _spec("send_sms", executor="client", risk="high")
+    refused = ToolResult(status="denied", error={"code": "policy", "message": "Not allowed."})
+    reply, client = await _run_declined_scenario(
+        ScriptedStep(
+            tool_calls=[ToolCall("call_1", "send_sms", {"to": "Mom", "body": "late"})],
+            finish_reason="tool_calls",
+        ),
+        {"send_sms": refused},
+        [sms],
+    )
+
+    assert reply.text == "Handled."
+    assert len(client.calls) == 2
+
+
+async def test_a_decline_beside_an_approved_call_still_reaches_the_model() -> None:
+    """The model must narrate the call that did run, so a mixed batch is not cut short."""
+    sms = _spec("send_sms", executor="client", risk="high")
+    timer = _spec("set_timer", executor="client", risk="low")
+    reply, client = await _run_declined_scenario(
+        ScriptedStep(
+            tool_calls=[
+                ToolCall("call_1", "send_sms", {"to": "Mom", "body": "late"}),
+                ToolCall("call_2", "set_timer", {"seconds": 600}),
+            ],
+            finish_reason="tool_calls",
+        ),
+        {"send_sms": _DECLINED, "set_timer": ToolResult(status="ok", output={})},
+        [sms, timer],
+    )
+
+    assert reply.text == "Handled."
+    assert len(client.calls) == 2
+
+
+async def test_a_decline_after_streamed_lead_in_text_is_not_glued_to_it() -> None:
+    """Lead-in text that said the action was happening must not sit in front of "Okay."."""
+    sms = _spec("send_sms", executor="client", risk="high")
+    reply, client = await _run_declined_scenario(
+        ScriptedStep(
+            text="Texting Mom now.",
+            tool_calls=[ToolCall("call_1", "send_sms", {"to": "Mom", "body": "late"})],
+            finish_reason="tool_calls",
+        ),
+        {"send_sms": _DECLINED},
+        [sms],
+    )
+
+    assert "Okay." not in reply.text
+    assert len(client.calls) == 2
+
+
+async def test_a_decline_in_a_later_round_still_reaches_the_model() -> None:
+    """Results the owner has not heard yet (a timer set in round one) must be reported."""
+    sms = _spec("send_sms", executor="client", risk="high")
+    timer = _spec("set_timer", executor="client", risk="low")
+    client = ScriptedModelClient(
+        [
+            ScriptedStep(
+                text="Setting the timer, then texting Mom.",
+                tool_calls=[ToolCall("call_1", "set_timer", {"seconds": 600})],
+                finish_reason="tool_calls",
+            ),
+            ScriptedStep(
+                tool_calls=[ToolCall("call_2", "send_sms", {"to": "Mom", "body": "late"})],
+                finish_reason="tool_calls",
+            ),
+            ScriptedStep(text=" Timer set, text not sent.", finish_reason="stop"),
+        ]
+    )
+    reply = await run_agent_turn_buffered(
+        _ctx([ModelMessage(role="user", content="timer and text mom")], [sms, timer]),
+        client=client,
+        model=_MODEL,
+        dispatcher=RecordingDispatcher(
+            {"send_sms": _DECLINED, "set_timer": ToolResult(status="ok", output={})}
+        ),
+        audit=InMemoryAuditLog(),
+    )
+
+    assert reply.text.endswith("Timer set, text not sent.")
+    assert len(client.calls) == 3
+
+
 async def test_high_risk_client_tool_denied_without_consent() -> None:
     """A high-risk client tool denied at the phone yields a denied result and audit."""
     sms = _spec("send_sms", executor="client", risk="high")
@@ -154,7 +259,6 @@ async def test_high_risk_client_tool_denied_without_consent() -> None:
                 tool_calls=[ToolCall("call_1", "send_sms", {"to": "Mom", "body": "late"})],
                 finish_reason="tool_calls",
             ),
-            ScriptedStep(text="Okay, I will not send it.", finish_reason="stop"),
         ]
     )
     dispatcher = RecordingDispatcher(
@@ -176,15 +280,11 @@ async def test_high_risk_client_tool_denied_without_consent() -> None:
         audit=audit,
     )
 
-    assert reply.text == "Okay, I will not send it."
+    # A human decline ends the turn with the fixed line and no second model call.
+    assert reply.text == "Okay."
+    assert len(client.calls) == 1
     # The high-risk call was dispatched with confirmation required.
     assert dispatcher.seen[0][1] is True
-    # The denied status round-trips to the model as a compact status object.
-    tool_msg = next(m for m in client.calls[1].messages if m.role == "tool")
-    assert json.loads(tool_msg.content or "") == {
-        "status": "denied",
-        "message": "User declined.",
-    }
     rec = audit.list_invocations().items[0]
     assert (rec.tool_name, rec.executor, rec.risk, rec.status) == (
         "send_sms",

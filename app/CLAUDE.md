@@ -191,9 +191,9 @@ Voice, wake word, overlay and spoken confirmation: read
 - Resolution runs in `DeviceToolExecutor.prepare`, before the confirmation card, so an ambiguous or
   unknown name is refused with no card and `ConfirmationRequest.recipient` names the real number.
 - `READ_CONTACTS` is asked at the point of use: a name lookup without it raises the data-free
-  `ContactsAccessRequests` (kept pending until a screen is in front), and `ConversationScreen` shows the
-  dialog, or a banner when the system will not ask again (`ContactsAccess.step`). The Tools screen has a
-  standing Contacts card. A GrapheneOS Contact Scopes grant reads as granted and shares some contacts: an
+  `ContactsAccessRequests` (pending until a screen is in front); `ConversationScreen` shows the dialog,
+  or a banner when the system will not ask again (`ContactsAccess.step`); the wake popup cannot, so it
+  launches `ContactsPermissionActivity` (voice guide). The Tools screen has a standing Contacts card. A GrapheneOS Contact Scopes grant reads as granted and shares some contacts: an
   unshared name is `bad_arguments` and the message says so.
 
 ## Sync mirror (phone half, sync.md)

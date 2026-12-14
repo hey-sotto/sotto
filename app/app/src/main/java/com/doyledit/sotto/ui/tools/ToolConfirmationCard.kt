@@ -69,14 +69,19 @@ fun ToolConfirmationHost(modifier: Modifier = Modifier) {
  *     state: The confirmation UI state; the card shows [ToolConfirmationUiState.pending].
  *     onIntent: The sink for Approve and Deny taps.
  *     modifier: The layout modifier applied to the card.
+ *     approveLabel: The affirmative button's text; null reads "Approve".
+ *     request: The request to show; defaults to the pending one (the wake popup passes the one
+ *         being asked aloud too).
  */
 @Composable
 fun ToolConfirmationCard(
     state: ToolConfirmationUiState,
     onIntent: (ToolConfirmationIntent) -> Unit,
     modifier: Modifier = Modifier,
+    approveLabel: String? = null,
+    request: ConfirmationRequest? = state.pending,
 ) {
-    val request = state.pending ?: return
+    request ?: return
     Card(modifier = modifier.fillMaxWidth().padding(16.dp)) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -114,7 +119,7 @@ fun ToolConfirmationCard(
                 maxLines = 6,
                 overflow = TextOverflow.Ellipsis,
             )
-            ConfirmationActions(request, onIntent)
+            ConfirmationActions(request, approveLabel ?: "Approve", onIntent)
         }
     }
 }
@@ -122,6 +127,7 @@ fun ToolConfirmationCard(
 @Composable
 private fun ConfirmationActions(
     request: ConfirmationRequest,
+    approveLabel: String,
     onIntent: (ToolConfirmationIntent) -> Unit,
 ) {
     Row(
@@ -132,7 +138,7 @@ private fun ConfirmationActions(
             Text("Cancel")
         }
         Button(onClick = { onIntent(ToolConfirmationIntent.Approve(request.invocationId)) }) {
-            Text("Approve")
+            Text(approveLabel)
         }
     }
 }

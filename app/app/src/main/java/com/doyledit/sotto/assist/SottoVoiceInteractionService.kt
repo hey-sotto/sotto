@@ -3,7 +3,10 @@
 
 package com.doyledit.sotto.assist
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
@@ -17,6 +20,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.doyledit.sotto.chat.ChatOrigin
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.settings.AppPreferencesStore
+import com.doyledit.sotto.ui.conversation.PopupLaunchers
 import com.doyledit.sotto.ui.conversation.VoiceOverlay
 import com.doyledit.sotto.ui.theme.SottoTheme
 import com.doyledit.sotto.voice.OnDeviceDictation
@@ -139,6 +143,20 @@ class SottoVoiceInteractionSession(
                         dictation = dictationEngine,
                         tts = ttsEngine,
                         onExit = { dismiss() },
+                        launchers =
+                            PopupLaunchers(
+                                contactsPrompt = {
+                                    startPopupActivity(Intent(context, ContactsPermissionActivity::class.java))
+                                },
+                                appSettings = {
+                                    startPopupActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", context.packageName, null),
+                                        ),
+                                    )
+                                },
+                            ),
                     )
                 }
             }
@@ -203,6 +221,19 @@ class SottoVoiceInteractionSession(
         engine?.cancel()
         tts?.stop()
         wakeWord.releaseForOverlay { engine?.awaitReleased() }
+    }
+
+    /**
+     * Start an activity from the session window. A bare `startActivity` is refused from here (the
+     * session is not an activity), and the assistant's own launcher is the sanctioned path.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private fun startPopupActivity(intent: Intent) {
+        try {
+            startAssistantActivity(intent)
+        } catch (error: Exception) {
+            Log.w(TAG, "could not start an activity from the popup", error)
+        }
     }
 
     /** Finish the session once; finish() reaches here again through onHide, hence the guard. */

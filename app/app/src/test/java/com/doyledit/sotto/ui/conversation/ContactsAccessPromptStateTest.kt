@@ -4,6 +4,7 @@
 package com.doyledit.sotto.ui.conversation
 
 import com.doyledit.sotto.settings.FakePreferenceBackend
+import com.doyledit.sotto.tools.Capability
 import com.doyledit.sotto.tools.ContactsAccessRequests
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import org.junit.Assert.assertEquals
@@ -34,8 +35,9 @@ class ContactsAccessPromptStateTest {
 
     private val device = FakeDevice()
     private var launches = 0
+    private val store = BlockedGrantStore(FakePreferenceBackend())
     private val state =
-        ContactsAccessPromptState(device, BlockedGrantStore(FakePreferenceBackend())).also {
+        ContactsAccessPromptState(device, store).also {
             it.launch = { launches++ }
         }
 
@@ -131,5 +133,55 @@ class ContactsAccessPromptStateTest {
 
         assertEquals(1, device.settingsOpened)
         assertNull(state.blocked)
+    }
+
+    @Test
+    fun returningFromThePopupsPermissionScreenWithAGrantClearsTheBanner() {
+        state.onNeeded()
+        device.held = true
+
+        state.onReturned()
+
+        assertNull(state.blocked)
+    }
+
+    @Test
+    fun returningWithAPlainRefusalOffersAllowAgain() {
+        state.onNeeded()
+
+        state.onReturned()
+
+        assertEquals(false, state.blocked)
+    }
+
+    @Test
+    fun returningAfterDontAskAgainOffersSettingsAndAsksNoMore() {
+        state.onNeeded()
+        store.save(store.load() + Capability.CONTACTS)
+
+        state.onReturned()
+
+        assertEquals(true, state.blocked)
+        state.onNeeded()
+        assertEquals(1, launches)
+    }
+
+    @Test
+    fun returningLetsALaterLookupAskAgain() {
+        state.onNeeded()
+        state.onReturned()
+
+        state.onNeeded()
+
+        assertEquals(2, launches)
+    }
+
+    @Test
+    fun theReturnFlagIsTakenOnceAfterThePermissionScreenAnswers() {
+        ContactsAccessRequests.takeReturned()
+        ContactsAccessRequests.answered()
+
+        assertEquals(true, ContactsAccessRequests.takeReturned())
+        assertEquals(false, ContactsAccessRequests.takeReturned())
     }
 }

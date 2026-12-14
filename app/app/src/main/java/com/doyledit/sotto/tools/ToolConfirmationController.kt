@@ -26,9 +26,13 @@ import kotlinx.coroutines.launch
  *
  * Arguments:
  *     pending: The confirmation request currently on screen, or null.
+ *     asking: The oldest request being asked out loud, or null. The in-app card stays hidden for
+ *         it (the question is the surface), but the wake popup draws a card with Send and
+ *         Cancel beside the question so a tap also answers it.
  */
 data class ToolConfirmationUiState(
     val pending: ConfirmationRequest? = null,
+    val asking: ConfirmationRequest? = null,
 )
 
 /** A one-shot user action on the confirmation card (MVI intent). */
@@ -211,7 +215,8 @@ class ToolConfirmationController(
      */
     private fun publishHead(): ConfirmationRequest? {
         val head = queue.values.firstOrNull { !it.spoken }?.request
-        _state.value = ToolConfirmationUiState(pending = head)
+        _state.value =
+            ToolConfirmationUiState(pending = head, asking = queue.values.firstOrNull { it.spoken }?.request)
         return head
     }
 
