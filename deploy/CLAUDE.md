@@ -78,11 +78,17 @@ Each subdirectory has its own `README.md` with the runbook. This file keeps the 
 - `SEARXNG_SECRET` is read from the git-ignored `searxng.env`. Never commit it.
 - `TZ=UTC` is pinned because SearXNG stamps forecast hours in the container's naive local time and
   the orchestrator snippet converts each hour to the place's own zone.
-- Five engines: DuckDuckGo, Brave, Mojeek, Wikipedia, Open-Meteo. The Open-Meteo timeout is
-  raised to 6 s because a cold lookup through a VPN exit took over 3 s.
-- Queries leave through the Mac's normal route, so a VPN exit changes which engines answer. From
-  the Datacamp exit used during bring-up only Mojeek answered (DuckDuckGo 403, Wikipedia 429,
-  Brave parser crash). Ordinary results depend on the egress IP.
+- Three engines: the keyed Mojeek API engine (`engines/mojeekapi.py`, mounted read-only,
+  `engine: mojeekapi`), Wikipedia and Open-Meteo. DuckDuckGo, Brave and the scraped Mojeek engine
+  are not run: all three block SearXNG as a bot. The Open-Meteo timeout is raised to 6 s because a
+  cold lookup through a VPN exit took over 3 s.
+- `MOJEEK_API_KEY` comes from `searxng.env` and is read only by the engine's `setup()`. Never put
+  it in `settings.yml`, a log or an error message. The API takes it as a URL parameter, so the
+  engine sets `raise_for_httperror` false (SearXNG would log the URL) and `settings.yml` pins
+  `general.debug: false`. With no key the engine disables itself and a general search returns no
+  hits without reporting a block. Mojeek keeps queries 90 days, and the plan is pay per request.
+- The engine tests load the engine file with the `searx` imports stubbed
+  (`server/orchestrator/tests/test_mojeek_engine.py`).
 - Query shaping lives in the orchestrator's `SearxngBackend`, not here. It puts `answers` and
   `infoboxes` first, and a weather question queries `engines=openmeteo` with just a bare place
   name (the engine geocodes the whole query, so "weather in Lisbon" finds nothing).

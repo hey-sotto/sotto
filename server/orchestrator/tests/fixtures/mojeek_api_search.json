@@ -1,0 +1,39 @@
+{
+  "response": {
+    "status": "OK",
+    "head": {
+      "query": "iroh quic",
+      "nword": 2,
+      "words": [
+        {"full": "iroh", "stem": "iroh", "plus": 1, "hits": 4210},
+        {"full": "quic", "stem": "quic", "plus": 1, "hits": 912034}
+      ],
+      "timer": 0.42,
+      "start": 1,
+      "return": 2,
+      "exact": false,
+      "results": 18873,
+      "rankm": 169,
+      "dups": 0,
+      "more": 120
+    },
+    "results": [
+      {
+        "url": "https://www.iroh.computer/docs/overview",
+        "title": "Overview | iroh",
+        "desc": "Iroh is a library for establishing the most direct QUIC connection possible between two devices.",
+        "timestamp": 1760000000,
+        "score": 20.36,
+        "cfs": 5
+      },
+      {
+        "url": "https://github.com/n0-computer/iroh",
+        "title": "n0-computer/iroh: peer-to-peer QUIC",
+        "desc": "Dial by public key, hole punching, relay fallback.",
+        "mres": 1,
+        "score": 18.1,
+        "cfs": 4
+      }
+    ]
+  }
+}

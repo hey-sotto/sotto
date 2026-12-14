@@ -1,11 +1,11 @@
 # SearXNG for web search
 
 sotto's `web_search` tool queries a SearXNG instance you run. This directory is that
-instance: a pinned container, bound to loopback only, running five engines.
+instance: a pinned container, bound to loopback only, running three engines.
 
 | Engine | Why |
 | --- | --- |
-| DuckDuckGo, Brave, Mojeek | Private general web search. No Google, no Bing. |
+| Mojeek API (`mojeekapi`) | Private general web search through Mojeek's official, paid Search API. Needs a key. No Google, no Bing. |
 | Wikipedia | Infobox summaries for "who/what is" questions. |
 | Open-Meteo (`openmeteo`) | Current weather and a short forecast, no API key. |
 
@@ -14,13 +14,54 @@ Nothing here is reachable from the network: the one published port is
 SearXNG must run on the same Mac. SearXNG's outgoing queries use the Mac's normal
 network route, so they leave through your VPN when it is on.
 
+DuckDuckGo, Brave and the scraped Mojeek engine are not run. All three block SearXNG as a
+bot (CAPTCHA, "too many requests", "access denied"), so they only added failures and
+latency. The Mojeek API is a keyed endpoint, so it is not blocked that way.
+
 ## Files
 
 | File | Role |
 | --- | --- |
 | `compose.yml` | The service. Image pinned by exact tag (never `latest`), loopback port, read-only settings mount. |
-| `settings.yml` | Engines, JSON output, no limiter, secret taken from the environment. |
-| `searxng.env` | **You create this.** Holds `SEARXNG_SECRET`. Git-ignored. |
+| `settings.yml` | Engines, JSON output, no limiter, secret taken from the environment. Holds no API key. |
+| `engines/mojeekapi.py` | The Mojeek API engine, mounted read-only into the container next to the bundled engines. |
+| `searxng.env` | **You create this.** Holds `SEARXNG_SECRET` and `MOJEEK_API_KEY`. Git-ignored. |
+
+## Mojeek API key
+
+Create an account and an API key at
+<https://www.mojeek.com/services/search/web-search-api/> (the Startup plan is enough). The
+terms are at <https://www.mojeek.com/about/legal/api-terms.html>.
+
+- **Cost.** Pay as you go, about 2 GBP per 1,000 requests at the time of writing, with no
+  automatic payments. Each web search is one request. A new account gets a free test credit
+  (a bank card is required). Check the current price and set a budget alert on the account.
+- **Retention.** Mojeek keeps query data for 90 days as your processor under its DPA.
+  Zero data retention is offered only on custom plans. The queries therefore reach Mojeek,
+  unlike the on-device and Mac-only parts of sotto. Its servers are in Europe with no
+  sub-processors.
+- **Caching.** Without a storage-rights plan you may cache results for at most one hour
+  to serve the same user. sotto does not store search results.
+
+Put the key in `searxng.env` without printing it. With the key in the macOS Keychain
+(`security add-generic-password -s sotto-mojeek -a api-key -w`, which prompts for it):
+
+```bash
+cd deploy/searxng
+printf 'MOJEEK_API_KEY=%s\n' "$(security find-generic-password -s sotto-mojeek -a api-key -w)" >> searxng.env
+chmod 600 searxng.env
+docker compose up -d --force-recreate
+```
+
+The key is read from the environment only. It never goes in `settings.yml`. The API takes
+it as a URL parameter, so `settings.yml` also pins `general.debug: false` (SearXNG logs
+request URLs at debug level) and the engine handles HTTP errors itself, because SearXNG's
+own error log line would print the URL. Do not turn debug logging on in this container.
+
+With no key the engine disables itself, the container still starts, and only Wikipedia and
+Open-Meteo answer: a general search then returns no hits and does not report search as
+blocked. A rejected key, an exhausted credit or a rate limit shows as the engine in
+`unresponsive_engines`, which the orchestrator reports to the model as search unavailable.
 
 ## Start it on the mini
 
@@ -76,12 +117,10 @@ results, capped at the tool's `max_results`.
 - The container runs as uid 977 (`searxng`) with every capability dropped. The image
   runs as root by default and never drops privileges, and root without capabilities
   cannot write the `searxng`-owned cache volume.
-- Mojeek ships inactive upstream because its bot check needs a proof of work.
-  `settings.yml` switches it on; it answered within the 3 s limit when tested.
-- Which engines answer depends on your egress IP. Through the Datacamp VPN exit used
-  when this was built, only Mojeek returned results (DuckDuckGo 403, Wikipedia 429,
-  Brave's parser crashing). Check `unresponsive_engines` in the JSON when results look
-  thin.
+- `mojeekapi` is not a SearXNG default engine, so `keep_only` does not apply to it;
+  `settings.yml` adds it under `engines:` with `engine: mojeekapi`.
+- Wikipedia can still answer 429 from a shared VPN exit. Check `unresponsive_engines` in
+  the JSON when results look thin.
 - To update, change the tag in `compose.yml` to a release at least two weeks old,
   then `docker compose pull && docker compose up -d`. `compose.yml` hardcodes the
   image's `searxng` user as `977:977`, so first check the new image still uses it:

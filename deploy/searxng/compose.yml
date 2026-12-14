@@ -13,7 +13,7 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8888:8080"
-    # Holds SEARXNG_SECRET. Create it from the README; it is git-ignored.
+    # Holds SEARXNG_SECRET and MOJEEK_API_KEY. Create it from the README; it is git-ignored.
     env_file:
       - searxng.env
     environment:
@@ -22,6 +22,8 @@ services:
       TZ: UTC
     volumes:
       - ./settings.yml:/etc/searxng/settings.yml:ro
+      # The keyed Mojeek API engine, next to the bundled ones. Read-only.
+      - ./engines/mojeekapi.py:/usr/local/searxng/searx/engines/mojeekapi.py:ro
       - searxng-cache:/var/cache/searxng
     # The image runs as root by default and never drops privileges. Run it as its
     # own searxng user (uid 977) with every capability dropped; root with no

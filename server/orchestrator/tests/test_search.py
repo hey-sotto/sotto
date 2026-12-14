@@ -454,7 +454,7 @@ def test_weather_candidates() -> None:
     assert weather_candidates("rust async") == []
 
 
-_ENGINES = ["duckduckgo", "brave", "mojeek", "wikipedia", "openmeteo"]
+_ENGINES = ["wikipedia", "openmeteo"]
 
 
 def _yaml(relative: str) -> Any:
@@ -462,7 +462,7 @@ def _yaml(relative: str) -> Any:
 
 
 def test_settings_enable_json_and_only_listed_engines() -> None:
-    """The instance serves JSON, takes its secret from the env, and runs five engines."""
+    """The instance serves JSON, takes its secret from the env, and runs three engines."""
     settings = _yaml("deploy/searxng/settings.yml")
     assert settings["use_default_settings"]["engines"]["keep_only"] == _ENGINES
     assert settings["search"]["formats"] == ["html", "json"]
@@ -471,14 +471,17 @@ def test_settings_enable_json_and_only_listed_engines() -> None:
     assert server["limiter"] is False
     assert server["public_instance"] is False
     assert settings["outgoing"]["request_timeout"] == 3.0
-    # An engines override for a name outside keep_only would be appended as a new
-    # engine, so every override must name a kept one.
+    # An engines override for a name outside keep_only is appended as a new engine.
+    # That is how the keyed mojeekapi engine is added; nothing else may be.
     overrides = {e["name"]: e for e in settings["engines"]}
-    assert set(overrides) <= set(_ENGINES)
-    # openmeteo ships disabled and mojeek ships inactive; both must be switched on.
+    assert set(overrides) == {"openmeteo", "mojeekapi"}
+    # openmeteo ships disabled, so it must be switched on.
     assert overrides["openmeteo"]["disabled"] is False
     assert overrides["openmeteo"]["timeout"] > 3.0
-    assert overrides["mojeek"]["inactive"] is False
+    # The scraped web engines are bot-blocked and must not come back.
+    assert not {"duckduckgo", "brave", "mojeek"} & set(
+        settings["use_default_settings"]["engines"]["keep_only"]
+    )
 
 
 def test_compose_binds_loopback_only() -> None:
@@ -491,6 +494,11 @@ def test_compose_binds_loopback_only() -> None:
     assert tag != "latest"
     assert re.fullmatch(r"\d{4}\.\d{1,2}\.\d{1,2}-[0-9a-f]{7,}", tag)
     assert service["env_file"] == ["searxng.env"]
+    assert "MOJEEK_API_KEY" not in json.dumps(service.get("environment", {}))
+    assert (
+        "./engines/mojeekapi.py:/usr/local/searxng/searx/engines/mojeekapi.py:ro"
+        in service["volumes"]
+    )
     assert "SEARXNG_SECRET" not in json.dumps(service.get("environment", {}))
     assert "searxng.env" in (_REPO / ".gitignore").read_text(encoding="utf-8")
 
@@ -502,6 +510,7 @@ def test_compose_runs_unprivileged_in_utc() -> None:
     assert service["user"] == "977:977"
     assert service["cap_drop"] == ["ALL"]
     assert "cap_add" not in service
+    assert service["security_opt"] == ["no-new-privileges:true"]
 
 
 async def test_web_search_reports_blocked_engines() -> None:
