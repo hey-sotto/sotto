@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.10] - 2026-12-14
+
+### Changed
+
+- fix: follow streaming replies, give the draft room, and ask for contacts (#94) (@doyled-it)
+
 ## [0.46.9] - 2026-12-14
 
 ### Changed
