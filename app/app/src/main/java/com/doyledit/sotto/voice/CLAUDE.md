@@ -27,7 +27,7 @@ assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.m
   `mayHoldToTalk`. The loop waits for a new turn by `ConversationUiState.turnsStarted`, not message
   count, since a gone chat ends a turn with fewer messages than it started with.
 - `VoiceEarcon` (a soft Hann-windowed two-note "bloop") plays when the mic is actually capturing
-  (`DictationState.capturing`), only on the wake overlay (`chimeOnListen`). In-app voice mode was
+  (`DictationState.capturing`), only on the wake overlay (`overlay`). In-app voice mode was
   opened by a tap, so a chime every hands-free turn would be noise.
 - **Turn timing marks live in `rememberVoiceLoop` and change no loop behavior** (diagnostics log,
   `app/CLAUDE.md`). `begin` when the loop opens the mic for a turn or a hold starts (only if the open turn already has a
@@ -328,6 +328,16 @@ itself and the conversation does not compose a second copy (TalkBack could reach
 - `acquireForOverlay` sets `WakeWord.overlayActive` at once so the in-app `WakeWordHandoff` stands
   down instead of resuming the loop onto the overlay's mic; the wake latch is not signalled, so no
   second in-app voice mode opens for one phrase.
+- **The overlay listens the moment it opens, in either input mode** (`rememberVoiceLoop(overlay = true)`;
+  `openingPhase`, `opensAsOneShotListen`). In push-to-talk it opens as a one-shot hands-free listen that
+  closes after the follow-up silence window and returns to the button; resting in Idle here would
+  leave a "hey sotto" popup deaf. The assist gesture lands in the
+  same session, so it behaves the same. In-app voice mode keeps its mode's resting state (a tap opened it).
+- **Nothing in the session UI may be a `Dialog`.** The session's window context is type 2031 and a
+  `ModalBottomSheet`, `AlertDialog`, `DropdownMenu` or `Popup` opens a type 2 window, which crashes with
+  "Window type mismatch". The overlay's gear swaps the controls for the settings panel drawn in its own
+  window (`VoiceSettingsPanel`); only in-app voice mode uses the sheet. `VoiceOverlayNoDialogTest` fails
+  on a dialog token in the overlay, settings form or `assist/` files.
 - Open gap: no overlay over the lock screen (`supportsLaunchVoiceAssistFromKeyguard="false"`). Exact
   recorder open/close latency on real hardware is `test:hardware`. Reinstalling the app drops the VIS
   binding, so re-grant the assistant role when testing on a device.

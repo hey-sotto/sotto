@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
@@ -31,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -64,6 +67,7 @@ import com.doyledit.sotto.voice.OnDeviceTts
 import com.doyledit.sotto.voice.StreamingSpeechSegmenter
 import com.doyledit.sotto.voice.VoiceEarcon
 import com.doyledit.sotto.voice.VoiceInputMode
+import com.doyledit.sotto.voice.VoicePreferences
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.WakeWord
 import com.doyledit.sotto.voice.awaitVoiceLoaded
@@ -128,6 +132,10 @@ internal data class VoiceModeActions(
  *         surface owns it (the most recently shown voice surface does; see [rememberOwnedDictation]).
  *     tts: The on-device Kokoro voice that speaks replies.
  *     onExit: Leave the voice surface (a Close tap; the caller decides what that means).
+ *     overlay: Whether this is the wake overlay, opened by "Hey sotto" or an assist gesture with no
+ *         tap. It listens at once in either input mode, chimes when the mic opens, and returns
+ *         its settings as [VoiceLoopState.settings] to draw in its own window, because a
+ *         `ModalBottomSheet` is a `Dialog` and crashes in the session window (type 2031).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Suppress("LongMethod", "CyclomaticComplexMethod")
@@ -137,12 +145,12 @@ internal fun rememberVoiceLoop(
     sharedDictation: OnDeviceDictation,
     tts: OnDeviceTts,
     onExit: () -> Unit,
-    chimeOnListen: Boolean = false,
+    overlay: Boolean = false,
 ): VoiceLoopState {
     val context = LocalContext.current
     // Per-turn timing for the diagnostics log (issue #464). Marks carry no text and no ids.
     val timer = viewModel.turnTimer
-    val turnMode = if (chimeOnListen) TurnMode.VOICE_OVERLAY else TurnMode.VOICE_APP
+    val turnMode = if (overlay) TurnMode.VOICE_OVERLAY else TurnMode.VOICE_APP
     // The recognizer is shared with every other voice surface; only the one shown last owns it
     // (issue #440). A covered surface hears nothing and opens no mic.
     val dictation = rememberOwnedDictation(sharedDictation)
@@ -153,7 +161,8 @@ internal fun rememberVoiceLoop(
     val chatState by viewModel.state.collectAsStateWithLifecycle()
     val speaking by tts.isSpeaking.collectAsStateWithLifecycle()
     val preferences by prefsStore.state.collectAsStateWithLifecycle()
-    var phase by remember { mutableStateOf(VoicePhase.Idle) }
+    val handsFree = preferences.mode == VoiceInputMode.HANDS_FREE
+    var phase by remember { mutableStateOf(openingPhase(overlay, handsFree)) }
     var muted by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     // A reply is being handed to TTS this turn (guards against re-speaking a finished reply).
@@ -167,10 +176,9 @@ internal fun rememberVoiceLoop(
     // A streaming TTS session is currently open.
     var streamingTts by remember { mutableStateOf(false) }
     val segmenter = remember { StreamingSpeechSegmenter() }
-    val handsFree = preferences.mode == VoiceInputMode.HANDS_FREE
     val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
     // Push-to-talk reopened the mic once because the reply asked something.
-    var followUp by remember { mutableStateOf(false) }
+    var followUp by remember { mutableStateOf(opensAsOneShotListen(overlay, handsFree)) }
     val spoken = rememberSpokenConfirmation(dictation, tts, prefsStore, muted, owns)
     val confirmation = spoken.session
     val confirmState by confirmation.state.collectAsStateWithLifecycle()
@@ -206,13 +214,17 @@ internal fun rememberVoiceLoop(
     }
 
     // Switching mode resets to that mode's resting state.
+    // The first run is the surface opening, which keeps its opening phase (the overlay listens at
+    // once); a later change of mode rests.
+    var firstMode by remember { mutableStateOf(true) }
     LaunchedEffect(preferences.mode) {
         tts.stop()
         dictation.cancel()
         timer.discardUnsent()
         streamingTts = false
         ttsTurnActive = false
-        phase = restPhase
+        phase = if (firstMode) openingPhase(overlay, handsFree) else restPhase
+        firstMode = false
     }
 
     // Keep the mic live only while it is the user's turn to speak (Listening). sotto is
@@ -232,7 +244,7 @@ internal fun rememberVoiceLoop(
             if (confirmation.state.value == ConfirmationVoiceState.SPEAKING) dictation.cancel()
             return@LaunchedEffect
         }
-        if (!handsFree) return@LaunchedEffect
+        if (!handsFree && !followUp) return@LaunchedEffect
         if (mayListen(muted, showSettings, phase, chatLoading)) {
             if (!dictationState.isListening) {
                 if (!timer.isAwaitingSpeech) timer.begin(turnMode)
@@ -263,10 +275,10 @@ internal fun rememberVoiceLoop(
     // mic hand-off delay a wake incurs), so the user knows when sotto can hear them. Only on the
     // wake overlay: in-app voice mode was opened by a deliberate tap, so its onset is not in doubt
     // and a chime every hands-free turn would just be noise.
-    LaunchedEffect(chimeOnListen, dictationState.capturing) {
+    LaunchedEffect(overlay, dictationState.capturing) {
         // A confirmation question plays its own chime as it starts listening. A push-to-talk
         // follow-up the owner did not open by hand chimes too, so they know the mic is open.
-        val wanted = chimeOnListen || followUp
+        val wanted = overlay || followUp
         if (wanted && dictationState.capturing && !confirming) VoiceEarcon.playListening()
     }
 
@@ -486,32 +498,45 @@ internal fun rememberVoiceLoop(
             },
         )
 
-    if (showSettings) {
+    val applyPreferences: (VoicePreferences) -> Unit = { updated ->
+        prefsStore.update(updated)
+        // Apply the wake-word toggle from here, a foreground screen: a microphone
+        // foreground service may only be started while the app is visible.
+        if (updated.wakeWord) WakeWordService.start(context) else WakeWordService.stop(context)
+    }
+    // Play a random sample phrase in the tapped voice so the user can compare.
+    val previewVoice: (Int) -> Unit = { speakerId -> tts.speak(VOICE_SAMPLES.random(), speakerId, preferences.speed) }
+    if (showSettings && !overlay) {
         ModalBottomSheet(
             onDismissRequest = { showSettings = false },
             sheetState = rememberModalBottomSheetState(),
         ) {
-            VoiceSettingsSheet(
-                preferences = preferences,
-                onChange = { updated ->
-                    prefsStore.update(updated)
-                    // Apply the wake-word toggle from here, a foreground screen: a microphone
-                    // foreground service may only be started while the app is visible.
-                    if (updated.wakeWord) WakeWordService.start(context) else WakeWordService.stop(context)
-                },
-                // Play a random sample phrase in the tapped voice so the user can compare.
-                onPreviewVoice = { speakerId -> tts.speak(VOICE_SAMPLES.random(), speakerId, preferences.speed) },
-            )
+            VoiceSettingsSheet(preferences, applyPreferences, previewVoice)
         }
     }
 
-    return VoiceLoopState(ui, actions)
+    val settings =
+        if (showSettings && overlay) {
+            VoiceSettingsPanel(preferences, applyPreferences, previewVoice) { showSettings = false }
+        } else {
+            null
+        }
+    return VoiceLoopState(ui, actions, settings)
 }
 
 /** The current voice-loop frame handed back by [rememberVoiceLoop] for a surface to draw. */
 internal data class VoiceLoopState(
     val ui: VoiceModeUi,
     val actions: VoiceModeActions,
+    val settings: VoiceSettingsPanel? = null,
+)
+
+/** The overlay's voice settings, drawn inside its own window (no dialog) while the gear is open. */
+internal class VoiceSettingsPanel(
+    val preferences: VoicePreferences,
+    val onChange: (VoicePreferences) -> Unit,
+    val onPreviewVoice: (Int) -> Unit,
+    val onClose: () -> Unit,
 )
 
 /**
@@ -580,6 +605,7 @@ private fun VoiceModeContent(
 internal fun VoiceOverlayContent(
     ui: VoiceModeUi,
     actions: VoiceModeActions,
+    settings: VoiceSettingsPanel? = null,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         // The scrim over the app behind: a light dim, and a tap anywhere off the sheet
@@ -598,35 +624,61 @@ internal fun VoiceOverlayContent(
             tonalElevation = 3.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                VoiceVisualizer(
-                    phase = ui.phase,
-                    level = ui.level,
-                    size = OVERLAY_ORB_SIZE,
-                    modifier = Modifier.decorative(),
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = caption(ui),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
+            if (settings != null) {
+                OverlaySettingsPanel(settings)
+            } else {
+                Column(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 20.dp)
-                            .announces(spokenCaption(ui), assertive = true),
-                )
-                VoiceModeControls(ui = ui, actions = actions)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    VoiceVisualizer(
+                        phase = ui.phase,
+                        level = ui.level,
+                        size = OVERLAY_ORB_SIZE,
+                        modifier = Modifier.decorative(),
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = caption(ui),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 20.dp)
+                                .announces(spokenCaption(ui), assertive = true),
+                    )
+                    VoiceModeControls(ui = ui, actions = actions)
+                }
             }
         }
+    }
+}
+
+/**
+ * The overlay's voice settings, drawn in the session's own window. Not a `ModalBottomSheet`: a sheet
+ * opens a `Dialog`, which the session's voice-interaction window context (type 2031) refuses.
+ */
+@Composable
+private fun OverlaySettingsPanel(settings: VoiceSettingsPanel) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 12.dp),
+    ) {
+        VoiceSettingsSheet(settings.preferences, settings.onChange, settings.onPreviewVoice)
+        TextButton(
+            onClick = settings.onClose,
+            modifier = Modifier.align(Alignment.End).padding(end = 12.dp),
+        ) { Text("Done") }
     }
 }
 
