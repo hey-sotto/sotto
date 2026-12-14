@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.12] - 2026-12-14
+
+### Changed
+
+- fix: confirm and ask for contacts inside the wake popup, and answer a decline with "Okay." (#97) (@doyled-it)
+
 ## [0.46.11] - 2026-12-14
 
 ### Changed
