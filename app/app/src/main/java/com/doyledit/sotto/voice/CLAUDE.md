@@ -329,9 +329,9 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   down instead of resuming the loop onto the overlay's mic; the wake latch is not signalled, so no
   second in-app voice mode opens for one phrase.
 - **The overlay listens the moment it opens, in either input mode** (`rememberVoiceLoop(overlay = true)`;
-  `openingPhase`, `opensAsOneShotListen`). In push-to-talk the loop used to rest in Idle until the mic
-  button was held, so a "hey sotto" popup sat deaf. It now opens as a one-shot hands-free listen that
-  closes after the follow-up silence window and returns to the button. The assist gesture lands in the
+  `openingPhase`, `opensAsOneShotListen`). In push-to-talk it opens as a one-shot hands-free listen that
+  closes after the follow-up silence window and returns to the button; resting in Idle here would
+  leave a "hey sotto" popup deaf. The assist gesture lands in the
   same session, so it behaves the same. In-app voice mode keeps its mode's resting state (a tap opened it).
 - **Nothing in the session UI may be a `Dialog`.** The session's window context is type 2031 and a
   `ModalBottomSheet`, `AlertDialog`, `DropdownMenu` or `Popup` opens a type 2 window, which crashes with
