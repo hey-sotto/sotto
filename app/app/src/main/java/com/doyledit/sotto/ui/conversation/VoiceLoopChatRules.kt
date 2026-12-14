@@ -146,3 +146,30 @@ internal fun reopensForFollowUp(
         !showSettings &&
         mayHoldToTalk(handsFree, confirming, VoicePhase.Speaking, chatLoading) &&
         phaseAfterReply(reply, handsFree) == VoicePhase.Listening
+
+/**
+ * The phase a voice surface starts in. The wake overlay and the assist gesture open it with
+ * no tap, so it listens at once in either input mode; in-app voice mode rests where its mode
+ * does (hands-free listens, push-to-talk waits for the button).
+ *
+ * Arguments:
+ *     listenOnOpen: Whether this surface was opened by the wake word or an assist gesture.
+ *     handsFree: Whether the loop is in hands-free mode.
+ */
+internal fun openingPhase(
+    listenOnOpen: Boolean,
+    handsFree: Boolean,
+): VoicePhase = if (listenOnOpen || handsFree) VoicePhase.Listening else VoicePhase.Idle
+
+/**
+ * Whether the opening listen is a one-shot in push-to-talk: the mic opens hands-free once and
+ * closes after the follow-up silence window, so a popup nobody speaks to goes back to the button.
+ *
+ * Arguments:
+ *     listenOnOpen: Whether this surface was opened by the wake word or an assist gesture.
+ *     handsFree: Whether the loop is in hands-free mode.
+ */
+internal fun opensAsOneShotListen(
+    listenOnOpen: Boolean,
+    handsFree: Boolean,
+): Boolean = listenOnOpen && !handsFree
