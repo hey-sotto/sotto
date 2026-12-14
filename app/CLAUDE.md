@@ -149,10 +149,9 @@ Voice, wake word, overlay and spoken confirmation: read
   `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it).
 - Erase records an off for every toggle and cached tool until it syncs to the next paired Mac.
 - Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still
-  reports them granted, so an enabled one fails only at dispatch (`unavailable`). The Mac's
-  compose-time caps gate has no live caller.
-- **No phone number reaches the Mac from the phone.** A resolved number lives only in the arguments
-  the phone executes, the confirmation, and the card.
+  reports them granted, so an enabled one fails only at dispatch (`unavailable`).
+  The Mac's compose-time caps gate has no live caller.
+- **No phone number reaches the Mac from the phone.** A resolved number lives only in the executed arguments, the confirmation and the card.
 - **`SEND_SMS` only while sotto holds the Assistant role** (Play policy, every build). The SMS row
   cannot be enabled and never requests the permission otherwise (`ToolsListViewModel.canEnable`), and
   `SmsToolExecutor` refuses in `prepare` and `execute` with `unavailable` (`assistant_role_required`),

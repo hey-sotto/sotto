@@ -55,7 +55,7 @@ private const val CONTACTS = RecipientResolver.READ_CONTACTS_PERMISSION
  */
 @Stable
 internal class ContactsAccessPromptState(
-    private val context: Context,
+    private val device: ContactsAccessDevice,
     private val store: BlockedGrantStore,
 ) {
     /** Null when there is nothing to say; otherwise whether only settings can grant it now. */
@@ -77,7 +77,7 @@ internal class ContactsAccessPromptState(
         if (ContactsAccessRequests.takePending()) onNeeded()
     }
 
-    fun granted(): Boolean = ContextCompat.checkSelfPermission(context, CONTACTS) == PackageManager.PERMISSION_GRANTED
+    private fun granted(): Boolean = device.granted()
 
     /** Handle a lookup that was refused for want of contacts access. */
     fun onNeeded() {
@@ -92,14 +92,15 @@ internal class ContactsAccessPromptState(
     /** Handle the system dialog's answer. */
     fun onResult(allowed: Boolean) {
         asking = false
+        // A request raised while the dialog was up was answered by it.
+        ContactsAccessRequests.takePending()
         if (allowed) {
             blocked = null
             store.save(store.load() - Capability.CONTACTS)
-            ToolLoop.getInstance(context.applicationContext).notifyCapabilitiesChanged()
+            device.onAllowed()
             return
         }
-        val activity = context.findActivity()
-        val noDialogLeft = activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, CONTACTS)
+        val noDialogLeft = device.noDialogLeft()
         if (noDialogLeft) store.save(store.load() + Capability.CONTACTS)
         blocked = noDialogLeft
     }
@@ -108,7 +109,35 @@ internal class ContactsAccessPromptState(
         blocked = null
     }
 
-    fun openSettings() {
+    fun openSettings() = device.openSettings()
+}
+
+/** What the prompt needs from the phone: the grant, the system's answer, and the settings page. */
+internal interface ContactsAccessDevice {
+    /** Whether `READ_CONTACTS` is held now. */
+    fun granted(): Boolean
+
+    /** Whether the system will no longer show its dialog (after a denial). */
+    fun noDialogLeft(): Boolean
+
+    /** Tell the tool loop the grant moved. */
+    fun onAllowed()
+
+    /** Open the app's system settings page. */
+    fun openSettings()
+}
+
+private class AndroidContactsAccessDevice(private val context: Context) : ContactsAccessDevice {
+    override fun granted() = ContextCompat.checkSelfPermission(context, CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+    override fun noDialogLeft(): Boolean {
+        val activity = context.findActivity()
+        return activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, CONTACTS)
+    }
+
+    override fun onAllowed() = ToolLoop.getInstance(context.applicationContext).notifyCapabilitiesChanged()
+
+    override fun openSettings() {
         val intent =
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -121,7 +150,10 @@ internal fun rememberContactsAccessPrompt(): ContactsAccessPromptState {
     val context = LocalContext.current
     val state =
         remember(context) {
-            ContactsAccessPromptState(context, BlockedGrantStore.forContext(context.applicationContext))
+            ContactsAccessPromptState(
+                AndroidContactsAccessDevice(context),
+                BlockedGrantStore.forContext(context.applicationContext),
+            )
         }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), state::onResult)
     state.launch = { launcher.launch(CONTACTS) }
