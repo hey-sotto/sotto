@@ -817,3 +817,19 @@ async def test_caps_reanchor_job_sends_nothing_while_no_phone_has_reported(
     monkeypatch.setattr(main, "_caps_report", lambda _peer: None)
     await main._run_caps_warm()
     assert recorder.systems == []
+
+
+async def test_a_timed_out_caps_reanchor_is_not_recorded_as_anchored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Slow(_Recorder):
+        async def stream(self, request: object):
+            await asyncio.sleep(10)
+            yield  # pragma: no cover
+
+    monkeypatch.setattr(main, "get_model_client", lambda: _Slow())
+    monkeypatch.setattr(main, "selected_model", lambda: "tag")
+    monkeypatch.setattr(main, "_ANCHOR_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(main, "_caps_report", lambda _peer: (set(), False))
+    await main._run_caps_warm()
+    assert main._anchored_warm_key is None

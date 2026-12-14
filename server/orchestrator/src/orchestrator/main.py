@@ -498,10 +498,11 @@ async def _run_caps_warm() -> None:
         return
     lease = model_usage.acquire(tag)
     try:
-        await anchor_chat_prompt(client, tag, ctx)  # type: ignore[arg-type]
+        finished = await anchor_chat_prompt(client, tag, ctx)  # type: ignore[arg-type]
     finally:
         lease.release()
-    _remember_anchored(key, tag)
+    if finished:
+        _remember_anchored(key, tag)
 
 
 def _remember_anchored(key: str, tag: str) -> None:
@@ -646,7 +647,7 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
     )
 
 
-async def anchor_chat_prompt(client: ModelClient, tag: str, ctx: TurnContext) -> None:
+async def anchor_chat_prompt(client: ModelClient, tag: str, ctx: TurnContext) -> bool:
     """Anchor the prompt cache for one chat's context (agent-loop.md section 7.5).
 
     The same anchor the startup pin and a switch send
@@ -659,6 +660,9 @@ async def anchor_chat_prompt(client: ModelClient, tag: str, ctx: TurnContext) ->
         client: The model client to send the anchor through.
         tag: The model to anchor, the one in use.
         ctx: The chat's turn context, from :func:`warm_context`.
+
+    Returns:
+        True when the anchor finished, False when it timed out.
     """
     started = time.monotonic()
     try:
@@ -670,8 +674,9 @@ async def anchor_chat_prompt(client: ModelClient, tag: str, ctx: TurnContext) ->
             tag,
             _ANCHOR_TIMEOUT_S,
         )
-        return
+        return False
     logger.info("warmed a project prompt on %s in %.1f s", tag, time.monotonic() - started)
+    return True
 
 
 def submit_chat_warm(chat_id: str) -> str | None:
