@@ -227,6 +227,7 @@ def test_response_maps_http_errors(
         ("ERROR: Invalid API Key", _AccessDenied),
         ("ERROR: Unauthorised", _AccessDenied),
         ("ERROR: Daily credit limit reached", _AccessDenied),
+        ("ERROR: Rate limit exceeded for API key", _TooManyRequests),
         ("ERROR: something new", _ApiException),
     ],
 )

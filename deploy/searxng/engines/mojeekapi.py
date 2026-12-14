@@ -97,7 +97,8 @@ def _classify(status_code: int, message: str) -> Exception | None:
         word in lowered for word in ("key", "auth", "denied", "forbidden", "credit", "payment")
     )
     # "Daily credit limit" is an exhausted account, not a transient rate limit.
-    if status_code == 429 or ("limit" in lowered and not denied):
+    out_of_credit = "credit" in lowered or "payment" in lowered
+    if status_code == 429 or ("limit" in lowered and not out_of_credit):
         return SearxEngineTooManyRequestsException(message="Mojeek API rate or daily limit reached")
     if denied:
         return SearxEngineAccessDeniedException(message="Mojeek API key rejected or out of credit")
