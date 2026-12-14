@@ -551,7 +551,7 @@ async def test_searxng_unkeyed_mojeek_engine_reads_as_blocked() -> None:
     """A keyless mojeekapi engine is listed unresponsive, so search is unavailable."""
     payload = {
         "results": [],
-        "unresponsive_engines": [["mojeekapi", "searx.exceptions.SearxEngineAPIException"]],
+        "unresponsive_engines": [["mojeekapi", "server API error"]],
     }
     with pytest.raises(SearchBlockedError):
         await _searxng(payload)
@@ -568,5 +568,14 @@ async def test_searxng_hits_survive_some_unresponsive_engines() -> None:
     payload = {
         "results": [{"title": "t", "url": "https://a.example", "content": "c"}],
         "unresponsive_engines": [["brave", "too many requests"]],
+    }
+    assert len(await _searxng(payload)) == 1
+
+
+async def test_searxng_hits_survive_an_unkeyed_mojeek_engine() -> None:
+    """With no Mojeek key, Wikipedia hits still come back beside the unresponsive engine."""
+    payload = {
+        "results": [{"title": "t", "url": "https://a.example", "content": "c"}],
+        "unresponsive_engines": [["mojeekapi", "server API error"]],
     }
     assert len(await _searxng(payload)) == 1

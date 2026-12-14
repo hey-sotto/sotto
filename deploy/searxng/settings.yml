@@ -8,8 +8,8 @@
 # so it is not a public instance and has no bot limiter.
 #
 # The Mojeek key is never written here. The engine reads MOJEEK_API_KEY from the
-# environment (searxng.env). With no key the engine
-# stays registered and reports itself unresponsive, so search reads as unavailable.
+# environment (searxng.env). With no key the engine stays registered and reports
+# itself unresponsive, so search reads as unavailable.
 use_default_settings:
   engines:
     keep_only:
