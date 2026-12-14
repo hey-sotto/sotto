@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,18 +23,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,16 +47,24 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -123,6 +131,7 @@ fun ConversationScreen(
     val enterVoiceMode = rememberMicPermissionGate(session.start)
     WakeWordHandoff(session.dictation, voiceModeActive = !session.active, onWake = enterVoiceMode)
     AssistHandoff(voiceModeActive = !session.active, onVoiceAssist = enterVoiceMode)
+    val contactsPrompt = rememberContactsAccessPrompt()
     val zoom = rememberChatTextZoom()
     CompositionLocalProvider(LocalChatTextScale provides zoom.scale) {
         Box(modifier = modifier.fillMaxSize()) {
@@ -145,6 +154,7 @@ fun ConversationScreen(
                         onEnterVoiceMode = enterVoiceMode,
                         showConfirmationCard = session.active,
                         showActionError = !drawer.showing,
+                        banner = { ContactsAccessBanner(contactsPrompt) },
                         // Pad by the scaffold insets, mark them consumed, then imePadding adds only
                         // the keyboard above them, so the composer sits flush above the keyboard
                         // without double-counting the navigation bar.
@@ -265,6 +275,7 @@ fun ConversationContent(
     modifier: Modifier = Modifier,
     showConfirmationCard: Boolean = true,
     showActionError: Boolean = true,
+    banner: @Composable () -> Unit = {},
 ) {
     // A tap outside the text field and keyboard dismisses the keyboard, the usual pattern.
     val focusManager = LocalFocusManager.current
@@ -305,6 +316,7 @@ fun ConversationContent(
                 onDismiss = { onIntent(ConversationIntent.DismissActionError) },
             )
         }
+        banner()
         // A high-risk tool asked for in a typed turn waits on its card, just above the composer.
         // The card reads the process-wide tool loop, not this screen's state: the background
         // tool loop is what suspends on the tap.
@@ -329,12 +341,64 @@ private fun MessageList(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    // Bottom-align the transcript so short conversations sit just above the composer (a
-    // reverse layout clustered them at the top, far from the composer). Scroll to the newest
-    // on a new turn; a streaming reply grows in place without a per-token scroll, so the list
-    // is not jumpy.
+    val thresholdPx = with(LocalDensity.current) { ChatScrollFollow.THRESHOLD_DP.dp.roundToPx() }
+    // Bottom-align the transcript so short conversations sit just above the composer. The list
+    // follows the newest text while the reader is at (or near) the bottom, and stops following
+    // once they scroll up to read; sending, or coming back to the bottom, follows again.
+    var following by remember { mutableStateOf(true) }
+    val followState by rememberUpdatedState(following)
+    val userScroll =
+        remember(listState, thresholdPx) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    // Dragging down moves earlier text into view: the reader is leaving the bottom.
+                    if (source == NestedScrollSource.UserInput && available.y > 0f) following = false
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    if (source == NestedScrollSource.UserInput) {
+                        following = ChatScrollFollow.followsAfterUserScroll(listState.bottomGap(), thresholdPx)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPostFling(
+                    consumed: Velocity,
+                    available: Velocity,
+                ): Velocity {
+                    following = ChatScrollFollow.followsAfterUserScroll(listState.bottomGap(), thresholdPx)
+                    return Velocity.Zero
+                }
+            }
+        }
+    var previousSize by remember { mutableIntStateOf(0) }
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+        if (messages.isNotEmpty()) {
+            following =
+                ChatScrollFollow.followsAfterMessagesChanged(
+                    previousSize = previousSize,
+                    size = messages.size,
+                    lastIsUser = messages.last().role == Role.User,
+                    following = following,
+                )
+            if (following) listState.animateScrollToItem(messages.lastIndex)
+        }
+        previousSize = messages.size
+    }
+    // Any growth at the bottom (streamed text, the activity header opening, the keyboard
+    // shrinking the viewport) shows up as a gap below the last item; close it while following.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.bottomGap() }.collect { gap ->
+            if (followState && gap in 1 until Int.MAX_VALUE) listState.scrollBy(gap.toFloat())
+        }
     }
     // Animate a freshly sent user message once (it rises out of the composer), without
     // replaying when older messages scroll back into view.
@@ -344,7 +408,7 @@ private fun MessageList(
     LaunchedEffect(animateIndex) { if (animateIndex >= 0) animatedThrough = animateIndex }
     LazyColumn(
         state = listState,
-        modifier = modifier,
+        modifier = modifier.nestedScroll(userScroll),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
     ) {
@@ -352,6 +416,18 @@ private fun MessageList(
             MessageBubble(message = messages[index], index = index, animateEntry = index == animateIndex)
         }
     }
+}
+
+/** Pixels of the newest item hidden below the viewport (see [ChatScrollFollow.gap]). */
+private fun LazyListState.bottomGap(): Int {
+    val info = layoutInfo
+    val last = info.visibleItemsInfo.lastOrNull() ?: return 0
+    return ChatScrollFollow.gap(
+        lastIndex = info.totalItemsCount - 1,
+        lastVisibleIndex = last.index,
+        lastItemEnd = last.offset + last.size,
+        viewportEnd = info.viewportEndOffset - info.afterContentPadding,
+    )
 }
 
 @Composable
@@ -441,52 +517,6 @@ private fun UserBubble(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun Composer(
-    state: ConversationUiState,
-    voice: VoiceControls,
-    onEnterVoiceMode: () -> Unit,
-    onIntent: (ConversationIntent) -> Unit,
-) {
-    // While dictating, the whole composer becomes the cancel / waveform / confirm row.
-    if (voice.isListening) {
-        DictationBar(voice)
-        return
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
-            value = state.input,
-            onValueChange = { onIntent(ConversationIntent.InputChanged(it)) },
-            modifier = Modifier.weight(1f),
-            placeholder = { Text(text = "Message sotto") },
-            shape = RoundedCornerShape(24.dp),
-            maxLines = 5,
-        )
-        ThinkToggle(
-            on = state.thinkNext,
-            enabled = state.canThink,
-            onClick = { onIntent(ConversationIntent.ToggleThink) },
-        )
-        MicButton(voice)
-        // Empty draft: offer voice mode (like Claude); with text, a round Send matching the mic.
-        if (state.canSend) {
-            RoundIconButton(
-                icon = Icons.AutoMirrored.Filled.Send,
-                description = "Send",
-                container = MaterialTheme.colorScheme.primary,
-                content = MaterialTheme.colorScheme.onPrimary,
-                onClick = { onIntent(ConversationIntent.Send()) },
-            )
-        } else {
-            VoiceModeButton(onClick = onEnterVoiceMode)
         }
     }
 }

@@ -124,6 +124,7 @@ fun ToolsScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            ContactsCard(list, onAllow = { allow(list.contactsAllowAction(), permissionLauncher, context) })
             ShizukuCard(viewModel)
             CatalogNotice(list, onRetry = listViewModel::refresh)
             for (group in list.groups) {

@@ -1,9 +1,7 @@
 # Android app guide
 
-`app/` is the sotto phone client (Kotlin, Jetpack Compose, Material 3): the microphone and the
-hands. It claims the assistant role, captures and plays audio, and runs tool calls as device
-actions. The root `CLAUDE.md` still applies. Code lives under
-`app/src/main/java/com/doyledit/sotto/`.
+`app/` is the sotto phone client (Kotlin, Jetpack Compose, Material 3): the microphone and the hands. It claims the assistant role, captures and plays audio, and runs tool calls as device
+actions. The root `CLAUDE.md` still applies. Code lives under `app/src/main/java/com/doyledit/sotto/`.
 
 ## Conventions
 
@@ -37,14 +35,12 @@ actions. The root `CLAUDE.md` still applies. Code lives under
 ## Voice
 
 Voice, wake word, overlay and spoken confirmation: read
-`app/app/src/main/java/com/doyledit/sotto/voice/CLAUDE.md` before touching `voice/`, `ui/voice/`,
-`assist/`, `WakeWordService.kt`, `WakeWordReArmReceiver.kt`, or the confirmation path.
+`app/app/src/main/java/com/doyledit/sotto/voice/CLAUDE.md` before touching `voice/`, `ui/voice/`, `assist/`, `WakeWordService.kt`, `WakeWordReArmReceiver.kt`, or the confirmation path.
 
 ## Transport, pairing, link status
 
 - An unpaired phone has no dial target: `UnpairedChatCompletionsClient` fails the turn with "pair
-  in Settings". Chat clients resolve the peer per turn (`PairingAware*`) because the conversation
-  ViewModel outlives the trip to the pairing screen. There is no dev peer and no seeded trust.
+  in Settings". Chat clients resolve the peer per turn (`PairingAware*`) because the conversation ViewModel outlives the trip to the pairing screen. There is no dev peer and no seeded trust.
 - Unpair calls the sidecar's `trust.revoke`, it does not delete `trust.json`: the sidecar holds that
   file in memory and rewrites it whole on the next pairing, which would resurrect the old Mac.
 - Pairing (`ui/pairing/`): after "yes" the phase is WaitingForPeer until `pair.confirm` returns. Back
@@ -74,6 +70,9 @@ Voice, wake word, overlay and spoken confirmation: read
 - Only the wake overlay's `ConversationViewModel` (`transportFactory(appContext, origin =
   ChatOrigin.WAKE)`) sends `X-Sotto-Origin: wake`. Each wake is a new hidden chat; the session's
   follow-ups share it. The phone still resends its whole transcript as `messages`.
+- `MessageList` follows a streaming reply while the reader is near the bottom (`ChatScrollFollow`); a
+  user scroll up stops it, sending resumes it. `Composer` is one pill: `ComposerLayout.of` expands it
+  (full-width field; Think harder, mic, Send below) on text, focus or Think on, in one `TextField` slot.
 
 ### Activity
 
@@ -89,8 +88,8 @@ Voice, wake word, overlay and spoken confirmation: read
 - The settled header groups steps by kind (and `tool` for a tool call) in first-seen order: "Thought 6 times, searched
   the web 9 times", a lone step keeping its own label, plus the quiet "N failed". A `thinking` row shows its time only
   in the Mac's label ("Thought for 7s"), never in the elapsed column. Every row reserves the chevron width.
-- No Compose test rule exists, so the logic lives in `ActivityText.kt` and `ActivityGroups.kt`, and the TalkBack and visual check is manual.
-  Labels are never logged.
+- No Compose test rule exists: logic lives in `ActivityText.kt`, `ActivityGroups.kt`, `ComposerLayout` and
+  `ChatScrollFollow` (pure, tested); the TalkBack and visual check is manual. Labels are never logged.
 - The "Think harder" toggle (`ThinkToggle.kt`, label "Think", spoken "Think harder") is armed per message and
   cleared by new chat, chat select, going offline and any send; a voice send consumes it without using it. It never
   reaches voice, the overlay or the outbox.
@@ -118,8 +117,7 @@ Voice, wake word, overlay and spoken confirmation: read
 ## Model picker
 
 - `ModelPickerBadge` shows the tag the Mac confirmed or last served. A switch is not optimistic: the
-  badge moves when the Mac confirms. Open gap: a model pull is collected in the picker's
-  `viewModelScope`, so a killed process drops it with no notification (a foreground service fixes it).
+  badge moves when the Mac confirms. Open gap: a model pull is collected in the picker's `viewModelScope`, so a killed process drops it with no notification (a foreground service fixes it).
 
 ## Tools
 
@@ -150,8 +148,7 @@ Voice, wake word, overlay and spoken confirmation: read
 - Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still
   reports them granted, so an enabled one fails only at dispatch (`unavailable`). The Mac's
   compose-time caps gate has no live caller.
-- **No phone number reaches the Mac from the phone.** A resolved number lives only in the arguments
-  the phone executes, the confirmation, and the card.
+- **No phone number reaches the Mac from the phone.** A resolved number lives only in the arguments the phone executes, the confirmation, and the card.
 - **`SEND_SMS` only while sotto holds the Assistant role** (Play policy, every build). The SMS row
   cannot be enabled and never requests the permission otherwise (`ToolsListViewModel.canEnable`), and
   `SmsToolExecutor` refuses in `prepare` and `execute` with `unavailable` (`assistant_role_required`),
@@ -193,6 +190,11 @@ Voice, wake word, overlay and spoken confirmation: read
   masks numbers typed into display names or echoed by platform errors to `[number]`.
 - Resolution runs in `DeviceToolExecutor.prepare`, before the confirmation card, so an ambiguous or
   unknown name is refused with no card and `ConfirmationRequest.recipient` names the real number.
+- `READ_CONTACTS` is asked at the point of use: a name lookup without it raises the data-free
+  `ContactsAccessRequests` (kept pending until a screen is in front), and `ConversationScreen` shows the
+  dialog, or a banner when the system will not ask again (`ContactsAccess.step`). The Tools screen has a
+  standing Contacts card. A GrapheneOS Contact Scopes grant reads as granted and shares some contacts: an
+  unshared name is `bad_arguments` and the message says so.
 
 ## Sync mirror (phone half, sync.md)
 
@@ -201,8 +203,7 @@ Voice, wake word, overlay and spoken confirmation: read
   and the `SyncEngine` reconnect loop run by `ToolLoopService`. `SyncProjectsClient` and
   `SyncToolPolicyWriteThrough` read and write the mirror.
 - `SyncProjectsClient.history` is always empty: a transcript belongs to one chat and comes from
-  `ChatManager.select`, never from a merge of a bucket's chats. A launch is unbound and shows an
-  empty conversation. Do not rebuild a bucket transcript from mirror messages.
+  `ChatManager.select`, never from a merge of a bucket's chats. A launch is unbound and shows an empty conversation. Do not rebuild a bucket transcript from mirror messages.
 - Push rules: chunks of at most 500 changes, the next chunk only after the previous `push_ack`, accept
   only the ack for the push in flight, and a `stale` winner moves the cursor only when its seq is
   `cursor + 1` (sync.md 5.6), so it never jumps past a live change in flight.
@@ -291,8 +292,7 @@ Voice, wake word, overlay and spoken confirmation: read
 ## Play bundle
 
 - A bundle task (`:app:bundleRelease`) moves `stt-en`, `tts-en`, `punct-en`, `case-en` into the
-  install-time asset pack `:modelpack` (Play caps the base module at 500 MB; the models are 620 MB).
-  An APK build keeps them in base assets. `-Psotto.modelAssetPack=false` opts out. Not yet device-tested.
+  install-time asset pack `:modelpack` (Play caps the base module at 500 MB; the models are 620 MB). An APK build keeps them in base assets. `-Psotto.modelAssetPack=false` opts out. Not yet device-tested.
   `settings.gradle.kts` sniffs the task names, and a `gradle.taskGraph.whenReady` guard in `app/build.gradle.kts`
   fails the build on the real graph when the pack is on with any AGP `assemble<Variant>`/`package<Variant>` task, or off with
   any `bundle<Variant>` task (`assembleRelease bundleRelease` together, `bR`). Build the two separately.
