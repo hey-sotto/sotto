@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.9] - 2026-12-14
+
+### Changed
+
+- fix: start listening when the wake popup opens and keep its settings from crashing (#93) (@doyled-it)
+
 ## [0.46.8] - 2026-12-14
 
 ### Changed
