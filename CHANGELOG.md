@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.6] - 2026-12-14
+
+### Changed
+
+- fix: say when a step did not happen and match the header icon to its line (#89) (@doyled-it)
+
 ## [0.46.5] - 2026-12-13
 
 ### Changed
