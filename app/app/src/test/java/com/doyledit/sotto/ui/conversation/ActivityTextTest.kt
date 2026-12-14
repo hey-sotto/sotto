@@ -218,4 +218,50 @@ class ActivityTextTest {
         assertEquals("Searched the web 3 times", headerLine(items, live = false))
         assertEquals("2 failed", settledSuffix(items))
     }
+
+    private fun assertGlyph(
+        expected: HeaderGlyph,
+        items: List<ActivityItem>,
+        live: Boolean,
+        failed: Boolean,
+    ) = assertEquals(expected, headerIconFor(items, live, failed))
+
+    @Test
+    fun headerIconIsNeutralWorkingBeforeAnyStep() {
+        assertGlyph(HeaderGlyph(ActivityIcon.Working), emptyList(), live = true, failed = false)
+        assertGlyph(HeaderGlyph(ActivityIcon.Working), listOf(served), live = true, failed = false)
+    }
+
+    @Test
+    fun liveHeaderIconIsTheIconOfTheStepItNames() {
+        val running = item("tool_1_0", "Searching the web", ActivityState.Running)
+        assertGlyph(HeaderGlyph(ActivityIcon.Tool), listOf(notes, running), live = true, failed = false)
+        assertGlyph(HeaderGlyph(ActivityIcon.Context), listOf(running, notes), live = true, failed = false)
+        val thinking = item("think_0", "Thinking", ActivityState.Running, ActivityKind.Thinking)
+        assertGlyph(HeaderGlyph(ActivityIcon.Thinking), listOf(thinking), live = true, failed = false)
+    }
+
+    @Test
+    fun settledHeaderIconIsTheFirstGroupsIcon() {
+        val thinking = item("think_0", "Thought for 2s", kind = ActivityKind.Thinking)
+        assertGlyph(HeaderGlyph(ActivityIcon.Tool), listOf(search, thinking, notes), live = false, failed = false)
+        assertGlyph(HeaderGlyph(ActivityIcon.Thinking), listOf(thinking, search, served), live = false, failed = false)
+    }
+
+    @Test
+    fun settledHeaderWithOnlyTheServedLineWearsTheServedCheck() {
+        assertGlyph(HeaderGlyph(ActivityIcon.Served), listOf(served), live = false, failed = false)
+    }
+
+    @Test
+    fun didNotFinishWearsTheFailedStyle() {
+        assertGlyph(HeaderGlyph(ActivityIcon.Neutral, failed = true), emptyList(), live = false, failed = true)
+        assertGlyph(HeaderGlyph(ActivityIcon.Neutral, failed = true), listOf(served), live = false, failed = true)
+    }
+
+    @Test
+    fun aSkippedFirstStepKeepsTheRingIcon() {
+        val declined = item("tool_1_0", "Didn't send a text", ActivityState.Skipped)
+        assertGlyph(HeaderGlyph(ActivityIcon.Neutral), listOf(declined), live = false, failed = false)
+    }
 }

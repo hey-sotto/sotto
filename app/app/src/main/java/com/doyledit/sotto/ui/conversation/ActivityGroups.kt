@@ -55,3 +55,35 @@ internal fun displayLine(
 ): String =
     headerLine(items, live)
         .ifEmpty { if (failed && !live) FAILED_LINE else servedLine(items).orEmpty() }
+
+/**
+ * The header's glyph: an [icon] and whether it wears the failed style (the error tint the rows
+ * use for a failed step).
+ */
+internal data class HeaderGlyph(
+    val icon: ActivityIcon,
+    val failed: Boolean = false,
+)
+
+/**
+ * The header glyph that matches the line [displayLine] shows. A live turn shows [ActivityIcon.Working]
+ * until the first step, then the icon of the latest step (the one the line names). A settled turn
+ * shows the icon of the first step, the first group in the summary line. With only the served line it
+ * is the served row's check. A [failed] turn with no step is "Did not finish", in the failed style.
+ */
+internal fun headerIconFor(
+    items: List<ActivityItem>,
+    live: Boolean,
+    failed: Boolean,
+): HeaderGlyph {
+    val steps = items.filterNot { it.kind == ActivityKind.Served || it.id == ActivityItem.SERVED_ID }
+    val named = if (live) steps.lastOrNull() else steps.firstOrNull()
+    val served = items.lastOrNull { it !in steps }
+    return when {
+        named != null -> HeaderGlyph(iconFor(named))
+        live -> HeaderGlyph(ActivityIcon.Working)
+        failed -> HeaderGlyph(ActivityIcon.Neutral, failed = true)
+        served != null -> HeaderGlyph(iconFor(served))
+        else -> HeaderGlyph(ActivityIcon.Working)
+    }
+}

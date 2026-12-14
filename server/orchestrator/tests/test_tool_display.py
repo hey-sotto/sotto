@@ -113,6 +113,45 @@ def test_unknown_tool_gets_generic_label() -> None:
     assert done.label == "Used `mystery`"
 
 
+def test_failed_step_says_it_could_not_happen() -> None:
+    failed = ToolResult(status="error", error={"code": "x", "message": "m"})
+    assert (
+        display_for(_call("set_timer", duration_seconds=300), failed).label
+        == "Couldn't set a timer for 5 minutes"
+    )
+    out = display_for(_call("send_sms", to="Mom"), ToolResult(status="timeout"))
+    assert out.label == "Couldn't send a text to Mom"
+    assert out.summary == "Timed out"
+    denied = ToolResult(status="denied")
+    assert display_for(_call("send_sms", to="Mom"), denied).label == "Couldn't send a text to Mom"
+
+
+def test_declined_step_says_it_did_not_happen() -> None:
+    declined = ToolResult(status="denied", decision="denied")
+    out = display_for(_call("send_sms", to="Mom"), declined)
+    assert out.label == "Didn't send a text to Mom"
+    assert out.summary == "Declined"
+
+
+def test_unknown_tool_failed_and_declined_labels() -> None:
+    failed = ToolResult(status="error")
+    declined = ToolResult(status="denied", decision="denied")
+    assert display_for(_call("mystery"), failed).label == "Couldn't use `mystery`"
+    assert display_for(_call("mystery"), declined).label == "Didn't use `mystery`"
+
+
+def test_blocked_web_search_says_it_could_not_search() -> None:
+    blocked = ToolResult(status="unavailable", error={"code": "search_blocked", "message": "m"})
+    out = display_for(_call("web_search", query="latest iroh release version"), blocked)
+    assert out.label == "Couldn't search the web for latest iroh release version"
+    assert out.summary == "Search engines did not answer"
+
+
+def test_failed_label_never_carries_a_number() -> None:
+    out = display_for(_call("send_sms", to="6195550100"), ToolResult(status="error"))
+    assert out.label == "Couldn't send a text to a contact"
+
+
 def test_generic_label_is_clamped() -> None:
     assert len(display_for(_call("m" * 300), None).label) <= 80
 
@@ -181,6 +220,7 @@ def _raise(call: ToolCall, result: ToolResult | None) -> ToolLabels:
     [
         (None, "Using `set_timer`", None),
         (ToolResult(status="ok", output={"x": 1}), "Used `set_timer`", None),
+        (ToolResult(status="timeout"), "Couldn't use `set_timer`", "Timed out"),
     ],
 )
 def test_display_function_failure_falls_back_to_generic(

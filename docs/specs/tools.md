@@ -128,8 +128,11 @@ builds the text of its activity item: `ToolLabels(label, summary, detail)`. It i
 entry point. It falls back to a generic label (`Used \`tool_name\``, `Using \`tool_name\`` while
 running) for a tool with no function or a function that raises, and always clamps the label to 80
 characters, the summary to 80 and the detail to 4000. Labels are plain text: present tense while
-running, past tense once `ok`, and a neutral imperative (`Send a text to Mum`) for any other
-outcome, with the summary carrying `Declined`, `Failed`, `Timed out` or `Not available`.
+running, past tense once `ok`, and, for any other outcome, `Couldn't` plus the lowercased imperative (`Couldn't send a text to
+Mum`), or `Didn't` plus it (`Didn't send a text to Mum`) when the user declined. The generic label
+reads `Couldn't use \`tool_name\`` or `Didn't use \`tool_name\``. The summary carries the reason:
+`Declined`, `Failed`, `Timed out` or `Not available`. Display functions return the bare imperative;
+`display_for` adds the prefix.
 `item_state_for` maps `ok` to `done`, a `denied` result whose `decision` is `denied` to `skipped`,
 and every other status to `failed`.
 
