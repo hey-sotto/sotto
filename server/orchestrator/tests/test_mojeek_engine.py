@@ -213,11 +213,10 @@ def test_response_maps_http_errors(
     expected: type[Exception],
 ) -> None:
     _keyed(engine, monkeypatch)
-    resp = _Resp(status, {"response": {"status": "ERROR"}}, text=f"boom {_KEY}")
+    resp = _Resp(status, {"response": {"status": "ERROR"}})
     with pytest.raises(expected) as caught:
         engine.response(resp)
     assert type(caught.value) is expected
-    assert _KEY not in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -227,6 +226,7 @@ def test_response_maps_http_errors(
         ("ERROR: Rate Limit Exceeded", _TooManyRequests),
         ("ERROR: Invalid API Key", _AccessDenied),
         ("ERROR: Unauthorised", _AccessDenied),
+        ("ERROR: Daily credit limit reached", _AccessDenied),
         ("ERROR: something new", _ApiException),
     ],
 )

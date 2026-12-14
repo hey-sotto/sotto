@@ -93,11 +93,13 @@ def request(query: str, params: OnlineParams) -> None:
 def _classify(status_code: int, message: str) -> Exception | None:
     """Return the SearXNG exception for an error, or ``None`` when the call succeeded."""
     lowered = message.lower()
-    if status_code == 429 or "limit" in lowered:
-        return SearxEngineTooManyRequestsException(message="Mojeek API rate or daily limit reached")
-    if status_code in (401, 402, 403) or any(
+    denied = status_code in (401, 402, 403) or any(
         word in lowered for word in ("key", "auth", "denied", "forbidden", "credit", "payment")
-    ):
+    )
+    # "Daily credit limit" is an exhausted account, not a transient rate limit.
+    if status_code == 429 or ("limit" in lowered and not denied):
+        return SearxEngineTooManyRequestsException(message="Mojeek API rate or daily limit reached")
+    if denied:
         return SearxEngineAccessDeniedException(message="Mojeek API key rejected or out of credit")
     if status_code >= 400 or message.upper() != "OK":
         return SearxEngineAPIException("Mojeek API error")
