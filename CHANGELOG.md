@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.8] - 2026-12-14
+
+### Changed
+
+- docs(roadmap): record the device-check fixes and Mojeek search (Version 21) (#91) (@doyled-it)
+
 ## [0.46.7] - 2026-12-14
 
 ### Changed
