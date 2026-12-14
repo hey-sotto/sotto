@@ -460,7 +460,55 @@ def _run_caps_reanchor() -> None:
     if _store_locked():
         _anchor_after_unlock = (client, tag)
         return
-    models_rest.schedule_anchor(tag, client, anchor_prompt_cache)  # type: ignore[arg-type]
+    # A queued job, not a scheduled anchor: a live turn cancels it at once and it
+    # reruns after the turn, so a phone reconnecting never makes its owner's first
+    # turn wait behind cache warming.
+    background_work.submit(CAPS_REANCHOR_KEY, _run_caps_warm)
+
+
+# Background work key of the re-anchor after the sole phone's gated tools settle.
+CAPS_REANCHOR_KEY = "caps-reanchor"
+
+# The warm key (:func:`warm_key`) of the default project's prompt as last sent in full,
+# by the startup anchor or the settled re-anchor; None before any, or after a switch
+# or an unlock puts it in doubt. A flap that ends where it began renders this prompt
+# again, which the runner still holds, so the re-anchor sends nothing.
+_anchored_warm_key: str | None = None
+
+
+async def _run_caps_warm() -> None:
+    """Anchor the default project's prompt again, unless it was the last one anchored.
+
+    Runs on the background work queue, so a live turn cancels it at any ``await`` and
+    it runs again once the model is free (agent-loop.md 7.5). The key is only recorded
+    after the anchor finishes, so a cancelled run is sent again.
+    """
+    client = get_model_client()
+    if not hasattr(client, "stream"):
+        return
+    if _caps_report(None) is None:
+        # No phone reported (it dropped, or reconnected and has not yet): a prompt
+        # rendered without one is no phone's, and a cold read of it evicts the
+        # snapshot the phone's next turn resumes from.
+        return
+    ctx = await store_call(_anchor_context)
+    tag = selected_model()
+    key = _warm_key_for(ctx)
+    if key == _anchored_warm_key:
+        return
+    lease = model_usage.acquire(tag)
+    try:
+        await anchor_chat_prompt(client, tag, ctx)  # type: ignore[arg-type]
+    finally:
+        lease.release()
+    _remember_anchored(key, tag)
+
+
+def _remember_anchored(key: str, tag: str) -> None:
+    """Record ``key`` as the anchored prompt, if ``tag`` is still the model in use."""
+    global _anchored_warm_key
+    if selected_model() == tag:
+        _anchored_warm_key = key
 
 
 def _anchor_once_unlocked() -> None:
@@ -553,10 +601,11 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
         client: The model client that pinned ``tag``; skipped unless it can stream.
         tag: The model to anchor.
     """
-    global _anchor_after_unlock, _last_anchor
+    global _anchor_after_unlock, _last_anchor, _anchored_warm_key
     if not hasattr(client, "stream"):
         return
     _last_anchor = (client, tag)
+    _anchored_warm_key = None
     if selected_model() != tag:
         logger.info("skipped the prompt-cache anchor on %s: it is no longer the model in use", tag)
         return
@@ -589,6 +638,7 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
             exc_info=True,
         )
         return
+    _remember_anchored(_warm_key_for(_anchor_context()), tag)
     logger.info(
         "anchored the prompt cache on %s in %.1f s (its first read is cold by design)",
         tag,

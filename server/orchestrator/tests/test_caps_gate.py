@@ -454,6 +454,14 @@ async def test_gated_set_change_does_not_fire_with_two_phones_attached() -> None
         await channel.aclose()
 
 
+class _Jobs:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+
+    def __call__(self, key: str, job: object, **_kwargs: object) -> None:
+        self.calls.append((key, job))
+
+
 class _Scheduler:
     def __init__(self) -> None:
         self.calls: list[tuple[str, object, object]] = []
@@ -465,14 +473,17 @@ class _Scheduler:
 def test_reanchor_for_caps_schedules_the_anchor_on_the_model_in_use(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    scheduler = _Scheduler()
+    scheduler, jobs = _Scheduler(), _Jobs()
     client = object()
     monkeypatch.setattr(models_rest, "schedule_anchor", scheduler)
+    monkeypatch.setattr(main.background_work, "submit", jobs)
     monkeypatch.setattr(main, "_last_anchor", (client, "tag"))
     monkeypatch.setattr(main, "selected_model", lambda: "tag")
     monkeypatch.setattr(main, "_store_locked", lambda: False)
     main._run_caps_reanchor()
-    assert scheduler.calls == [("tag", client, main.anchor_prompt_cache)]
+    # A live turn must be able to cancel it: a queued job, never a scheduled anchor.
+    assert scheduler.calls == []
+    assert [key for key, _job in jobs.calls] == [main.CAPS_REANCHOR_KEY]
 
 
 @pytest.mark.parametrize("state", ["never_anchored", "model_switched", "locked"])
@@ -481,6 +492,8 @@ def test_reanchor_for_caps_stays_quiet_when_no_anchor_applies(
 ) -> None:
     scheduler = _Scheduler()
     monkeypatch.setattr(models_rest, "schedule_anchor", scheduler)
+    jobs = _Jobs()
+    monkeypatch.setattr(main.background_work, "submit", jobs)
     monkeypatch.setattr(
         main, "_last_anchor", None if state == "never_anchored" else (object(), "t")
     )
@@ -490,6 +503,7 @@ def test_reanchor_for_caps_stays_quiet_when_no_anchor_applies(
     monkeypatch.setattr(main, "_store_locked", lambda: state == "locked")
     main._run_caps_reanchor()
     assert scheduler.calls == []
+    assert jobs.calls == []
 
 
 async def test_anchor_prompt_cache_remembers_what_it_anchored(
@@ -634,20 +648,20 @@ class _Timers:
 def test_flapping_reports_debounce_to_one_settled_reanchor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    timers, scheduler = _Timers(), _Scheduler()
+    timers, jobs = _Timers(), _Jobs()
     client = object()
     monkeypatch.setattr(main, "_call_later", timers)
-    monkeypatch.setattr(models_rest, "schedule_anchor", scheduler)
+    monkeypatch.setattr(main.background_work, "submit", jobs)
     monkeypatch.setattr(main, "_last_anchor", (client, "tag"))
     monkeypatch.setattr(main, "selected_model", lambda: "tag")
     monkeypatch.setattr(main, "_store_locked", lambda: False)
     for _ in range(3):
         main._reanchor_for_caps()
-    assert scheduler.calls == []
+    assert jobs.calls == []
     (pending,) = timers.live()
     assert pending.delay == main._CAPS_SETTLE_S
     pending.callback()
-    assert scheduler.calls == [("tag", client, main.anchor_prompt_cache)]
+    assert [key for key, _job in jobs.calls] == [main.CAPS_REANCHOR_KEY]
 
 
 def test_a_reanchor_owed_while_locked_runs_after_unlock(
@@ -743,3 +757,63 @@ def test_isolation_b_starts_with_none() -> None:
     assert main._last_anchor is None
     assert main._anchor_after_unlock is None
     assert main._caps_reanchor_timer is None
+
+
+class _Recorder:
+    """A model client that records the system message of every request it streams."""
+
+    def __init__(self) -> None:
+        self.systems: list[str] = []
+
+    async def stream(self, request: object):
+        from orchestrator.model.types import Completed
+
+        self.systems.append(request.messages[0].content)  # type: ignore[attr-defined]
+        yield Completed(finish_reason="stop")
+
+
+async def test_caps_reanchor_job_skips_a_prompt_already_anchored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _Recorder()
+    monkeypatch.setattr(main, "get_model_client", lambda: recorder)
+    monkeypatch.setattr(main, "selected_model", lambda: "tag")
+    monkeypatch.setattr(main, "_anchored_warm_key", None)
+    monkeypatch.setattr(main, "_caps_report", lambda _peer: (set(), False))
+    await main._run_caps_warm()
+    first = len(recorder.systems)
+    assert first > 0
+    # A flap that ends where it began renders the same prompt: nothing to send.
+    await main._run_caps_warm()
+    assert len(recorder.systems) == first
+
+
+async def test_a_cancelled_caps_reanchor_job_is_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Slow(_Recorder):
+        async def stream(self, request: object):
+            await asyncio.sleep(10)
+            yield  # pragma: no cover
+
+    monkeypatch.setattr(main, "get_model_client", lambda: _Slow())
+    monkeypatch.setattr(main, "selected_model", lambda: "tag")
+    monkeypatch.setattr(main, "_anchored_warm_key", None)
+    monkeypatch.setattr(main, "_caps_report", lambda _peer: (set(), False))
+    task = asyncio.create_task(main._run_caps_warm())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert main._anchored_warm_key is None
+
+
+async def test_caps_reanchor_job_sends_nothing_while_no_phone_has_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _Recorder()
+    monkeypatch.setattr(main, "get_model_client", lambda: recorder)
+    monkeypatch.setattr(main, "selected_model", lambda: "tag")
+    monkeypatch.setattr(main, "_caps_report", lambda _peer: None)
+    await main._run_caps_warm()
+    assert recorder.systems == []
