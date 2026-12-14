@@ -763,6 +763,21 @@ async def run_agent_turn(
                         dispatched.append(outcome)
             next_index += 1
         messages.extend(item.message for item in dispatched)
+        if (
+            step == 0
+            and not text_parts
+            and dispatched
+            and all(_human_declined(item.result) for item in dispatched)
+        ):
+            # The owner declined every call of the turn's first round: nothing more to say,
+            # and no second model pass that could narrate or retry it. The stored reply
+            # tells later turns the action was not taken. A mixed round (another call ran),
+            # lead-in text that already claimed the action, or an earlier round whose
+            # results the owner never heard goes back to the model, which must report what
+            # really happened.
+            yield AssistantTextDelta(DECLINE_REPLY)
+            yield TurnCompleted("stop", usage)
+            return
         if step == 0 and not text_parts:
             reply = _template_turn_reply(ctx, calls, dispatched)
             if reply is not None:
@@ -777,6 +792,15 @@ async def run_agent_turn(
 
     # The model kept calling tools past the iteration budget; end the turn.
     yield TurnCompleted("length", usage)
+
+
+#: The whole reply to a declined confirmation (a Cancel tap or a spoken no).
+DECLINE_REPLY = "Okay."
+
+
+def _human_declined(result: ToolResult) -> bool:
+    """Whether the owner declined this call's confirmation (not a policy refusal)."""
+    return result.status == "denied" and result.decision == "denied"
 
 
 def _template_turn_reply(

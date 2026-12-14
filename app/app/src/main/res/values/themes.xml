@@ -6,4 +6,13 @@
     <style name="Theme.Sotto" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/sotto_canvas</item>
     </style>
+
+    <!-- The no-content permission screen the wake popup launches: it must show nothing but the
+         system dialog, over whatever app is behind the popup. -->
+    <style name="Theme.Sotto.Translucent" parent="Theme.Sotto">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

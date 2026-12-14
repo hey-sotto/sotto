@@ -299,6 +299,41 @@ class ToolConfirmationControllerTest {
         }
 
     @Test
+    fun aQuestionBeingAskedAloudIsPublishedAsAskingNotAsTheCard() =
+        runTest {
+            val controller = ToolConfirmationController()
+            val spoken = CompletableDeferred<Decision>()
+            controller.registerVoice(speaking { spoken.await() })
+
+            val pending = async { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            // The in-app card stays hidden while the owner is asked out loud; the wake popup
+            // reads `asking` to draw its own card with Send and Cancel beside the question.
+            assertNull(controller.state.value.pending)
+            assertEquals("call_1", controller.state.value.asking?.invocationId)
+
+            controller.onIntent(ToolConfirmationIntent.Deny("call_1"))
+            assertEquals(Decision.DENIED, pending.await())
+            assertNull(controller.state.value.asking)
+        }
+
+    @Test
+    fun aQuestionHandedBackMovesFromAskingToThePendingCard() =
+        runTest {
+            val controller = ToolConfirmationController()
+            controller.registerVoice(speaking { null })
+
+            val pending = async { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            assertEquals("call_1", controller.state.value.pending?.invocationId)
+            assertNull(controller.state.value.asking)
+            controller.onIntent(ToolConfirmationIntent.Deny("call_1"))
+            pending.await()
+        }
+
+    @Test
     fun firstDecisionWins() =
         runTest {
             val controller = ToolConfirmationController()

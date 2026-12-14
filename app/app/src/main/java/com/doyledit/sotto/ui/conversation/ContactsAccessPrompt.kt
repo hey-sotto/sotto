@@ -45,7 +45,7 @@ import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
 
-private const val CONTACTS = RecipientResolver.READ_CONTACTS_PERMISSION
+internal const val CONTACTS = RecipientResolver.READ_CONTACTS_PERMISSION
 
 /**
  * Asks for contacts at the point of use. A turn that named a contact the phone could not look up
@@ -64,6 +64,9 @@ internal class ContactsAccessPromptState(
 
     internal var launch: () -> Unit = {}
     private var asking = false
+
+    /** Whether the system dialog was launched and is not yet answered. */
+    internal val isAsking: Boolean get() = asking
 
     /** Show the system dialog unless one is already up (two lookups in a turn raise two requests). */
     fun launchOnce() {
@@ -105,6 +108,17 @@ internal class ContactsAccessPromptState(
         blocked = noDialogLeft
     }
 
+    /**
+     * The permission screen the wake popup launches has finished: read where the grant stands now.
+     * The screen recorded a "don't ask again" in the store itself, so a refusal here is blocked
+     * (settings only) or plain (the dialog may be asked again).
+     */
+    fun onReturned() {
+        asking = false
+        ContactsAccessRequests.takePending()
+        blocked = if (granted()) null else Capability.CONTACTS in store.load()
+    }
+
     fun dismiss() {
         blocked = null
     }
@@ -127,7 +141,7 @@ internal interface ContactsAccessDevice {
     fun openSettings()
 }
 
-private class AndroidContactsAccessDevice(private val context: Context) : ContactsAccessDevice {
+internal class AndroidContactsAccessDevice(private val context: Context) : ContactsAccessDevice {
     override fun granted() = ContextCompat.checkSelfPermission(context, CONTACTS) == PackageManager.PERMISSION_GRANTED
 
     override fun noDialogLeft(): Boolean {
@@ -143,6 +157,25 @@ private class AndroidContactsAccessDevice(private val context: Context) : Contac
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
     }
+}
+
+/**
+ * The wake popup's view of contacts access. Its session window cannot ask the system, so the
+ * popup launches [com.doyledit.sotto.assist.ContactsPermissionActivity] and opens the settings
+ * page through the session, both passed in.
+ */
+internal class PopupContactsAccessDevice(
+    private val context: Context,
+    private val settings: () -> Unit,
+) : ContactsAccessDevice {
+    override fun granted() = ContextCompat.checkSelfPermission(context, CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+    // The permission screen records this itself; the popup only reads the store.
+    override fun noDialogLeft() = false
+
+    override fun onAllowed() = ToolLoop.getInstance(context.applicationContext).notifyCapabilitiesChanged()
+
+    override fun openSettings() = settings()
 }
 
 @Composable

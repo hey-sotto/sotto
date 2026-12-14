@@ -78,6 +78,20 @@ object ContactsAccessRequests {
 
     private val pending = AtomicBoolean(false)
 
+    private val returned = AtomicBoolean(false)
+
+    /**
+     * Report that the permission screen the wake popup launches finished (allowed, refused or
+     * backed out of). Launching an assistant activity hides the popup's session, so the screen
+     * reopens the popup and the new one reads this with [takeReturned] to show the outcome.
+     */
+    fun answered() {
+        returned.set(true)
+    }
+
+    /** Whether the permission screen finished since the last call; clears the flag. */
+    fun takeReturned(): Boolean = returned.getAndSet(false)
+
     /** Raise a request. Never blocks. It stays pending until a screen takes it (see [takePending]). */
     fun raise() {
         pending.set(true)

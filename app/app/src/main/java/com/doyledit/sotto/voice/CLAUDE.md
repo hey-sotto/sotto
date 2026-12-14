@@ -116,7 +116,10 @@ registers a `VoiceConfirmationSession` with `ToolConfirmationController.register
 `VoiceSurfaceGate` decides; `SpokenConfirmation` builds the read-back and classifies the answer;
 `ToolConfirmationCard` (hosted by `ToolConfirmationHost`) is the fallback. One pending entry resolves
 for both paths and the first decision wins (tools.md 3.4). In-app voice mode draws the card over
-itself and the conversation does not compose a second copy (TalkBack could reach it).
+itself (no second copy). **The wake popup draws it too** (`VoiceOverlay` reads
+`ToolConfirmationUiState.pending` or `asking`, the request being asked aloud; Send or Call plus
+Cancel, no dialog): a tap and a spoken yes or no resolve the same entry. A declined action is
+answered "Okay." by the Mac with no model call (orchestrator guide).
 
 - **Gate.** Spoken only when the request's `turn_id` is one the surface minted for its own spoken
   send and that turn is still running, the surface is visible (lifecycle at least STARTED; for the
@@ -338,6 +341,11 @@ itself and the conversation does not compose a second copy (TalkBack could reach
   "Window type mismatch". The overlay's gear swaps the controls for the settings panel drawn in its own
   window (`VoiceSettingsPanel`); only in-app voice mode uses the sheet. `VoiceOverlayNoDialogTest` fails
   on a dialog token in the overlay, settings form or `assist/` files.
+- **A session window cannot request a permission, and `startAssistantActivity` hides the session.**
+  A name lookup without `READ_CONTACTS` makes the popup launch `ContactsPermissionActivity` (translucent,
+  records a "don't ask again" like the conversation screen), which reopens the popup on return; the new
+  popup reads `ContactsAccessRequests.takeReturned` and shows the banner (Allow, or Open settings through
+  the session). The refused turn is not resumed: the owner says it again.
 - Open gap: no overlay over the lock screen (`supportsLaunchVoiceAssistFromKeyguard="false"`). Exact
   recorder open/close latency on real hardware is `test:hardware`. Reinstalling the app drops the VIS
   binding, so re-grant the assistant role when testing on a device.

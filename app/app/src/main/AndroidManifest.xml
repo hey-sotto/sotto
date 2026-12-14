@@ -78,6 +78,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Asks for READ_CONTACTS on behalf of the wake popup, whose session window cannot show a
+             permission dialog. Launched only by the popup (startAssistantActivity), shows no UI of
+             its own, and stays out of Recents (never noHistory: the system dialog stops it). -->
+        <activity
+            android:name=".assist.ContactsPermissionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Sotto.Translucent" />
+
         <!-- Keeps the tool-control stream to the Mac attached while backgrounded so
              phone-side tool.invoke frames are answered (docs/specs/tools.md section 3). -->
         <service

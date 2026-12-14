@@ -92,8 +92,7 @@ word. Rules (agent-loop.md 7.1, 7.3):
 - **Dispatch needs `SOTTO_TOOLS_ENABLED`** (default off; every deployment sets it). With no
   dispatcher every exposed tool goes into the catalog-only tier, so the model never gets a callable
   schema whose calls would be dropped. `tools.is_withheld` is the single `web_search` withholding rule.
-- `knowledge_search` is declared `available=False`: `DECLARED_TOOLS` keeps it for spec parity, the
-  live `TOOL_REGISTRY` is the available subset, and the policy route rejects it as `unknown_tool`.
+- `knowledge_search` is declared `available=False` (kept in `DECLARED_TOOLS`, not in the live `TOOL_REGISTRY`; the policy route rejects it as `unknown_tool`).
 - **`SidecarControlChannel` (`tools_channel.py`) attaches eagerly** (lifespan starts it when dispatch
   and a sidecar socket are on; one `control.attach` always pending, 0.5 s to 30 s backoff). It holds the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
   and fails its waiting invocations. A `tool.invoke` goes to the turn's own phone (`peer_id`, from
@@ -140,9 +139,10 @@ word. Rules (agent-loop.md 7.1, 7.3):
   The veto list, screen rulings and reply vocabulary are locked to `docs/specs/fast-path.json` by
   `test_fast_path_contract.py`: edit both together, and the phone copies them. The screen reads the
   raw `ctx.history`, never the assembler's noted copy, or it would veto everything.
+  A first round of only human declines with no text ends with `DECLINE_REPLY` ("Okay."), no model pass.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default) gates whether the log is built.
   Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET /v1/audit/status`).
-  Append-only (export and clear only). `ToolInvocation.source` is `mac` or `phone`.
+  Append-only. `ToolInvocation.source` is `mac` or `phone`.
 
 ### Web search
 

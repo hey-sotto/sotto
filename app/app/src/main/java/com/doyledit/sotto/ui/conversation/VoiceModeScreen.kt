@@ -606,6 +606,7 @@ internal fun VoiceOverlayContent(
     ui: VoiceModeUi,
     actions: VoiceModeActions,
     settings: VoiceSettingsPanel? = null,
+    notices: PopupNotices = PopupNotices(),
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         // The scrim over the app behind: a light dim, and a tap anywhere off the sheet
@@ -635,6 +636,7 @@ internal fun VoiceOverlayContent(
                             .padding(horizontal = 24.dp, vertical = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    PopupNoticeColumn(notices)
                     VoiceVisualizer(
                         phase = ui.phase,
                         level = ui.level,
