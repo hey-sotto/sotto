@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.ui.conversation
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.doyledit.sotto.tools.Capability
+import com.doyledit.sotto.tools.ContactsAccess
+import com.doyledit.sotto.tools.ContactsAccessRequests
+import com.doyledit.sotto.tools.RecipientResolver
+import com.doyledit.sotto.tools.ToolLoop
+import com.doyledit.sotto.ui.a11y.announces
+import com.doyledit.sotto.ui.tools.BlockedGrantStore
+
+private const val CONTACTS = RecipientResolver.READ_CONTACTS_PERMISSION
+
+/**
+ * Asks for contacts at the point of use. A turn that named a contact the phone could not look up
+ * raises [ContactsAccessRequests]; this shows the system dialog, or, when the system will no
+ * longer show it, says so plainly with a way to settings. A denial leaves a banner saying what
+ * does not work and how to allow it. Nothing here touches a contact or a number.
+ */
+@Stable
+internal class ContactsAccessPromptState(
+    private val context: Context,
+    private val store: BlockedGrantStore,
+) {
+    /** Null when there is nothing to say; otherwise whether only settings can grant it now. */
+    var blocked: Boolean? by mutableStateOf(null)
+        private set
+
+    internal var launch: () -> Unit = {}
+
+    fun granted(): Boolean = ContextCompat.checkSelfPermission(context, CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+    /** Handle a lookup that was refused for want of contacts access. */
+    fun onNeeded() {
+        when (ContactsAccess.step(granted(), Capability.CONTACTS in store.load())) {
+            ContactsAccess.Step.None -> blocked = null
+            ContactsAccess.Step.Ask -> launch()
+            ContactsAccess.Step.OpenSettings -> blocked = true
+        }
+    }
+
+    /** Handle the system dialog's answer. */
+    fun onResult(allowed: Boolean) {
+        if (allowed) {
+            blocked = null
+            store.save(store.load() - Capability.CONTACTS)
+            ToolLoop.getInstance(context.applicationContext).notifyCapabilitiesChanged()
+            return
+        }
+        val activity = context.findActivity()
+        val noDialogLeft = activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, CONTACTS)
+        if (noDialogLeft) store.save(store.load() + Capability.CONTACTS)
+        blocked = noDialogLeft
+    }
+
+    fun dismiss() {
+        blocked = null
+    }
+
+    fun openSettings() {
+        val intent =
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+}
+
+@Composable
+internal fun rememberContactsAccessPrompt(): ContactsAccessPromptState {
+    val context = LocalContext.current
+    val state =
+        remember(context) {
+            ContactsAccessPromptState(context, BlockedGrantStore.forContext(context.applicationContext))
+        }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), state::onResult)
+    state.launch = { launcher.launch(CONTACTS) }
+    // Only while the screen is in front: the system dialog cannot be shown from the background.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(state, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            ContactsAccessRequests.requests.collect { state.onNeeded() }
+        }
+    }
+    return state
+}
+
+/** The banner above the composer after contacts access was refused. */
+@Composable
+internal fun ContactsAccessBanner(state: ContactsAccessPromptState) {
+    val blocked = state.blocked ?: return
+    val message = ContactsAccess.deniedMessage(blocked)
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(text = message, modifier = Modifier.weight(1f).padding(vertical = 8.dp).announces(message))
+            TextButton(onClick = { if (blocked) state.openSettings() else state.launch() }) {
+                Text(if (blocked) "Open settings" else "Allow")
+            }
+            TextButton(onClick = state::dismiss) { Text("Dismiss") }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }

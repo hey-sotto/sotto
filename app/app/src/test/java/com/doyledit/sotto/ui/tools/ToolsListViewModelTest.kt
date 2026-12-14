@@ -261,6 +261,22 @@ class ToolsListViewModelTest {
         }
 
     @Test
+    fun theContactsCardAsksThenSendsToSettingsThenGoesQuiet() =
+        runTest {
+            granted = emptySet()
+            val vm = viewModel(FakeClient(everything))
+            val contacts = RecipientResolver.READ_CONTACTS_PERMISSION
+            assertEquals(AllowAction.Request(listOf(contacts)), vm.state.value.contactsAllowAction())
+
+            vm.onPermissionResult(permanentlyDenied = listOf(contacts))
+            assertEquals(AllowAction.OpenSettings, vm.state.value.contactsAllowAction())
+
+            granted = setOf("contacts")
+            vm.onResume()
+            assertNull(vm.state.value.contactsAllowAction())
+        }
+
+    @Test
     fun aPermanentDenialSurvivesARestart() =
         runTest {
             granted = setOf("sms")

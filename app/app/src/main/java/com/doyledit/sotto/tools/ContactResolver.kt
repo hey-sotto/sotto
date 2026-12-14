@@ -439,10 +439,13 @@ internal sealed interface Recipient {
  * Arguments:
  *     contacts: The resolver over the contact book.
  *     permissions: Used to check `READ_CONTACTS` before the book is touched.
+ *     onContactsNeeded: Called when a name could not be looked up for want of `READ_CONTACTS`, so
+ *         the app can ask the owner to allow it (see [ContactsAccessRequests]).
  */
 internal class RecipientResolver(
     private val contacts: ContactResolver,
     private val permissions: RuntimePermissionState,
+    private val onContactsNeeded: () -> Unit = ContactsAccessRequests::raise,
 ) {
     /**
      * Resolve [to]. A name reads the contact book, so this switches to the IO dispatcher.
@@ -452,15 +455,16 @@ internal class RecipientResolver(
      */
     suspend fun resolve(to: String): Recipient {
         if (!ContactResolver.looksLikeNumber(to) && !permissions.isGranted(READ_CONTACTS_PERMISSION)) {
+            onContactsNeeded()
             return reject(
                 "permission_missing",
-                "I can't look up \"$to\" because contacts access is off. Ask for the phone number, " +
-                    "or ask the owner to allow contacts access on the Tools screen.",
+                "I can't look up \"$to\" because contacts access is off. sotto is asking the owner to " +
+                    "allow it (it is also on the Tools screen). Ask for the phone number, or try again once they have.",
             )
         }
         return when (val resolution = withContext(Dispatchers.IO) { contacts.resolve(to) }) {
             is ContactResolution.Number -> Recipient.Resolved(resolution.e164, resolution.label)
-            is ContactResolution.NotFound -> reject("bad_arguments", "I couldn't find \"$to\" in your contacts.")
+            is ContactResolution.NotFound -> reject("bad_arguments", notFoundMessage(to))
             is ContactResolution.Ambiguous -> reject("ambiguous", ambiguousMessage(to, resolution))
         }
     }
@@ -510,6 +514,11 @@ internal class RecipientResolver(
             Log.w("SottoContacts", "could not count a contact use", failure)
         }
     }
+
+    // Contact Scopes (GrapheneOS) can share only some contacts with sotto, and an unshared one reads as absent.
+    private fun notFoundMessage(to: String) =
+        "I couldn't find \"$to\" in your contacts. If only some contacts are shared with sotto, " +
+            "that one may not be shared."
 
     private fun Recipient.Resolved.describe(): String = if (label == number) number else "$label $number"
 

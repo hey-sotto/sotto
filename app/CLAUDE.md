@@ -16,20 +16,19 @@ actions. The root `CLAUDE.md` still applies. Code lives under
 - **Every blocking tunnel read closes its socket on cancellation.** A socket read ignores coroutine
   cancellation, so a `withTimeout` (the 15 s chat load, the link probe) bounds nothing unless the
   socket is closed. Open connections with `SidecarConnector.useConnection { }` and wrap any other
-  read of a `DuplexStream` in `closeOnCancel { }` (`transport/SidecarConnector.kt`). A new client
-  that calls `connector.open().use` directly reintroduces the hang. `DuplexStream.close` is
-  idempotent. The production close shuts down the socket's input and output first
-  (`closeWakingReaders`), because a bare close of a Unix socket fd does not wake a blocked reader.
-  Framed sync and control `receive()` close the stream when cancelled; a receive that finishes
-  leaves it open. `TunnelingStoreRotationClient` is the exception: its own watchdog closes it.
+  read of a `DuplexStream` in `closeOnCancel { }` (`transport/SidecarConnector.kt`); a direct
+  `connector.open().use` reintroduces the hang. `DuplexStream.close` is idempotent and shuts down
+  input and output first (`closeWakingReaders`), since a bare Unix fd close does not wake a reader.
+  Framed `receive()` closes the stream when cancelled, not when it finishes.
+  `TunnelingStoreRotationClient` is the exception: its own watchdog closes it.
 - REST clients throw `RestHttpException` (status plus error envelope) for a refusal and a plain
   `IllegalStateException` for a transport fault or a reply with no status line. Tell them apart by
   type, never by message.
 - Decorators over `ChatCompletionsClient` (alerting, unlocking, fallback, pairing-aware) must forward
   every argument (binding, turn id and `think` included): `stream(messages, voice, turnId, binding, think)`
-  is the one abstract method so no implementation can drop them. `completionRequest` adds `X-Sotto-Think: 1`
-  only when `think && !voice`; the on-device and stub clients ignore it; the fallback client forwards think,
-  turn id and binding to the local client. `PairingAwareChatCompletionsClient` has a `buildDelegate` test seam.
+  is the one abstract method so none can be dropped. `completionRequest` adds `X-Sotto-Think: 1` only
+  when `think && !voice`; the on-device and stub clients ignore it. `PairingAwareChatCompletionsClient`
+  has a `buildDelegate` test seam.
 - Gate: `./gradlew ktlintCheck detekt test`. JVM tests pass on software Keystore keys and fake audio,
   so several traps below only show on a device. Gradle's build cache replays a passed test task, so
   loop a flaky test with `--no-build-cache` (and `cleanTestDebugUnitTest`).
@@ -48,15 +47,14 @@ Voice, wake word, overlay and spoken confirmation: read
 - Unpair calls the sidecar's `trust.revoke`, it does not delete `trust.json`: the sidecar holds that
   file in memory and rewrites it whole on the next pairing, which would resurrect the old Mac.
 - Pairing (`ui/pairing/`): after "yes" the phase is WaitingForPeer until `pair.confirm` returns. Back
-  (top bar and system, via `requestLeave()`) is held then (`leaveBlocked`) and there is no Cancel:
-  `pair.cancel` after `pair.confirm` retracts nothing, both sides still commit if the peer confirms. A
-  "no" is safe: it returns to entry at once and the reject call finishes in the background (result
-  only logged). Faults show fixed lines (raw text logged). Open gap: a late success after process death
-  leaves the sidecar trusting the Mac with no `MacPeerStore` record.
+  (`requestLeave()`) is held then (`leaveBlocked`) and there is no Cancel: `pair.cancel` after
+  `pair.confirm` retracts nothing, both sides still commit if the peer confirms. A "no" returns to
+  entry at once and the reject call finishes in the background. Faults show fixed lines. Open gap: a
+  late success after process death leaves the sidecar trusting the Mac with no `MacPeerStore` record.
 - `ProbingLinkStatusSource` dials a tunnel and calls the peer-exempt `GET /health`
   (`SidecarHealthProbe`). Backoff 2 s to 60 s while offline, no polling while online, `recheck()` on
-  demand (a recheck that cuts a wait short does not advance the ladder), 15 s per probe, never for
-  an unpaired phone. It probes because `peer.connected` events are unbuilt (transport.md 2.6).
+  demand (it does not advance the ladder), 15 s per probe, never for an unpaired phone. It probes
+  because `peer.connected` events are unbuilt (transport.md 2.6).
 
 ## Chat and conversation
 
@@ -67,6 +65,9 @@ Voice, wake word, overlay and spoken confirmation: read
   at once; a bound one never rebinds on a different echo.
 - **New chat is lazy**: it binds to nothing and the first send creates the chat. The Mac auto-titles
   (api.md 7.6); the phone calls `ChatManager.refresh()` once per turn the Mac finished.
+- `MessageList` follows a streaming reply while the reader is near the bottom (`ChatScrollFollow`); a
+  user scroll up stops it, sending resumes it. `Composer` is one pill: `ComposerLayout.of` expands it
+  (full-width field; Think harder, mic, Send below) on text, focus or Think on, in one `TextField` slot.
 - `404 chat_not_found` / `project_not_found` on a bound chat is `chat_gone`: unbind, clear, restore
   the unsent message to the composer (unless a newer draft exists), banner with no Retry
   (`canRetry`), refresh the drawer. **Never resend by itself**: it would carry the dead chat's
@@ -89,11 +90,11 @@ Voice, wake word, overlay and spoken confirmation: read
 - The settled header groups steps by kind (and `tool` for a tool call) in first-seen order: "Thought 6 times, searched
   the web 9 times", a lone step keeping its own label, plus the quiet "N failed". A `thinking` row shows its time only
   in the Mac's label ("Thought for 7s"), never in the elapsed column. Every row reserves the chevron width.
-- No Compose test rule exists, so the logic lives in `ActivityText.kt` and `ActivityGroups.kt`, and the TalkBack and visual check is manual.
-  Labels are never logged.
-- The "Think harder" toggle (`ThinkToggle.kt`, label "Think", spoken "Think harder") is armed per message and
-  cleared by new chat, chat select, going offline and any send; a voice send consumes it without using it. It never
-  reaches voice, the overlay or the outbox.
+- No Compose test rule exists: logic lives in `ActivityText.kt`, `ActivityGroups.kt`, `ComposerLayout` and
+  `ChatScrollFollow` (pure, tested); the TalkBack and visual check is manual. Labels are never logged.
+- The "Think harder" toggle (`ThinkToggle.kt`, spoken "Think harder") is armed per message and cleared by new
+  chat, chat select, going offline and any send; a voice send consumes it unused. It never reaches voice,
+  the overlay or the outbox.
 
 ### Drawer, projects, notes
 
@@ -106,14 +107,14 @@ Voice, wake word, overlay and spoken confirmation: read
   its chats count as "No project", and a move to "No project" names the real default's id. The phone
   refuses `default` as a created or renamed name (`isReservedProjectName`).
 - Key every drawer row by chat (`key(chat.id)`) and each group by project (menus are remembered state).
-  The drawer takes state fields plus a remembered `DrawerActions`, so a streamed reply does not recompose it.
+  The drawer takes state fields plus a remembered `DrawerActions`: a streamed reply does not recompose it.
 - A failed drawer action is `ConversationUiState.actionError`, separate from the turn `error`; Retry
   reruns the action. It shows in the drawer while open, in the conversation once closed, never both.
 - Project screen (`Route.Project`): only a Mac that answered can say a project is gone; an unpaired
-  phone or unreachable Mac shows a message and stays. "Project gone" means a `404` whose envelope `code` is `not_found` with `param` `project_id` or a
-  message starting "unknown project" (`RestHttpException.isUnknownProject`). An older Mac's generic
-  404 has a null `code`, so key on the code, never the type. The screen reaches the conversation
-  through a `ConversationHandoff` (one per nav host, never global).
+  phone or unreachable Mac shows a message and stays. "Project gone" is a `404` with `code`
+  `not_found` and `param` `project_id`, or a message starting "unknown project"
+  (`RestHttpException.isUnknownProject`); an older Mac's 404 has a null `code`, so key on the code.
+  The screen reaches the conversation through a `ConversationHandoff` (one per nav host).
 
 ## Model picker
 
@@ -128,14 +129,14 @@ Voice, wake word, overlay and spoken confirmation: read
   sends the opening `caps.report`, and writes results back. It declares
   `foregroundServiceType="specialUse"` (manifest and `startForeground`, API 34+ guard) with the
   `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` explanation, never `dataSync` (Android 15 caps it at about 6
-  hours per 24). On a platform `onTimeout` (both signatures, overridden on purpose) `ToolLinkTimeout` cancels both loops, raises
-  `SottoAlert.LinkPaused` once and stops the service; `LinkLossWatcher` resolves it when the control
-  stream next opens. Restarts: `MainActivity.onStart` and pairing. `ToolLoopManifestTest` pins the
-  types (`WakeWordService` stays `microphone`).
-- The Tools screen renders the Mac's `GET /v1/tools` catalog (`ToolCatalogClient`,
-  `ToolsListViewModel`) grouped by risk, cached in a DataStore (`ToolCatalogSource`) so it renders
-  offline, and refetched once per drained sync session (`CatalogRefreshingListener`). The permission
-  requested on enable comes from the catalog's `capability` key. A tool with a non-null
+  hours per 24). On a platform `onTimeout` (both signatures) `ToolLinkTimeout` cancels both loops,
+  raises `SottoAlert.LinkPaused` once and stops the service; `LinkLossWatcher` resolves it when the
+  control stream next opens. Restarts: `MainActivity.onStart` and pairing. `ToolLoopManifestTest`
+  pins the types (`WakeWordService` stays `microphone`).
+- The Tools screen renders the Mac's `GET /v1/tools` catalog (`ToolCatalogClient`, `ToolsListViewModel`)
+  grouped by risk, cached in a DataStore (`ToolCatalogSource`) so it renders offline, and refetched once
+  per drained sync session (`CatalogRefreshingListener`). The permission asked on enable comes from the
+  catalog's `capability` key. A tool with a non-null
   `unavailable_reason` (web search with no SearXNG) shows off and disabled with a note, even from the
   offline cache until the next refetch; its stored toggle is untouched and `setEnabled` is a no-op for it.
 - Toggles persist in a DataStore-backed `ToolPolicyStore` (the loop's veto and the Tools screen share
@@ -189,25 +190,27 @@ Voice, wake word, overlay and spoken confirmation: read
   wins. The words tier is whole words only ("dan" does not find "Daniela") and a one-letter word
   never matches, so a short prefix cannot text the wrong person or enumerate the address book.
 - No match is `bad_arguments`. More than one number is the `ambiguous` error, listing choices by
-  label only, never a number (over 5 matches says "too many" and names nobody). `PhoneNumberMask`
-  masks numbers typed into display names or echoed by platform errors to `[number]`.
-- Resolution runs in `DeviceToolExecutor.prepare`, before the confirmation card, so an ambiguous or
-  unknown name is refused with no card and `ConfirmationRequest.recipient` names the real number.
+  label only, never a number (over 5 matches says "too many"). `PhoneNumberMask` masks numbers in
+  display names or platform errors to `[number]`.
+- Resolution runs in `DeviceToolExecutor.prepare`, before the card: a bad name gets no card, and
+  `ConfirmationRequest.recipient` names the real number.
+- `READ_CONTACTS` is asked at the point of use: a name lookup without it raises the data-free
+  `ContactsAccessRequests`, and `ConversationScreen` shows the dialog, or a banner when the system
+  will not ask again (`ContactsAccess.step`). The Tools screen has a standing Contacts card. A
+  GrapheneOS Contact Scopes grant reads as granted and shares some contacts: an unshared name is
+  `bad_arguments` and the message says so.
 
 ## Sync mirror (phone half, sync.md)
 
 - `sync/` holds the framing, change-record codec, `SyncMirror` (LWW apply, atomic batch-plus-cursor,
-  dirty tracking, dead letters, buffered full-resync swap), `SyncSession` (hello, drain, push, live),
-  and the `SyncEngine` reconnect loop run by `ToolLoopService`. `SyncProjectsClient` and
+  dirty tracking, dead letters, buffered full-resync swap), `SyncSession` (hello, drain, push, live)
+  and the `SyncEngine` reconnect loop run by `ToolLoopService`; `SyncProjectsClient` and
   `SyncToolPolicyWriteThrough` read and write the mirror.
 - `SyncProjectsClient.history` is always empty: a transcript belongs to one chat and comes from
-  `ChatManager.select`, never from a merge of a bucket's chats. A launch is unbound and shows an
-  empty conversation. Do not rebuild a bucket transcript from mirror messages.
-- Push rules: chunks of at most 500 changes, the next chunk only after the previous `push_ack`, accept
-  only the ack for the push in flight, and a `stale` winner moves the cursor only when its seq is
-  `cursor + 1` (sync.md 5.6), so it never jumps past a live change in flight.
-- Open gap: the mirror is in-memory and backfills from `cursor = 0` each launch (a Room mirror is a
-  drop-in behind `SyncMirror`).
+  `ChatManager.select`; a launch is unbound and empty. Never rebuild one from mirror messages.
+- Push rules: chunks of at most 500 changes, the next only after the previous `push_ack`, accept only
+  the ack for the push in flight, and a `stale` winner moves the cursor only when its seq is
+  `cursor + 1` (sync.md 5.6). Open gap: the mirror is in-memory and backfills from `cursor = 0`.
 
 ## Off-network text
 
@@ -225,16 +228,16 @@ Voice, wake word, overlay and spoken confirmation: read
   13), notification-listener access, optional Shizuku, optional store-key restore, then pairing.
   Every grant step is skippable. `OnboardingViewModel` is a JVM state machine with OS reads behind
   `OnboardingGrantProbe` / `ShizukuGrantRequest` / `OnboardingCompletion`. Completion is one
-  SharedPreferences boolean (`OnboardingCompletionStore`) read synchronously, since it picks the
-  `SottoNavHost` start destination. The step rides a `SavedStateHandle` (two steps leave the app).
+  SharedPreferences boolean read synchronously (it picks the `SottoNavHost` start destination). The
+  step rides a `SavedStateHandle` (two steps leave the app).
 - **The store-key restore step sits before pairing on purpose.** Once paired, the deliverer hands a
   locked Mac the phone's key (minting one if none), so a returning user who paired first would mint a
   new key and the Mac would refuse it as a mismatch (recoverable by restoring).
 - Erase (`LocalDataEraser`) empties the live tool-policy and sync stores through their own APIs
   (deleting a DataStore file under a process singleton leaves every enabled tool callable), clears
   every file in `LocalDataEraser.PREFERENCE_FILES` (pinned by a test), deletes `voiceprint.enc`, the
-  store-key blob, `local-turns.enc` and `diagnostics.jsonl`, and keeps `tool_policy.preferences_pb` (the offs must
-  survive a process death). It spares `sidecar/node.key` and the model bundle.
+  store-key blob, `local-turns.enc` and `diagnostics.jsonl`, and keeps `tool_policy.preferences_pb`
+  (the offs must survive a process death). It spares `sidecar/node.key` and the model bundle.
 - Notifications (`notify/`: two channels, `AlertCenter`, `AndroidNotifier`). Rules before adding an
   alert source: nothing posts while the app is on screen; a standing alert (`SottoAlert.standing`)
   suppressed in the foreground is deferred, not dropped, and a transient one is forgotten; one row
@@ -254,31 +257,29 @@ Voice, wake word, overlay and spoken confirmation: read
 - **The schema is closed.** Events hold numbers, booleans and enums only. A String property fails
   `DiagnosticsSchemaTest`; never add one, and map failures to `LinkFailure`, never to a message. No
   transcripts, contact data, chat, turn or project ids, or the Mac's address.
-- Link events: one `LinkEventCollapser` per plane (PROBE in `ProbingLinkStatusSource`, CONTROL in
-  `ToolLoopController`, SYNC in `SyncEngine`, DATA in `SidecarHttpExchange` and the chat SSE stream) folds
-  identical consecutive failures into one event with `repeats`, written when the streak ends, every 5
-  minutes of a continuing one, and on activity stop (`LinkEventCollapser.flushAll`). `LinkFailureMapper`
-  reads the exception type, HTTP status and the sidecar's fixed `error.code` (`SidecarErrorCode`), never a
-  message: unpaired is `NOT_PAIRED`, an internal fault or no code `SIDECAR_DOWN`, `dial_timeout` `TIMEOUT`,
-  `dial_failed` `REFUSED`; a stream that opened then ended is `DROPPED` with its lifetime (not an erase
-  pause or cancel). A rate-limited ok (CONTROL and SYNC 30 s, DATA 1 min) leaves a failure streak running; a
-  5xx is a failure, any other answer ok. REST and SSE clients are built per call, so they share
+- Link events: one `LinkEventCollapser` per plane (PROBE, CONTROL, SYNC, DATA) folds identical
+  consecutive failures into one event with `repeats`, written when the streak ends, every 5 minutes
+  of a continuing one, and on activity stop (`flushAll`). `LinkFailureMapper` reads the exception
+  type, HTTP status and the sidecar's fixed `error.code` (`SidecarErrorCode`), never a message:
+  unpaired is `NOT_PAIRED`, an internal fault or no code `SIDECAR_DOWN`, `dial_timeout` `TIMEOUT`,
+  `dial_failed` `REFUSED`; a stream that opened then ended is `DROPPED` with its lifetime. A
+  rate-limited ok (CONTROL and SYNC 30 s, DATA 1 min) leaves a failure streak running; a 5xx is a
+  failure, any other answer ok. REST and SSE clients are built per call, so they share
   `LinkEventCollapser.dataPlane(context)`. PROBE failures are only `TIMEOUT` or `OTHER`.
-- Turn timing: one `TurnTimer` per `ConversationViewModel` (`viewModel.turnTimer`), one `TurnEvent` per
-  turn. `begin` is the owner's invocation (a typed send or retry; the voice loop at mic start or hold),
-  `finish` the reply end or failure. A chat or project switch and `onCleared` call `abandon` (not ok, no
-  failure class) before the cancel, never from the cancelled coroutine, so stamps never leak into the next
-  turn (an unsent voice turn is left to `discardUnsent`). A stream's marks and finish carry the `serial` it
-  started under (`markFor`, `finishFor`), so a reply streaming at a barge-in cannot write to the next turn.
-  Stamps use `SystemClock.elapsedRealtime`. A successful voice turn is held after `finish` until first audio
-  or `settle()`. `ON_DEVICE` when `ServedLocally` arrived or the fast path answered. Failures come from
-  `LinkFailureMapper.fromTurnFailure`. The timer holds stamps and a mode only: never pass text, ids or names
-  into it. `mark` and `finish` are cheap and non-suspending, so the audio callback may call them.
-- Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws. `clear`
-  and the flush share one mutex, so a flush cannot re-create an erased file; `clear` does its file work on
-  `ioDispatcher` and is non-cancellable, with no suspension point between the file delete and the memory
-  wipe. It drops pending producer state by generation, never by timestamp: a producer holding an event
-  across a clear (`TurnTimer`, the wake listener's held miss) reads `clears` at start and writes with
+- Turn timing: one `TurnTimer` per `ConversationViewModel`, one `TurnEvent` per turn. `begin` is the
+  owner's invocation (a typed send or retry; the voice loop at mic start or hold), `finish` the reply
+  end or failure. A chat or project switch and `onCleared` call `abandon` before the cancel, never from
+  the cancelled coroutine, so stamps never leak into the next turn (an unsent voice turn is left to
+  `discardUnsent`). A stream's marks and finish carry the `serial` it started under (`markFor`,
+  `finishFor`), so a reply streaming at a barge-in cannot write to the next turn. A successful voice
+  turn is held after `finish` until first audio or `settle()`. `ON_DEVICE` when `ServedLocally` arrived
+  or the fast path answered; failures come from `LinkFailureMapper.fromTurnFailure`. The timer holds
+  stamps and a mode only: never pass text, ids or names into it.
+- Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws.
+  `clear` and the flush share one mutex, so a flush cannot re-create an erased file; `clear` is
+  non-cancellable, with no suspension point between the file delete and the memory wipe. It drops
+  pending producer state by generation, never by timestamp: a producer holding an event across a clear
+  (`TurnTimer`, the wake listener's held miss) reads `clears` at start and writes with
   `recordUnlessCleared`. A new producer that holds state must do the same.
 - Screen (`ui/diagnostics/`): one `LazyColumn`, newest 200 rows (`MAX_ROWS`) with a count of the rest;
   Export carries everything. The privacy line names what is not stored, never "no numbers".
@@ -292,11 +293,10 @@ Voice, wake word, overlay and spoken confirmation: read
 
 - A bundle task (`:app:bundleRelease`) moves `stt-en`, `tts-en`, `punct-en`, `case-en` into the
   install-time asset pack `:modelpack` (Play caps the base module at 500 MB; the models are 620 MB).
-  An APK build keeps them in base assets. `-Psotto.modelAssetPack=false` opts out. Not yet device-tested.
-  `settings.gradle.kts` sniffs the task names, and a `gradle.taskGraph.whenReady` guard in `app/build.gradle.kts`
-  fails the build on the real graph when the pack is on with any AGP `assemble<Variant>`/`package<Variant>` task, or off with
-  any `bundle<Variant>` task (`assembleRelease bundleRelease` together, `bR`). Build the two separately.
-  `:modelpack:stageModelPack` is a `Sync`, so a removed model file cannot linger.
+  An APK build keeps them in base assets. `-Psotto.modelAssetPack=false` opts out. Not yet
+  device-tested. A `gradle.taskGraph.whenReady` guard in `app/build.gradle.kts` fails the build when
+  the pack is on with any `assemble<Variant>`/`package<Variant>` task, or off with any
+  `bundle<Variant>` task: build the two separately. `:modelpack:stageModelPack` is a `Sync`.
   Signing stays outside Gradle. Listing, audit, Console steps: `packaging/play/`.
 
 ## Accessibility
@@ -323,16 +323,16 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
 - **Key mismatch.** `StoreUnlockClient.unlock` returns `UnlockResult` (`Unlocked`, `KeyMismatch`, `Failed`). Only a
   `409` whose `error.code` is `key_mismatch` is a mismatch; any other 409 is a plain failure. The deliverer then
   holds the refusal for the Mac (node id) and key (SHA-256 digest, in memory, never logged) that were refused:
-  `ensureUnlocked` returns `Outcome.KeyMismatch` without probing or sending, so a wrong key is not re-offered on
-  every poll. A different Mac or key never inherits the hold, and a 409 that lands after the Mac or key changed, or
-  after any clear (a generation check under one lock), is not held. The hold check reads with
-  `KeyVault.peekStoreKey`, which never creates a key, so it cannot write to an erased vault. `redeliver()` (Retry,
-  restore), `forgetMismatch()` (unpair, erase) and `revalidate()` (Settings resume, so a re-pair is noticed) clear
-  it. `StoreKeyDelivery.forContext` is the one process-wide deliverer, shared by the conversation and Settings.
-- `UnlockingChatCompletionsClient` fails a turn with `KEY_MISMATCH_MESSAGE` on `Outcome.KeyMismatch` (keeping the
-  locked code). Settings' Store key section shows the same message and a Retry with visible status (message kept up while sending; a result is
-  dropped when a restore, re-pair, erase or another delivery changes the state, and a Retry still running then does
-  not write its result back), and hides a "Restored" notice while the mismatch stands. Onboarding's restore does not clear the hold (nothing is paired there); the keyed hold covers any other install path.
+  `ensureUnlocked` returns `Outcome.KeyMismatch` without probing or sending, so a wrong key is not
+  re-offered on every poll. A different Mac or key never inherits the hold, nor does a 409 that lands
+  after the Mac or key changed or after any clear (a generation check under one lock). The check reads
+  with `KeyVault.peekStoreKey`, which never creates a key. `redeliver()` (Retry, restore),
+  `forgetMismatch()` (unpair, erase) and `revalidate()` (Settings resume) clear it.
+  `StoreKeyDelivery.forContext` is the one process-wide deliverer.
+- `UnlockingChatCompletionsClient` fails a turn with `KEY_MISMATCH_MESSAGE` on `Outcome.KeyMismatch`.
+  Settings' Store key section shows it with a Retry (a result is dropped when a restore, re-pair,
+  erase or another delivery changes the state) and hides a "Restored" notice while the mismatch
+  stands. Onboarding's restore does not clear the hold (nothing is paired there).
 - **Build any new Keystore-backed blob on `AndroidKeystoreKek.provenWrapper`**, which always sets
   `setRandomizedEncryptionRequired(false)`. The default randomized-IV mode refuses the caller-supplied nonce
   `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw on a device while JVM tests on a

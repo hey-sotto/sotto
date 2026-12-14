@@ -13,6 +13,7 @@ import com.doyledit.sotto.assist.AssistantRoleController
 import com.doyledit.sotto.tools.Capability
 import com.doyledit.sotto.tools.CapabilityProbe
 import com.doyledit.sotto.tools.CatalogTool
+import com.doyledit.sotto.tools.ContactsAccess
 import com.doyledit.sotto.tools.ToolCatalogSource
 import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.tools.control.Risk
@@ -57,6 +58,18 @@ data class ToolsListState(
             Risk.entries
                 .map { risk -> ToolRiskGroup(risk, tools.filter { it.risk == risk }) }
                 .filter { it.tools.isNotEmpty() }
+
+    /**
+     * What the Tools screen's Contacts card does when tapped, or null once contacts are allowed.
+     * It stands apart from any tool row, so contacts can be allowed before a tool is switched on.
+     */
+    fun contactsAllowAction(): AllowAction? =
+        when (ContactsAccess.step(granted = Capability.CONTACTS in granted, blocked = Capability.CONTACTS in blocked)) {
+            ContactsAccess.Step.None -> null
+            ContactsAccess.Step.OpenSettings -> AllowAction.OpenSettings
+            ContactsAccess.Step.Ask ->
+                AllowAction.Request(CapabilityProbe.runtimePermissionsForCapability(Capability.CONTACTS))
+        }
 
     /** The permission line for [tool] under the current grants. */
     fun statusOf(tool: CatalogTool): String = toolStatusLabel(tool, granted)
