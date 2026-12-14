@@ -1,17 +1,25 @@
 # SearXNG settings for sotto's web_search tool.
 #
-# Layered over SearXNG's defaults. Only five engines run: three private web
-# engines, Wikipedia for infobox summaries, and the Open-Meteo weather engine.
-# No Google or Bing. This instance is for the orchestrator only (loopback bind in
-# compose.yml), so it is not a public instance and has no bot limiter.
+# Layered over SearXNG's defaults. Only three engines run: the official Mojeek
+# Search API (the keyed `mojeekapi` engine in engines/mojeekapi.py), Wikipedia for
+# infobox summaries, and the Open-Meteo weather engine. The scraped DuckDuckGo,
+# Brave and Mojeek engines are gone: all three block SearXNG as a bot. No Google or
+# Bing. This instance is for the orchestrator only (loopback bind in compose.yml),
+# so it is not a public instance and has no bot limiter.
+#
+# The Mojeek key is never written here. The engine reads MOJEEK_API_KEY from the
+# environment (searxng.env). With no key the engine stays registered and reports
+# itself unresponsive, so search reads as unavailable.
 use_default_settings:
   engines:
     keep_only:
-      - duckduckgo
-      - brave
-      - mojeek
       - wikipedia
       - openmeteo
+
+general:
+  # The Mojeek API takes its key as a URL parameter, and SearXNG logs request URLs
+  # at debug level. Keep debug off so the key never reaches the container log.
+  debug: false
 
 search:
   # The orchestrator reads ?format=json. html stays for a human checking by hand.
@@ -38,6 +46,8 @@ engines:
     # measured at over 3 s through a VPN exit, so the 3 s default cuts it off. The
     # geocode is cached, so later lookups take a fraction of a second.
     timeout: 6.0
-  # Ships inactive upstream because its bot check needs a proof of work.
-  - name: mojeek
-    inactive: false
+  # Not a SearXNG default, so keep_only does not touch it. Mounted from engines/.
+  - name: mojeekapi
+    engine: mojeekapi
+    shortcut: mjk
+    disabled: false
