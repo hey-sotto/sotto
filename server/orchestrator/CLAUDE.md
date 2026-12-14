@@ -120,13 +120,14 @@ word. Rules (agent-loop.md 7.1, 7.3):
 - **A report lasts one connection.** `_on_stream_lost` drops it only when that stream is still
   current; a reconnect keeps the old report until the new stream reports, and a `caps.report` on a
   stale stream is ignored. A dropped phone is policy-only until it reports again.
-- **Trap: the tool block is part of the prompt.** The anchor and warm jobs call `apply_turn_tools`
-  with no peer, so they use the sole attached phone's report. A grant change alters the tool block
-  once (one cold prompt). `on_gated_change` fires when `tools.gated_tools(caps_report(None))`
-  changes (never while closing) and calls `main._reanchor_for_caps`, which only (re)starts a 5 s
-  settle timer (`_CAPS_SETTLE_S`), so a flapping link costs one anchor; `_run_caps_reanchor` then
-  anchors (`_anchor_once_unlocked` owes it while the store is locked). `fresh_anchor_state` resets
-  the module state; `tests/test_caps_gate.py` compares real routes to the anchored block.
+- **Trap: the tool block is part of the prompt.** The anchor and warm jobs use the sole attached
+  phone's report (no peer), so a grant change alters the block once (one cold prompt).
+  `on_gated_change` (a change in `tools.gated_tools(caps_report(None))`, never while closing) calls
+  `main._reanchor_for_caps`, a 5 s settle timer (`_CAPS_SETTLE_S`); `_run_caps_reanchor` then queues
+  the `caps-reanchor` job (`_run_caps_warm`), never a scheduled anchor, so a live turn cancels it. It
+  sends nothing with no sole report (a drop) or when `warm_key` is `_anchored_warm_key`: a cold anchor
+  of another tool block evicts the warm snapshot (a turn 3 s into one waited 23 s). `_anchor_once_unlocked`
+  owes a locked-store anchor. `tests/test_caps_gate.py` compares real routes to the anchored block.
 - **Template replies** (`fast_replies.py`, fast-path design sections 3 and 4): the loop ends a turn
   with one templated sentence, no second model pass, only when all hold: first model step, no text
   streamed, exactly one call to `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight` or

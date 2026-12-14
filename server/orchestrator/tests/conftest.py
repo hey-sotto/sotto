@@ -120,6 +120,7 @@ def fresh_anchor_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(main, "_last_anchor", None)
     monkeypatch.setattr(main, "_anchor_after_unlock", None)
     monkeypatch.setattr(main, "_caps_reanchor_timer", None)
+    monkeypatch.setattr(main, "_anchored_warm_key", None)
     yield
     main.cancel_caps_reanchor()
 
