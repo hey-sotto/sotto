@@ -6,6 +6,7 @@ package com.doyledit.sotto.tools
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The decisions and words around `READ_CONTACTS`, the grant that lets a text or call to a name
@@ -75,8 +76,17 @@ object ContactsAccessRequests {
     /** One emission per lookup that was refused for want of contacts access. */
     val requests: SharedFlow<Unit> = mutableRequests
 
-    /** Raise a request. Never blocks. */
+    private val pending = AtomicBoolean(false)
+
+    /** Raise a request. Never blocks. It stays pending until a screen takes it (see [takePending]). */
     fun raise() {
+        pending.set(true)
         mutableRequests.tryEmit(Unit)
     }
+
+    /**
+     * Whether a request was raised since the last take, clearing it. A screen calls this when it
+     * comes to the front, so a request raised while the app was in the background is asked then.
+     */
+    fun takePending(): Boolean = pending.getAndSet(false)
 }

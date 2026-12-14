@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.doyledit.sotto.tools.Capability
@@ -62,20 +63,35 @@ internal class ContactsAccessPromptState(
         private set
 
     internal var launch: () -> Unit = {}
+    private var asking = false
+
+    /** Show the system dialog unless one is already up (two lookups in a turn raise two requests). */
+    fun launchOnce() {
+        asking = true
+        launch()
+    }
+
+    /** Re-read the grant when the screen comes back, so a grant made in settings clears the banner. */
+    fun onResume() {
+        if (granted()) blocked = null
+        if (ContactsAccessRequests.takePending()) onNeeded()
+    }
 
     fun granted(): Boolean = ContextCompat.checkSelfPermission(context, CONTACTS) == PackageManager.PERMISSION_GRANTED
 
     /** Handle a lookup that was refused for want of contacts access. */
     fun onNeeded() {
+        ContactsAccessRequests.takePending()
         when (ContactsAccess.step(granted(), Capability.CONTACTS in store.load())) {
             ContactsAccess.Step.None -> blocked = null
-            ContactsAccess.Step.Ask -> launch()
+            ContactsAccess.Step.Ask -> if (!asking) launchOnce()
             ContactsAccess.Step.OpenSettings -> blocked = true
         }
     }
 
     /** Handle the system dialog's answer. */
     fun onResult(allowed: Boolean) {
+        asking = false
         if (allowed) {
             blocked = null
             store.save(store.load() - Capability.CONTACTS)
@@ -111,6 +127,7 @@ internal fun rememberContactsAccessPrompt(): ContactsAccessPromptState {
     state.launch = { launcher.launch(CONTACTS) }
     // Only while the screen is in front: the system dialog cannot be shown from the background.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { state.onResume() }
     LaunchedEffect(state, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             ContactsAccessRequests.requests.collect { state.onNeeded() }
@@ -131,7 +148,7 @@ internal fun ContactsAccessBanner(state: ContactsAccessPromptState) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(text = message, modifier = Modifier.weight(1f).padding(vertical = 8.dp).announces(message))
-            TextButton(onClick = { if (blocked) state.openSettings() else state.launch() }) {
+            TextButton(onClick = { if (blocked) state.openSettings() else state.launchOnce() }) {
                 Text(if (blocked) "Open settings" else "Allow")
             }
             TextButton(onClick = state::dismiss) { Text("Dismiss") }

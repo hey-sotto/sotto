@@ -97,6 +97,15 @@ class ContactsAccessTest {
             assertTrue(failure.message, failure.message.contains("shared", ignoreCase = true))
         }
 
+    @Test
+    fun aRequestRaisedInTheBackgroundIsTakenOnceWhenTheScreenReturns() {
+        ContactsAccessRequests.takePending()
+        ContactsAccessRequests.raise()
+
+        assertTrue(ContactsAccessRequests.takePending())
+        assertFalse(ContactsAccessRequests.takePending())
+    }
+
     private companion object {
         const val EM_DASH = 0x2014
     }

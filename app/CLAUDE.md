@@ -195,8 +195,8 @@ Voice, wake word, overlay and spoken confirmation: read
 - Resolution runs in `DeviceToolExecutor.prepare`, before the card: a bad name gets no card, and
   `ConfirmationRequest.recipient` names the real number.
 - `READ_CONTACTS` is asked at the point of use: a name lookup without it raises the data-free
-  `ContactsAccessRequests`, and `ConversationScreen` shows the dialog, or a banner when the system
-  will not ask again (`ContactsAccess.step`). The Tools screen has a standing Contacts card. A
+  `ContactsAccessRequests` (kept pending until a screen is in front), and `ConversationScreen` shows
+  the dialog, or a banner when the system will not ask again (`ContactsAccess.step`). The Tools screen has a standing Contacts card. A
   GrapheneOS Contact Scopes grant reads as granted and shares some contacts: an unshared name is
   `bad_arguments` and the message says so.
 
@@ -297,7 +297,7 @@ Voice, wake word, overlay and spoken confirmation: read
   device-tested. A `gradle.taskGraph.whenReady` guard in `app/build.gradle.kts` fails the build when
   the pack is on with any `assemble<Variant>`/`package<Variant>` task, or off with any
   `bundle<Variant>` task: build the two separately. `:modelpack:stageModelPack` is a `Sync`.
-  Signing stays outside Gradle. Listing, audit, Console steps: `packaging/play/`.
+  Signing stays outside Gradle; listing and Console steps: `packaging/play/`.
 
 ## Accessibility
 
