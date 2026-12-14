@@ -118,16 +118,29 @@ def _query(params: dict[str, Any]) -> dict[str, list[str]]:
     return parse_qs(urlsplit(params["url"]).query, keep_blank_values=True)
 
 
-def test_setup_disables_the_engine_without_a_key(engine: types.ModuleType) -> None:
-    """No key in the environment: setup returns False (SearXNG skips it), never raises."""
-    assert engine.setup({}) is False
+def test_setup_keeps_the_engine_registered_without_a_key(engine: types.ModuleType) -> None:
+    """No key: setup returns True so SearXNG keeps the engine and can report it."""
+    assert engine.setup({}) is True
+    assert engine.api_key == ""
+
+
+def test_request_without_a_key_raises_before_building_a_url(engine: types.ModuleType) -> None:
+    """No key: request raises a fixed message, makes no URL and never echoes a key."""
+    engine.setup({})
+    params = _params()
+    with pytest.raises(_ApiException, match=r"^Mojeek API key not set$"):
+        engine.request("hello", params)
+    assert "url" not in params
 
 
 def test_setup_ignores_a_blank_key(
     engine: types.ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MOJEEK_API_KEY", "   ")
-    assert engine.setup({}) is False
+    assert engine.setup({}) is True
+    assert engine.api_key == ""
+    with pytest.raises(_ApiException):
+        engine.request("hello", _params())
 
 
 def test_setup_reads_the_key_from_the_environment(

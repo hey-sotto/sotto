@@ -547,6 +547,16 @@ async def test_searxng_no_hits_with_unresponsive_engines_is_blocked() -> None:
         await _searxng(payload)
 
 
+async def test_searxng_unkeyed_mojeek_engine_reads_as_blocked() -> None:
+    """A keyless mojeekapi engine is listed unresponsive, so search is unavailable."""
+    payload = {
+        "results": [],
+        "unresponsive_engines": [["mojeekapi", "searx.exceptions.SearxEngineAPIException"]],
+    }
+    with pytest.raises(SearchBlockedError):
+        await _searxng(payload)
+
+
 async def test_searxng_no_hits_with_answering_engines_is_an_empty_list() -> None:
     """Engines that answered and found nothing stay an ok, empty result."""
     assert await _searxng({"results": [], "unresponsive_engines": []}) == []

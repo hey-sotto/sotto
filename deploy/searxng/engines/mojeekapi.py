@@ -15,8 +15,11 @@ The key comes only from the ``MOJEEK_API_KEY`` environment variable, never from
 ``settings.yml``. The API takes the key as a ``api_key`` URL parameter, so the
 request URL is a secret: this engine turns off SearXNG's raise-on-HTTP-error
 (which logs the URL) and maps errors itself, with fixed messages that never echo
-the URL or the response body. With no key, ``setup`` returns ``False`` and
-SearXNG skips the engine; the other engines keep answering.
+the URL or the response body. With no key the engine stays registered: ``setup``
+returns ``True`` and ``request`` raises before any HTTP call, so SearXNG lists
+``mojeekapi`` in ``unresponsive_engines`` and the orchestrator reports search as
+unavailable instead of an empty result. SearXNG records the exception's class name
+as the reason and does not suspend the engine for this class.
 """
 
 from __future__ import annotations
@@ -63,14 +66,18 @@ _SINCE = {"day": "day", "month": "month", "year": "year"}
 
 
 def setup(_: dict[str, t.Any]) -> bool:
-    """Read the key from the environment; ``False`` disables the engine cleanly."""
+    """Read the key from the environment. Always ``True``: a missing key must surface."""
     global api_key  # noqa: PLW0603 - SearXNG engines keep their state in module globals
     api_key = os.environ.get(_ENV_VAR, "").strip()
-    return bool(api_key)
+    return True
 
 
 def request(query: str, params: OnlineParams) -> None:
     """Build the API request: the query, the key and paging, nothing else."""
+    if not api_key:
+        # Raised before any URL exists, so no HTTP call is made. SearXNG records the
+        # engine as unresponsive, which the orchestrator turns into search unavailable.
+        raise SearxEngineAPIException("Mojeek API key not set")
     args: dict[str, str | int] = {
         "q": query,
         "api_key": api_key,

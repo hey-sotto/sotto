@@ -58,10 +58,11 @@ it as a URL parameter, so `settings.yml` also pins `general.debug: false` (SearX
 request URLs at debug level) and the engine handles HTTP errors itself, because SearXNG's
 own error log line would print the URL. Do not turn debug logging on in this container.
 
-With no key the engine disables itself, the container still starts, and only Wikipedia and
-Open-Meteo answer: a general search then returns no hits and does not report search as
-blocked. A rejected key, an exhausted credit or a rate limit shows as the engine in
-`unresponsive_engines`, which the orchestrator reports to the model as search unavailable.
+With no key the container still starts and the engine stays registered, but every search
+lists `mojeekapi` in `unresponsive_engines` and makes no call to Mojeek. A general search
+then returns no hits, which the orchestrator reports to the model as search unavailable. A
+rejected key, an exhausted credit or a rate limit shows the same way. Adding a key means
+recreating the container so the environment is read again.
 
 ## Start it on the mini
 
