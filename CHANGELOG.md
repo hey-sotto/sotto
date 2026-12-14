@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.7] - 2026-12-14
+
+### Changed
+
+- feat(deploy): search through the Mojeek API (#90) (@doyled-it)
+
 ## [0.46.6] - 2026-12-14
 
 ### Changed
