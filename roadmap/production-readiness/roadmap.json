@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 20",
+  "version": "Version 21",
   "date": "2026-12-13",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -1917,6 +1917,22 @@
           "draft": false,
           "pipeline": null,
           "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#87",
+          "url": "https://github.com/hey-sotto/sotto/pull/87",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#90",
+          "url": "https://github.com/hey-sotto/sotto/pull/90",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
         }
       ],
       "release": "v1.0"
@@ -1955,6 +1971,30 @@
         {
           "ref": "hey-sotto/sotto#83",
           "url": "https://github.com/hey-sotto/sotto/pull/83",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#87",
+          "url": "https://github.com/hey-sotto/sotto/pull/87",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#88",
+          "url": "https://github.com/hey-sotto/sotto/pull/88",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#89",
+          "url": "https://github.com/hey-sotto/sotto/pull/89",
           "state": "merged",
           "draft": false,
           "pipeline": null,
@@ -2524,6 +2564,12 @@
       "author": "claude",
       "title": "Web search setup merged (Version 20)",
       "text": "PR #85 merged web-search-setup (#77). The tool catalog now says when web search is unavailable, the phone shows it off with a note, and the Mac app finds a local SearXNG, saves its URL and lists web search as an optional first-run step. The Opus 4.8 whole-feature review passed with its one nit fixed. R and M passed. S waits on the owner's check of the phone Tools screen and the Mac app screens, using the same test APK as agent-activity."
+    },
+    {
+      "date": "2026-12-13",
+      "author": "claude",
+      "title": "Device-check fixes and Mojeek API search merged (Version 21)",
+      "text": "PRs #87, #88 and #89 fixed what the owner's first phone check found in agent-activity: the served row comes last, thinking rows show their time once, the settled header groups steps, the header reads Working... from the start, failed and declined steps say so, and the header icon follows its line. PR #87 also makes web_search report search as blocked when SearXNG's engines are unresponsive and return no hits. PR #90 moves web search to the official Mojeek Search API, since the scraped engines block SearXNG as a bot. A missing key shows as search unavailable, and the privacy page names Mojeek's 90-day retention. Every review finding was fixed before each merge. S and U still wait on the owner's phone check, and the Mojeek key must be added before the mini uses the new engine."
     }
   ],
   "agreed_by": "the owner",
