@@ -139,11 +139,10 @@ word. Rules (agent-loop.md 7.1, 7.3):
   The veto list, screen rulings and reply vocabulary are locked to `docs/specs/fast-path.json` by
   `test_fast_path_contract.py`: edit both together, and the phone copies them. The screen reads the
   raw `ctx.history`, never the assembler's noted copy, or it would veto everything.
-  A round where every call was a human decline (`denied` with decision `denied`, not a policy refusal)
-  and no text streamed ends with the fixed `DECLINE_REPLY` ("Okay."), no second model pass; a mixed round goes back to the model.
+  A first round of only human declines with no text ends with `DECLINE_REPLY` ("Okay."), no model pass.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default) gates whether the log is built.
   Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII (`GET /v1/audit/status`).
-  Append-only (export and clear only). `ToolInvocation.source` is `mac` or `phone`.
+  Append-only. `ToolInvocation.source` is `mac` or `phone`.
 
 ### Web search
 
