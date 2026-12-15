@@ -1,6 +1,6 @@
 # Design: transcribe on the Mac with Parakeet, keeping live streaming
 
-Status: proposed, awaiting owner approval. Tracks hey-sotto/sotto#103. No product code ships with this document.
+Status: approved by the owner on 2026-12-15 (decisions in section 7). Tracks hey-sotto/sotto#103. No product code ships with this document.
 
 ## 1. Summary
 
@@ -10,7 +10,7 @@ Recommendation, in three lines:
 
 1. **Shape (a): hybrid.** The phone streams live partials from its own zipformer exactly as today and, in parallel, streams the same microphone frames to the Mac as Opus over the existing `sotto/data/1` HTTP path. The Mac runs Parakeet TDT 0.6B v2 and its result replaces the phone's final text at endpoint. Nothing about live display or endpointing changes.
 2. **Speed.** The Mac decodes speculatively as soon as no speech has arrived for 300 ms, so in hands-free capture the Parakeet text is ready before the phone's own endpoint fires. The added time before a turn is sent is about one link round trip (tens of milliseconds on a direct path). Push to talk adds the decode itself, 60 to 250 ms for 2 to 10 s of speech. If the Mac has not answered within `350 ms + 50 ms per second of speech + 2 times the last measured link RTT` (the whole expression capped at 900 ms), the phone sends its own final text.
-3. **Privacy.** Contact names do not go to the Mac. The phone runs its existing slot-only name corrector on the Parakeet text. Raw audio now crosses the link, which changes the privacy page and the threat model; that change is called out as an owner decision below, with the default and the toggle.
+3. **Privacy.** Contact names do not go to the Mac. The phone runs its existing slot-only name corrector on the Parakeet text. Raw audio now crosses the link, which changes the privacy page and the threat model; the owner settled the default and the toggle in section 7.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -133,7 +133,7 @@ Flagged as owner decision 1. If the owner picks B or C, it is a privacy change: 
 - **Covered by the e2e link.** The audio rides the same iroh QUIC connection and allowlist as chat text. The recognizer service listens on loopback only and the orchestrator remains the only caller (`enforce_peer_header` stays in force). The Mac exposes nothing new to the internet.
 - **What changes.** Today `docs/privacy.html` says the audio "is not sent to the Mac in normal use". After this change it is, to the owner's own Mac, when the setting is on. A compromised Mac now gains raw speech (including voice characteristics), not only text. Treat that as an increase of the Mac's exposure, not of any third party's: no new party sees audio.
 - **Threat model edits (`threat-model.md`).** Assets table, "Live audio in flight": audio now crosses the phone to Mac boundary during a turn when Mac transcription is on, and is in Mac memory for the decode only. Trust boundaries: phone to Mac boundary carries audio. Adversaries: add a compromised-Mac row noting audio exposure. "Audio: ephemeral" section: add the Mac memory-only rule and the no-disk, no-log test. Residual risks: operating-system swap on the Mac can page memory (not a sotto write).
-- **Privacy page.** Replace the two statements on lines about microphone audio and speech services, and add the setting name and the default (owner decision 2).
+- **Privacy page.** Replace the two statements on lines about microphone audio and speech services, and add the setting name and the default (on for every paired phone once the Mac runs the service, section 7 decision 2).
 - **Setting.** A phone Settings toggle "Use my Mac for speech recognition when connected" and a Mac-side switch that enables the service at all (section 5.8). Per capture, the phone shows nothing new; the microphone indicator is unchanged.
 
 ### 5.8 Where it runs on the Mac
@@ -180,14 +180,16 @@ All three capture through the shared `VoiceEngines.dictation` (`OnDeviceDictatio
 
 The bake-off measured `numThreads` 1, 2, 4 at real-time factor 0.034, 0.026, 0.024 on the Mac, so on the Mac 2 threads cost about 8% of speed, and the hypothesis to test is that on the phone they free two cores for the wake word engine, and the report attributes occasional 183 ms decode spikes to contention, which is a hypothesis to test on the phone, not a phone measurement (the 0.034 to 0.024 factors are Mac numbers). This is a separate small task: change the recognizer thread count (and compare greedy against the app's beam search) on the owner's phone, with the wake word engine on and off, and keep whatever holds real-time factor under 1 with margin. It needs a phone measurement (`test:hardware`), touches only `voice/` (guide: `app/.../voice/CLAUDE.md`), and does not depend on any other issue below. It also reduces the cost of running the encoder and uploader in this design.
 
-## 7. Open owner decisions
+## 7. Owner decisions (2026-12-15)
 
-1. **Names to the Mac for biasing.** Recommended: no (option A). Option B or C is a privacy change.
-2. **Default and disclosure.** Audio now reaches the Mac when the toggle is on. Recommended: on by default for newly paired phones with a one-time notice in Settings, off for existing installs until the owner turns it on; the Mac-side service is always opt-in. Alternative: off everywhere until enabled.
-3. **Push to talk latency.** Accept up to about 100 to 300 ms extra (decode after release) in exchange for accuracy, or enable the Mac only for hands-free and composer capture. Recommended: accept, measure on the phone, revisit if it feels slower.
-4. **Confirmation captures stay on the phone.** Recommended: yes.
-5. **Model language.** v2 English as measured, or the multilingual v3 (unscored). Recommended: v2.
-6. **Opus against PCM16 on the uplink** if the phone Opus path proves costly. Recommended: Opus, with PCM16 as a documented fallback.
+The owner approved this design on 2026-12-15 with these answers.
+
+1. **Names to the Mac for biasing.** Measure first. Ship option A. Run the hotword spike (issue 11) with a real SentencePiece vocabulary, sending up to 50 contact names per capture. Names reach the Mac in a release only if that measurement shows a real gain, and then only with the privacy page and threat model updated (option B). Numbers are never sent.
+2. **Default and disclosure.** On by default on every paired phone, existing installs included, whenever the Mac runs the recognizer service, with a one-time notice in Settings and a toggle to turn it off. The Mac-side service stays opt-in in the Mac app, so audio reaches a Mac only after its owner installs the service. The privacy page states this default.
+3. **Push to talk latency.** Accepted: push to talk uses the Mac text too. Measure the added time on the phone (issue 10) and revisit if it feels slower.
+4. **Confirmation captures stay on the phone.** Yes.
+5. **Model language.** Parakeet TDT 0.6B v2, English.
+6. **Uplink codec.** Opus, with PCM16 as the documented fallback.
 
 ## 8. Docs to update during implementation
 
@@ -207,9 +209,9 @@ Each issue is independently testable and lists the guides its worker reads first
 | 6 | Phone transport and encoder: chunked upload client over `SidecarDataPlane` with the 1 s open limit and 5 s queue; Opus encoder and Ogg page writer from the existing frame stream (spike: `MediaCodec` Opus on GrapheneOS; fallback PCM16). | JVM tests for the Ogg writer and upload state machine with a fake data plane; encoder round trip on device. | `app/CLAUDE.md` |
 | 7 | Phone integration: `MacTranscriber` seam inside `OnDeviceDictation`; timeout rule; text normalization to `rawFull`; name correction on the Mac text; Mac punctuation as `finalText`; composer replace-if-unedited; confirmation captures excluded; a content-free `mac_stt` outcome and timing in the turn timer log. | Capture-ledger and coordinator tests extended (Mac result, timeout, late result, link drop, cancel); normalizer tests against the fast-path fixtures and recorded Parakeet outputs. | `app/CLAUDE.md`, voice guide (`OnDeviceDictation`, ownership, capture ledger) |
 | 8 | Name-slot arbitration (phase 2): splice the phone's resolved slot into the Mac text when only the phone's resolves. | Slot-corrector unit tests including the two-Ben and surname cases the voice guide forbids regressing. | voice guide (dictation biasing section) |
-| 9 | Settings and disclosure: toggle, default per owner decision 2, first-use notice, link-state gating (RTT over 150 ms). | ViewModel and UI tests. | `app/CLAUDE.md` |
+| 9 | Settings and disclosure: toggle, on by default for every paired phone including existing installs (section 7 decision 2), first-use notice, link-state gating (RTT over 150 ms). | ViewModel and UI tests. | `app/CLAUDE.md` |
 | 10 | Hardware acceptance and budgets: measure on the phone and the mini, record in the decision log: Mac final text latency by length (hands-free and push to talk), real-voice WER on a sample of the owner's commands against the zipformer, gemma time to first token with and without a concurrent decode, memory. | `test:hardware` checklist per `latency-budgets.md` section 4. | root, `deploy/CLAUDE.md` |
-| 11 | Spikes (optional): hotword support for Parakeet with a real SentencePiece vocabulary (owner decision 1); Parakeet re-decode partials (shape c); Core ML Parakeet via FluidAudio. | Measured reports only. | root |
+| 11 | Spikes: hotword support for Parakeet with a real SentencePiece vocabulary (the owner asked for this measurement, section 7 decision 1); optional: Parakeet re-decode partials (shape c), Core ML Parakeet via FluidAudio. | Measured reports only. | root |
 | 12 | Phone `numThreads` quick fix (section 6). Independent. | On-device measurement. | voice guide |
 
 Suggested order: 1, then 2 and 5 and 6 in parallel, then 3 and 4, then 7, then 9, then 10; 8, 11 and 12 as capacity allows. 12 can start today.
