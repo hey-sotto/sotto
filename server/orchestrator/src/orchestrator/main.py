@@ -93,6 +93,7 @@ from orchestrator.chat_titles import (
     pending_titles,
 )
 from orchestrator.config import (
+    ResidencyConfig,
     configure_logging,
     load_audit_config,
     load_capture_enabled,
@@ -100,6 +101,7 @@ from orchestrator.config import (
     load_memory_retrieval_config,
     load_model_config,
     load_model_prefs_path,
+    load_residency_config,
     load_server_config,
     load_tools_config,
     require_peer_header,
@@ -107,6 +109,8 @@ from orchestrator.config import (
 )
 from orchestrator.embedding import OllamaEmbedder
 from orchestrator.errors import APIError, error_body, install_error_handlers
+from orchestrator.eval.autobump.cli import STATE_DIR_NAME as AUTOBUMP_STATE_DIR
+from orchestrator.eval.autobump.state import StateCorruptError, StateStore, default_state_dir
 from orchestrator.eval.baseline import SUITE_VERSION
 from orchestrator.eval.packaged import (
     PackagedComparison,
@@ -131,7 +135,11 @@ from orchestrator.memory_capture import (
 from orchestrator.memory_policy import MemoryOverrides, resolve_memory_retrieval_config
 from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
-from orchestrator.model.backends.ollama import OllamaModelClient
+from orchestrator.model.backends.ollama import (
+    ModelBackendError,
+    OllamaModelClient,
+    is_resident,
+)
 from orchestrator.model.types import (
     ActivityItem,
     ActivityUpdate,
@@ -384,6 +392,88 @@ async def _pin_selected_model_on_startup(
         lease.release()
 
 
+# Background work key of the residency check, and the monotonic time each model that is not
+# the served one was first seen resident by this check (the hold-off tells "just loaded" from
+# "left there").
+RESIDENCY_KEY = "residency"
+_foreign_first_seen: dict[str, float] = {}
+
+
+def _agents_stopped() -> bool:
+    """Whether the engine autobump tool has the agents stopped for an eval window.
+
+    Returns:
+        True when its state file says so, or cannot be read (stay out of its way).
+    """
+    try:
+        return StateStore(default_state_dir(AUTOBUMP_STATE_DIR)).load().agents_stopped
+    except (StateCorruptError, OSError):
+        return True
+
+
+async def _residency_loop(config: ResidencyConfig) -> None:
+    """Queue the residency check every ``config.interval_s`` until cancelled.
+
+    Arguments:
+        config: The interval and hold-off.
+    """
+    while True:
+        await asyncio.sleep(config.interval_s)
+        background_work.submit(
+            RESIDENCY_KEY, functools.partial(_run_residency_check, config), low_priority=True
+        )
+
+
+async def _run_residency_check(config: ResidencyConfig) -> None:
+    """Load the served model again when something else evicted it, and anchor it.
+
+    The startup pin checks residency once. Another client of the same Ollama can
+    replace the model later (one runner), and then the owner's next voice turn pays
+    the runner load plus a cold read of the whole prompt (27 s on the mini). This
+    runs on the background work queue, so a live turn cancels it at any ``await``.
+    It holds off while any other model was first seen resident by a check less than
+    ``config.holdoff_s`` ago (someone just loaded it), never unloads anything itself, and
+    does nothing while the store is locked or the autobump tool has the agents
+    stopped. A reload logs one line.
+
+    Arguments:
+        config: The interval and hold-off.
+    """
+    client = get_model_client()
+    if not all(hasattr(client, name) for name in ("loaded_models", "pin", "digest_of")):
+        return
+    if _store_locked() or _agents_stopped():
+        return
+    tag = selected_model()
+    lease = model_usage.acquire(tag)
+    try:
+        loaded = await client.loaded_models()  # type: ignore[attr-defined]
+        if is_resident(tag, loaded) or is_resident(tag, loaded, await client.digest_of(tag)):  # type: ignore[attr-defined]
+            _foreign_first_seen.clear()
+            return
+        now = time.monotonic()
+        names = {str(entry.get("name")) for entry in loaded}
+        for gone in set(_foreign_first_seen) - names:
+            del _foreign_first_seen[gone]
+        for name in names:
+            _foreign_first_seen.setdefault(name, now)
+        if any(now - _foreign_first_seen[name] < config.holdoff_s for name in names):
+            return
+        started = time.monotonic()
+        if await _pin_within_bound(client, tag) and selected_model() == tag:  # type: ignore[arg-type]
+            await anchor_prompt_cache(client, tag, quiet=True)
+            if _anchored_warm_key is not None:  # a failed anchor logged its own warning
+                logger.info(
+                    "the model %s was not resident; reloaded and anchored it in %.1f s",
+                    tag,
+                    time.monotonic() - started,
+                )
+    except ModelBackendError:
+        logger.debug("the residency check could not reach the model backend", exc_info=True)
+    finally:
+        lease.release()
+
+
 # Two cold reads of the ~1,600-token prompt take about 40 s on the mini. The bound
 # leaves headroom while making sure a hung backend cannot hold the model's lease (and so
 # defer a switch's unload of it) for long.
@@ -582,7 +672,7 @@ def warm_context(project: Project, chat_id: str | None) -> TurnContext:
     return ctx
 
 
-async def anchor_prompt_cache(client: object, tag: str) -> None:
+async def anchor_prompt_cache(client: object, tag: str, *, quiet: bool = False) -> None:
     """Anchor the model runner's prompt cache for ``tag`` (agent-loop.md section 7.3).
 
     Run in the background, through :func:`orchestrator.models_rest.schedule_anchor`,
@@ -601,6 +691,7 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
     Arguments:
         client: The model client that pinned ``tag``; skipped unless it can stream.
         tag: The model to anchor.
+        quiet: Log the finish at debug (a caller that logs its own line).
     """
     global _anchor_after_unlock, _last_anchor, _anchored_warm_key
     if not hasattr(client, "stream"):
@@ -640,7 +731,8 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
         )
         return
     _remember_anchored(_warm_key_for(_anchor_context()), tag)
-    logger.info(
+    logger.log(
+        logging.DEBUG if quiet else logging.INFO,
         "anchored the prompt cache on %s in %.1f s (its first read is cold by design)",
         tag,
         time.monotonic() - started,
@@ -1198,6 +1290,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _log_eval_data()
     global _startup_pin_task
     pin = _startup_pin_task = _start_startup_pin()
+    residency = load_residency_config()
     if _recording_argument_content():
         logger.warning(
             "audit debug mode is ON: the audit trail is recording tool argument "
@@ -1208,6 +1301,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         asyncio.create_task(_retention_sweep_loop(interval)),
         asyncio.create_task(extraction_loop(_poll_extraction), name="note extraction"),
     ]
+    if residency.interval_s > 0:
+        sweepers.append(asyncio.create_task(_residency_loop(residency), name="model residency"))
     background_work.start()
     if _audit_config.retention.sweeps and _audit_config.retention.window_seconds is not None:
         window = _audit_config.retention.window_seconds

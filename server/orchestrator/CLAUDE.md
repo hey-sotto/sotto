@@ -1,16 +1,13 @@
 # Orchestrator guide
 
 `server/orchestrator/` is the Python FastAPI brain: agent loop, tools, chats, memory, sync, model
-management, voice. The root `CLAUDE.md` still applies (Python conventions, gates, no em dashes).
-Interface detail lives in `docs/specs/` (api.md, data-and-rest.md, tools.md, sync.md, memory.md,
-agent-loop.md); this file records invariants and traps the specs do not.
-Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
+management, voice. The root `CLAUDE.md` still applies. Interface detail lives in `docs/specs/`;
+this file records invariants and traps the specs do not. Model evaluation: `src/orchestrator/eval/CLAUDE.md`.
 
 ## Layout
 
-- REST fixtures (`client`, `isolated_store`, `isolated_memory_store`) live in `tests/conftest.py`, not autouse
-  (opt in with `pytest.mark.usefixtures`). A test counting model calls must expect the title call (`is_title_request`).
-- Frozen build (`packaging/orchestrator.spec`, `mac-app/CLAUDE.md`): new data files need a spec line; use `db.alembic_ini_path()`.
+- REST fixtures (`client`, `isolated_store`, `isolated_memory_store`) are in `tests/conftest.py`, not autouse;
+  a test counting model calls must expect the title call. Frozen build (`packaging/orchestrator.spec`): new data files need a spec line.
 
 ## Models and the model client
 
@@ -18,9 +15,8 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
   (`SOTTO_MODEL_PREFS_FILE`), else `SOTTO_MODEL`, else the recommended model in the packaged
   `eval/comparison/v1/comparison.json`. Never hardcode a tag in the loop or name the recommended
   model in code except `verdict.DEFAULT_RECOMMENDED`. A completion must send `"model": "sotto"`.
-- The prefs file defaults to `model_prefs.json` in `db.default_data_dir`, never the working directory
-  (launchd starts in `/`), and a configured path must be absolute. `ModelPrefs` writes the file before
-  updating its cache, so an unsaved pick is never served. `GET /v1/models` lists only chat models.
+- The prefs file defaults to `model_prefs.json` in `db.default_data_dir` (launchd starts in `/`); a
+  configured path must be absolute. `ModelPrefs` writes the file before its cache. `GET /v1/models` lists chat models only.
 - `POST /v1/models/active` (api.md 6.1) pins, persists, then unloads the previous model, so two are
   never resident. **The unload is deferred until that model is idle.** Every turn holds the tag it
   read through the `model_usage` registry for its whole run (tool-loop steps, voice reply, memory
@@ -30,11 +26,15 @@ Model evaluation has its own guide in `src/orchestrator/eval/CLAUDE.md`.
   `_CLEANUP_TIMEOUT_S` and skipped for a tag sharing the new one's digest.
 - **`pin` verifies residency.** A `200` from `/api/generate` proves nothing (an unpulled tag, or an
   `*-mlx` tag on an Ollama without MLX, answers without loading), so `pin` re-reads `/api/ps` and
-  raises if the model is not resident (exact compare, not a prefix; a matching digest counts).
+  raises unless the model is resident (exact compare; a matching digest counts).
 - The selected model is pinned at startup in the background, bounded by `_PIN_TIMEOUT_S` (502 on
   expiry). `/health` answers at once; `/health/ready` reports the model as `loading`, `loaded` or
   `failed` with a fixed `code` (`timeout`, `not_pulled`, `not_resident`, `unreachable`, `error`),
-  never exception text, since the route is peer-exempt.
+  never exception text, since the route is peer-exempt. Another Ollama client can evict the model
+  (the next turn pays a ~9 s load plus a ~17 s cold read), so a low-priority `residency` job
+  (`main._run_residency_check`, every `SOTTO_RESIDENCY_INTERVAL_S`=60) reloads and anchors it when
+  `/api/ps` lacks it, holding off `SOTTO_RESIDENCY_HOLDOFF_S`=600 after a check first sees another model. It
+  unloads nothing and skips a locked store and autobump's agents-stopped flag.
 - **The LLM backend streams over Ollama's native `/api/chat`, `think: false` by default.** With
   reasoning on, Gemma 4 takes about 7 s to the first spoken word. No field on the OpenAI-compatible
   endpoint disables it; only the native `think` flag does (about 60 ms). Thinking stays off unless
@@ -92,14 +92,14 @@ word. Rules (agent-loop.md 7.1, 7.3):
 - **Dispatch needs `SOTTO_TOOLS_ENABLED`** (default off; every deployment sets it). With no
   dispatcher every exposed tool goes into the catalog-only tier, so the model never gets a callable
   schema whose calls would be dropped. `tools.is_withheld` is the single `web_search` withholding rule.
-- `knowledge_search` is declared `available=False` (kept in `DECLARED_TOOLS`, not in the live `TOOL_REGISTRY`; the policy route rejects it as `unknown_tool`).
+- `knowledge_search` is `available=False` (in `DECLARED_TOOLS`, not `TOOL_REGISTRY`; policy says `unknown_tool`).
 - **`SidecarControlChannel` (`tools_channel.py`) attaches eagerly** (lifespan starts it when dispatch
   and a sidecar socket are on; one `control.attach` always pending, 0.5 s to 30 s backoff). It holds the **newest stream per peer**: a reconnecting phone's stream replaces the old one, which is closed
   and fails its waiting invocations. A `tool.invoke` goes to the turn's own phone (`peer_id`, from
   `X-Sotto-Peer` via `TurnContext.peer_id`): only that peer's stream, waiting the attach budget, else
   `unavailable / phone_unreachable`, **never another phone**. A turn with no peer id (the Mac app's
-  own chats) uses the stream only when exactly one phone is attached. Trap: a new `ToolDispatcher`
-  or `ToolChannel` fake must accept `peer_id`.
+  own chats) uses the stream only when exactly one phone is attached. A new `ToolDispatcher` or
+  `ToolChannel` fake must accept `peer_id`.
 - **Turn id scope.** The completion route binds `X-Sotto-Turn-Id` (api.md 7.7, `400
   invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel`, opened
   inside the streamed body via `iterate_in_turn_scope` (a handler scope has exited by then). Breaking
@@ -167,8 +167,8 @@ as "Search engines did not answer"); answering engines with no hits stay `ok` an
   persists no assistant message, so a running item is never stored (`_turn_activity` turns a still-running one into
   failed "Interrupted"). Stored replay emits settled items but skips `served` (the phone draws it from the chunk
   model).
-- `sotto.activity` events sit between the role-first and terminal chunks; stock OpenAI clients ignore them (tested
-  with the `openai` SDK, a dev-only dependency). Non-streamed `sotto_activity` is omitted when empty.
+- `sotto.activity` events sit between the role-first and terminal chunks; stock OpenAI clients ignore them.
+  Non-streamed `sotto_activity` is omitted when empty.
 
 ## Chats
 

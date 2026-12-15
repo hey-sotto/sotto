@@ -458,6 +458,49 @@ def load_server_config() -> ServerConfig:
     )
 
 
+DEFAULT_RESIDENCY_INTERVAL_S = 60.0
+DEFAULT_RESIDENCY_HOLDOFF_S = 600.0
+
+
+@dataclass(frozen=True)
+class ResidencyConfig:
+    """How the served model is kept resident (``SOTTO_RESIDENCY_*``).
+
+    Arguments:
+        interval_s: Seconds between residency checks; 0 turns the check off.
+        holdoff_s: Seconds another model must have been resident before the served
+            model is loaded over it.
+    """
+
+    interval_s: float = DEFAULT_RESIDENCY_INTERVAL_S
+    holdoff_s: float = DEFAULT_RESIDENCY_HOLDOFF_S
+
+
+def load_residency_config(environ: Mapping[str, str] = os.environ) -> ResidencyConfig:
+    """Read ``SOTTO_RESIDENCY_INTERVAL_S`` and ``SOTTO_RESIDENCY_HOLDOFF_S``.
+
+    A missing, non-numeric, or negative value falls back to its default.
+
+    Arguments:
+        environ: The environment to read.
+
+    Returns:
+        The interval and hold-off.
+    """
+
+    def read(name: str, default: float) -> float:
+        try:
+            value = float(environ.get(name, default))
+        except ValueError:
+            return default
+        return value if value >= 0 else default
+
+    return ResidencyConfig(
+        interval_s=read("SOTTO_RESIDENCY_INTERVAL_S", DEFAULT_RESIDENCY_INTERVAL_S),
+        holdoff_s=read("SOTTO_RESIDENCY_HOLDOFF_S", DEFAULT_RESIDENCY_HOLDOFF_S),
+    )
+
+
 # SOTTO_LOG_LEVEL's spellings (config-and-secrets.md section 4) onto Python's levels.
 # `trace` has no Python level, so it collapses to debug.
 _LOG_LEVELS: dict[str, int] = {
