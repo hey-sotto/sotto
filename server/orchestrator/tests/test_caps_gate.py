@@ -903,3 +903,14 @@ async def test_a_timed_out_caps_reanchor_is_not_recorded_as_anchored(
     monkeypatch.setattr(main, "_caps_report", lambda _peer: (set(), False))
     await main._run_caps_warm()
     assert main._anchored_warm_key is None
+
+
+def test_prefix_digest_tells_apart_tool_sets_of_one_size() -> None:
+    from orchestrator.agent import prefix_digest
+    from orchestrator.model.types import ModelMessage
+
+    system = ModelMessage(role="system", content="same")
+    one, two = _apply(_store()).enabled_tools[:1], _apply(_store()).enabled_tools[1:2]
+    assert len(one) == len(two) == 1
+    assert prefix_digest(system, one) != prefix_digest(system, two)
+    assert prefix_digest(system, one) == prefix_digest(system, list(one))

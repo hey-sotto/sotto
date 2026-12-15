@@ -107,21 +107,24 @@ SYSTEM_PROMPT = (
 
 
 def prefix_digest(system: ModelMessage, tools: list[ToolSpec]) -> str:
-    """Name the cacheable prefix of a prompt (system message and tool names) for a debug log.
+    """Name the cacheable prefix of a prompt (system message and tool specs) for a debug log.
 
     A turn and a warm read the same cached prefix exactly when their digests match, so
     logging one per anchor and per turn shows which bytes differ when a turn reads cold.
+    The tool specs are hashed whole (name, description, schema, order), since the model's
+    template renders them into the cached prefix.
 
     Arguments:
         system: The system message.
         tools: The callable tools sent with it.
 
     Returns:
-        A short hex digest of the system text and its length, and the tool count.
+        The system text's digest and length, and the tool count with its digest.
     """
     text = system.content or ""
-    digest = hashlib.sha256(text.encode()).hexdigest()[:12]
-    return f"system={digest} chars={len(text)} tools={len(tools)}"
+    system_digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+    tools_digest = hashlib.sha256(repr(tools).encode()).hexdigest()[:12]
+    return f"system={system_digest} chars={len(text)} tools={len(tools)}:{tools_digest}"
 
 
 def current_turn_now() -> datetime:
