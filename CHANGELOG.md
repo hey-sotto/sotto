@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.17] - 2026-12-15
+
+### Changed
+
+- fix: keep the prompt cache warm while the mini is idle (#102) (@doyled-it)
+
 ## [0.46.16] - 2026-12-15
 
 ### Changed
