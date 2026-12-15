@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.15] - 2026-12-15
+
+### Changed
+
+- docs(roadmap): Version 22, owner's phone check passed [skip claude-md] (#100) (@doyled-it)
+
 ## [0.46.14] - 2026-12-15
 
 ### Changed
