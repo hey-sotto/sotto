@@ -111,7 +111,7 @@ def prefix_digest(system: ModelMessage, tools: list[ToolSpec]) -> str:
 
     A turn and a warm read the same cached prefix exactly when their digests match, so
     logging one per anchor and per turn shows which bytes differ when a turn reads cold.
-    The tool specs are hashed whole (name, description, schema, order), since the model's
+    The tool specs are hashed by name, description and schema in order, since the model's
     template renders them into the cached prefix.
 
     Arguments:
@@ -123,7 +123,9 @@ def prefix_digest(system: ModelMessage, tools: list[ToolSpec]) -> str:
     """
     text = system.content or ""
     system_digest = hashlib.sha256(text.encode()).hexdigest()[:12]
-    tools_digest = hashlib.sha256(repr(tools).encode()).hexdigest()[:12]
+    tools_digest = hashlib.sha256(
+        repr([(t.name, t.description, t.parameters) for t in tools]).encode()
+    ).hexdigest()[:12]
     return f"system={system_digest} chars={len(text)} tools={len(tools)}:{tools_digest}"
 
 
