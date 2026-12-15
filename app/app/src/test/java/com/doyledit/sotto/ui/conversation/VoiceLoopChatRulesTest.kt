@@ -144,6 +144,21 @@ class VoiceLoopChatRulesTest {
     }
 
     @Test
+    fun thePopupButtonIsATapAndEverythingElseKeepsTheInputMode() {
+        assertTrue(tapsToTalk(popup = true, handsFree = false))
+        assertFalse(tapsToTalk(popup = true, handsFree = true))
+        assertFalse(tapsToTalk(popup = false, handsFree = false))
+        assertFalse(tapsToTalk(popup = false, handsFree = true))
+    }
+
+    @Test
+    fun aTapToTalkButtonIsNeverCalledHold() {
+        val popupUi = VoiceModeUi(VoicePhase.Idle, VoiceInputMode.PUSH_TO_TALK, 0f, "", false, tapToTalk = true)
+        assertEquals("Tap to talk", caption(popupUi))
+        assertEquals("Tap to talk", spokenCaption(popupUi))
+    }
+
+    @Test
     fun aRefusalLineAfterAReplyThatAskedSomethingDoesNotReopenTheMic() {
         // "Which Mom?" was heard minutes ago; "I can't reach your Mac right now." was the last
         // thing said, and it asked nothing.

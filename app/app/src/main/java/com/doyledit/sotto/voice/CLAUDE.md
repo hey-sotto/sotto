@@ -334,7 +334,8 @@ answered "Okay." by the Mac with no model call (orchestrator guide).
 - **The overlay listens the moment it opens, in either input mode** (`rememberVoiceLoop(overlay = true)`;
   `openingPhase`, `opensAsOneShotListen`). Every listen inside the popup is hands-free whatever the
   input mode (opening, a follow-up after every reply via `reopensForFollowUp(popup = true)`, the
-  confirmation answer) and closes after the follow-up silence window, back to the button. Input mode
+  confirmation answer) and closes after the follow-up silence window, back to the button. That
+  button is a tap, never a hold (`tapsToTalk`: "Tap to talk", `start(handsFree = true)`). Input mode
   governs in-app voice mode and the chat mic only. The assist gesture lands in the
   same session, so it behaves the same. In-app voice mode keeps its mode's resting state (a tap opened it).
 - **Nothing in the session UI may be a `Dialog`.** The session's window context is type 2031 and a

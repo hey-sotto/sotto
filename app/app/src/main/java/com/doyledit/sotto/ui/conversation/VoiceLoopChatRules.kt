@@ -151,6 +151,20 @@ internal fun reopensForFollowUp(
         (popup || phaseAfterReply(reply, handsFree) == VoicePhase.Listening)
 
 /**
+ * Whether the resting mic button is a tap rather than a hold. The wake popup never needs push to
+ * talk: its button starts the same hands-free listen a follow-up does (ends on silence, back to the
+ * button). In-app voice mode and the chat mic keep the owner's input mode.
+ *
+ * Arguments:
+ *     popup: Whether this is the wake popup.
+ *     handsFree: Whether the loop is in hands-free mode, which has no talk button at all.
+ */
+internal fun tapsToTalk(
+    popup: Boolean,
+    handsFree: Boolean,
+): Boolean = popup && !handsFree
+
+/**
  * The phase a voice surface starts in. The wake overlay and the assist gesture open it with
  * no tap, so it listens at once in either input mode; in-app voice mode rests where its mode
  * does (hands-free listens, push-to-talk waits for the button).
