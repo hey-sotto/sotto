@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.14] - 2026-12-15
+
+### Changed
+
+- fix: warm the prompt a popup voice turn actually sends (#99) (@doyled-it)
+
 ## [0.46.13] - 2026-12-15
 
 ### Changed
