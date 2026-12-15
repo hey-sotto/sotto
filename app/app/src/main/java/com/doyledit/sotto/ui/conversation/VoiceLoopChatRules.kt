@@ -119,9 +119,10 @@ internal fun spokenFailure(error: String?): String? =
     }
 
 /**
- * Whether the speech that just finished reopens the mic in push-to-talk for one spoken answer:
- * only when it was a reply (not a line said instead of one, such as a refusal) that asked the
- * owner something, and only when a push-to-talk hold could open the mic now. A refusal after a
+ * Whether the speech that just finished reopens the mic in push-to-talk for one spoken answer.
+ * In the wake popup that is after every reply, so it never needs a hold. Elsewhere only when the
+ * reply asked the owner something. Either way it must have been a reply (not a line said instead
+ * of one, such as a refusal), and a push-to-talk hold could open the mic now. A refusal after a
  * reply that asked something must not reopen it: that question was asked before the refusal,
  * and an answer would be refused again.
  *
@@ -132,6 +133,7 @@ internal fun spokenFailure(error: String?): String? =
  *     showSettings: Whether the voice settings sheet is open.
  *     confirming: Whether a spoken tool confirmation owns the mic.
  *     chatLoading: Whether a chat opened from the drawer is still loading.
+ *     popup: Whether this is the wake popup, whose every listen is hands-free.
  */
 @Suppress("LongParameterList") // one flag per condition the rule reads
 internal fun reopensForFollowUp(
@@ -141,11 +143,26 @@ internal fun reopensForFollowUp(
     showSettings: Boolean,
     confirming: Boolean,
     chatLoading: Boolean,
+    popup: Boolean,
 ): Boolean =
     heardAReply &&
         !showSettings &&
         mayHoldToTalk(handsFree, confirming, VoicePhase.Speaking, chatLoading) &&
-        phaseAfterReply(reply, handsFree) == VoicePhase.Listening
+        (popup || phaseAfterReply(reply, handsFree) == VoicePhase.Listening)
+
+/**
+ * Whether the resting mic button is a tap rather than a hold. The wake popup never needs push to
+ * talk: its button starts the same hands-free listen a follow-up does (ends on silence, back to the
+ * button). In-app voice mode and the chat mic keep the owner's input mode.
+ *
+ * Arguments:
+ *     popup: Whether this is the wake popup.
+ *     handsFree: Whether the loop is in hands-free mode, which has no talk button at all.
+ */
+internal fun tapsToTalk(
+    popup: Boolean,
+    handsFree: Boolean,
+): Boolean = popup && !handsFree
 
 /**
  * The phase a voice surface starts in. The wake overlay and the assist gesture open it with
