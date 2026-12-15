@@ -460,6 +460,7 @@ def load_server_config() -> ServerConfig:
 
 DEFAULT_RESIDENCY_INTERVAL_S = 60.0
 DEFAULT_RESIDENCY_HOLDOFF_S = 600.0
+DEFAULT_KEEPWARM_INTERVAL_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -470,14 +471,17 @@ class ResidencyConfig:
         interval_s: Seconds between residency checks; 0 turns the check off.
         holdoff_s: Seconds another model must have been resident before the served
             model is loaded over it.
+        keepwarm_s: Seconds after which a resident model's anchored prompt is sent
+            again (the runner drops its prompt cache while idle); 0 turns it off.
     """
 
     interval_s: float = DEFAULT_RESIDENCY_INTERVAL_S
     holdoff_s: float = DEFAULT_RESIDENCY_HOLDOFF_S
+    keepwarm_s: float = DEFAULT_KEEPWARM_INTERVAL_S
 
 
 def load_residency_config(environ: Mapping[str, str] = os.environ) -> ResidencyConfig:
-    """Read ``SOTTO_RESIDENCY_INTERVAL_S`` and ``SOTTO_RESIDENCY_HOLDOFF_S``.
+    """Read the ``SOTTO_RESIDENCY_*`` and ``SOTTO_KEEPWARM_INTERVAL_S`` settings.
 
     A missing, non-numeric, or negative value falls back to its default.
 
@@ -485,7 +489,7 @@ def load_residency_config(environ: Mapping[str, str] = os.environ) -> ResidencyC
         environ: The environment to read.
 
     Returns:
-        The interval and hold-off.
+        The interval, hold-off and keep-warm period.
     """
 
     def read(name: str, default: float) -> float:
@@ -498,6 +502,7 @@ def load_residency_config(environ: Mapping[str, str] = os.environ) -> ResidencyC
     return ResidencyConfig(
         interval_s=read("SOTTO_RESIDENCY_INTERVAL_S", DEFAULT_RESIDENCY_INTERVAL_S),
         holdoff_s=read("SOTTO_RESIDENCY_HOLDOFF_S", DEFAULT_RESIDENCY_HOLDOFF_S),
+        keepwarm_s=read("SOTTO_KEEPWARM_INTERVAL_S", DEFAULT_KEEPWARM_INTERVAL_S),
     )
 
 
