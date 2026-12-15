@@ -202,6 +202,27 @@
 
   @media(max-width:760px){ body{font-size:16px} .specgrid{grid-template-columns:1fr 1fr} .bom{grid-template-columns:1fr} .phase{grid-template-columns:54px 1fr; gap:14px} .phase .pn{font-size:30px} }
   @media(max-width:480px){ .specgrid{grid-template-columns:1fr} }
+
+  /* Download call to action (shared by index.html and download.html). */
+  .cta{margin-top:34px; display:flex; flex-direction:column; align-items:flex-start; gap:14px}
+  .cta .row{display:flex; flex-wrap:wrap; gap:12px}
+  .cta .note{margin:0; font-size:15px; color:var(--muted)}
+  .cta .mobile{display:none; gap:12px}
+  .btn{display:inline-flex; align-items:center; justify-content:center; gap:9px; min-height:48px; padding:0 22px; border-radius:11px; font-family:"Hanken Grotesk",sans-serif; font-weight:700; font-size:16px; line-height:1.2; border:1px solid var(--line2); color:var(--text); background:var(--ink3); cursor:pointer; transition:.18s}
+  .btn:hover{color:var(--text); border-color:var(--amber); background:var(--ink4)}
+  .btn.primary{background:var(--amber); color:#0b0d10; border-color:var(--amber)}
+  .btn.primary:hover{background:var(--amber2); border-color:var(--amber2); color:#0b0d10}
+  .btn:focus-visible,.copybtn:focus-visible{outline:2px solid var(--teal); outline-offset:3px}
+  .btn svg,.copybtn svg{width:18px; height:18px; flex:none; display:inline-block}
+  @media(max-width:680px){
+    .cta{width:100%}
+    .cta .mobile{order:-1; display:flex; flex-direction:column; width:100%}
+    .cta .row{flex-direction:column; width:100%}
+    .cta .macbtn{display:none}
+    .btn{width:100%}
+    .cta .row .btn.primary{background:var(--ink3); color:var(--text); border-color:var(--line2)}
+    .cta .row .btn.primary:hover{background:var(--ink4); border-color:var(--amber); color:var(--text)}
+  }
 </style>
 </head>
 <body>
@@ -221,6 +242,7 @@
       <a href="#deploy">Deploy</a>
       <a href="#roadmap" class="site">Roadmap</a>
       <a href="evaluations.html">Evals</a>
+      <a href="download.html">Download</a>
       <a href="https://github.com/hey-sotto/sotto" class="site">GitHub</a>
     </div>
   </div>
@@ -237,6 +259,17 @@
       <span>BRAIN · <b>Gemma 4 · Parakeet · Kokoro</b></span>
       <span>CLIENT · <b>Kotlin + Compose</b></span>
       <span>SELF-HOST · <b>Mac app + Docker</b></span>
+    </div>
+    <div class="cta">
+      <div class="mobile">
+        <a class="btn primary" href="download.html#android"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>Download for Android</a>
+        <a class="btn" href="download.html">Get Sotto for Mac</a>
+      </div>
+      <div class="row">
+        <a class="btn primary macbtn" href="download.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>Download for Mac</a>
+        <a class="btn" href="https://github.com/hey-sotto/sotto">View on GitHub</a>
+      </div>
+      <p class="note">Apple Silicon. Also on Android.</p>
     </div>
   </div>
 </header>
@@ -257,7 +290,7 @@
       <div class="spec coral"><div class="lbl">Client</div><div class="val">Native sotto app</div><div class="note">Kotlin + Compose. Claims the Android assistant role.</div></div>
       <div class="spec coral"><div class="lbl">Hands (phone)</div><div class="val">Native APIs + Shizuku</div><div class="note">In-app actions, Shizuku for elevated. No root.</div></div>
       <div class="spec amber"><div class="lbl">Fallback</div><div class="val">Gemma 4 E4B on-device</div><div class="note">4B edge model with native audio in. Works with zero network.</div></div>
-      <div class="spec teal"><div class="lbl">Self-host</div><div class="val">Mac app + Docker</div><div class="note">One-click .dmg, or <code>docker compose up</code>. Open source.</div></div>
+      <div class="spec teal"><div class="lbl">Self-host</div><div class="val">Mac app + Docker</div><div class="note">A .dmg or Homebrew, or <code>docker compose up</code>. Open source.</div></div>
     </div>
   </div>
 </section>
@@ -1055,6 +1088,25 @@ sotto/
       <div class="bomcard"><div class="role">Elevated access</div><div class="name"><a href="https://shizuku.rikka.app/" target="_blank" rel="noopener">Shizuku</a></div><div class="muted" style="font-size:14px">ADB-level APIs, no root.</div></div>
       <div class="bomcard"><div class="role">Wake word</div><div class="name"><a href="https://github.com/dscripka/openWakeWord" target="_blank" rel="noopener">openWakeWord</a></div><div class="muted" style="font-size:14px">On-device activation.</div></div>
       <div class="bomcard"><div class="role">Reference</div><div class="name"><a href="https://grapheneos.org/usage" target="_blank" rel="noopener">GrapheneOS usage guide</a></div><div class="muted" style="font-size:14px">Profiles, scopes, posture.</div></div>
+    </div>
+  </div>
+</section>
+
+<section id="get">
+  <div class="wrap">
+    <p class="seclabel">18 · Get Sotto</p>
+    <h2>Run it on your own Mac</h2>
+    <p class="lead muted">The Mac app is the brain and needs Apple Silicon. The Android app pairs to it. Both are open source.</p>
+    <div class="cta">
+      <div class="mobile">
+        <a class="btn primary" href="download.html#android"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>Download for Android</a>
+        <a class="btn" href="download.html">Get Sotto for Mac</a>
+      </div>
+      <div class="row">
+        <a class="btn primary macbtn" href="download.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>Download for Mac</a>
+        <a class="btn" href="https://github.com/hey-sotto/sotto">View on GitHub</a>
+      </div>
+      <p class="note">Apple Silicon. Also on Android.</p>
     </div>
   </div>
 </section>

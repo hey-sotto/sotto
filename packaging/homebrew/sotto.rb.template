@@ -1,0 +1,29 @@
+# Homebrew cask template for the hey-sotto/tap repository.
+# Render it with update-cask.sh TAG; do not install this file as it is.
+cask "sotto" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/hey-sotto/sotto/releases/download/v#{version}/Sotto-#{version}.dmg",
+      verified: "github.com/hey-sotto/sotto/"
+  name "Sotto"
+  desc "Private, self-hosted voice assistant that runs on your Mac"
+  homepage "https://sotto.doyled-it.com"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on arch: :arm64
+  depends_on macos: ">= :sonoma"
+
+  app "Sotto.app"
+
+  zap trash: [
+    "~/Library/Application Support/SOTTO",
+    "~/Library/Logs/SOTTO",
+    "~/Library/LaunchAgents/com.doyled-it.sotto.*.plist",
+    "~/Library/Preferences/com.doyled-it.sotto.macapp.plist",
+  ]
+end
