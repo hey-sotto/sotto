@@ -39,7 +39,7 @@ def setup(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"anchored": [], "now": 1000.0}
     state["client"] = _Client(["other:tag"])
 
-    async def anchor(client: object, tag: str) -> None:
+    async def anchor(client: object, tag: str, *, quiet: bool = False) -> None:
         state["anchored"].append(tag)
 
     monkeypatch.setattr(main, "get_model_client", lambda: state["client"])

@@ -393,7 +393,8 @@ async def _pin_selected_model_on_startup(
 
 
 # Background work key of the residency check, and the monotonic time each model that is not
-# the served one was first seen resident (so the hold-off can tell "just loaded" from "left there").
+# the served one was first seen resident by this check (the hold-off tells "just loaded" from
+# "left there").
 RESIDENCY_KEY = "residency"
 _foreign_first_seen: dict[str, float] = {}
 
@@ -439,7 +440,7 @@ async def _run_residency_check(config: ResidencyConfig) -> None:
         config: The interval and hold-off.
     """
     client = get_model_client()
-    if not (hasattr(client, "loaded_models") and hasattr(client, "pin")):
+    if not all(hasattr(client, name) for name in ("loaded_models", "pin", "digest_of")):
         return
     if _store_locked() or _agents_stopped():
         return
@@ -458,9 +459,14 @@ async def _run_residency_check(config: ResidencyConfig) -> None:
             _foreign_first_seen.setdefault(name, now)
         if any(now - _foreign_first_seen[name] < config.holdoff_s for name in names):
             return
-        logger.info("the model %s was not resident; loading it again", tag)
+        started = time.monotonic()
         if await _pin_within_bound(client, tag) and selected_model() == tag:  # type: ignore[arg-type]
-            await anchor_prompt_cache(client, tag)
+            await anchor_prompt_cache(client, tag, quiet=True)
+            logger.info(
+                "the model %s was not resident; loaded it again and anchored its prompt in %.1f s",
+                tag,
+                time.monotonic() - started,
+            )
     except ModelBackendError:
         logger.debug("the residency check could not reach the model backend", exc_info=True)
     finally:
@@ -665,7 +671,7 @@ def warm_context(project: Project, chat_id: str | None) -> TurnContext:
     return ctx
 
 
-async def anchor_prompt_cache(client: object, tag: str) -> None:
+async def anchor_prompt_cache(client: object, tag: str, *, quiet: bool = False) -> None:
     """Anchor the model runner's prompt cache for ``tag`` (agent-loop.md section 7.3).
 
     Run in the background, through :func:`orchestrator.models_rest.schedule_anchor`,
@@ -684,6 +690,7 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
     Arguments:
         client: The model client that pinned ``tag``; skipped unless it can stream.
         tag: The model to anchor.
+        quiet: Log the finish at debug (a caller that logs its own line).
     """
     global _anchor_after_unlock, _last_anchor, _anchored_warm_key
     if not hasattr(client, "stream"):
@@ -723,7 +730,8 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
         )
         return
     _remember_anchored(_warm_key_for(_anchor_context()), tag)
-    logger.info(
+    logger.log(
+        logging.DEBUG if quiet else logging.INFO,
         "anchored the prompt cache on %s in %.1f s (its first read is cold by design)",
         tag,
         time.monotonic() - started,
