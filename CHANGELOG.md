@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.16] - 2026-12-15
+
+### Changed
+
+- fix: warm the prompt the first popup turn sends (#101) (@doyled-it)
+
 ## [0.46.15] - 2026-12-15
 
 ### Changed
