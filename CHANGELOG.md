@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.13] - 2026-12-15
+
+### Changed
+
+- fix: keep the wake popup hands-free, with a tap-to-talk button (#98) (@doyled-it)
+
 ## [0.46.12] - 2026-12-14
 
 ### Changed
