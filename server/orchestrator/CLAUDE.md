@@ -34,7 +34,7 @@ this file records invariants and traps the specs do not. Model evaluation: `src/
   (the next turn pays a ~9 s load plus a ~17 s cold read), so a low-priority `residency` job
   (`main._run_residency_check`, every `SOTTO_RESIDENCY_INTERVAL_S`=60) reloads and anchors it when
   `/api/ps` lacks it, holding off `SOTTO_RESIDENCY_HOLDOFF_S`=600 after a check first sees another model. It
-  unloads nothing and skips a locked store and autobump's agents-stopped flag.
+  unloads nothing and skips a locked store and autobump's agents-stopped flag. **The runner drops its whole prompt cache while idle** (Ollama's 1 s memory trim, no age rule; gone within 2 to 5 minutes on the mini), so the same job, with the model resident, anchors again once the last anchor is `SOTTO_KEEPWARM_INTERVAL_S`=60 old (`_keep_prompt_warm`; not when the tool block changed, the caps re-anchor's job). Warm it costs under 1 s; over 5 s logs a dropped cache.
 - **The LLM backend streams over Ollama's native `/api/chat`, `think: false` by default.** With
   reasoning on, Gemma 4 takes about 7 s to the first spoken word. No field on the OpenAI-compatible
   endpoint disables it; only the native `think` flag does (about 60 ms). Thinking stays off unless

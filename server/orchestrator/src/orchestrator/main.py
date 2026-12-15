@@ -434,10 +434,11 @@ async def _run_residency_check(config: ResidencyConfig) -> None:
     It holds off while any other model was first seen resident by a check less than
     ``config.holdoff_s`` ago (someone just loaded it), never unloads anything itself, and
     does nothing while the store is locked or the autobump tool has the agents
-    stopped. A reload logs one line.
+    stopped. A reload logs one line. A model that is resident gets its anchored prompt
+    sent again once it is ``config.keepwarm_s`` old (:func:`_keep_prompt_warm`).
 
     Arguments:
-        config: The interval and hold-off.
+        config: The interval, hold-off and keep-warm period.
     """
     client = get_model_client()
     if not all(hasattr(client, name) for name in ("loaded_models", "pin", "digest_of")):
@@ -450,6 +451,7 @@ async def _run_residency_check(config: ResidencyConfig) -> None:
         loaded = await client.loaded_models()  # type: ignore[attr-defined]
         if is_resident(tag, loaded) or is_resident(tag, loaded, await client.digest_of(tag)):  # type: ignore[attr-defined]
             _foreign_first_seen.clear()
+            await _keep_prompt_warm(client, tag, config)
             return
         now = time.monotonic()
         names = {str(entry.get("name")) for entry in loaded}
@@ -473,6 +475,49 @@ async def _run_residency_check(config: ResidencyConfig) -> None:
     finally:
         lease.release()
 
+
+# The monotonic time the default prompt was last sent in full (:func:`_remember_anchored`), or
+# None before any: the runner's prompt cache is as old as this, at best.
+_warmed_at: float | None = None
+
+
+async def _keep_prompt_warm(client: object, tag: str, config: ResidencyConfig) -> None:
+    """Send the anchored prompt again when the runner may have dropped its snapshot.
+
+    Ollama's MLX runner frees its whole prompt-cache trie while idle when the host is
+    short of memory (measured: gone within 5 minutes on the mini, same runner), so the
+    first turn after a quiet spell read all ~1,500 tokens cold (17 s). The anchor is
+    cheap when the snapshot survived (two warm reads, under a second) and restores it
+    when it did not, in the background, where a live turn cancels it. It only repeats the
+    prompt the last anchor sent: a changed tool block is the caps re-anchor's to send (a cold
+    read of another block would evict the snapshot turns resume from).
+
+    Arguments:
+        client: The model client.
+        tag: The served model, known resident.
+        config: Supplies ``keepwarm_s``; 0 turns this off.
+    """
+    if config.keepwarm_s <= 0 or _last_anchor is None or _last_anchor[1] != tag:
+        return
+    if _warmed_at is not None and time.monotonic() - _warmed_at < config.keepwarm_s:
+        return
+    key = _warm_key_for(await store_call(_anchor_context))
+    if _anchored_warm_key is not None and key != _anchored_warm_key:
+        return
+    started = time.monotonic()
+    await anchor_prompt_cache(client, tag, quiet=True)
+    took = time.monotonic() - started
+    logger.log(
+        logging.INFO if took > _KEEPWARM_COLD_S else logging.DEBUG,
+        "kept the prompt cache on %s warm in %.1f s%s",
+        tag,
+        took,
+        " (it had been dropped)" if took > _KEEPWARM_COLD_S else "",
+    )
+
+
+# A keep-warm anchor slower than this read the prompt cold: the snapshot had been dropped.
+_KEEPWARM_COLD_S = 5.0
 
 # Two cold reads of the ~1,600-token prompt take about 40 s on the mini. The bound
 # leaves headroom while making sure a hung backend cannot hold the model's lease (and so
@@ -597,9 +642,10 @@ async def _run_caps_warm() -> None:
 
 def _remember_anchored(key: str, tag: str) -> None:
     """Record ``key`` as the anchored prompt, if ``tag`` is still the model in use."""
-    global _anchored_warm_key
+    global _anchored_warm_key, _warmed_at
     if selected_model() == tag:
         _anchored_warm_key = key
+        _warmed_at = time.monotonic()
 
 
 def _anchor_once_unlocked() -> None:
