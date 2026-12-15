@@ -1,7 +1,7 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 21",
-  "date": "2026-12-13",
+  "version": "Version 22",
+  "date": "2026-12-14",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
@@ -1885,7 +1885,7 @@
       "title": "Web search works or says it needs setup on a default install",
       "detail": "A default install turns tools on but leaves the SearXNG URL blank, so the orchestrator withholds web_search while the policy shows it enabled, and the model tells the user it cannot search. Agreed design: detect and warn. The Mac app probes 127.0.0.1:8888 and fills in the URL when SearXNG answers, the first-run dependencies step lists web search as optional with the compose steps, and the Mac app and the phone's tool settings say plainly when search is off. The app does not install or supervise SearXNG in v1.0.",
       "epic": "install",
-      "status": "in_review",
+      "status": "done",
       "depends_on": [],
       "gates": [
         {
@@ -1900,7 +1900,13 @@
           "passed": true,
           "evidence": "https://github.com/hey-sotto/sotto/pull/85"
         },
-        "S",
+        {
+          "gate": "S",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/issues/77#issuecomment-7724500122",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-14"
+        },
         {
           "gate": "M",
           "passed": true,
@@ -1942,7 +1948,7 @@
       "title": "Live, expandable list of what the agent did on each turn",
       "detail": "The Mac streams sotto.activity items in the reply stream (tool calls, context used, model thinking), each updated in place from running to done or failed. The phone shows one collapsed header per reply that expands to the steps, and a reopened chat shows the same list. A Think harder toggle turns thinking on for one typed turn. The Mac app's Chats pane follows in #80.",
       "epic": "install",
-      "status": "in_review",
+      "status": "done",
       "depends_on": [],
       "gates": [
         {
@@ -1957,13 +1963,25 @@
           "passed": true,
           "evidence": "https://github.com/hey-sotto/sotto/pull/83"
         },
-        "S",
+        {
+          "gate": "S",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/issues/79#issuecomment-7724499287",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-14"
+        },
         {
           "gate": "M",
           "passed": true,
           "evidence": "https://github.com/hey-sotto/sotto/pull/83"
         },
-        "U"
+        {
+          "gate": "U",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/issues/79#issuecomment-7724499287",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-14"
+        }
       ],
       "ref": "hey-sotto/sotto#79",
       "url": "https://github.com/hey-sotto/sotto/issues/79",
@@ -1995,6 +2013,38 @@
         {
           "ref": "hey-sotto/sotto#89",
           "url": "https://github.com/hey-sotto/sotto/pull/89",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#93",
+          "url": "https://github.com/hey-sotto/sotto/pull/93",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#94",
+          "url": "https://github.com/hey-sotto/sotto/pull/94",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#97",
+          "url": "https://github.com/hey-sotto/sotto/pull/97",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        },
+        {
+          "ref": "hey-sotto/sotto#98",
+          "url": "https://github.com/hey-sotto/sotto/pull/98",
           "state": "merged",
           "draft": false,
           "pipeline": null,
@@ -2570,6 +2620,12 @@
       "author": "claude",
       "title": "Device-check fixes and Mojeek API search merged (Version 21)",
       "text": "PRs #87, #88 and #89 fixed what the owner's first phone check found in agent-activity: the served row comes last, thinking rows show their time once, the settled header groups steps, the header reads Working... from the start, failed and declined steps say so, and the header icon follows its line. PR #87 also makes web_search report search as blocked when SearXNG's engines are unresponsive and return no hits. PR #90 moves web search to the official Mojeek Search API, since the scraped engines block SearXNG as a bot. A missing key shows as search unavailable, and the privacy page names Mojeek's 90-day retention. Every review finding was fixed before each merge. S and U still wait on the owner's phone check, and the Mojeek key must be added before the mini uses the new engine."
+    },
+    {
+      "date": "2026-12-14",
+      "author": "claude",
+      "title": "Owner's phone check passed; agent-activity and web-search-setup done (Version 22)",
+      "text": "The owner's phone check on sotto 0.46.14 passed, so gates S and U of agent-activity and gate S of web-search-setup are recorded as passed by the owner and both issues are done. The check first found more to fix, tracked in #92 and #95 and fixed by PRs #93, #94, #97 and #98: the wake popup listens without a hold and its settings gear no longer crashes, the chat follows a streaming reply, the composer gives the draft the full width, contacts access is asked for where it is needed, the confirmation card shows in the popup, and a decline is answered with \"Okay.\". PRs #96 and #99 cut voice-turn waits on the mini. The first popup turn after a reconnect is still slow, and stays open in #95. Every review finding was fixed before each merge."
     }
   ],
   "agreed_by": "the owner",
