@@ -332,9 +332,10 @@ answered "Okay." by the Mac with no model call (orchestrator guide).
   down instead of resuming the loop onto the overlay's mic; the wake latch is not signalled, so no
   second in-app voice mode opens for one phrase.
 - **The overlay listens the moment it opens, in either input mode** (`rememberVoiceLoop(overlay = true)`;
-  `openingPhase`, `opensAsOneShotListen`). In push-to-talk it opens as a one-shot hands-free listen that
-  closes after the follow-up silence window and returns to the button; resting in Idle here would
-  leave a "hey sotto" popup deaf. The assist gesture lands in the
+  `openingPhase`, `opensAsOneShotListen`). Every listen inside the popup is hands-free whatever the
+  input mode (opening, a follow-up after every reply via `reopensForFollowUp(popup = true)`, the
+  confirmation answer) and closes after the follow-up silence window, back to the button. Input mode
+  governs in-app voice mode and the chat mic only. The assist gesture lands in the
   same session, so it behaves the same. In-app voice mode keeps its mode's resting state (a tap opened it).
 - **Nothing in the session UI may be a `Dialog`.** The session's window context is type 2031 and a
   `ModalBottomSheet`, `AlertDialog`, `DropdownMenu` or `Popup` opens a type 2 window, which crashes with

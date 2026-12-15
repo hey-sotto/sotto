@@ -177,7 +177,8 @@ internal fun rememberVoiceLoop(
     var streamingTts by remember { mutableStateOf(false) }
     val segmenter = remember { StreamingSpeechSegmenter() }
     val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
-    // Push-to-talk reopened the mic once because the reply asked something.
+    // Push-to-talk reopened the mic once: the popup's opening listen, or a follow-up after a reply
+    // (every reply in the popup, a question elsewhere). Both are hands-free and end on silence.
     var followUp by remember { mutableStateOf(opensAsOneShotListen(overlay, handsFree)) }
     val spoken = rememberSpokenConfirmation(dictation, tts, prefsStore, muted, owns)
     val confirmation = spoken.session
@@ -432,6 +433,7 @@ internal fun rememberVoiceLoop(
                     showSettings,
                     confirming,
                     chatLoading,
+                    popup = overlay,
                 )
             ) {
                 followUp = true
