@@ -464,7 +464,7 @@ async def _run_residency_check(config: ResidencyConfig) -> None:
             await anchor_prompt_cache(client, tag, quiet=True)
             if _anchored_warm_key is not None:  # a failed anchor logged its own warning
                 logger.info(
-                    "the model %s was not resident; loaded it again and anchored its prompt in %.1f s",
+                    "the model %s was not resident; reloaded and anchored it in %.1f s",
                     tag,
                     time.monotonic() - started,
                 )
