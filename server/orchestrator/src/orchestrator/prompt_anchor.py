@@ -23,9 +23,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from contextlib import aclosing
 
-from orchestrator.agent import PromptAssembler
+from orchestrator.agent import PromptAssembler, prefix_digest
 from orchestrator.model.types import (
     Completed,
     ModelClient,
@@ -34,6 +35,8 @@ from orchestrator.model.types import (
     ToolSpec,
     TurnContext,
 )
+
+logger = logging.getLogger(__name__)
 
 # Two different one-token user messages: the second departs from the first exactly at
 # the system/user boundary.
@@ -86,6 +89,7 @@ async def anchor_prompt_cache(
         AnchorFailedError: If the backend answers a request with an error.
     """
     system, tools = assembler.build_system(ctx, model=model)
+    logger.debug("anchor prefix %s", prefix_digest(system, tools))
     for token in ANCHOR_TOKENS:
         request = ModelRequest(
             model=model,

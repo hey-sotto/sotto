@@ -408,6 +408,76 @@ async def test_a_reconnect_replacing_the_stream_keeps_the_report() -> None:
         await channel.aclose()
 
 
+# --- A turn right after a reconnect renders the prompt the warm sent ---
+
+
+async def test_prompt_report_outlives_a_lost_stream_until_the_next_report() -> None:
+    a, a2 = _Stream(_PEER_A), _Stream(_PEER_A)
+    attacher = _Attacher(a)
+    channel = SidecarControlChannel(attacher)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _until(lambda: channel.peers == (_PEER_A,), "attach")
+        assert channel.prompt_caps_report(_PEER_A) is None
+        a.report(["alarms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        await a.aclose()
+        await _until(lambda: channel.caps_report(_PEER_A) is None, "report dropped")
+        # The dispatch-time view is strict, the prompt view remembers the last report.
+        assert channel.prompt_caps_report(_PEER_A) == ({"alarms"}, False)
+        attacher.items.put_nowait(a2)
+        await _until(lambda: channel.peers == (_PEER_A,), "reattach")
+        assert channel.caps_report() is None
+        assert channel.prompt_caps_report() == ({"alarms"}, False)
+        a2.report(["alarms", "contacts"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "second report")
+        assert channel.prompt_caps_report(_PEER_A) == ({"alarms", "contacts"}, False)
+    finally:
+        await channel.aclose()
+
+
+async def test_the_first_turn_after_a_reconnect_renders_the_warmed_tool_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a, a2 = _Stream(_PEER_A), _Stream(_PEER_A)
+    attacher = _Attacher(a)
+    channel = SidecarControlChannel(attacher)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _until(lambda: channel.peers == (_PEER_A,), "attach")
+        a.report(["alarms", "device_status"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        monkeypatch.setattr(main, "store", _store())
+        monkeypatch.setattr(main, "_default_project_id", None)
+        monkeypatch.setattr(main, "_control_channel", lambda: channel)
+        monkeypatch.setattr(main, "_tool_dispatcher", object())
+        monkeypatch.setattr(main, "selected_model", lambda: "model-x")
+        warm = main._anchor_context()
+        warmed = main._warm_key_for(warm)
+        await a.aclose()
+        await _until(lambda: channel.caps_report(_PEER_A) is None, "report dropped")
+        attacher.items.put_nowait(a2)
+        await _until(lambda: channel.peers == (_PEER_A,), "reattach")
+        # The popup turn lands before the phone's new report: same prompt as the warm.
+        turn = _ctx()
+        turn.now = warm.now
+        turn.project_instructions = warm.project_instructions
+        apply_turn_tools(
+            turn,
+            main.store,
+            project_id=warm.project_id,
+            chat_id=None,
+            peer_id=_PEER_A,
+            web_search_configured=main.load_tools_config().searxng_url is not None,
+            dispatch_enabled=True,
+            caps_lookup=main._caps_report,
+        )
+        assert "send_sms" in turn.permission_needed
+        assert main._warm_key_for(turn) == warmed
+    finally:
+        await channel.aclose()
+
+
 # --- Re-anchoring when a report changes the gated set ---
 
 

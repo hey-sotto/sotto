@@ -230,9 +230,11 @@ user to finish granting it.
 The Mac applies `capability_available` once, when the turn starts, from the cached
 `caps.report` of the phone that drove the turn (its verified peer id; a turn with
 no peer id uses the only attached phone, and with none or several attached it
-applies no capability gate). A phone that has sent no report yet is not gated:
+applies no capability gate). A phone that has never reported is not gated:
 exposure is policy-only until its first report, and the dispatch-time check
-(Appendix B) refuses an ungranted call. A report that arrives mid-turn does not
+(Appendix B) refuses an ungranted call. A phone that reconnects keeps its last
+report for this gate until it reports again, so the prompt stays the one already
+cached. A report that arrives mid-turn does not
 change the running turn. `GET /v1/tools/policy/effective` stays policy-only.
 
 ### 2.2 Tier two: disabled tools as visible-only catalog

@@ -26,6 +26,7 @@ client-tool surfacing remain separate slices.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -103,6 +104,24 @@ SYSTEM_PROMPT = (
     "was sent and whether your reply will be spoken or shown on screen. Follow the note "
     "on the latest message, and never quote it."
 )
+
+
+def prefix_digest(system: ModelMessage, tools: list[ToolSpec]) -> str:
+    """Name the cacheable prefix of a prompt (system message and tool names) for a debug log.
+
+    A turn and a warm read the same cached prefix exactly when their digests match, so
+    logging one per anchor and per turn shows which bytes differ when a turn reads cold.
+
+    Arguments:
+        system: The system message.
+        tools: The callable tools sent with it.
+
+    Returns:
+        A short hex digest of the system text and its length, and the tool count.
+    """
+    text = system.content or ""
+    digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+    return f"system={digest} chars={len(text)} tools={len(tools)}"
 
 
 def current_turn_now() -> datetime:
@@ -659,6 +678,8 @@ async def run_agent_turn(
         finish reason and usage.
     """
     base_messages, tools = assembler.build(ctx, model=model)
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug("turn prefix %s", prefix_digest(base_messages[0], tools))
 
     # Context items go out before the first model call, built synchronously so
     # they add no latency to the first token.

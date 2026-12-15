@@ -293,6 +293,9 @@ class SidecarControlChannel:
         self._retiring: set[asyncio.Task[None]] = set()
         self._pending: dict[str, _Invocation] = {}
         self._caps: dict[str, _Caps] = {}
+        # The last report each peer sent, kept past its stream's loss: it renders the
+        # prompt's tool block (see prompt_caps_report), never gates a dispatch.
+        self._last_caps: dict[str, _Caps] = {}
         # Strong references to in-flight confirm-narrator tasks. Holding them keeps
         # the event loop from garbage-collecting a task mid-flight and surfaces any
         # exception it raises; each task removes itself on completion.
@@ -370,6 +373,33 @@ class SidecarControlChannel:
         if peer_node_id is None:
             peer_node_id = self._only_peer()
         caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
+        if caps is None:
+            return None
+        return set(caps.granted), caps.shizuku
+
+    def prompt_caps_report(self, peer_node_id: str | None = None) -> tuple[set[str], bool] | None:
+        """Return the report that renders a prompt's tool block: the current one, else the last.
+
+        A phone that flaps loses its current report with its stream
+        (:meth:`caps_report`), and its next report follows the new stream by a moment.
+        A turn that lands in that gap would render the policy-only tool block, a
+        different prompt from the one the warm sent, so the model would read the whole
+        prompt cold (tens of seconds). Until the new report arrives the last one
+        stands: a phone's grants rarely change, and a call the new report revokes is
+        still refused at dispatch, which reads only the current report.
+
+        Arguments:
+            peer_node_id: The peer to look up, or None for the only attached phone.
+
+        Returns:
+            The granted capability keys and the Shizuku flag, or None when the peer has
+            never reported to this process.
+        """
+        if peer_node_id is None:
+            peer_node_id = self._only_peer()
+        caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
+        if caps is None and peer_node_id is not None:
+            caps = self._last_caps.get(peer_node_id)
         if caps is None:
             return None
         return set(caps.granted), caps.shizuku
@@ -694,7 +724,9 @@ class SidecarControlChannel:
                 # connection, so it must not repopulate a cache its loss cleared.
                 return
             before = self._sole_gated()
-            self._caps[peer_node_id] = _Caps(granted=granted_keys, shizuku=shizuku)
+            self._caps[peer_node_id] = self._last_caps[peer_node_id] = _Caps(
+                granted=granted_keys, shizuku=shizuku
+            )
             self._notify_if_sole_gated_changed(before)
             # Record the snapshot so the permission_grants trail is the sequence of
             # granted-capability states over time, not always empty (tools.md 7.2).
@@ -837,7 +869,7 @@ class SidecarControlChannel:
 
     def _sole_gated(self) -> frozenset[str]:
         """The tools gated for the phone ``caps_report(None)`` names (none when no sole phone)."""
-        return gated_tools(self.caps_report())
+        return gated_tools(self.prompt_caps_report())
 
     def _notify_if_sole_gated_changed(self, before: frozenset[str]) -> None:
         """Fire the hook when the sole phone's gated set differs from ``before``.
