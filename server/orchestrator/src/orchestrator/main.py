@@ -1720,7 +1720,11 @@ def _control_channel() -> SidecarControlChannel | None:
 
 
 def _caps_report(peer_id: str | None) -> tuple[set[str], bool] | None:
-    """Read a peer's cached ``caps.report`` for the turn's tool gate, or None.
+    """Read a peer's ``caps.report`` for the turn's tool gate, or None.
+
+    The last report stands while a reconnected phone has not yet sent its new one, so
+    a turn in that gap renders the tool block the warm sent
+    (:meth:`~orchestrator.tools_channel.SidecarControlChannel.prompt_caps_report`).
 
     Arguments:
         peer_id: The turn's verified peer, or None for the only attached phone.
@@ -1729,7 +1733,7 @@ def _caps_report(peer_id: str | None) -> tuple[set[str], bool] | None:
         The phone's ``(granted, shizuku)``, or None with no channel or no report.
     """
     channel = _control_channel()
-    return channel.caps_report(peer_id) if channel is not None else None
+    return channel.prompt_caps_report(peer_id) if channel is not None else None
 
 
 def _build_tool_dispatcher(audit: AuditLog | None = None) -> SidecarToolDispatcher | None:

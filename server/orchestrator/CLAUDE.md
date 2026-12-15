@@ -110,19 +110,19 @@ word. Rules (agent-loop.md 7.1, 7.3):
   exit path must release it. A rerun reuses a stored tool result (`turn_tool_calls`,
   `main._StoreToolLedger`) only when name and arguments match, auditing `reused=True`.
 - **Caps gate** (tools.md 2.1, 4.3). `apply_turn_tools(..., caps_lookup=)` (main passes
-  `main._caps_report`, over `SidecarControlChannel.caps_report(peer_id)`) reads the turn's phone
+  `main._caps_report`, over `SidecarControlChannel.prompt_caps_report(peer_id)`) reads the turn's phone
   report once at turn start. A policy-enabled phone tool whose capability is not granted moves to
-  the catalog tier and into `TurnContext.permission_needed`, rendered by `agent.py` under `## Tools
-  that need a permission on the phone`, never under the OFF heading. **With no report for that peer,
-  exposure stays policy-only** and the dispatch-time backstop in `invoke` refuses an ungranted call.
-  A mid-turn report does not change the running turn; `GET /v1/tools/policy/effective` stays
-  policy-only. `caps_report(None)` means the only attached phone (None with zero or several).
-- **A report lasts one connection.** `_on_stream_lost` drops it only when that stream is still
-  current; a reconnect keeps the old report until the new stream reports, and a `caps.report` on a
-  stale stream is ignored. A dropped phone is policy-only until it reports again.
+  the catalog tier and into `TurnContext.permission_needed` (`## Tools that need a permission on
+  the phone`, never the OFF heading). **A peer that never reported is policy-only**; the dispatch-time
+  backstop in `invoke` refuses an ungranted call. A mid-turn report does not change the running
+  turn; `GET /v1/tools/policy/effective` stays policy-only. A None peer is the only attached phone.
+- **A report lasts one connection, its prompt view longer.** A lost current stream drops the strict
+  `caps_report` (dispatch), but `prompt_caps_report` (the gate, `_sole_gated`) keeps the peer's last
+  report until the next, so the first turn after a flap renders the warmed tool block (else a cold
+  read, 17 s). Debug logs `anchor prefix` / `turn prefix` show the digests that must match.
 - **Trap: the tool block is part of the prompt.** The anchor and warm jobs use the sole attached
   phone's report (no peer), so a grant change alters the block once (one cold prompt).
-  `on_gated_change` (a change in `tools.gated_tools(caps_report(None))`, never while closing) calls
+  `on_gated_change` (a change in `tools.gated_tools(prompt_caps_report(None))`, never while closing) calls
   `main._reanchor_for_caps`, a 5 s settle timer (`_CAPS_SETTLE_S`); `_run_caps_reanchor` then queues
   the `caps-reanchor` job (`_run_caps_warm`), never a scheduled anchor, so a live turn cancels it. It
   sends nothing with no sole report (a drop) or when `warm_key` is `_anchored_warm_key`: a cold anchor
