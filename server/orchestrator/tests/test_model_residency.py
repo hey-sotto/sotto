@@ -103,3 +103,22 @@ def test_config_defaults_and_overrides() -> None:
         {"SOTTO_RESIDENCY_INTERVAL_S": "x", "SOTTO_RESIDENCY_HOLDOFF_S": "-5"}
     )
     assert bad == ResidencyConfig(60.0, 600.0)
+
+
+async def test_a_client_without_digest_of_is_skipped(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Bare:
+        def __init__(self) -> None:
+            self.pinned: list[str] = []
+
+        async def loaded_models(self) -> list[dict[str, Any]]:
+            return []
+
+        async def pin(self, tag: str) -> None:
+            self.pinned.append(tag)
+
+    bare = _Bare()
+    monkeypatch.setattr(main, "get_model_client", lambda: bare)
+    await main._run_residency_check(CONFIG)
+    assert bare.pinned == []

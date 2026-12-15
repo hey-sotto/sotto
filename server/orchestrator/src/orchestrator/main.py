@@ -431,8 +431,8 @@ async def _run_residency_check(config: ResidencyConfig) -> None:
     replace the model later (one runner), and then the owner's next voice turn pays
     the runner load plus a cold read of the whole prompt (27 s on the mini). This
     runs on the background work queue, so a live turn cancels it at any ``await``.
-    It holds off while any other model has been resident for less than
-    ``config.holdoff_s`` (someone just loaded it), never unloads anything itself, and
+    It holds off while any other model was first seen resident by a check less than
+    ``config.holdoff_s`` ago (someone just loaded it), never unloads anything itself, and
     does nothing while the store is locked or the autobump tool has the agents
     stopped. A reload logs one line.
 
@@ -462,11 +462,12 @@ async def _run_residency_check(config: ResidencyConfig) -> None:
         started = time.monotonic()
         if await _pin_within_bound(client, tag) and selected_model() == tag:  # type: ignore[arg-type]
             await anchor_prompt_cache(client, tag, quiet=True)
-            logger.info(
-                "the model %s was not resident; loaded it again and anchored its prompt in %.1f s",
-                tag,
-                time.monotonic() - started,
-            )
+            if _anchored_warm_key is not None:  # a failed anchor logged its own warning
+                logger.info(
+                    "the model %s was not resident; loaded it again and anchored its prompt in %.1f s",
+                    tag,
+                    time.monotonic() - started,
+                )
     except ModelBackendError:
         logger.debug("the residency check could not reach the model backend", exc_info=True)
     finally:
