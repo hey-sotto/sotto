@@ -84,6 +84,7 @@ internal data class VoiceModeUi(
     val partial: String,
     val muted: Boolean,
     val loadingChat: Boolean = false,
+    val tapToTalk: Boolean = false,
 )
 
 /** The voice screen's user actions. */
@@ -93,6 +94,7 @@ internal data class VoiceModeActions(
     val onExit: () -> Unit,
     val onHoldStart: () -> Unit,
     val onHoldEnd: () -> Unit,
+    val onTapToTalk: () -> Unit = {},
 )
 
 /**
@@ -177,7 +179,8 @@ internal fun rememberVoiceLoop(
     var streamingTts by remember { mutableStateOf(false) }
     val segmenter = remember { StreamingSpeechSegmenter() }
     val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
-    // Push-to-talk reopened the mic once because the reply asked something.
+    // Push-to-talk reopened the mic once: the popup's opening listen, or a follow-up after a reply
+    // (every reply in the popup, a question elsewhere). Both are hands-free and end on silence.
     var followUp by remember { mutableStateOf(opensAsOneShotListen(overlay, handsFree)) }
     val spoken = rememberSpokenConfirmation(dictation, tts, prefsStore, muted, owns)
     val confirmation = spoken.session
@@ -432,6 +435,7 @@ internal fun rememberVoiceLoop(
                     showSettings,
                     confirming,
                     chatLoading,
+                    popup = overlay,
                 )
             ) {
                 followUp = true
@@ -473,6 +477,7 @@ internal fun rememberVoiceLoop(
             dictationState.partialText,
             muted,
             loadingChat = chatLoading,
+            tapToTalk = tapsToTalk(overlay, handsFree),
         )
     val actions =
         VoiceModeActions(
@@ -495,6 +500,20 @@ internal fun rememberVoiceLoop(
             },
             onHoldEnd = {
                 if (!handsFree && !confirming && phase == VoicePhase.Listening) dictation.stop()
+            },
+            // The popup's button: the same hands-free listen a follow-up opens, so it ends on silence.
+            onTapToTalk = {
+                if (mayHoldToTalk(handsFree, confirming, phase, chatLoading)) {
+                    if (phase == VoicePhase.Speaking) {
+                        tts.stop()
+                        streamingTts = false
+                        ttsTurnActive = false
+                    }
+                    followUp = true
+                    phase = VoicePhase.Listening
+                    if (!timer.isAwaitingSpeech) timer.begin(turnMode)
+                    dictation.start(handsFree = true)
+                }
             },
         )
 
@@ -710,7 +729,19 @@ private fun VoiceModeControls(
                 onClick = actions.onToggleMute,
             )
         } else {
-            HoldToTalkButton(active = ui.phase == VoicePhase.Listening, actions = actions)
+            if (ui.tapToTalk) {
+                val listening = ui.phase == VoicePhase.Listening
+                val colors = MaterialTheme.colorScheme
+                CircleControl(
+                    icon = Icons.Filled.Mic,
+                    description = "Tap to talk",
+                    container = if (listening) colors.primary else colors.surfaceContainerHighest,
+                    content = if (listening) colors.onPrimary else colors.onSurfaceVariant,
+                    onClick = actions.onTapToTalk,
+                )
+            } else {
+                HoldToTalkButton(active = ui.phase == VoicePhase.Listening, actions = actions)
+            }
         }
         CircleControl(
             icon = Icons.Filled.Close,
@@ -779,7 +810,7 @@ internal fun caption(ui: VoiceModeUi): String =
         ui.mode == VoiceInputMode.HANDS_FREE && ui.muted -> "Muted"
         // The mic is closed until an opened chat loads; a hold pressed meanwhile reads this too.
         ui.loadingChat && ui.phase != VoicePhase.Speaking -> LOADING_CHAT
-        ui.phase == VoicePhase.Idle -> "Hold to talk"
+        ui.phase == VoicePhase.Idle -> if (ui.tapToTalk) "Tap to talk" else "Hold to talk"
         ui.phase == VoicePhase.Listening -> ui.partial.ifBlank { "Start talking" }
         ui.phase == VoicePhase.Thinking -> "Thinking…"
         else -> "Speaking…"
@@ -796,7 +827,7 @@ internal fun spokenCaption(ui: VoiceModeUi): String =
     when {
         ui.mode == VoiceInputMode.HANDS_FREE && ui.muted -> "Microphone muted"
         ui.loadingChat && ui.phase != VoicePhase.Speaking -> LOADING_CHAT
-        ui.phase == VoicePhase.Idle -> "Hold to talk"
+        ui.phase == VoicePhase.Idle -> if (ui.tapToTalk) "Tap to talk" else "Hold to talk"
         ui.phase == VoicePhase.Listening -> SpokenText.transcript(ui.partial, error = null)
         ui.phase == VoicePhase.Thinking -> SpokenText.THINKING
         else -> "sotto is speaking"

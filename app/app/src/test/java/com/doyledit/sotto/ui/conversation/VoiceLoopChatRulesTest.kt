@@ -105,7 +105,7 @@ class VoiceLoopChatRulesTest {
         showSettings: Boolean = false,
         confirming: Boolean = false,
         chatLoading: Boolean = false,
-    ) = reopensForFollowUp(reply, handsFree = false, heardAReply, showSettings, confirming, chatLoading)
+    ) = reopensForFollowUp(reply, handsFree = false, heardAReply, showSettings, confirming, chatLoading, popup = false)
 
     @Test
     fun aPushToTalkReplyThatAsksSomethingReopensTheMicOnce() {
@@ -120,8 +120,42 @@ class VoiceLoopChatRulesTest {
                 showSettings = false,
                 confirming = false,
                 chatLoading = false,
+                popup = false,
             ),
         )
+    }
+
+    private fun popupFollowUp(
+        reply: String = "Sent.",
+        heardAReply: Boolean = true,
+        showSettings: Boolean = false,
+        confirming: Boolean = false,
+        chatLoading: Boolean = false,
+    ) = reopensForFollowUp(reply, handsFree = false, heardAReply, showSettings, confirming, chatLoading, popup = true)
+
+    @Test
+    fun aPopupReopensTheMicAfterEveryReplyInPushToTalk() {
+        assertTrue(popupFollowUp(reply = "Which Mom, mobile or home?"))
+        assertTrue(popupFollowUp(reply = "Okay."))
+        assertFalse(popupFollowUp(heardAReply = false))
+        assertFalse(popupFollowUp(showSettings = true))
+        assertFalse(popupFollowUp(confirming = true))
+        assertFalse(popupFollowUp(chatLoading = true))
+    }
+
+    @Test
+    fun thePopupButtonIsATapAndEverythingElseKeepsTheInputMode() {
+        assertTrue(tapsToTalk(popup = true, handsFree = false))
+        assertFalse(tapsToTalk(popup = true, handsFree = true))
+        assertFalse(tapsToTalk(popup = false, handsFree = false))
+        assertFalse(tapsToTalk(popup = false, handsFree = true))
+    }
+
+    @Test
+    fun aTapToTalkButtonIsNeverCalledHold() {
+        val popupUi = VoiceModeUi(VoicePhase.Idle, VoiceInputMode.PUSH_TO_TALK, 0f, "", false, tapToTalk = true)
+        assertEquals("Tap to talk", caption(popupUi))
+        assertEquals("Tap to talk", spokenCaption(popupUi))
     }
 
     @Test
