@@ -453,7 +453,7 @@ All captures go through the phone's shared dictation engine, so the Mac path is 
 
 ### 12.8 PCM16 fallback content type
 
-If the platform Opus encoder or the phone's Ogg page writer proves unusable on a device, the phone uploads 16 kHz mono PCM16 (32 KB/s, still small on a direct path) instead. The content type is `audio/L16; rate=16000; channels=1`, little-endian samples as sent by the phone, in the same chunked mode A body. The service accepts it on this path in addition to `audio/ogg; codecs=opus`; every other uplink type still yields `415`. Opus stays the default and the format of record.
+If the platform Opus encoder or the phone's Ogg page writer proves unusable on a device, the phone uploads 16 kHz mono PCM16 (32 KB/s, still small on a direct path) instead. The content type is `audio/L16; rate=16000; channels=1`, big-endian (network order) samples as RFC 3551 defines `audio/L16`; the phone byte-swaps its little-endian PCM before sending, in the same chunked mode A body. The service accepts it on this path in addition to `audio/ogg; codecs=opus`; every other uplink type still yields `415`. Opus stays the default and the format of record.
 
 ### 12.9 Privacy
 

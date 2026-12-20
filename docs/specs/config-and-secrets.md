@@ -77,7 +77,7 @@ DATABASE_URL=sqlite+aiosqlite:///./data/sotto.db
 SOTTO_EMBED_MODEL=nomic-embed-text     # embeddings for RAG over files/memories
 
 # --- Speech services -------------------------------------------------------
-SOTTO_STT_HOST=http://127.0.0.1:8001  # whisper.cpp server (Linux/container)
+SOTTO_STT_URL=http://127.0.0.1:8001   # recognizer base URL read by the orchestrator today
 SOTTO_STT_MODEL=parakeet-tdt-0.6b-v2  # Parakeet TDT 0.6B v2 (English) on the Mac
 SOTTO_TTS_HOST=http://127.0.0.1:8880  # Kokoro-FastAPI /v1/audio/speech
 SOTTO_TTS_VOICE=af_heart              # default Kokoro voice
@@ -164,7 +164,7 @@ The per-tier and router variables were removed in #418 (`SOTTO_MODEL_FAST`, `SOT
 | `SOTTO_STT_MODEL` | orchestrator | orchestrator | STT model identifier. Default `parakeet-tdt-0.6b-v2` (Parakeet TDT 0.6B v2, English) on the Mac; whisper Large V3 Turbo in containers. The orchestrator's built-in default moves to this tag in the Mac transcription orchestrator issue (hey-sotto/sotto#103). |
 | `SOTTO_STT_FALLBACK_URL` | orchestrator | orchestrator | Base URL of the whisper.cpp switchover recognizer. Empty (the default) leaves a single primary in the path; setting it arms the reactive failover (`FallbackSttClient`), where a turn tries the primary and fails over only when it is unavailable. Used on the Mac to keep a whisper.cpp standby behind native Parakeet. |
 | `SOTTO_STT_FALLBACK_MODEL` | orchestrator | orchestrator | STT model tag for the fallback recognizer. Default `whisper-large-v3-turbo`, placeholder-safe. Only consulted when `SOTTO_STT_FALLBACK_URL` is set. |
-| `SOTTO_STT_URL` | orchestrator | orchestrator | The variable the orchestrator code reads today for the recognizer base URL (`load_stt_config`). Default `http://127.0.0.1:8001`, the loopback port of the Mac recognizer service. It is the same setting `SOTTO_STT_HOST` documents above; the two names are reconciled with the code. |
+| `SOTTO_STT_URL` | orchestrator | orchestrator | The variable the orchestrator code reads today for the recognizer base URL (`load_stt_config`). Default `http://127.0.0.1:8001`, the loopback port of the Mac recognizer service. The compose files set `SOTTO_STT_HOST` for the same purpose, but `load_stt_config` does not read it today. Reconciling the two names is part of the orchestrator streaming issue (hey-sotto/sotto#103). |
 | `SOTTO_TTS_HOST` | orchestrator | orchestrator | Base URL of Kokoro-FastAPI. The orchestrator calls its streaming OpenAI-compatible `/v1/audio/speech`. Port `8880` matches both compose files. |
 | `SOTTO_TTS_VOICE` | orchestrator | orchestrator | Default Kokoro voice id (for example `af_heart`). The app may override per request; this is the server default. |
 

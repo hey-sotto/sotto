@@ -2,8 +2,8 @@
 
 # sotto STT image: whisper.cpp server.
 #
-# On the Mac, Parakeet V3 runs natively on the Neural Engine and is supervised by
-# the mac-app, so it is not containerized. This image is the multilingual
+# On the Mac, Parakeet TDT 0.6B v2 runs natively through sherpa-onnx on the CPU and
+# is supervised by the mac-app, so it is not containerized. This image is the multilingual
 # fallback and the STT path used in the Linux + NVIDIA deployment. It builds the
 # whisper.cpp HTTP server from source at a pinned tag, so it is multi-arch (the
 # upstream published image is amd64 only, which would break an Apple Silicon
