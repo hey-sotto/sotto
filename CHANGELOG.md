@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.19] - 2026-12-20
+
+### Changed
+
+- docs: add Mac transcription to the production roadmap (Version 23) (#105) (@doyled-it)
+
 ## [0.46.18] - 2026-12-20
 
 ### Changed
