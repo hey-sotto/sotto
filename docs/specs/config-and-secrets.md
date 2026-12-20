@@ -160,7 +160,7 @@ The per-tier and router variables were removed in #418 (`SOTTO_MODEL_FAST`, `SOT
 
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
-| `SOTTO_STT_HOST` | orchestrator | orchestrator | Name the compose files use for the speech-to-text base URL (whisper.cpp server in the Linux/container path). The orchestrator code reads `SOTTO_STT_URL` instead, see below; the Mac transcription orchestrator issue reconciles them. Port `8001` matches both compose files. |
+| `SOTTO_STT_HOST` | orchestrator | orchestrator | Name the compose files use for the speech-to-text base URL (whisper.cpp server in the Linux/container path). The orchestrator code reads `SOTTO_STT_URL` instead, see below; the orchestrator streaming issue (hey-sotto/sotto#103) reconciles them. Port `8001` matches both compose files. |
 | `SOTTO_STT_MODEL` | orchestrator | orchestrator | STT model identifier. Default `parakeet-tdt-0.6b-v2` (Parakeet TDT 0.6B v2, English) on the Mac; whisper Large V3 Turbo in containers. The orchestrator's built-in default moves to this tag in the Mac transcription orchestrator issue (hey-sotto/sotto#103). |
 | `SOTTO_STT_FALLBACK_URL` | orchestrator | orchestrator | Base URL of the whisper.cpp switchover recognizer. Empty (the default) leaves a single primary in the path; setting it arms the reactive failover (`FallbackSttClient`), where a turn tries the primary and fails over only when it is unavailable. Used on the Mac to keep a whisper.cpp standby behind native Parakeet. |
 | `SOTTO_STT_FALLBACK_MODEL` | orchestrator | orchestrator | STT model tag for the fallback recognizer. Default `whisper-large-v3-turbo`, placeholder-safe. Only consulted when `SOTTO_STT_FALLBACK_URL` is set. |
