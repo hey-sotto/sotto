@@ -18,7 +18,7 @@ Gate: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warni
   streams. `src/trust.rs`: the allowlist file. `src/pair.rs`: the SAS pairing ceremony.
 - `src/smoke.rs` and `scripts/sidecar-smoke.sh`: the packaged `sotto-sidecar smoke` gate.
 - `tests/`: `loopback.rs`, `redial_self_heal.rs`, `redial_after_restart.rs`, `pairing.rs`,
-  `security_invariants.rs`, `control_local.rs`, `tool_control.rs`, `trust_admin.rs`, `smoke.rs`.
+  `security_invariants.rs`, `control_local.rs`, `tool_control.rs`, `trust_admin.rs`, `chunked_upload.rs`, `smoke.rs`.
 
 ## ALPNs and admission
 
@@ -68,6 +68,16 @@ Gate: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warni
   they begin an HTTP request. A non-HTTP tunnel (a raw byte round trip, as `loopback.rs` does)
   passes through untouched. An unconditional stamp stalled those round trips. This is a narrow
   carve-out of the opaque-bytes contract (transport.md 5.2).
+- The bridge streams a chunked request body incrementally (`copy_bidirectional`, no buffering past
+  the head) while the response is read concurrently. `chunked_upload.rs` proves it for 1, 3, 10
+  and 30 s of paced pages, an early response before the body ends, 5 s and 17 s gaps between pages
+  (the 10 s and 30 s cases scale page count, not elapsed time), and a mid-body client drop
+  (backend sees EOF, `active_tunnels` returns to 0 on both sides). The bridge has no idle timeout
+  of its own; iroh 1.0.1 defaults apply (set by `QuicTransportConfig`, not by `bind_endpoint`):
+  keepalive 5 s, path idle 15 s, connection idle 30 s. The keepalive resets the idle timer, so a
+  silent gap survives (tested to 17 s). Not covered by a test: a relay-only path.
+  `bind_endpoint` uses default TLS roots (iroh's local test relay is self-signed) and cannot clear
+  IP transports. The bridge sits above the QUIC stream, so a relay changes latency, not framing.
 - Phone clients open one tunnel per request, so stamping the first head suffices. Reusing one
   tunnel for a second request would need per-request stamping.
 
