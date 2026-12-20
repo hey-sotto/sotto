@@ -18,7 +18,7 @@ Gate: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warni
   streams. `src/trust.rs`: the allowlist file. `src/pair.rs`: the SAS pairing ceremony.
 - `src/smoke.rs` and `scripts/sidecar-smoke.sh`: the packaged `sotto-sidecar smoke` gate.
 - `tests/`: `loopback.rs`, `redial_self_heal.rs`, `redial_after_restart.rs`, `pairing.rs`,
-  `security_invariants.rs`, `control_local.rs`, `tool_control.rs`, `trust_admin.rs`, `smoke.rs`.
+  `security_invariants.rs`, `control_local.rs`, `tool_control.rs`, `trust_admin.rs`, `chunked_upload.rs`, `smoke.rs`.
 
 ## ALPNs and admission
 
@@ -68,6 +68,11 @@ Gate: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warni
   they begin an HTTP request. A non-HTTP tunnel (a raw byte round trip, as `loopback.rs` does)
   passes through untouched. An unconditional stamp stalled those round trips. This is a narrow
   carve-out of the opaque-bytes contract (transport.md 5.2).
+- The bridge streams a chunked request body incrementally (`copy_bidirectional`, no buffering past
+  the head) while the response is read concurrently. `chunked_upload.rs` proves it for 1, 3, 10
+  and 30 s of paced pages, an early response before the body ends, a 5 s gap between pages, and a
+  mid-body client drop (backend sees EOF, `active_tunnels` returns to 0 on both sides). The bridge
+  has no idle timeout of its own. Not covered: a relay-only path (needs a test hook, see Smoke gate).
 - Phone clients open one tunnel per request, so stamping the first head suffices. Reusing one
   tunnel for a second request would need per-request stamping.
 
