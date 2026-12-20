@@ -218,6 +218,31 @@ answered "Okay." by the Mac with no model call (orchestrator guide).
   (`mo` asks between Mo and Mom).
 - Real-voice accuracy and the extra decode cost on the owner's phone are `test:hardware`.
 
+## Mac upload (`voice/macstt/`, audio.md section 12)
+
+Not wired to `OnDeviceDictation` yet (issue stt-phone-wiring). Everything is behind small interfaces
+so JVM tests fake it. Raw speech leaves the phone here, so it stays in memory: no file, no cache, no
+temp file, no platform log (`MacUploadNoDiskGuardTest` scans the package; only `UploadLog` writes,
+and only counts, durations and outcome names).
+
+- `OggOpusWriter` frames raw Opus packets as Ogg pages (`OpusHead`, `OpusTags`, then 5 packets or
+  about 100 ms per page, flushed as produced, EOS on close). Android has no stream Ogg muxer
+  (`MediaMuxer` needs a file), so this is ours. Granules count 48 kHz samples read from each TOC byte.
+- `MacUploadEncoderSelector.probe()` picks Opus only if a platform `audio/opus` encoder exists and a 1 s
+  self-test makes 25 or more packets, else PCM16 (`audio/L16`, big-endian, byte-swapped here). Settings
+  can force PCM16. It blocks: call it off the main thread. **Whether GrapheneOS ships the Opus
+  encoder is unverified**, and `MediaFormat` has no DTX key, so DTX is not requested (the Mac falls
+  back to its RMS rule). `MediaCodecOpusEncoder` has a device test in `androidTest/`.
+- `MacAudioUploader.begin` returns null for 30 s after a `503`, else a `MacAudioUpload`. The stream must
+  open within 1 s of `begin` (`OPEN_TIMEOUT`), chunks queue in memory up to 5 s of audio, and one
+  chunk over abandons the upload (`QUEUE_OVERFLOW`, never drop-oldest: a hole decodes to wrong text).
+  A link error is `Failed` with no retry. `offer` never blocks; the worker runs on the scope given.
+- `close()` returns `Ok`, `Empty`, `Failed`, `Refused503` or `Cancelled`. Cancelling the coroutine
+  that awaits `close()` (the caller's response timeout) cancels the upload, so a late answer is
+  discarded. `cancel()` drops the connection with no terminal chunk and no wait; the Mac frees its buffer.
+- `lastRttMillis` is the handshake time (hello plus dial), so it over-estimates the link RTT and is
+  only measured when an upload opens. The wiring must not let a slow first dial stop every later try.
+
 ## Wake word
 
 - A phrase-trained openWakeWord model on TFLite behind the `WakeWordEngine` seam.

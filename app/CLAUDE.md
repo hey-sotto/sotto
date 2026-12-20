@@ -34,7 +34,7 @@ actions. The root `CLAUDE.md` still applies. Code lives under `app/src/main/java
 
 ## Voice
 
-Voice, wake word, overlay and spoken confirmation: read
+Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice/macstt/`): read
 `app/app/src/main/java/com/doyledit/sotto/voice/CLAUDE.md` before touching `voice/`, `ui/voice/`, `assist/`, `WakeWordService.kt`, `WakeWordReArmReceiver.kt`, or the confirmation path.
 
 ## Transport, pairing, link status
