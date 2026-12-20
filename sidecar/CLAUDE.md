@@ -72,7 +72,9 @@ Gate: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warni
   the head) while the response is read concurrently. `chunked_upload.rs` proves it for 1, 3, 10
   and 30 s of paced pages, an early response before the body ends, a 5 s gap between pages, and a
   mid-body client drop (backend sees EOF, `active_tunnels` returns to 0 on both sides). The bridge
-  has no idle timeout of its own. Not covered: a relay-only path (needs a test hook, see Smoke gate).
+  has no idle timeout of its own. Not covered by a test: a relay-only path.
+  `bind_endpoint` uses default TLS roots (iroh's local test relay is self-signed) and cannot clear
+  IP transports. The bridge sits above the QUIC stream, so a relay changes latency, not framing.
 - Phone clients open one tunnel per request, so stamping the first head suffices. Reusing one
   tunnel for a second request would need per-request stamping.
 
