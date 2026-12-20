@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.20] - 2026-12-20
+
+### Changed
+
+- docs: specify Mac transcription with Parakeet and update the privacy page (#106) (@doyled-it)
+
 ## [0.46.19] - 2026-12-20
 
 ### Changed
