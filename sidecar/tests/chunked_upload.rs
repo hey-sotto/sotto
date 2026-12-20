@@ -10,6 +10,10 @@
 //! early response back before the request body ends, frees the tunnel on a
 //! mid-upload cancel, and survives a long idle gap. The relay is disabled so the
 //! tests run offline.
+//!
+//! The "ten second" and "thirty second" cases scale only the page count (pacing
+//! is 20 ms and 5 ms), not elapsed link time. The real-time cases are the 3 s
+//! upload, the 5 s gap and the 17 s gap, which run on the wall clock.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -306,13 +310,13 @@ async fn three_second_real_time_upload_streams_incrementally() {
 }
 
 #[tokio::test]
-async fn ten_second_upload_paced_streams_incrementally() {
+async fn ten_second_page_count_streams_incrementally() {
     // 100 pages at 20 ms: the same page count as 10 s of audio, time scaled down.
     run_stream(100, 1500, Duration::from_millis(20)).await;
 }
 
 #[tokio::test]
-async fn thirty_second_worth_of_bytes_streams_incrementally() {
+async fn thirty_second_page_count_streams_incrementally() {
     // 300 pages at 5 ms: the page count of a 30 s utterance, time scaled down.
     run_stream(300, 1500, Duration::from_millis(5)).await;
 }
@@ -406,6 +410,31 @@ async fn five_second_pause_between_chunks_does_not_kill_the_stream() {
         })
         .await,
         "chunk after the pause never arrived"
+    );
+    sock.write_all(b"0\r\n\r\n").await.unwrap();
+    let text = read_to_end_timeout(&mut sock, Duration::from_secs(10)).await;
+    assert!(text.contains("received="), "got: {text}");
+}
+
+/// A speech pause plus Opus DTX silence can leave an upload with no bytes for
+/// longer than the 15 s path idle bound iroh sets by default. The 5 s iroh
+/// keepalive must hold the connection open across that gap.
+#[tokio::test]
+async fn seventeen_second_pause_mid_body_does_not_kill_the_stream() {
+    let (backend, seen) = start_backend(Reply::AfterBody).await;
+    let topo = topology(backend).await;
+    let mut sock = open_tunnel(&topo).await;
+
+    sock.write_all(HEAD).await.unwrap();
+    sock.write_all(&frame(&[b'a'; 1500])).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    sock.write_all(&frame(&[b'b'; 1500])).await.unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            seen.body_bytes.load(Ordering::SeqCst) >= 2 * 1500
+        })
+        .await,
+        "chunk after the 17 s pause never arrived"
     );
     sock.write_all(b"0\r\n\r\n").await.unwrap();
     let text = read_to_end_timeout(&mut sock, Duration::from_secs(10)).await;
