@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.21] - 2026-12-20
+
+### Changed
+
+- test(sidecar): prove chunked uploads stream through the data bridge (#107) (@doyled-it)
+
 ## [0.46.20] - 2026-12-20
 
 ### Changed
