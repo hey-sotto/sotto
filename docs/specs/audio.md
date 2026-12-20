@@ -459,6 +459,10 @@ If the platform Opus encoder or the phone's Ogg page writer proves unusable on a
 
 Audio is ephemeral on the Mac. The service decodes in memory and writes no audio file, no temporary file, and no log line containing audio or transcript text (it logs counts, durations, and timings only). See `docs/specs/threat-model.md` ("Audio: ephemeral").
 
+### 12.10 Request and error details of the recognizer service
+
+The recognizer service behind the orchestrator takes the mode A request of section 5.1 only: a raw body, so there is no multipart path and every other `Content-Type` is `415`. The body type is `audio/ogg; codecs=opus` or `audio/L16; rate=16000; channels=1` (section 12.8); an `audio/L16` type with another rate or channel count is `415`. The remaining parameters ride in the query string exactly as in section 5.1 (`model`, `language`, `response_format` of `json`, `verbose_json` or `text`, default `json`; `prompt` is accepted and ignored). `language` is accepted and the reply says `en`, because the model is English only; `model` is accepted and the reply names the loaded model. Errors use `{"error": {"message", "type", "code"}}`: `413 audio_too_long` when the audio passes the 30 s cap of section 4, `422 undecodable_audio` or `422 audio_too_short` (under 100 ms), `503 model_not_loaded` (`Retry-After: 5`) and `503 busy` (`Retry-After: 1`) when two requests are already in flight. `GET /health` is `200` once the model is loaded and `503` before, with no audio or text in the body. `x_sotto` carries `speculative: true` when the reply came from the cached decode of section 12.3.
+
 ## References
 
 - iroh QUIC stream model and dial-by-key: [iroh docs, using QUIC](https://docs.iroh.computer/protocols/using-quic), [iroh 1.0 release](https://pinggy.io/blog/iroh_1_0_dial_keys_not_ips/), [iroh on docs.rs](https://docs.rs/iroh/latest/iroh/).
