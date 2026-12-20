@@ -14,7 +14,7 @@ For a short command, measured on a Mac mini (Apple Silicon) with the models resi
 
 | Stage | Metric | Budget | Source |
 | --- | --- | --- | --- |
-| STT (Parakeet V3) | transcription wall-clock for a short utterance | ~100 to 200 ms | design FIG 3, "~100 to 200 ms" |
+| STT (Parakeet TDT 0.6B v2) | transcription wall-clock for a short utterance | ~100 to 200 ms | design FIG 3, "~100 to 200 ms" |
 | LLM (the one server model, Gemma 4 31B) | time-to-first-token | ~400 ms | design FIG 3, "TTFT ~400 ms" |
 | TTS (Kokoro) | time to first audio chunk | ~150 ms | design FIG 3, "chunk ~150 ms" |
 | End to end | perceived first audio for a short command | 1.5 to 2.5 s | design, "First audio back in roughly 1.5 to 2.5 seconds" |
@@ -36,9 +36,21 @@ A covered spoken request (timer, alarm, flashlight, battery, media, the time) is
 | Mac: `tool.result` received to the reply's first content chunk on the template path | 50 ms or less |
 | End-of-speech to first audio for a covered request routed to the Mac | record before and after; the second model pass should disappear |
 
+### 1.2 Mac final text for dictation (`test:hardware`)
+
+When Mac transcription is on (`docs/specs/audio.md` section 12), the phone replaces its own final text with the Mac's. The new term is the time from body close (the end of the upload) to the Mac's final text arriving on the phone, direct path, Mac idle.
+
+| Case | Budget |
+| --- | --- |
+| Hands-free, any length up to 10 s | Mac final text within 150 ms of body close (the speculative decode normally has it ready before the phone's own endpoint) |
+| Push to talk, a 4 s clip | Mac final text within 350 ms of body close |
+| Timeout before the phone sends its own text | `350 ms + 50 ms per second of speech + 2 times the last measured link RTT`, capped at 900 ms |
+
+The numbers come from bake-off CPU runs on the Mac mini, so they are targets until measured. Real values are recorded under `test:hardware` (section 4). A relay path is covered by the RTT term of the timeout; if the last measured RTT is over 150 ms the phone keeps its own text for that session.
+
 ## 2. What each metric means
 
-- **STT wall-clock.** Time from handing the complete utterance to the recognizer until the transcript is back. Parakeet V3 is a batch recognizer (the phone owns endpointing and closes the uplink body, `docs/specs/audio.md` section 4), so this is a single decode, not a stream. The backend also reports `decode_ms` and `rtf` under the response `x_sotto` diagnostics (`audio.md` section 5.2); the harness records both the backend number and its own independent wall-clock, and the budget check uses the wall-clock.
+- **STT wall-clock.** Time from handing the complete utterance to the recognizer until the transcript is back. Parakeet TDT 0.6B v2 is a batch recognizer (the phone owns endpointing and closes the uplink body, `docs/specs/audio.md` section 4), so this is a single decode, not a stream. The backend also reports `decode_ms` and `rtf` under the response `x_sotto` diagnostics (`audio.md` section 5.2); the harness records both the backend number and its own independent wall-clock, and the budget check uses the wall-clock.
 - **LLM time-to-first-token.** Time from prompt submission until the first content token streams back. This is the number that lets the first sentence reach TTS early; the full decode time is hidden behind playback and is not budgeted here. (The chat-completion streaming path is `docs/specs/testing.md` section 6; a dedicated TTFT harness for the real model is future work, tracked with the LLM-serving issues.)
 - **TTS first-chunk.** Time from the synthesis request until the first audio bytes arrive. Per `audio.md` section 6.2 the server flushes the `OpusHead`/`OpusTags` pages first and then the first audio chunk before synthesis completes, so the phone can begin playback after a 40 to 60 ms jitter buffer. First-chunk latency, not total synthesis time, is what the listener feels.
 - **End-to-end perceived first audio.** Time from the user finishing speaking (uplink body close) until the first audio plays on the phone. This is the human-facing number and is judged both objectively (the harness sum on hardware) and by ear (`test:manual`, `docs/specs/testing.md` section 8.3).
@@ -70,11 +82,19 @@ following need real sotto hardware and cannot be verified by a runner.
 
 ### test:hardware
 - [ ] STT latency: transcribe the shared short-command fixture with real
-      Parakeet V3 on the Neural Engine.
+      Parakeet TDT 0.6B v2 on the Mac (the service of `docs/specs/audio.md` section 12).
   - Run: drive `measure_transcription` against the Parakeet backend with the
     fixture utterance; record `measured_ms`, `decode_ms`, `rtf`.
   - Hardware: Mac mini (Apple Silicon)
   - Expect: `measured_ms` within the STT budget (~100 to 200 ms).
+- [ ] Mac final text latency: dictate a hands-free command and a 4 s push to talk
+      clip with Mac transcription on.
+  - Run: on the phone, log body close to Mac text arrival (`mac_stt` timing in the
+    content-free turn timer log) for 2 s, 4 s, 6 s, 8 s and 10 s utterances, direct
+    path; also with a long generation running on the served model.
+  - Hardware: Pixel-class phone and Mac mini (Apple Silicon)
+  - Expect: within 150 ms (hands-free) and within 350 ms (push to talk, 4 s clip),
+    and no timeout fallbacks (`mac_stt=timeout`) in normal use.
 - [ ] TTS first-chunk latency: synthesize a one-sentence reply with real Kokoro.
   - Run: drive `measure_synthesis` against the Kokoro backend; record
     `first_chunk_ms` and `total_ms`.

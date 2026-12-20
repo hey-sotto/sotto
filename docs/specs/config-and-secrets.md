@@ -78,7 +78,7 @@ SOTTO_EMBED_MODEL=nomic-embed-text     # embeddings for RAG over files/memories
 
 # --- Speech services -------------------------------------------------------
 SOTTO_STT_HOST=http://127.0.0.1:8001  # whisper.cpp server (Linux/container)
-SOTTO_STT_MODEL=parakeet-v3           # UNVERIFIED tag; Parakeet on Mac/ANE
+SOTTO_STT_MODEL=parakeet-tdt-0.6b-v2  # Parakeet TDT 0.6B v2 (English) on the Mac
 SOTTO_TTS_HOST=http://127.0.0.1:8880  # Kokoro-FastAPI /v1/audio/speech
 SOTTO_TTS_VOICE=af_heart              # default Kokoro voice
 
@@ -161,11 +161,27 @@ The per-tier and router variables were removed in #418 (`SOTTO_MODEL_FAST`, `SOT
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
 | `SOTTO_STT_HOST` | orchestrator | orchestrator | Base URL of the speech-to-text service (whisper.cpp server in the Linux/container path; on the Mac, Parakeet runs natively and the mac-app sets this to the local Parakeet endpoint). Port `8001` matches both compose files. |
-| `SOTTO_STT_MODEL` | orchestrator | orchestrator | STT model identifier (Parakeet V3 on the Mac, whisper Large V3 Turbo in containers). UNVERIFIED tag. |
+| `SOTTO_STT_MODEL` | orchestrator | orchestrator | STT model identifier. Default `parakeet-tdt-0.6b-v2` (Parakeet TDT 0.6B v2, English) on the Mac; whisper Large V3 Turbo in containers. The orchestrator's built-in default moves to this tag in the Mac transcription orchestrator issue (hey-sotto/sotto#103). |
 | `SOTTO_STT_FALLBACK_URL` | orchestrator | orchestrator | Base URL of the whisper.cpp switchover recognizer. Empty (the default) leaves a single primary in the path; setting it arms the reactive failover (`FallbackSttClient`), where a turn tries the primary and fails over only when it is unavailable. Used on the Mac to keep a whisper.cpp standby behind native Parakeet. |
 | `SOTTO_STT_FALLBACK_MODEL` | orchestrator | orchestrator | STT model tag for the fallback recognizer. Default `whisper-large-v3-turbo`, placeholder-safe. Only consulted when `SOTTO_STT_FALLBACK_URL` is set. |
+| `SOTTO_STT_URL` | orchestrator | orchestrator | The variable the orchestrator code reads today for the recognizer base URL (`load_stt_config`). Default `http://127.0.0.1:8001`, the loopback port of the Mac recognizer service. It is the same setting `SOTTO_STT_HOST` documents above; the two names are reconciled with the code. |
 | `SOTTO_TTS_HOST` | orchestrator | orchestrator | Base URL of Kokoro-FastAPI. The orchestrator calls its streaming OpenAI-compatible `/v1/audio/speech`. Port `8880` matches both compose files. |
 | `SOTTO_TTS_VOICE` | orchestrator | orchestrator | Default Kokoro voice id (for example `af_heart`). The app may override per request; this is the server default. |
+
+#### Mac recognizer service (Parakeet TDT 0.6B v2)
+
+The Mac recognizer service (`docs/specs/audio.md` section 12, `server/stt/README.md`) is a supervised loopback service that the orchestrator calls over `SOTTO_STT_URL` and `SOTTO_STT_MODEL` above. Its own settings are **planned, defined by the stt-service issue**: the names below are placeholders for the settings, not variables that exist in code yet, and that issue fixes the final names. Defaults and behavior come from the approved design (`docs/superpowers/specs/2026-12-15-mac-stt-design.md`, section 5.8).
+
+| Setting (planned) | Default | Contract |
+| --- | --- | --- |
+| Bind address and port | `127.0.0.1:8001` | Loopback only. The orchestrator is the only caller and `enforce_peer_header` stays in force. Nothing is exposed to the internet. |
+| Decode threads | 4 | One decode at a time. Eight threads oversubscribed the 12-core test Mac and produced tail spikes. |
+| Queue depth | 2 | A third request gets `503` with `Retry-After`, and the phone falls back to its own text. |
+| Speculative gap | 300 ms | No speech-bearing packet for this long after speech triggers a cached decode (`audio.md` section 12.3). |
+| Model directory | under the app support directory, never in the app bundle | Holds `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8` (about 634 MB on disk, about 2.2 GB resident). Downloaded when the owner enables the setting in the Mac app. |
+| Pinned model hash | a SHA-256 pinned in the release, like `fetch-sherpa-models.sh` | The download is verified against it before use. |
+
+The service writes no audio file, temporary file, or log line containing audio or transcript text, and the logging rule of section 4.7 applies.
 
 ### 4.5 Bind addresses
 
@@ -423,7 +439,7 @@ A native macOS run with no `.env` present must boot in this posture:
 - Memory recall: off (`SOTTO_MEMORY_ENABLED` off), which is also the only posture compatible with at-rest encryption (Section 8.2).
 - Orchestrator bind: `127.0.0.1:8000`, no public surface.
 - Tool dispatch: off in a bare orchestrator (`SOTTO_TOOLS_ENABLED` unset), on in every shipped deployment (the mac-app, `deploy/mac-mini`, and both Compose stacks); no search backend (`SOTTO_SEARXNG_URL` unset), so `web_search` is withheld (Section 4.9).
-- Speech: TTS at `http://127.0.0.1:8880`, STT at the native Parakeet endpoint.
+- Speech: TTS at `http://127.0.0.1:8880`, STT at the loopback Parakeet service (`http://127.0.0.1:8001`).
 - Sidecar: Unix socket at the runtime path, ephemeral QUIC port, default n0 relays, identity key created `0600` on first run.
 - Trust store: empty (no peer admitted until the operator pairs a phone). An empty trust store is a valid, secure default, not an error.
 - Logging: `info`, with secrets and audio never emitted.
