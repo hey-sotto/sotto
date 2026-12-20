@@ -2,7 +2,7 @@
 
 > Status: Living contract. This document is the single source of truth for the voice loop wire format between the sotto phone app, the Mac orchestrator, and the iroh sidecar. It changes by PR into the current phase integration branch. Treat every MUST / MUST NOT here as binding on any peer that uses the server-side audio path. When in doubt, the side that diverges from this file is wrong.
 
-> Canonical architecture: sotto's shipped voice path is **on-device**. The phone runs streaming STT and TTS locally (sherpa-onnx) and exchanges only text with the Mac over the ordinary chat endpoint. That path is canonical because it is materially faster (no audio round-trips to and from the Mac) and works fully offline. This document specifies the **optional server-side audio path**: the Opus uplink, Mac STT, the streaming Kokoro downlink, and the fused `/v1/voice/turn`. That path remains implemented and test-covered on the orchestrator as a fallback for a future non-phone client or a phone that cannot run its on-device models, but no client drives it today, and the phone is NOT required to implement it. Every "both sides MUST" below binds a peer that opts into the server audio path; the on-device phone is exempt.
+> Canonical architecture: sotto's shipped voice path is **on-device**. The phone runs streaming STT and TTS locally (sherpa-onnx), shows live words from its own model, and sends the turn to the Mac as text over the ordinary chat endpoint. That path is canonical because it is materially faster and works fully offline. This document specifies the **optional server-side audio path**: the Opus uplink, Mac STT, the streaming Kokoro downlink, and the fused `/v1/voice/turn`. Section 12 specifies the one use the phone makes of it: when the Mac runs the optional recognizer service, the phone also uploads the capture's audio and takes the Mac's text as the final text. The Kokoro downlink and the fused turn have no phone client today, and the phone is NOT required to implement them. Every "both sides MUST" below binds a peer that opts into the server audio path; the on-device phone is exempt except for the section 12 upload, which binds it.
 
 Contract version: `1`. Every request and response in this spec carries the header `X-Sotto-Contract: 1`. A peer that receives a contract version it does not implement MUST fail closed with `426 Upgrade Required` and MUST NOT guess.
 
@@ -72,9 +72,9 @@ Recommendation: Opus, in an Ogg container, mono, 16 kHz, 20 ms frames, VBR with 
 
 | Parameter | Value | Notes |
 | --- | --- | --- |
-| Codec | Opus (RFC 6716) | Required. No PCM, AAC, or MP3 on the uplink. |
+| Codec | Opus (RFC 6716) | Required. No AAC or MP3 on the uplink. The one documented PCM exception is the 16 kHz PCM16 fallback of the Mac-assisted dictation path (section 12.8). |
 | Container | Ogg (`audio/ogg; codecs=opus`) | Self-describing: the `OpusHead` page carries sample rate and channel count, so the decoder needs no side channel. |
-| Sample rate | 16000 Hz | Encoder input rate. ASR (Parakeet V3, Whisper) operates at 16 kHz; capturing and encoding at 16 kHz avoids a resample round trip and a wasted octave of bandwidth. The Opus `OpusHead` `input_sample_rate` field MUST be set to 16000. |
+| Sample rate | 16000 Hz | Encoder input rate. ASR (Parakeet TDT 0.6B v2, Whisper) operates at 16 kHz; capturing and encoding at 16 kHz avoids a resample round trip and a wasted octave of bandwidth. The Opus `OpusHead` `input_sample_rate` field MUST be set to 16000. |
 | Channels | 1 (mono) | A single far-field or handset mic. Stereo is forbidden on the uplink. |
 | Application mode | `OPUS_APPLICATION_VOIP` | Speech-tuned, biases toward intelligibility. |
 | Frame size | 20 ms | 320 samples at 16 kHz per frame. Good latency-to-overhead balance; do not use 60 ms (adds latency) or 2.5 ms (adds overhead). |
@@ -114,7 +114,7 @@ The formats above are the mandatory baseline; both sides MUST support them. A cl
 
 Decision: the phone owns voice activity detection and endpointing. The Mac never decides when the user stopped talking. The boundary between "still listening" and "utterance complete" is expressed on the wire as the end of the uplink request body.
 
-Rationale: the phone has the raw microphone, the lowest-latency view of the audio, and the user's on-device context (screen on, button held, headset state). Round-tripping VAD to the Mac would add a network leg to every silence decision. Parakeet V3 is a batch recognizer that predicts a whole utterance at once, so it does not need a streaming endpoint detector on the server; it needs a clean, complete utterance delimited by the client.
+Rationale: the phone has the raw microphone, the lowest-latency view of the audio, and the user's on-device context (screen on, button held, headset state). Round-tripping VAD to the Mac would add a network leg to every silence decision. Parakeet TDT 0.6B v2 (English) is a batch recognizer that predicts a whole utterance at once, so it does not need a streaming endpoint detector on the server; it needs a clean, complete utterance delimited by the client.
 
 Client endpointing rules (normative):
 
@@ -178,7 +178,7 @@ Field semantics:
       "compression_ratio": 1.04
     }
   ],
-  "model": "parakeet-v3",
+  "model": "parakeet-tdt-0.6b-v2",
   "x_sotto": { "rtf": 0.06, "decode_ms": 142 }
 }
 ```
@@ -362,7 +362,7 @@ A turn fixture (a recorded Ogg/Opus utterance plus the expected transcript and e
 
 - Full-duplex barge-in with server-side interruption detection, deferred past contract version 1.
 - Tool results that must shape the spoken reply within a single turn (currently a follow-up turn).
-- Word-level timestamps from the STT path once a streaming-capable recognizer (Moonshine) replaces batch Parakeet.
+- Word-level timestamps from the STT path once a streaming-capable recognizer (Moonshine) replaces batch Parakeet. A Mac-side streaming recognizer is not planned (section 12 uses the phone's own live partials).
 - A possible raw-audio iroh fast path under a distinct ALPN if HTTP framing overhead ever shows up in profiling. Not justified today.
 
 ## 11. On-device recognition bias (the shipped phone path)
@@ -379,6 +379,85 @@ This section binds the phone only; it is not part of the server audio contract. 
 - **Three native traps.** Hotwords must be uppercase (the vocabulary is uppercase and a lowercase phrase is silently ignored), so names are uppercased with accents folded (`JOSÉ` becomes `JOSE`). `modelingUnit` must be `"bpe"`: the Kotlin default `""` makes sherpa call `SHERPA_ONNX_EXIT` on the first hotword, killing the app. And a hotword string must never be passed under greedy search, where sherpa dereferences a null BPE encoder.
 
 The wake word (openWakeWord) is a separate engine and is not biased.
+
+## 12. Mac-assisted dictation (the phone-driven server path)
+
+This section binds the optional server transcription path of section 5 as the phone uses it for dictation. It is driven by the phone: the phone opens the upload, decides when the utterance ends, and decides which text wins. The Mac never starts a capture and never endpoints. The design and measurements are in `docs/superpowers/specs/2026-12-15-mac-stt-design.md`. The recognizer is Parakeet TDT 0.6B v2 (English). The Mac-side service is opt-in in the Mac app; once a Mac runs it, the phone uses it by default and the owner can turn it off in the phone's Settings (`docs/privacy.html`).
+
+### 12.1 Hybrid flow
+
+The phone keeps its on-device zipformer for live partials, exactly as today. In parallel it encodes the same microphone frames and uploads them to the Mac with the mode A request of section 5.1. At endpoint the Mac's final text replaces the phone's final text before the turn is sent. Live display and endpointing do not change, so live display cannot get slower. The visible change is that the final text can differ from the last partial, once, at endpoint.
+
+The upload opens at the same moment the microphone does. Frames queue in memory (at most 5 s) while the tunnel opens. If the stream is not open after 1 s, the phone drops the Mac path for that capture and continues on its own model. Opening never delays the microphone or the phone's partials.
+
+### 12.2 Streaming pass-through
+
+The orchestrator passes the uplink body through to the recognizer service as a stream as it arrives. It does not read the whole body first, because that would make the speculative decode of section 12.3 impossible. The recognizer service listens on loopback only, decodes Opus incrementally in memory, and holds PCM in memory only. Closing the uplink body remains the end-of-utterance signal (section 4). There is no extra control message.
+
+### 12.3 Speculative decode rule
+
+The Mac does not endpoint. The upload runs in real time, so arrival time tracks audio time.
+
+- A packet is speech-bearing if it is larger than a DTX update packet or decodes above a fixed RMS floor.
+- Opus DTX stops sending packets during silence (apart from an occasional small update), so the trigger is a gap, not a count of silent frames. The service keeps a timeline from the Ogg granule positions, with silence between packets counted as elapsed time, because DTX leaves no samples for silent stretches. If the platform encoder does not honor DTX, the same rule works on the RMS test.
+- When no speech-bearing packet has arrived for 300 ms after speech, the service decodes the PCM received so far and caches the result with the audio position it covered.
+- When the body closes, the service returns the cache if no speech-bearing packet arrived after that position. Otherwise it decodes the full buffer.
+- If speech resumes, the cache is dropped, and the next pause re-arms the rule.
+
+The rule only caches a decode. It never shortens or ends an utterance. The service enforces the 30 s cap of section 4 and applies no silence cut.
+
+### 12.4 Timeout
+
+The phone waits for the Mac text, from body close, for at most:
+
+`350 ms + 50 ms per second of speech + 2 times the last measured link RTT`
+
+with the whole expression capped at 900 ms. A 4 s command on a 20 ms RTT waits 590 ms. At expiry the phone sends its own final text, records `mac_stt=timeout` in the content-free turn timer log, and never retries. A Mac result that arrives after the timeout is discarded and never edits a turn that was already sent. If the last measured RTT is over 150 ms, the phone keeps its own text for that session and skips the upload.
+
+### 12.5 Merge behavior
+
+Parakeet returns punctuated, cased text, with some numbers as digits. The phone's fast-path matcher and name corrector read the zipformer's uppercase, unpunctuated form with numbers as words. On a Mac result the phone:
+
+1. Produces `rawFull` by normalizing the Mac text: uppercase, punctuation removed, digits and currency spelled out as words, accents folded.
+2. Runs the existing slot-only name corrector (section 11) on that `rawFull`, against the whole contact book.
+3. Uses the Mac's own punctuation and casing as `finalText`, with the corrector's name rewrite applied to it. The phone's punctuation and truecasing models are skipped for that capture.
+
+If normalization fails, the phone's text is used. If the Mac text is empty and the phone's is not, the phone's text is used. If only the Mac has text, the Mac's is used. Contact names are not sent to the Mac in this release.
+
+Name-slot arbitration is a later phase. Parakeet garbles some rare names that the phone's biased zipformer gets right. The planned rule is to run the corrector on both texts and, when only the phone's slot resolves to a contact, splice the phone's resolved slot word into the Mac text. The first release ships without it.
+
+### 12.6 Surfaces
+
+All captures go through the phone's shared dictation engine, so the Mac path is implemented once and every surface gets it.
+
+| Surface | Uses Mac text | Notes |
+| --- | --- | --- |
+| Wake popup (hands-free) | Yes | The speculative decode makes this the best case. The final snaps once before the turn is sent. |
+| In-app voice mode (hands-free) | Yes | Same engine and behavior. |
+| Push to talk | Yes | Adds the decode of the whole clip plus a round trip unless the speaker paused 300 ms before release. |
+| Chat dictation (composer) | Yes | The text goes into the composer for review. The dictated span is replaced only if the owner has not edited it since the phone's final landed. No send happens, so there is no timeout pressure beyond 1 s. |
+| Spoken yes or no confirmation | No | Short closed vocabulary, no contact bias, latency-sensitive. Stays on the phone. |
+
+### 12.7 Failure modes
+
+| Failure | Behavior |
+| --- | --- |
+| Mac not paired, link down, or recognizer service off | No upload opened; behavior identical to the phone-only path. |
+| Upload cannot open in 1 s | Phone text for this capture. |
+| Link drops mid-utterance | Phone text; no resume and no retry inside an utterance; the Mac frees the buffer when the request ends for any reason. |
+| Mac `503` (busy or model not loaded) | Phone text; the phone remembers the refusal for 30 s and skips the upload. |
+| Mac text empty or malformed | Phone text. |
+| Timeout | Phone text; the late answer is discarded. |
+| Barge-in or cancel during capture | The upload body closes and the Mac drops the buffer without decoding. A cancelled capture publishes nothing. |
+| Both ends transcribe different words | The Mac text wins, except for the slot rule of section 12.5 once it ships. |
+
+### 12.8 PCM16 fallback content type
+
+If the platform Opus encoder or the phone's Ogg page writer proves unusable on a device, the phone uploads 16 kHz mono PCM16 (32 KB/s, still small on a direct path) instead. The content type is `audio/L16; rate=16000; channels=1`, big-endian (network order) samples as RFC 3551 defines `audio/L16`; the phone byte-swaps its little-endian PCM before sending, in the same chunked mode A body. The service accepts it on this path in addition to `audio/ogg; codecs=opus`; every other uplink type still yields `415`. Opus stays the default and the format of record.
+
+### 12.9 Privacy
+
+Audio is ephemeral on the Mac. The service decodes in memory and writes no audio file, no temporary file, and no log line containing audio or transcript text (it logs counts, durations, and timings only). See `docs/specs/threat-model.md` ("Audio: ephemeral").
 
 ## References
 

@@ -40,7 +40,7 @@ What an attacker would want, ranked by sensitivity.
 | --- | --- | --- |
 | The iroh identity secret keys | The platform key store (macOS Keychain, Android Keystore), with a 0600 `<state-dir>/node.key` file as the current fallback | Whoever holds a device's secret key can impersonate that peer. This is the root of the whole trust model. |
 | The rolling text context | The Mac canonical store (`server/orchestrator`), SQLite by default | Chats, projects, and (later) memory are the user's private thoughts and instructions. |
-| Live audio in flight | Ephemeral, in memory during a turn only | A voice turn carries speech before it is transcribed. It is never persisted (section 4). |
+| Live audio in flight | Ephemeral, in memory during a turn only: on the phone, and on the Mac during the decode when Mac transcription is on | A voice turn carries speech before it is transcribed. When Mac transcription is on, the audio crosses the phone to Mac boundary and sits in the recognizer service's memory for the decode only. It is never persisted (section 4). |
 | Device capabilities | The phone (SMS, calls, calendar, location, Shizuku actions) | A tool call is a real-world action. Misuse sends messages, places calls, or changes device state. |
 | The tool enablement policy | The Mac canonical store (`tool_policy` table) | The policy is what stands between the model and every high-risk capability. |
 | The NodeId allowlist | The Mac sidecar trust file | The list of peers allowed to connect at all. |
@@ -66,6 +66,12 @@ different privilege. sotto has few of them by design, and that is the point.
   path, an optional relay forwards packets. It forwards ciphertext only and never
   holds a key, so a hostile or subpoenaed relay operator learns traffic timing and
   volume, nothing more.
+- **The phone to Mac boundary carries audio when Mac transcription is on.** The
+  phone uploads the microphone audio over the same authenticated, encrypted link
+  as chat text, to a recognizer service that listens on loopback only, with the
+  orchestrator as its only caller. The audio goes to the owner's own Mac and to no
+  one else. Contact names are not sent with it. See `docs/specs/audio.md`
+  section 12.
 - **The model engine and the tool executors are inside the trust boundary.** The
   LLM, STT, and TTS run on the Mac. Mac-side tools execute in the orchestrator and
   never leave the Mac. Phone-side tools execute on the phone behind the OS
@@ -109,6 +115,14 @@ in section 4.
   tiers, timestamps); a thief learns that conversations and tools exist and when,
   not their content. Mitigated by the at-rest store encryption (section 4). The
   residual case (seized while a session is live and unlocked) is section 7.
+- **A compromised Mac** now exposes raw speech (including the voice itself) for
+  any turn captured while Mac transcription is on, not only the transcript. This
+  raises what a Mac compromise yields. It adds no new party: no third party sees
+  the audio. The Mac holds the audio in memory during the decode only and never
+  writes it to disk or logs, so a compromise after the fact finds no recordings.
+  Mitigated by the allowlist, the loopback-only service, and the ephemeral-audio
+  rule (section 4). The owner turns the feature off in the phone's Settings, and
+  the Mac-side service is opt-in.
 - **Another app on the phone** cannot read sotto's audio (it is never written to
   storage) and is confined by GrapheneOS scopes and the sandbox.
 - **An attacker on the public internet** finds no sotto endpoint to attack,
@@ -154,6 +168,13 @@ peer is removing its NodeId from the allowlist. See `docs/specs/transport.md`.
 Audio is transcribed, acted on, and discarded. Only the rolling text context is
 kept. There is no audio persistence anywhere in the system, so a later compromise
 of the store cannot recover past speech. See `docs/specs/audio.md`.
+
+On the Mac, the recognizer service decodes the uplink to PCM in memory and holds
+it in memory only. It writes no audio file, no temporary file, and no log line
+containing audio or transcript text (it logs counts, durations, and timings only).
+The transcript reaches the store only as the chat turn text. A test on the service
+asserts that no file under its working or temporary directories changes during a
+request, and that no text is logged.
 
 ### Store at rest: client-side-encrypted, phone-held key
 
@@ -262,6 +283,9 @@ Known risks that remain even with every control in place.
   agent loop (`docs/specs/agent-loop.md`).
 - **Key handling** is the user's responsibility. There is no hosted recovery, by
   design, so losing a secret key means re-pairing.
+- **Operating-system swap on the Mac** can page the recognizer's memory, and so
+  speech held in memory, to disk. That is the OS's write, not a sotto write, and
+  sotto cannot prevent it. Encrypted swap (the macOS default) limits the exposure.
 - **In-flight plaintext survives a panic.** The panic lock (drop the in-RAM key,
   close the store engines, refuse new turns) stops all *new* reads and writes, but a
   turn already in progress has already decrypted its context into RAM and cannot be
