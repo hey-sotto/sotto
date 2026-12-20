@@ -139,9 +139,10 @@ Speech-to-text and text-to-speech turn a chat turn into a spoken one, and both
 run on the Mac beside the LLM.
 
 - **STT** is NVIDIA Parakeet TDT 0.6B v2 (English), run on the Mac CPU through
-  sherpa-onnx as a small supervised loopback service. whisper.cpp (Large V3 Turbo, Metal) is the multilingual
-  fallback and switches in when Parakeet is unavailable. Both are reached behind
-  an OpenAI-compatible `/v1/audio/transcriptions` endpoint.
+  sherpa-onnx as a small supervised loopback service. whisper.cpp (Large V3
+  Turbo, Metal) is the multilingual fallback and switches in when Parakeet is
+  unavailable. Both are reached behind an OpenAI-compatible
+  `/v1/audio/transcriptions` endpoint.
 - **TTS** is [Kokoro](https://github.com/hexgrad/kokoro), an 82M-parameter model
   served through Kokoro-FastAPI behind a streaming `/v1/audio/speech` endpoint.
 

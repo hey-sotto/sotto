@@ -38,7 +38,7 @@ so the assistant degrades instead of dying.
 | Compute | Mac mini M4 Pro, 48GB unified memory |
 | Brain | Gemma 4, one model on the Mac (the recommended one is chosen by evaluation), E4B on-device fallback |
 | Serving | Ollama, graduating to MLX on the hot path (native Metal) |
-| Speech to text | Parakeet V3 on the Neural Engine, whisper.cpp fallback |
+| Speech to text | Parakeet TDT 0.6B v2 through sherpa-onnx on the Mac CPU, whisper.cpp fallback |
 | Text to speech | Kokoro, streamed faster than real time |
 | Transport | iroh: a direct, end-to-end-encrypted P2P link to the Mac, dialed by public key, with a self-hostable relay fallback. No VPN required. |
 | Client | Native Kotlin + Jetpack Compose, claims the Android assistant role |

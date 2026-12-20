@@ -160,7 +160,7 @@ The per-tier and router variables were removed in #418 (`SOTTO_MODEL_FAST`, `SOT
 
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
-| `SOTTO_STT_HOST` | orchestrator | orchestrator | Base URL of the speech-to-text service (whisper.cpp server in the Linux/container path; on the Mac, Parakeet runs natively and the mac-app sets this to the local Parakeet endpoint). Port `8001` matches both compose files. |
+| `SOTTO_STT_HOST` | orchestrator | orchestrator | Name the compose files use for the speech-to-text base URL (whisper.cpp server in the Linux/container path). The orchestrator code reads `SOTTO_STT_URL` instead, see below; the Mac transcription orchestrator issue reconciles them. Port `8001` matches both compose files. |
 | `SOTTO_STT_MODEL` | orchestrator | orchestrator | STT model identifier. Default `parakeet-tdt-0.6b-v2` (Parakeet TDT 0.6B v2, English) on the Mac; whisper Large V3 Turbo in containers. The orchestrator's built-in default moves to this tag in the Mac transcription orchestrator issue (hey-sotto/sotto#103). |
 | `SOTTO_STT_FALLBACK_URL` | orchestrator | orchestrator | Base URL of the whisper.cpp switchover recognizer. Empty (the default) leaves a single primary in the path; setting it arms the reactive failover (`FallbackSttClient`), where a turn tries the primary and fails over only when it is unavailable. Used on the Mac to keep a whisper.cpp standby behind native Parakeet. |
 | `SOTTO_STT_FALLBACK_MODEL` | orchestrator | orchestrator | STT model tag for the fallback recognizer. Default `whisper-large-v3-turbo`, placeholder-safe. Only consulted when `SOTTO_STT_FALLBACK_URL` is set. |
@@ -419,7 +419,7 @@ The values in `.env.example` are chosen to match what the two compose files alre
 | `DATABASE_URL` | Postgres via the `db` service | Postgres via the `db` service | SQLite at `./data/sotto.db` |
 | `SOTTO_ORCH_HOST` / `SOTTO_ORCH_PORT` | `0.0.0.0` / `8000`, published `8000:8000` | `0.0.0.0` / `8000`, published `8000:8000` | `127.0.0.1` / `8000` |
 | `SOTTO_TTS_HOST` | `http://tts:8880`, published `8880:8880` | `http://tts:8880`, published `8880:8880` | `http://127.0.0.1:8880` |
-| `SOTTO_STT_HOST` | `http://stt:8001`, published `8001:8001` | `http://stt:8001`, published `8001:8001` | Parakeet native endpoint |
+| `SOTTO_STT_HOST` | `http://stt:8001`, published `8001:8001` | `http://stt:8001`, published `8001:8001` | Recognizer endpoint (name as set in compose; the code reads `SOTTO_STT_URL`) |
 | `SOTTO_SIDECAR_SOCKET` | bind-mounted Unix socket | bind-mounted Unix socket | runtime dir under app support |
 | `SOTTO_IROH_SECRET_KEY_FILE` | mounted secret, `0600` | mounted secret, `0600` | under app support, `0600` |
 | `SOTTO_TRUST_STORE` | mounted config | mounted config | under app support |
