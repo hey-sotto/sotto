@@ -251,7 +251,7 @@
       <div class="spec amber"><div class="lbl">Compute</div><div class="val">Mac mini M4 Pro</div><div class="note">48GB unified memory, 512GB SSD. ~$1,999, about $29/year to run.</div></div>
       <div class="spec amber"><div class="lbl">Brain</div><div class="val">Gemma 4 · one model</div><div class="note">One model on the Mac for every turn, the one <a href="evaluations.html">evaluation</a> recommends. Switch it in either app.</div></div>
       <div class="spec teal"><div class="lbl">Serving</div><div class="val">Ollama → MLX</div><div class="note">Native on Apple Silicon for Metal acceleration. OpenAI-compatible.</div></div>
-      <div class="spec violet"><div class="lbl">Speech → Text</div><div class="val">Parakeet V3</div><div class="note">~80ms on the Neural Engine. Whisper on Metal is the fallback.</div></div>
+      <div class="spec violet"><div class="lbl">Speech → Text</div><div class="val">Parakeet v2</div><div class="note">Decodes in about 2% of the audio length on the CPU. Whisper is the fallback.</div></div>
       <div class="spec violet"><div class="lbl">Text → Speech</div><div class="val">Kokoro 82M</div><div class="note">High quality, streams faster than real-time.</div></div>
       <div class="spec teal"><div class="lbl">Transport</div><div class="val">iroh (P2P)</div><div class="note">Direct, end-to-end-encrypted link to the Mac, dialed by public key. No VPN required.</div></div>
       <div class="spec coral"><div class="lbl">Client</div><div class="val">Native sotto app</div><div class="note">Kotlin + Compose. Claims the Android assistant role.</div></div>
@@ -327,8 +327,8 @@
         <text x="724" y="112" class="nodetext" fill="#ffd9a0">Orchestrator / gateway</text>
         <text x="724" y="130" class="nodesub" fill="#97a0ab">Python · agent loop + store</text>
         <rect x="708" y="156" width="256" height="58" class="svg-node" fill="rgba(182,156,255,.10)" stroke="rgba(182,156,255,.45)"/>
-        <text x="724" y="182" class="nodetext" fill="#d8caff">STT · Parakeet V3</text>
-        <text x="724" y="200" class="nodesub" fill="#97a0ab">FluidAudio · Neural Engine</text>
+        <text x="724" y="182" class="nodetext" fill="#d8caff">STT · Parakeet v2</text>
+        <text x="724" y="200" class="nodesub" fill="#97a0ab">sherpa-onnx · CPU</text>
         <rect x="708" y="226" width="256" height="58" class="svg-node" fill="rgba(255,180,84,.12)" stroke="rgba(255,180,84,.55)"/>
         <text x="724" y="252" class="nodetext" fill="#ffd9a0">LLM · Gemma 4 31B</text>
         <text x="724" y="270" class="nodesub" fill="#97a0ab">Ollama / MLX · OpenAI API</text>
@@ -430,7 +430,7 @@
         <g><circle cx="70" cy="150" r="9" fill="#ff8c6b"/><text x="70" y="118" text-anchor="middle" class="nodesub" fill="#ffd9a0">1 · WAKE</text><text x="70" y="186" text-anchor="middle" class="nodesub" fill="#97a0ab">app wake word</text><text x="70" y="202" text-anchor="middle" class="flowlbl" fill="#5fd3c4">~0</text></g>
         <g><circle cx="210" cy="150" r="9" fill="#ff8c6b"/><text x="210" y="118" text-anchor="middle" class="nodesub" fill="#ffd9a0">2 · CAPTURE+VAD</text><text x="210" y="186" text-anchor="middle" class="nodesub" fill="#97a0ab">endpointing</text><text x="210" y="202" text-anchor="middle" class="flowlbl" fill="#5fd3c4">+300ms tail</text></g>
         <g><circle cx="350" cy="150" r="9" fill="#5fd3c4"/><text x="350" y="118" text-anchor="middle" class="nodesub" fill="#5fd3c4">3 · LINK ▸</text><text x="350" y="186" text-anchor="middle" class="nodesub" fill="#97a0ab">iroh</text><text x="350" y="202" text-anchor="middle" class="flowlbl" fill="#5fd3c4">5–30ms LAN</text></g>
-        <g><circle cx="490" cy="150" r="9" fill="#b69cff"/><text x="490" y="118" text-anchor="middle" class="nodesub" fill="#d8caff">4 · STT</text><text x="490" y="186" text-anchor="middle" class="nodesub" fill="#97a0ab">Parakeet V3</text><text x="490" y="202" text-anchor="middle" class="flowlbl" fill="#5fd3c4">~100–200ms</text></g>
+        <g><circle cx="490" cy="150" r="9" fill="#b69cff"/><text x="490" y="118" text-anchor="middle" class="nodesub" fill="#d8caff">4 · STT</text><text x="490" y="186" text-anchor="middle" class="nodesub" fill="#97a0ab">Parakeet v2</text><text x="490" y="202" text-anchor="middle" class="flowlbl" fill="#5fd3c4">~100–200ms</text></g>
         <g><circle cx="630" cy="150" r="11" fill="#ffb454"/><text x="630" y="118" text-anchor="middle" class="nodesub" fill="#ffd9a0">5 · LLM (+tools)</text><text x="630" y="186" text-anchor="middle" class="nodesub" fill="#97a0ab">Gemma 4 26B MoE</text><text x="630" y="202" text-anchor="middle" class="flowlbl" fill="#5fd3c4">TTFT ~400ms</text></g>
         <g><circle cx="770" cy="150" r="9" fill="#b69cff"/><text x="770" y="118" text-anchor="middle" class="nodesub" fill="#d8caff">6 · TTS ▸ stream</text><text x="770" y="186" text-anchor="middle" class="nodesub" fill="#97a0ab">Kokoro</text><text x="770" y="202" text-anchor="middle" class="flowlbl" fill="#5fd3c4">chunk ~150ms</text></g>
         <g><circle cx="910" cy="150" r="9" fill="#ff8c6b"/><text x="910" y="118" text-anchor="middle" class="nodesub" fill="#ffd9a0">7 · PLAYBACK</text><text x="910" y="186" text-anchor="middle" class="nodesub" fill="#97a0ab">app speaks + acts</text><text x="910" y="202" text-anchor="middle" class="flowlbl" fill="#5fd3c4">audible</text></g>
@@ -507,8 +507,8 @@
       <span class="ct">Shipped path: on-device</span>
       sotto runs speech <b>on the phone</b>. The client does streaming STT and TTS locally (sherpa-onnx) and exchanges only text with the Mac, because that is materially faster (no audio round-trips) and works fully offline. The Mac-side Parakeet and Kokoro stack described below is the <b>optional server path</b>: it stays implemented and test-covered as a fallback for a future non-phone client, but the phone does not use it today.
     </div>
-    <h3>STT · Parakeet V3, with a Whisper fallback (optional, server-side)</h3>
-    <p><a href="https://github.com/FluidInference/FluidAudio" target="_blank" rel="noopener">NVIDIA Parakeet V3</a> is the speed leader on Apple Silicon: it predicts the whole utterance at once for ~80ms-class latency and runs on the Neural Engine via <a href="https://github.com/FluidInference/FluidAudio" target="_blank" rel="noopener">FluidAudio</a> or a <a href="https://github.com/senstella/parakeet-mlx" target="_blank" rel="noopener">parakeet-mlx</a> server. <a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a> (Large V3 Turbo, Metal) is the multilingual fallback, and <a href="https://github.com/usefulsensors/moonshine" target="_blank" rel="noopener">Moonshine</a> is the path to true streaming later.</p>
+    <h3>STT · Parakeet v2, with a Whisper fallback (optional, server-side)</h3>
+    <p>NVIDIA Parakeet TDT 0.6B v2 (English) predicts the whole utterance at once. On the Mac it runs as a small supervised service on the CPU through <a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener">sherpa-onnx</a>, and a 10 second command decodes in about 220 ms. The phone keeps showing live words from its own model and takes the Mac text as the final text when the Mac answers in time. The model is licensed CC-BY-4.0. <a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a> (Large V3 Turbo, Metal) is the multilingual fallback.</p>
     <h3>TTS · Kokoro</h3>
     <p><a href="https://github.com/hexgrad/kokoro" target="_blank" rel="noopener">Kokoro</a> is an 82M-parameter model that sounds close to far larger systems and runs faster than real-time. It is served through <a href="https://github.com/remsky/Kokoro-FastAPI" target="_blank" rel="noopener">Kokoro-FastAPI</a>, which exposes a streaming OpenAI-compatible <code>/v1/audio/speech</code> endpoint so playback starts on the first sentence.</p>
     <div class="callout">
@@ -807,7 +807,7 @@
           <div class="srow"><span class="sk">Model</span><span class="sv">Gemma 4 · 31B ▾<small>recommended</small></span></div>
           <div class="srow"><span class="sk">Voice</span><span class="sv">Kokoro · Heart ▾</span></div>
           <div class="srow"><span class="sk">Wake</span><span class="sv">"Hey sotto" · <span class="ok">on</span></span></div>
-          <div class="srow"><span class="sk">STT</span><span class="sv">Parakeet · Neural Engine</span></div>
+          <div class="srow"><span class="sk">STT</span><span class="sv">Parakeet v2 · CPU</span></div>
           <div class="srow"><span class="sk">Relay</span><span class="sv">self-hosted ▾<small>fallback, no direct path</small></span></div>
           <div class="testbtn">▸ Test the voice loop</div>
         </div>
@@ -974,7 +974,7 @@
     <div class="tablewrap"><table>
       <thead><tr><th>Target</th><th>What runs where</th><th>For whom</th></tr></thead>
       <tbody>
-        <tr><td><b>Mac app</b> <span class="pick">◂ best on Apple Silicon</span></td><td>A SwiftUI menu-bar supervisor bundles and launches <b>native Ollama</b> (Metal) and <b>native Parakeet</b> (Neural Engine), and runs Kokoro, the orchestrator, and the tunnel client alongside. One <code>.dmg</code>, open, done.</td><td>Non-technical self-hosters; Mac mini owners who want top speed.</td></tr>
+        <tr><td><b>Mac app</b> <span class="pick">◂ best on Apple Silicon</span></td><td>A SwiftUI menu-bar supervisor bundles and launches <b>native Ollama</b> (Metal) and <b>native Parakeet</b> (sherpa-onnx), and runs Kokoro, the orchestrator, and the tunnel client alongside. One <code>.dmg</code>, open, done.</td><td>Non-technical self-hosters; Mac mini owners who want top speed.</td></tr>
         <tr><td><b>Docker Compose</b></td><td>On <b>Linux + NVIDIA</b>: everything containerized with in-container GPU. On <b>Mac</b>: containers run orchestrator + Kokoro and reach host-native Ollama via <code>host.docker.internal</code>.</td><td>Linux hosts, tinkerers, the portable reference build.</td></tr>
       </tbody>
     </table></div>
@@ -1048,7 +1048,7 @@ sotto/
       <div class="bomcard"><div class="role">Compute</div><div class="name"><a href="https://www.apple.com/mac-mini/" target="_blank" rel="noopener">Mac mini M4 Pro · 48GB</a></div><div class="muted" style="font-size:14px">512GB SSD, ~$1,999.</div></div>
       <div class="bomcard"><div class="role">LLM</div><div class="name"><a href="https://ollama.com/library/gemma4" target="_blank" rel="noopener">Gemma 4 · 31B</a></div><div class="muted" style="font-size:14px">Apache 2.0 open weights.</div></div>
       <div class="bomcard"><div class="role">Serving</div><div class="name"><a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> → <a href="https://github.com/ml-explore/mlx-lm" target="_blank" rel="noopener">MLX-LM</a></div><div class="muted" style="font-size:14px">Native, Metal-accelerated.</div></div>
-      <div class="bomcard"><div class="role">STT</div><div class="name"><a href="https://github.com/FluidInference/FluidAudio" target="_blank" rel="noopener">Parakeet V3</a> · <a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a></div><div class="muted" style="font-size:14px">Neural Engine + fallback.</div></div>
+      <div class="bomcard"><div class="role">STT</div><div class="name"><a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener">Parakeet v2</a> · <a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a></div><div class="muted" style="font-size:14px">CPU + fallback.</div></div>
       <div class="bomcard"><div class="role">TTS</div><div class="name"><a href="https://github.com/remsky/Kokoro-FastAPI" target="_blank" rel="noopener">Kokoro-FastAPI</a></div><div class="muted" style="font-size:14px">Streaming synthesis.</div></div>
       <div class="bomcard"><div class="role">Transport</div><div class="name"><a href="https://www.iroh.computer/" target="_blank" rel="noopener">iroh</a></div><div class="muted" style="font-size:14px">Direct encrypted P2P link, self-hostable relay. Free.</div></div>
       <div class="bomcard"><div class="role">App</div><div class="name"><a href="https://developer.android.com/jetpack/compose" target="_blank" rel="noopener">Kotlin + Jetpack Compose</a></div><div class="muted" style="font-size:14px">Native Android client.</div></div>
