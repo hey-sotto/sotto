@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 22",
+  "version": "Version 23",
   "date": "2026-12-14",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -52,6 +52,13 @@
       "note": "Large-model evaluations run only in an owner-approved overnight window, with sotto off. Outside the no-large-model rule by the owner's explicit choice.",
       "ref": "hey-sotto/sotto#35",
       "url": "https://github.com/hey-sotto/sotto/issues/35"
+    },
+    {
+      "id": "mac-stt",
+      "name": "Mac transcription with Parakeet",
+      "note": "When the Mac is reachable it transcribes with Parakeet TDT 0.6B v2 while the phone keeps showing live words and keeps its own model as the fallback. Design docs/superpowers/specs/2026-12-15-mac-stt-design.md (PR #104), approved by the owner on 2026-12-15. Holds v1.0 by the owner's choice.",
+      "ref": "hey-sotto/sotto#103",
+      "url": "https://github.com/hey-sotto/sotto/issues/103"
     }
   ],
   "issues": [
@@ -1458,7 +1465,11 @@
         "apk-release",
         "fresh-repo-cutover",
         "web-search-setup",
-        "agent-activity"
+        "agent-activity",
+        "stt-acceptance",
+        "stt-name-slot",
+        "stt-name-hints",
+        "stt-threads"
       ],
       "gates": [
         {
@@ -2154,6 +2165,285 @@
         }
       ],
       "release": "v1.0"
+    },
+    {
+      "id": "stt-docs",
+      "title": "Mac transcription specs and privacy page",
+      "detail": "audio.md Mac-assisted dictation section, threat model, latency budgets, privacy page with the owner's default (on for every paired phone once the Mac runs the service, with a one-time notice), config docs, Parakeet V3 renamed to v2. Design section 8.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-service",
+      "title": "Parakeet recognizer service on the Mac",
+      "detail": "A supervised loopback service on port 8001: sherpa-onnx Parakeet v2, streaming Opus body decoded in memory, speculative decode after a 300 ms gap, single worker queue, 503 when busy, no audio or text on disk or in logs. Design sections 5.2, 5.3, 5.8, item 2.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-docs"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-link",
+      "title": "Chunked uploads through the sotto/data/1 bridge",
+      "detail": "Prove a 1 to 30 s chunked request body flows through the sidecar bridge while the response is read, on direct and relay paths; fix only what fails. Design item 5.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-docs"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-phone-upload",
+      "title": "Phone Opus encoder and upload client",
+      "detail": "Chunked upload over SidecarDataPlane with a 1 s open limit and a 5 s queue; Opus encoder and Ogg page writer from the existing frames, PCM16 fallback. Design item 6.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-docs"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-orchestrator",
+      "title": "Orchestrator streams the uplink to the recognizer",
+      "detail": "Stream the uplink body through instead of buffering it, expose Mac STT availability to the phone, model tag default, x_sotto timings. Design item 3.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-service"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-mac-app",
+      "title": "Mac app installs and supervises the recognizer",
+      "detail": "Services row, launchd agent, opt-in switch, model download with a pinned hash, CC-BY-4.0 attribution. Design item 4.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-service"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "S",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-phone-wiring",
+      "title": "Phone uses the Mac text at endpoint",
+      "detail": "MacTranscriber seam in OnDeviceDictation, timeout rule (350 ms + 50 ms per second + 2 RTT, cap 900 ms), normalization to rawFull, name correction on the Mac text, composer replace-if-unedited, confirmations stay on the phone, content-free mac_stt outcome log. Push to talk uses the Mac text too. Design items 7 and 5.5.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-orchestrator",
+        "stt-link",
+        "stt-phone-upload"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "S",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-settings",
+      "title": "Mac transcription setting and notice",
+      "detail": "Toggle on by default for every paired phone, existing installs included, with a one-time notice. The setting stays on; a session whose link RTT is over 150 ms uses the phone's own text. Design item 9 and section 5.3.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-phone-wiring"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "S",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-acceptance",
+      "title": "Hardware acceptance for Mac transcription",
+      "detail": "On the phone and the mini: Mac final-text latency by length for hands-free and push to talk, real-voice accuracy against the zipformer, gemma time to first token with a concurrent decode, memory. Design item 10.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-settings",
+        "stt-mac-app"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "U",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-name-slot",
+      "title": "Keep the phone's resolved contact name in the Mac text",
+      "detail": "When only the phone's text resolves a contact in the name slot, splice that name into the Parakeet text. Design item 8.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-phone-wiring"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-name-hints",
+      "title": "Measure contact-name hints for Parakeet",
+      "detail": "The owner asked for this measurement before any names reach the Mac: hotwords with a real SentencePiece vocabulary, up to 50 names per capture. Ships nothing; names go to the Mac only with a measured gain and the owner's approval. Design item 11. The design's other optional spikes (Parakeet re-decode partials, Core ML Parakeet) are deferred and not on this roadmap.",
+      "epic": "mac-stt",
+      "status": "to_do",
+      "depends_on": [
+        "stt-service"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-threads",
+      "title": "Phone decodes speech on fewer threads",
+      "detail": "Measure the zipformer at 1 to 4 threads with wake word contention on the owner's phone (plus Moonshine base and Parakeet 110M for the offline path), then set the thread count that keeps it under real time. Design section 6, item 12.",
+      "epic": "mac-stt",
+      "status": "in_progress",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/104",
+          "approved_by": "the owner",
+          "approved_on": "2026-12-15"
+        },
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
     }
   ],
   "timeline": [
@@ -2626,6 +2916,12 @@
       "author": "claude",
       "title": "Owner's phone check passed; agent-activity and web-search-setup done (Version 22)",
       "text": "The owner's phone check on sotto 0.46.14 passed, so gates S and U of agent-activity and gate S of web-search-setup are recorded as passed by the owner and both issues are done. The check first found more to fix, tracked in #92 and #95 and fixed by PRs #93, #94, #97 and #98: the wake popup listens without a hold and its settings gear no longer crashes, the chat follows a streaming reply, the composer gives the draft the full width, contacts access is asked for where it is needed, the confirmation card shows in the popup, and a decline is answered with \"Okay.\". PRs #96 and #99 cut voice-turn waits on the mini. The first popup turn after a reconnect is still slow, and stays open in #95. Every review finding was fixed before each merge."
+    },
+    {
+      "date": "2026-12-20",
+      "author": "claude",
+      "title": "Mac transcription design approved; v1.0 now waits for it (Version 23)",
+      "text": "The owner approved the Mac transcription design (PR #104, #103) on 2026-12-15: the phone keeps live words and its own model, the Mac's Parakeet text replaces the final text when the link is up. The owner's answers: measure contact-name hints before any names reach the Mac, on by default for every paired phone with a one-time notice, push to talk uses the Mac text, and v1.0 holds until hardware acceptance passes. Twelve issues join a new mac-stt epic, and first-release now depends on stt-acceptance, stt-name-slot, stt-name-hints and stt-threads (the owner held v1.0 for all twelve). stt-threads, the phone measurement, started first. #95 stays open until the owner's idle first-reply retest."
     }
   ],
   "agreed_by": "the owner",
