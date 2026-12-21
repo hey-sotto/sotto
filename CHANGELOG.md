@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.25] - 2026-12-21
+
+### Changed
+
+- feat(orchestrator): stream the STT uplink to the recognizer (#112) (@doyled-it)
+
 ## [0.46.24] - 2026-12-21
 
 ### Changed
