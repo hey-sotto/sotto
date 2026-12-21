@@ -13,6 +13,9 @@ import android.util.Log
 import com.doyledit.sotto.voice.bias.SpeechBias
 import com.doyledit.sotto.voice.bias.SpeechBiasSource
 import com.doyledit.sotto.voice.bias.forCapture
+import com.doyledit.sotto.voice.macstt.MacDictationFlow
+import com.doyledit.sotto.voice.macstt.MacSttReport
+import com.doyledit.sotto.voice.macstt.MacTranscriber
 import com.k2fsa.sherpa.onnx.OfflinePunctuation
 import com.k2fsa.sherpa.onnx.OfflinePunctuationConfig
 import com.k2fsa.sherpa.onnx.OfflinePunctuationModelConfig
@@ -43,6 +46,7 @@ import kotlin.math.sqrt
  * [rawFull] is the final transcript after `SpeechBias.correct` and before punctuation and
  * truecasing, published beside [finalText]. Only the phone's fast-path matcher reads it (the
  * zipformer writes numbers as words, which the grammar expects); everything else reads [finalText].
+ * When the Mac's transcript was used both fields carry it (see `macstt/MacTextMerge`).
  */
 data class DictationState(
     val isListening: Boolean = false,
@@ -51,6 +55,8 @@ data class DictationState(
     val level: Float = 0f,
     val finalText: String? = null,
     val rawFull: String? = null,
+    /** How the Mac's transcript fared for the capture that produced [finalText]; content-free. */
+    val macReport: MacSttReport? = null,
     val error: String? = null,
 )
 
@@ -79,11 +85,14 @@ data class DictationState(
  * Arguments:
  *     appContext: The application context.
  *     bias: Where each capture's hotwords and name correction come from.
+ *     macTranscriber: Opens each capture's upload to the Mac. A yes or no capture ([contactBias]
+ *         false) never uses it. See the voice guide.
  */
 @Suppress("TooManyFunctions") // one cohesive engine: capture + decode + punctuate + lifecycle
 class OnDeviceDictation(
     private val appContext: Context,
     private val bias: SpeechBiasSource = SpeechBiasSource.NONE,
+    private val macTranscriber: MacTranscriber = MacTranscriber.None,
 ) : DictationEngine {
     private val _state = MutableStateFlow(DictationState())
     override val state: StateFlow<DictationState> = _state.asStateFlow()
@@ -117,6 +126,9 @@ class OnDeviceDictation(
     @Volatile private var contactBias = true
 
     @Volatile private var captureJob: Job? = null
+
+    /** The running capture's Mac path, so [cancel] can drop its upload at once. */
+    @Volatile private var macFlow: MacDictationFlow? = null
 
     private val speechEndHooks = HookStack<() -> Unit>()
 
@@ -187,7 +199,10 @@ class OnDeviceDictation(
     /** Abandon the session and drop any pending transcript (a dismissal or after commit).
      * Clears state at once so a stale transcript cannot leak to the next consumer of the
      * shared engine; the capture loop's discard path also settles on a clean state. */
-    override fun cancel() = coordinator.cancel()
+    override fun cancel() {
+        macFlow?.cancel()
+        coordinator.cancel()
+    }
 
     /**
      * Suspend until the capture coroutine has fully unwound and released the [AudioRecord].
@@ -224,6 +239,10 @@ class OnDeviceDictation(
     @Suppress("TooGenericExceptionCaught")
     private suspend fun captureLoop(capture: CaptureLedger.Capture) {
         val recognizer = recognizer ?: return
+        // Opened at capture start so the upload is ready for the first frame; a capture that ends any
+        // way at all closes it in the finally below.
+        val mac = MacDictationFlow(macTranscriber, contactBias)
+        macFlow = mac
         var audioRecord: AudioRecord? = null
         var echoCanceler: AcousticEchoCanceler? = null
         try {
@@ -241,8 +260,8 @@ class OnDeviceDictation(
             // coroutine fed by this channel, so slow inference never stutters the mic
             // capture or the waveform. A short pause on stop lets the decoder drain.
             val frames = Channel<FloatArray>(Channel.UNLIMITED)
-            val decoder = scope.launch { decodeLoop(recognizer, frames, capture) }
-            produceFrames(audioRecord, frames, capture)
+            val decoder = scope.launch { decodeLoop(recognizer, frames, capture, mac) }
+            produceFrames(audioRecord, frames, capture, mac)
             decoder.join()
         } catch (error: CancellationException) {
             throw error
@@ -264,6 +283,8 @@ class OnDeviceDictation(
                 stop()
                 release()
             }
+            mac.cancel()
+            if (macFlow === mac) macFlow = null
             captureJob = null
             // A start made while this capture was unwinding begins now that the recorder is free.
             coordinator.ended(capture)
@@ -275,6 +296,7 @@ class OnDeviceDictation(
         audioRecord: AudioRecord,
         frames: SendChannel<FloatArray>,
         capture: CaptureLedger.Capture,
+        mac: MacDictationFlow,
     ) {
         val buffer = ShortArray(READ_CHUNK)
         while (capturing) {
@@ -285,8 +307,12 @@ class OnDeviceDictation(
             // regardless of how long decode takes.
             if (ledger.mayPublish(capture)) _state.update { it.copy(level = levelOf(samples)) }
             frames.trySend(samples)
+            mac.offer(samples)
         }
         frames.close()
+        // The speaker stopped (endpoint, release, or a cancel, which the flow ignores): the body ends
+        // now and the Mac's answer is awaited beside the decoder's drain.
+        mac.endOfSpeech()
     }
 
     /** Consume frames, run streaming inference, and publish raw partials then the final text. */
@@ -294,6 +320,7 @@ class OnDeviceDictation(
         recognizer: OnlineRecognizer,
         frames: ReceiveChannel<FloatArray>,
         capture: CaptureLedger.Capture,
+        mac: MacDictationFlow,
     ) {
         val punct = punctuation
         val case = caser
@@ -342,7 +369,13 @@ class OnDeviceDictation(
                     .getOrDefault(heard)
             rawPartials.close()
             punctJob.join()
-            val full = punctuate(punct, case, rawFull).trim()
+            // The Mac's text, when it arrived in time, replaces the phone's raw and final text; the
+            // phone's punctuation and truecasing run only when the phone's text is the one used.
+            val phoneRaw = rawFull.trim().ifBlank { null }
+            if (!ledger.mayPublish(capture)) mac.cancel()
+            val resolution =
+                mac.resolve(phoneRaw, { punctuate(punct, case, rawFull).trim().ifBlank { null } }, bias::correct)
+            val full = resolution.finalText.orEmpty()
             // A discarded capture publishes nothing, however a later start has reset the state.
             if (ledger.mayPublish(capture)) {
                 _state.update {
@@ -350,8 +383,9 @@ class OnDeviceDictation(
                         isListening = false,
                         partialText = full,
                         level = 0f,
-                        finalText = full.ifBlank { null },
-                        rawFull = rawFull.trim().ifBlank { null },
+                        finalText = resolution.finalText,
+                        rawFull = resolution.rawFull,
+                        macReport = resolution.report,
                     )
                 }
             }

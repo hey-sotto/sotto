@@ -10,6 +10,7 @@ import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.diagnostics.ProcessDiagnosticsLog
 import com.doyledit.sotto.notify.Alerts
 import com.doyledit.sotto.transport.SidecarHost
+import com.doyledit.sotto.voice.macstt.MacStt
 
 /**
  * The application entry point. Starts the in-process dial sidecar on launch so the
@@ -23,6 +24,7 @@ class SottoApplication : Application() {
         SidecarHost.start(this)
         Alerts.install(this)
         registerActivityLifecycleCallbacks(FlushDiagnosticsOnStop())
+        MacStt.installRefreshOnForeground(this)
     }
 
     // Writes the diagnostics log's batched events when the app leaves the screen, so a short

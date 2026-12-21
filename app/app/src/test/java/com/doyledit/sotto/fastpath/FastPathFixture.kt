@@ -3,6 +3,11 @@
 
 package com.doyledit.sotto.fastpath
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.time.LocalTime
 
 /** Loads the shared data file the Gradle build copies in as a test resource. */
@@ -17,6 +22,13 @@ object FastPathFixture {
 
     /** The held-out file's text, or null while the lead has not added it. */
     fun heldOutText(): String? = resourceText("/fast-path-heldout.json")
+
+    /** The text of every held-out entry (the file is a bare array or an object with `near_misses`). */
+    fun heldOutTexts(): List<String> {
+        val root = Json.parseToJsonElement(checkNotNull(heldOutText()))
+        val entries: JsonArray = (root as? JsonArray) ?: root.jsonObject.getValue("near_misses").jsonArray
+        return entries.map { it.jsonObject.getValue("text").jsonPrimitive.content }
+    }
 
     /** The clocks the grammar corpus is proven at, so no alarm hour depends on one `now`. */
     val clocks: List<LocalTime> =

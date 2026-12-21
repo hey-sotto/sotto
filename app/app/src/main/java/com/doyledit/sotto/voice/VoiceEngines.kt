@@ -5,6 +5,7 @@ package com.doyledit.sotto.voice
 
 import android.content.Context
 import com.doyledit.sotto.voice.bias.ContactSpeechBiasSource
+import com.doyledit.sotto.voice.macstt.MacStt
 
 /**
  * The process-wide warm speech engine (issue #388 follow-up). Loading the streaming STT model is
@@ -36,6 +37,7 @@ object VoiceEngines {
                 ?: OnDeviceDictation(
                     context.applicationContext,
                     ContactSpeechBiasSource.forContext(context),
+                    MacStt.transcriber(context),
                 ).also { dictation = it }
         }
     }

@@ -46,7 +46,7 @@ When Mac transcription is on (`docs/specs/audio.md` section 12), the phone repla
 | Push to talk, a 4 s clip | Mac final text within 350 ms of body close |
 | Timeout before the phone sends its own text | `350 ms + 50 ms per second of speech + 2 times the last measured link RTT`, capped at 900 ms |
 
-The numbers come from bake-off CPU runs on the Mac mini, so they are targets until measured. Real values are recorded under `test:hardware` (section 4). A relay path is covered by the RTT term of the timeout; if the last measured RTT is over 150 ms the phone keeps its own text for that session.
+The numbers come from bake-off CPU runs on the Mac mini, so they are targets until measured. Real values are recorded under `test:hardware` (section 4). A relay path is covered by the RTT term of the timeout; if the last measured RTT is over 150 ms the phone keeps its own text for that session. The RTT is the cached round trip of `GET /health/ready` (refreshed every 30 s in the background); with none, or one over 60 s old, the timeout uses 2 x 25 ms.
 
 ## 2. What each metric means
 

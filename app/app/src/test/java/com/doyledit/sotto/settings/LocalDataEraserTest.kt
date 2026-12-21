@@ -15,6 +15,7 @@ import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
+import com.doyledit.sotto.voice.macstt.PreferenceMacTranscriptionPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -226,6 +227,7 @@ class LocalDataEraserTest {
                 ContactHistoryStore.FILE,
                 PreferenceRotationStateStore.FILE,
                 FileDiagnosticsLog.PREFS_FILE,
+                PreferenceMacTranscriptionPolicy.FILE,
             ),
             LocalDataEraser.PREFERENCE_FILES,
         )
