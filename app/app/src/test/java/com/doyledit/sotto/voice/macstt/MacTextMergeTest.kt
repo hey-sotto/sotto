@@ -112,8 +112,139 @@ class MacTextMergeTest {
 
     @Test
     fun aFailingCorrectorCostsTheCorrectionNotTheTranscript() {
-        val merged = MacTextMerge.merge("Text Tom, hi.", phoneRaw, phoneFinal) { error("boom") }
+        val merged = MacTextMerge.merge("Text Tom, hi.", phoneRaw, phoneFinal, { error("boom") })
         assertTrue(merged.usedMac)
         assertEquals("TEXT TOM HI", merged.rawFull)
+    }
+
+    private val spliceBook =
+        listOf(
+            contact("Mom"),
+            contact("Aaliyah Nakamura"),
+            contact("Dr Okafor"),
+            contact("Chidi Okonkwo"),
+            contact("Ben Kane"),
+            contact("Ben Ortiz"),
+            contact("John Smith"),
+        )
+    private val spliceBias = SpeechBias(emptyList(), TranscriptNameCorrector(spliceBook))
+
+    private fun splice(
+        mac: String?,
+        raw: String?,
+        final: String? = null,
+    ) = MacTextMerge.merge(mac, raw, final, spliceBias::correct, spliceBias::nameSlot)
+
+    @Test
+    fun aSavedFirstWordFromThePhoneReplacesTheMacsGarbledName() {
+        val merged = splice("Text Quill Anko, I'm late.", "TEXT CHIDI I AM LATE")
+        assertTrue(merged.usedMac)
+        assertEquals("TEXT CHIDI ANKO I'M LATE", merged.rawFull)
+        assertEquals("Text Chidi Anko, I'm late.", merged.finalText)
+    }
+
+    @Test
+    fun aFullSavedNameFromThePhoneReplacesAsManyMacWordsAsItHas() {
+        val merged = splice("Text K. Leonakimiori, I'm late.", "TEXT AALIYAH NAKAMURA I AM LATE")
+        assertEquals("TEXT AALIYAH NAKAMURA I'M LATE", merged.rawFull)
+        assertEquals("Text Aaliyah Nakamura, I'm late.", merged.finalText)
+    }
+
+    @Test
+    fun aTitleLedNameKeepsTheMacsTitleAndTakesThePhonesSurname() {
+        val merged = splice("Call Dr. Arcafer.", "CALL DOCTOR OKAFOR")
+        assertEquals("CALL DOCTOR OKAFOR", merged.rawFull)
+        assertEquals("Call Dr. Okafor.", merged.finalText)
+    }
+
+    @Test
+    fun noSpliceWhenTheMacNameAlreadyResolves() {
+        val merged = splice("Text Mom, I'm late.", "TEXT AALIYAH NAKAMURA I AM LATE")
+        assertEquals("Text Mom, I'm late.", merged.finalText)
+        assertEquals("TEXT MOM I'M LATE", merged.rawFull)
+    }
+
+    @Test
+    fun noSpliceWhenNeitherNameResolves() {
+        val merged = splice("Text Quill Anko, I'm late.", "TEXT QUIL ANCO I AM LATE")
+        assertEquals("Text Quill Anko, I'm late.", merged.finalText)
+    }
+
+    @Test
+    fun noSpliceWhenThePhoneNameDoesNotResolveButTheMacDoes() {
+        val merged = splice("Text Aaliyah Nakamura, hi.", "TEXT K LEONAKIMIORI HI")
+        assertEquals("Text Aaliyah Nakamura, hi.", merged.finalText)
+    }
+
+    @Test
+    fun noSpliceWithoutACommandInEitherText() {
+        assertEquals("Tell Quill Anko hi.", splice("Tell Quill Anko hi.", "TELL CHIDI HI").finalText)
+        assertEquals("Text Quill Anko, hi.", splice("Text Quill Anko, hi.", "TELL CHIDI HI").finalText)
+        assertEquals("Tell Quill Anko hi.", splice("Tell Quill Anko hi.", "TEXT CHIDI HI").finalText)
+    }
+
+    @Test
+    fun noSpliceWhenThePhoneTextIsMissing() {
+        assertEquals("Text Quill Anko, hi.", splice("Text Quill Anko, hi.", null).finalText)
+    }
+
+    @Test
+    fun aSharedFirstNameIsNeverCollapsedBySplicing() {
+        val merged = splice("Text Ben, can you grab milk?", "TEXT BEN CAN YOU GRAB MILK")
+        assertEquals("Text Ben, can you grab milk?", merged.finalText)
+        assertEquals("TEXT BEN CAN YOU GRAB MILK", merged.rawFull)
+    }
+
+    @Test
+    fun aSurnameMisheardAfterARealFirstNameStaysAsHeard() {
+        assertEquals("Call John Smyth.", splice("Call John Smyth.", "CALL JOHN SMITH").finalText)
+    }
+
+    @Test
+    fun aFusedCommandIsCorrectedNotSpliced() {
+        val small = TranscriptNameCorrector(listOf(contact("Mom"), contact("Chidi Okonkwo")))
+        val phone = "TEXT CHIDI THAT I AM LATE"
+        val merged = MacTextMerge.merge("Textman that I'm late.", phone, null, small::correct, small::nameSlot)
+        assertEquals("Text Mom that I'm late.", merged.finalText)
+    }
+
+    @Test
+    fun aMacSlotShorterThanTheSpanIsLeftAsHeard() {
+        val merged = splice("Text Quill.", "TEXT AALIYAH NAKAMURA")
+        assertEquals("Text Quill.", merged.finalText)
+        assertEquals("TEXT QUILL", merged.rawFull)
+    }
+
+    @Test
+    fun aMacWordThatIsNotOneWholeTokenIsLeftAsHeard() {
+        val merged = splice("Text 5:30, hi.", "TEXT CHIDI HI")
+        assertEquals("Text 5:30, hi.", merged.finalText)
+    }
+
+    @Test
+    fun theMacsEmptyTextStillFallsBackToThePhoneAndOnlyMacTextIsKept() {
+        assertEquals("TEXT CHIDI HI", splice("", "TEXT CHIDI HI").rawFull)
+        val macOnly = splice("Text Quill Anko, hi.", null)
+        assertTrue(macOnly.usedMac)
+    }
+
+    @Test
+    fun aThrowingSlotReaderKeepsTheUncorrectedMacText() {
+        val merged =
+            MacTextMerge.merge("Text Quill Anko, hi.", "TEXT CHIDI HI", null, spliceBias::correct) { error("boom") }
+        assertTrue(merged.usedMac)
+        assertEquals("Text Quill Anko, hi.", merged.finalText)
+    }
+
+    @Test
+    fun thePhoneSlotIsReadFromThePhonesCorrectedText() {
+        val seen = mutableListOf<String>()
+        val merged =
+            MacTextMerge.merge("Text Quill Anko, hi.", "TEXT CHEDI HI", null, { it.replace("CHEDI", "CHIDI") }) {
+                seen += it
+                spliceBias.nameSlot(it)
+            }
+        assertTrue(seen.any { it == "TEXT CHIDI HI" })
+        assertEquals("Text Chidi Anko, hi.", merged.finalText)
     }
 }

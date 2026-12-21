@@ -46,11 +46,22 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
         val joined: String = word.replace("'", "")
     }
 
+    /**
+     * The name slot of a transcript.
+     *
+     * Arguments:
+     *     start: Index of the slot's first word.
+     *     resolved: The leading slot words that name a saved contact, or null when none do.
+     */
+    class NameSlot(val start: Int, val resolved: List<String>?)
+
     private val candidates: List<Candidate>
     private val firstWords: Set<String>
+    private val fullNames: List<List<String>>
 
     init {
         val people = linkedMapOf<String, MutableSet<Int>>()
+        val names = linkedSetOf<List<String>>()
         contacts.forEachIndexed { index, contact ->
             if (contact.numbers.isEmpty()) return@forEachIndexed
             for (raw in listOf(contact.displayName) + contact.nicknames) {
@@ -58,10 +69,14 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
                 // A one-word name as saved, or the first name of a longer one, since the resolver
                 // opens "JOHN SMITH" from "JOHN" too.
                 people.getOrPut(words.first()) { mutableSetOf() } += index
+                // The Mac's text spells a title out (`Dr.` is DOCTOR), so match that form too.
+                names += words
+                names += words.map { TITLE_ABBREVIATIONS[it] ?: it }
             }
         }
         candidates = people.map { (word, owners) -> Candidate(word, owners) }
         firstWords = people.keys
+        fullNames = names.sortedByDescending { it.size }
     }
 
     /**
@@ -82,6 +97,32 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
                 correctFused(words)
             }
         return corrected?.joinToString(" ") ?: raw
+    }
+
+    /**
+     * The name slot of [text], an already corrected transcript: where the slot starts after an
+     * exact command, and the words at its start that name a saved contact. Those are a full saved
+     * name or nickname when the slot opens with one, else its first word when that is a saved
+     * first word. A title-led slot (`DOCTOR`, `MISTER`) resolves only on a full saved name, since
+     * the title alone names no one. Null when [text] has no exact command or nothing follows it.
+     *
+     * Arguments:
+     *     text: The recognizer's text, uppercase and unpunctuated, after [correct].
+     */
+    fun nameSlot(text: String): NameSlot? {
+        val words = text.trim().split(WHITESPACE).filter(String::isNotEmpty)
+        val command = COMMANDS.firstOrNull { words.take(it.size) == it }
+        val slot = words.drop(command?.size ?: words.size)
+        if (command == null || slot.isEmpty() || candidates.isEmpty()) return null
+        val full = fullNames.firstOrNull { it.size > 1 && slot.take(it.size) == it }
+        val resolved =
+            when {
+                full != null -> full
+                slot.first() in TITLES -> null
+                slot.first() in firstWords -> listOf(slot.first())
+                else -> null
+            }
+        return NameSlot(command.size, resolved)
     }
 
     /** The slot after an exact command with its first word rewritten to a name, or null to leave it. */
@@ -161,6 +202,19 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
 
         private val COMMANDS =
             listOf(listOf("SEND", "A", "MESSAGE", "TO"), listOf("TEXT"), listOf("CALL"))
+
+        /** Titles the Mac's text expands (`Dr.` is `DOCTOR`) that open a name without being one. */
+        private val TITLES = setOf("DOCTOR", "MISTER", "MISSUS", "MISS", "SAINT", "PROFESSOR")
+
+        private val TITLE_ABBREVIATIONS =
+            mapOf(
+                "DR" to "DOCTOR",
+                "MR" to "MISTER",
+                "MRS" to "MISSUS",
+                "MS" to "MISS",
+                "ST" to "SAINT",
+                "PROF" to "PROFESSOR",
+            )
 
         private const val CALL = "CALL"
         private val FUSED_COMMANDS = listOf("TEXT", CALL)

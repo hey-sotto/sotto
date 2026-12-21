@@ -37,6 +37,9 @@ class SpeechBias(
      */
     fun correct(raw: String): String = corrector?.correct(raw) ?: raw
 
+    /** The name slot of an already corrected [text], or null (see [TranscriptNameCorrector.nameSlot]). */
+    fun nameSlot(text: String): TranscriptNameCorrector.NameSlot? = corrector?.nameSlot(text)
+
     companion object {
         /** No bias at all. */
         val NONE: SpeechBias = SpeechBias(emptyList())

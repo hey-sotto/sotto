@@ -6,6 +6,7 @@ package com.doyledit.sotto.voice.bias
 import com.doyledit.sotto.tools.ContactEntry
 import com.doyledit.sotto.tools.ContactNumber
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -244,5 +245,53 @@ class TranscriptNameCorrectorTest {
     @Test
     fun nicknamesAreCandidates() {
         assertEquals("CALL BOB", corrected("CALL BOBB", listOf(contact("Robert Boyle", "Bob"))))
+    }
+
+    private val slotBook =
+        listOf(
+            contact("Mom"),
+            contact("Aaliyah Nakamura"),
+            contact("Dr Okafor"),
+            contact("Ben Kane"),
+            contact("Ben Ortiz"),
+            contact("Robert Boyle", "Bobby B"),
+        )
+
+    private fun slot(text: String) = TranscriptNameCorrector(slotBook).nameSlot(text)
+
+    @Test
+    fun aSlotWhoseFirstWordIsASavedFirstWordResolvesToThatWord() {
+        val slot = slot("TEXT MOM I AM LATE")!!
+        assertEquals(1, slot.start)
+        assertEquals(listOf("MOM"), slot.resolved)
+        assertEquals(4, slot("SEND A MESSAGE TO BEN CAN YOU")!!.start)
+    }
+
+    @Test
+    fun aFullSavedNameAtTheStartOfTheSlotIsTheWholeSpan() {
+        assertEquals(listOf("AALIYAH", "NAKAMURA"), slot("CALL AALIYAH NAKAMURA NOW")!!.resolved)
+        assertEquals(listOf("BOBBY", "B"), slot("TEXT BOBBY B HI")!!.resolved)
+        assertEquals(listOf("AALIYAH"), slot("TEXT AALIYAH HI")!!.resolved)
+    }
+
+    @Test
+    fun aTitleLedSlotResolvesOnlyOnAFullSavedName() {
+        assertEquals(listOf("DOCTOR", "OKAFOR"), slot("CALL DOCTOR OKAFOR")!!.resolved)
+        assertNull(slot("CALL DOCTOR ARCAFER")!!.resolved)
+    }
+
+    @Test
+    fun aSlotThatNamesNoOneHasNoResolvedSpan() {
+        assertNull(slot("TEXT K LEONAKIMIORI HI")!!.resolved)
+        assertNull(slot("CALL ME WHEN YOU LAND")!!.resolved)
+        assertEquals(1, slot("TEXT K LEONAKIMIORI HI")!!.start)
+    }
+
+    @Test
+    fun noCommandOrAnEmptySlotHasNoNameSlot() {
+        assertNull(slot("SET A TIMER FOR FIVE MINUTES"))
+        assertNull(slot("TEXTMAN THAT I AM LATE"))
+        assertNull(slot("CALL"))
+        assertNull(TranscriptNameCorrector(emptyList()).nameSlot("CALL MOM"))
     }
 }

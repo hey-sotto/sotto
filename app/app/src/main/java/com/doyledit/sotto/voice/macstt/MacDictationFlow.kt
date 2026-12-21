@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.voice.macstt
 
+import com.doyledit.sotto.voice.bias.TranscriptNameCorrector.NameSlot
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -54,15 +55,17 @@ class MacDictationFlow(
      *     phoneFinal: Builds the phone's punctuated text. Not called when the Mac's text is used, so
      *         the phone's punctuation and truecasing are skipped for that capture.
      *     correct: This capture's name correction.
+     *     nameSlot: This capture's name slot reader, for the name splice (see [MacTextMerge]).
      */
     suspend fun resolve(
         phoneRaw: String?,
         phoneFinal: () -> String?,
         correct: (String) -> String,
+        nameSlot: (String) -> NameSlot? = { null },
     ): MacResolution {
         val report = runCatching { capture.await() }.getOrElse { if (it is CancellationException) throw it else null }
         val macText = report?.takeIf { it.outcome == MacSttOutcome.OK }?.text
-        val merged = MacTextMerge.merge(macText, phoneRaw, null, correct)
+        val merged = MacTextMerge.merge(macText, phoneRaw, null, correct, nameSlot)
         val text = if (merged.usedMac) merged else MacTextMerge.Merged(phoneRaw, phoneFinal(), usedMac = false)
         val settled =
             if (report != null && macText != null && !merged.usedMac) {
