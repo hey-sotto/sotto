@@ -238,12 +238,13 @@ async def test_a_slow_recognizer_bounds_how_far_the_orchestrator_reads_ahead(
     fake = recognizer_factory(per_chunk_delay=0.004)
     _use(fake.url)
     chunk = b"x" * 65536
+    chunks_total = 400
     produced = 0
     max_ahead = 0
 
     async def body() -> AsyncIterator[bytes]:
         nonlocal produced, max_ahead
-        for _ in range(150):
+        for _ in range(chunks_total):
             produced += 1
             max_ahead = max(max_ahead, produced * len(chunk) - fake.received)
             yield chunk
@@ -254,9 +255,10 @@ async def test_a_slow_recognizer_bounds_how_far_the_orchestrator_reads_ahead(
     )
 
     assert resp.status_code == 200
-    assert fake.received == 150 * len(chunk)
-    # Socket buffers hold some bytes; an unbounded read ahead would hold all 9.8 MB.
-    assert max_ahead < 4 * 1024 * 1024, max_ahead
+    assert fake.received == chunks_total * len(chunk)
+    # Socket buffers hold some bytes (several MB on Linux); a body buffered before it is
+    # forwarded would put the whole 26 MB ahead of the recognizer.
+    assert max_ahead < chunks_total * len(chunk) // 2, max_ahead
 
 
 async def _drive_and_disconnect(first: bytes, done: threading.Event) -> None:
