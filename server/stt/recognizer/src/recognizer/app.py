@@ -25,6 +25,7 @@ from starlette.requests import ClientDisconnect
 
 from recognizer.config import Settings
 from recognizer.engine import Engine, SherpaEngine
+from recognizer.opus import LibopusUnavailable, get_libopus
 from recognizer.utterance import AudioTooLong, BadAudio, Kind, Snapshot, Utterance
 
 log = logging.getLogger("recognizer")
@@ -70,6 +71,7 @@ class Service:
         default_factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="decode")
     )
     inflight: int = 0
+    opus_ready: bool = True
 
     async def decode(
         self, snap: Snapshot, dropped: threading.Event | None = None
@@ -104,6 +106,12 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         sherpa = SherpaEngine(settings.model_dir, settings.threads)
         engine = sherpa
     service = Service(settings, engine)
+    try:
+        get_libopus()
+    except LibopusUnavailable as exc:
+        service.opus_ready = False
+        # The message names the setting and where it looked, never payload.
+        log.error("%s; /health and opus requests answer 503 until it is fixed", exc)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -132,8 +140,11 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     async def health() -> JSONResponse:
         loaded = bool(service.engine.loaded)
         status = "ok" if loaded else "loading"
+        if not service.opus_ready:
+            status = "libopus_unavailable"
+        ok = loaded and service.opus_ready
         return JSONResponse(
-            {"status": status, "model_loaded": loaded}, status_code=200 if loaded else 503
+            {"status": status, "model_loaded": loaded}, status_code=200 if ok else 503
         )
 
     @app.post("/v1/audio/transcriptions")
@@ -144,6 +155,10 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         fmt = request.query_params.get("response_format", "json")
         if fmt not in _FORMATS:
             return _error(400, "invalid_response_format", "unsupported response_format")
+        if kind == "opus" and not service.opus_ready:
+            return _error(
+                503, "libopus_unavailable", "libopus is not available", settings.load_retry_after_s
+            )
         if not service.engine.loaded:
             return _error(
                 503, "model_not_loaded", "the model is not loaded", settings.load_retry_after_s
