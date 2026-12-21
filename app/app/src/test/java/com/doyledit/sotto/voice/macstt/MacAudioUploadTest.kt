@@ -3,8 +3,11 @@
 
 package com.doyledit.sotto.voice.macstt
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -190,6 +193,56 @@ class MacAudioUploadTest {
             runCurrent()
             assertEquals(UploadResult.Refused503, upload.close())
             assertNull(up.begin("x", UploadCaptureKind.DICTATION))
+        }
+
+    @Test
+    fun aParentCancelWhileFailWaitsForTheEarlyReplyPropagatesAndSettlesCancelled() =
+        runTest {
+            val transport = FakeTransport(failWritesFrom = 1, finishDelayMs = Long.MAX_VALUE)
+            val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
+            val upload =
+                MacAudioUploader(transport, scope, { currentTime })
+                    .begin("x", UploadCaptureKind.DICTATION)!!
+            runCurrent()
+            upload.offer(chunk(1), 100)
+            runCurrent()
+            assertTrue(transport.streams[0].finished)
+            scope.coroutineContext[Job]!!.cancel()
+            runCurrent()
+            assertEquals(UploadResult.Cancelled, upload.close())
+            assertEquals(UploadState.CANCELLED, upload.state.value)
+            assertTrue(transport.streams[0].aborted)
+        }
+
+    @Test
+    fun aHangingFinishAfterABrokenWriteFallsThroughToALinkErrorAfterTheEarlyReplyWindow() =
+        runTest {
+            val transport = FakeTransport(failWritesFrom = 1, finishDelayMs = Long.MAX_VALUE)
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
+            runCurrent()
+            upload.offer(chunk(1), 100)
+            runCurrent()
+            advanceTimeBy(299)
+            runCurrent()
+            assertEquals(UploadState.OPEN, upload.state.value)
+            advanceTimeBy(2)
+            runCurrent()
+            assertEquals(UploadState.FAILED, upload.state.value)
+            assertEquals(UploadResult.Failed(UploadFailure.LINK_ERROR), upload.close())
+            assertTrue(transport.streams[0].aborted)
+        }
+
+    @Test
+    fun anEarly503ThatArrivesInsideTheWindowAfterABrokenWriteIsStillARefusal() =
+        runTest {
+            val transport = FakeTransport(failWritesFrom = 1, reply = UploadReply(503, ""), finishDelayMs = 200)
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
+            runCurrent()
+            upload.offer(chunk(1), 100)
+            runCurrent()
+            advanceTimeBy(201)
+            runCurrent()
+            assertEquals(UploadResult.Refused503, upload.close())
         }
 
     @Test
