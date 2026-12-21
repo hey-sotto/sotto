@@ -333,17 +333,18 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   (`errSecInternalComponent`), and the job never touches it. Only non-secret keys go job-wide
   (`release-env.sh print`); the `.p12` and its password reach the keychain step alone (`run`).
   `run` scopes environment variables, not the filesystem: a step can read what its user can read.
-- The `apk` job (in `sotto-ops`) builds the phone app (`assembleRelease`, no `signingConfig`) and signs it
-  outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the upload). The script
-  requires `--sha256` (`--allow-unhashed` is local only, never in a workflow) and the pinned build-tools
-  version. Keystore and mode-600 pass files come from `release.env`; the keys reach only the preflight and sign
-  steps. Model fetches are hash-pinned (`app/scripts/fetch-wake-models.sh` with `app/wakeword-models.sha256`,
+- The `apk` job (in `sotto-ops`) builds the phone app (`assembleRelease`, no `signingConfig`) and
+  signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the
+  upload). The script requires `--sha256` (`--allow-unhashed` is local only, never in a workflow)
+  and the pinned build-tools version. Keystore and mode-600 pass files come from `release.env`;
+  the keys reach only the preflight and sign steps. Model fetches are hash-pinned
+  (`app/scripts/fetch-wake-models.sh` with `app/wakeword-models.sha256`,
   `scripts/fetch-sherpa-models.sh` with `scripts/sherpa-models.sha256`). Runbook: README.
-- Release triggers: `workflow_dispatch` only in `sotto-ops`, never push or `pull_request` (it would run on
-  the signing runner). `version-bump.yml` here only pushes the `vX.Y.Z` tag (its commit carries `[skip ci]`)
-  and cannot dispatch across repos. The owner starts a release in `sotto-ops`: `gh workflow run release.yml
-  --repo hey-sotto/sotto-ops --ref main -f tag=vX.Y.Z`. That dispatch is the approval: `sotto-ops` is a
-  single-writer private repo, no environment gate.
+- Release triggers: `workflow_dispatch` only in `sotto-ops`, never push or `pull_request` (it
+  would run on the signing runner). `version-bump.yml` here only pushes the `vX.Y.Z` tag (its
+  commit carries `[skip ci]`) and cannot dispatch across repos. The owner starts a release in
+  `sotto-ops`: `gh workflow run release.yml --repo hey-sotto/sotto-ops --ref main -f tag=vX.Y.Z`.
+  That dispatch is the approval: `sotto-ops` is a single-writer private repo, no environment gate.
 - Release `resolve` job (hosted `ubuntu-latest`): fails closed unless `sotto-ops` has exactly one
   writer, no outside collaborator, pending invitation or fork, and this repo has an active `v*` tag
   ruleset with no bypass actor that forbids deleting, moving and updating tags (an owner step in
