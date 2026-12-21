@@ -21,17 +21,18 @@ import java.io.IOException
  * whose body is written as the microphone produces it. The request carries `Connection: close`,
  * so the answer is read to end-of-stream.
  *
- * [lastRttMillis] is the duration of the handshake (the sidecar hello plus the dial of the Mac).
- * That includes connection set-up, so it over-estimates the link round trip. The response timeout
- * rule (`docs/specs/audio.md` section 12.4) therefore errs toward waiting less and skipping the
- * upload on a slow first dial, never toward waiting longer than its 900 ms cap.
+ * [lastSetupMillis] is the duration of the handshake (the sidecar hello plus the dial of the Mac).
+ * It is dial and set-up time, never a link round trip, and must not feed the 150 ms session gate
+ * of `docs/specs/audio.md` section 12.4: a cold first dial is slow over a good link. A larger
+ * value would also make a response timeout longer (up to its 900 ms cap), never shorter. The
+ * steady-state figure is [UploadReply.responseLatencyMillis], measured per answer.
  *
  * Arguments:
  *     connector: Opens one duplex connection to the local sidecar per upload.
  *     macPeer: The paired Mac to dial, or null when none is paired.
  *     ioDispatcher: The dispatcher the blocking socket work runs on.
  *     json: The codec for the control handshake frames.
- *     clock: Monotonic milliseconds, for the RTT measurement.
+ *     clock: Monotonic milliseconds, for the set-up and response latency measurements.
  */
 class TunnelingUploadTransport(
     private val connector: SidecarConnector,
@@ -41,7 +42,7 @@ class TunnelingUploadTransport(
     private val clock: () -> Long = { System.nanoTime() / NANOS_PER_MILLI },
 ) : UploadTransport {
     @Volatile
-    override var lastRttMillis: Long? = null
+    override var lastSetupMillis: Long? = null
         private set
 
     override suspend fun open(contentType: String): UploadStream {
@@ -54,10 +55,10 @@ class TunnelingUploadTransport(
                     val reader = connection.input.bufferedReader()
                     val started = clock()
                     dataPlane.handshake(reader, connection.output)
-                    lastRttMillis = clock() - started
+                    lastSetupMillis = clock() - started
                     connection.output.write(requestHead(contentType).toByteArray(Charsets.US_ASCII))
                     connection.output.flush()
-                    TunnelStream(connection, reader, ioDispatcher)
+                    TunnelStream(connection, reader, ioDispatcher, clock)
                 }
             } catch (
                 @Suppress("TooGenericExceptionCaught") failure: Throwable,
@@ -72,6 +73,7 @@ class TunnelingUploadTransport(
         private val connection: DuplexStream,
         private val reader: BufferedReader,
         private val ioDispatcher: CoroutineDispatcher,
+        private val clock: () -> Long,
     ) : UploadStream {
         override suspend fun write(chunk: ByteArray) {
             if (chunk.isEmpty()) return
@@ -90,15 +92,17 @@ class TunnelingUploadTransport(
                 withContext(ioDispatcher) {
                     connection.closeOnCancel {
                         // After a failed write the terminal chunk cannot go out; the Mac may still have answered early.
-                        try {
-                            connection.output.write(TERMINAL_CHUNK)
-                            connection.output.flush()
-                        } catch (
-                            @Suppress("SwallowedException") broken: IOException,
-                        ) {
-                            Unit
-                        }
-                        readReply(reader)
+                        val bodyEnded =
+                            try {
+                                connection.output.write(TERMINAL_CHUNK)
+                                connection.output.flush()
+                                clock()
+                            } catch (
+                                @Suppress("SwallowedException") broken: IOException,
+                            ) {
+                                null
+                            }
+                        readReply(reader, bodyEnded, clock)
                     }
                 }
             } finally {
@@ -123,8 +127,15 @@ class TunnelingUploadTransport(
                 "Transfer-Encoding: chunked\r\n" +
                 "Connection: close\r\n\r\n"
 
-        fun readReply(reader: BufferedReader): UploadReply {
-            val status = reader.readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull()
+        fun readReply(
+            reader: BufferedReader,
+            bodyEnded: Long?,
+            clock: () -> Long,
+        ): UploadReply {
+            val first = reader.read()
+            val latency = if (first >= 0 && bodyEnded != null) clock() - bodyEnded else null
+            val line = if (first < 0) null else first.toChar() + (reader.readLine() ?: "")
+            val status = line?.split(" ")?.getOrNull(1)?.toIntOrNull()
             if (status == null) return UploadReply(UploadReply.NO_STATUS, "")
             var chunked = false
             while (true) {
@@ -133,16 +144,16 @@ class TunnelingUploadTransport(
                 if (header.startsWith("transfer-encoding:") && header.contains("chunked")) chunked = true
             }
             val raw = reader.readText()
-            return UploadReply(status, if (chunked) dechunk(raw) else raw)
+            return UploadReply(status, if (chunked) dechunk(raw) else raw, latency)
         }
 
-        /** Strip HTTP chunked-transfer framing, keeping the concatenated chunk data. */
+        /** Strip HTTP chunked-transfer framing (chunk extensions after `;` ignored), keeping the chunk data. */
         fun dechunk(raw: String): String {
             val parts = raw.split("\r\n")
             val body = StringBuilder()
             var i = 0
             while (i + 1 < parts.size) {
-                val size = parts[i].trim().toIntOrNull(HEX)
+                val size = parts[i].substringBefore(';').trim().toIntOrNull(HEX)
                 if (size == null || size == 0) break
                 body.append(parts[i + 1])
                 i += 2

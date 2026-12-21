@@ -233,15 +233,17 @@ and only counts, durations and outcome names).
   can force PCM16. It blocks: call it off the main thread. **Whether GrapheneOS ships the Opus
   encoder is unverified**, and `MediaFormat` has no DTX key, so DTX is not requested (the Mac falls
   back to its RMS rule). `MediaCodecOpusEncoder` has a device test in `androidTest/`.
-- `MacAudioUploader.begin` returns null for 30 s after a `503`, else a `MacAudioUpload`. The stream must
+- `MacAudioUploader.begin(contentType, kind)` returns null for a `CONFIRMATION` capture (spoken yes/no
+  never uploads; the wiring passes the real kind) and for 30 s after a `503`, else a `MacAudioUpload`. The stream must
   open within 1 s of `begin` (`OPEN_TIMEOUT`), chunks queue in memory up to 5 s of audio, and one
   chunk over abandons the upload (`QUEUE_OVERFLOW`, never drop-oldest: a hole decodes to wrong text).
   A link error is `Failed` with no retry. `offer` never blocks; the worker runs on the scope given.
 - `close()` returns `Ok`, `Empty`, `Failed`, `Refused503` or `Cancelled`. Cancelling the coroutine
   that awaits `close()` (the caller's response timeout) cancels the upload, so a late answer is
   discarded. `cancel()` drops the connection with no terminal chunk and no wait; the Mac frees its buffer.
-- `lastRttMillis` is the handshake time (hello plus dial), so it over-estimates the link RTT and is
-  only measured when an upload opens. The wiring must not let a slow first dial stop every later try.
+- `lastSetupMillis` is dial and setup time, not an RTT: never feed it to the 150 ms session gate. There
+  is no RTT source yet. The wiring takes RTT from a steady-state probe (`UploadReply.responseLatencyMillis`
+  is body end to first response byte); a null first-capture value means proceed and measure.
 
 ## Wake word
 

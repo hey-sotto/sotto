@@ -134,7 +134,7 @@ class TunnelingUploadTransportTest {
     }
 
     @Test(timeout = TEST_TIMEOUT_MS)
-    fun aFailedHandshakeClosesTheConnectionAndLeavesNoRtt() {
+    fun aFailedHandshakeClosesTheConnectionAndLeavesNoSetupTime() {
         val connection =
             BlockingDuplex(
                 (HELLO_OK + "\n" + """{"id":"2","ok":false,"error":{"code":"dial_timeout"}}""" + "\n").toByteArray(),
@@ -143,15 +143,40 @@ class TunnelingUploadTransportTest {
         val transport = transport(connection)
         assertThrows(IllegalStateException::class.java) { runBlocking { transport.open("x") } }
         assertEquals(1, connection.closeCalls.get())
-        assertNull(transport.lastRttMillis)
+        assertNull(transport.lastSetupMillis)
     }
 
     @Test(timeout = TEST_TIMEOUT_MS)
-    fun theLinkRttIsTheHandshakeTime() {
+    fun theSetupTimeIsTheHandshakeDuration() {
         val connection = BlockingDuplex(script(ok), eofAfterScript = true)
         val transport = transport(connection)
-        assertNull(transport.lastRttMillis)
+        assertNull(transport.lastSetupMillis)
         runBlocking { transport.open("x") }
-        assertEquals(15L, transport.lastRttMillis)
+        assertEquals(15L, transport.lastSetupMillis)
+    }
+
+    @Test(timeout = TEST_TIMEOUT_MS)
+    fun theResponseLatencyRunsFromTheEndOfTheBodyToTheFirstResponseByte() {
+        val connection = BlockingDuplex(script(ok), eofAfterScript = true)
+        val reply = runBlocking { transport(connection).open("x").finish() }
+        // The fake clock steps 15 ms per read: the end of the body and the first byte are one step apart.
+        assertEquals(15L, reply.responseLatencyMillis)
+    }
+
+    @Test(timeout = TEST_TIMEOUT_MS)
+    fun anUnansweredUploadHasNoResponseLatency() {
+        val connection = BlockingDuplex(script(""), eofAfterScript = true)
+        val reply = runBlocking { transport(connection).open("x").finish() }
+        assertNull(reply.responseLatencyMillis)
+    }
+
+    @Test(timeout = TEST_TIMEOUT_MS)
+    fun aChunkSizeLineWithAnExtensionIsDechunked() {
+        val body = "{\"text\":\"ok\"}"
+        val head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        val http = head + "${body.length.toString(16)};ext=v\r\n$body\r\n0\r\n\r\n"
+        val connection = BlockingDuplex(script(http), eofAfterScript = true)
+        val reply = runBlocking { transport(connection).open("x").finish() }
+        assertEquals(body, reply.body)
     }
 }

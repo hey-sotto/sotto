@@ -19,8 +19,12 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * The Mac's answer to one upload: the HTTP status and the body read whole. [status] is [NO_STATUS]
  * when the link closed before the Mac said anything.
+ *
+ * [responseLatencyMillis] is the steady-state response latency: from the end of the body to the
+ * first byte of the response, so it excludes dial and set-up. Null when it could not be measured
+ * (the body did not end cleanly, or nothing answered).
  */
-class UploadReply(val status: Int, val body: String) {
+class UploadReply(val status: Int, val body: String, val responseLatencyMillis: Long? = null) {
     companion object {
         /** The [status] of an answer that carried no status line. */
         const val NO_STATUS = -1
@@ -44,8 +48,12 @@ interface UploadStream {
 
 /** Opens upload requests to the paired Mac. The production one is [TunnelingUploadTransport]. */
 interface UploadTransport {
-    /** The last link round trip in milliseconds, or null before one was measured. */
-    val lastRttMillis: Long?
+    /**
+     * How long the last [open] took to dial and set up, in milliseconds, or null before one was
+     * measured. This is not a link round trip and must never feed the 150 ms session gate: a cold
+     * dial can be slow over a good link. A larger value never shortens a timeout.
+     */
+    val lastSetupMillis: Long?
 
     /**
      * Open the tunnel and send the request head, so the body can be written.
@@ -91,7 +99,11 @@ enum class UploadFailure {
 /** What an upload came to. */
 sealed interface UploadResult {
     /** The Mac's text and the audio duration it reported in seconds. */
-    data class Ok(val text: String, val durationSeconds: Double) : UploadResult
+    data class Ok(
+        val text: String,
+        val durationSeconds: Double,
+        val responseLatencyMillis: Long? = null,
+    ) : UploadResult
 
     /** The Mac heard nothing it could write down. */
     data object Empty : UploadResult
@@ -144,6 +156,15 @@ enum class UploadState {
     CANCELLED,
 }
 
+/** What a capture is for. The caller states it, so [MacAudioUploader.begin] can enforce the confirmation exclusion. */
+enum class UploadCaptureKind {
+    /** Dictation or a spoken request: the Mac may transcribe it. */
+    DICTATION,
+
+    /** A spoken yes or no to a confirmation: stays on the phone (`docs/specs/audio.md` section 12.6). */
+    CONFIRMATION,
+}
+
 /**
  * Starts the per-capture uploads to the Mac and remembers a refusal. Every upload for one phone
  * shares this object.
@@ -162,21 +183,29 @@ class MacAudioUploader(
 ) {
     private val refusedUntil = AtomicLong(Long.MIN_VALUE)
 
-    /** The last link round trip, for the response timeout rule. Null before one was measured. */
-    val lastRttMillis: Long? get() = transport.lastRttMillis
+    /** How long the last upload took to dial and set up (not an RTT). Null before one was measured. */
+    val lastSetupMillis: Long? get() = transport.lastSetupMillis
 
     /**
      * Start an upload at capture start.
      *
      * Arguments:
      *     contentType: The body's content type (from [MacUploadEncoder.contentType]).
+     *     kind: What the capture is for. A [UploadCaptureKind.CONFIRMATION] never uploads.
      *
      * Returns:
-     *     The upload, or null while a recent `503` says to skip the Mac for this capture.
+     *     The upload, or null for a confirmation capture or while a recent `503` says to skip the Mac.
      */
-    fun begin(contentType: String): MacAudioUpload? {
-        if (clock() < refusedUntil.get()) return null
-        return MacAudioUpload(transport, scope, contentType, log) { refusedUntil.set(clock() + REFUSAL_MEMORY_MS) }
+    fun begin(
+        contentType: String,
+        kind: UploadCaptureKind,
+    ): MacAudioUpload? {
+        val skipped = kind == UploadCaptureKind.CONFIRMATION || clock() < refusedUntil.get()
+        return if (skipped) {
+            null
+        } else {
+            MacAudioUpload(transport, scope, contentType, log) { refusedUntil.set(clock() + REFUSAL_MEMORY_MS) }
+        }
     }
 
     private companion object {
@@ -273,7 +302,9 @@ class MacAudioUpload internal constructor(
     ) {
         if (!result.complete(outcome)) return
         mutableState.value = state
-        val summary = "outcome=${outcome.outcome} state=${state.name.lowercase()} chunks=$chunks audio_ms=$audioMillis"
+        val latency = (outcome as? UploadResult.Ok)?.responseLatencyMillis?.let { " response_ms=$it" }.orEmpty()
+        val counts = "chunks=$chunks audio_ms=$audioMillis$latency"
+        val summary = "outcome=${outcome.outcome} state=${state.name.lowercase()} $counts"
         log.note("mac_stt upload $summary")
     }
 
@@ -352,7 +383,7 @@ class MacAudioUpload internal constructor(
             }
             reply.status !in HTTP_OK_MIN..HTTP_OK_MAX ->
                 settle(UploadResult.Failed(UploadFailure.HTTP_ERROR), UploadState.DONE)
-            else -> settle(parseTranscription(reply.body), UploadState.DONE)
+            else -> settle(parseTranscription(reply.body, reply.responseLatencyMillis), UploadState.DONE)
         }
     }
 
@@ -373,10 +404,16 @@ private val TRANSCRIPTION_JSON = Json { ignoreUnknownKeys = true }
 
 /** The Mac's `verbose_json` answer as a result. Only `text` and `duration` are read. */
 @Suppress("SwallowedException")
-private fun parseTranscription(body: String): UploadResult =
+private fun parseTranscription(
+    body: String,
+    responseLatencyMillis: Long?,
+): UploadResult =
     try {
         val parsed = TRANSCRIPTION_JSON.decodeFromString(TranscriptionReply.serializer(), body)
-        if (parsed.text.isBlank()) UploadResult.Empty else UploadResult.Ok(parsed.text, parsed.duration)
+        when {
+            parsed.text.isBlank() -> UploadResult.Empty
+            else -> UploadResult.Ok(parsed.text, parsed.duration, responseLatencyMillis)
+        }
     } catch (malformed: SerializationException) {
         UploadResult.Failed(UploadFailure.BAD_RESPONSE)
     } catch (malformed: IllegalArgumentException) {

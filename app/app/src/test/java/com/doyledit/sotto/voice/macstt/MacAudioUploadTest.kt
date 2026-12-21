@@ -52,7 +52,7 @@ private class FakeTransport(
     var reply: UploadReply = UploadReply(200, OK_BODY),
     var finishDelayMs: Long = 0,
     var failWritesFrom: Int? = null,
-    override var lastRttMillis: Long? = 20,
+    override var lastSetupMillis: Long? = 20,
 ) : UploadTransport {
     var opens = 0
     var openCompleted = false
@@ -89,7 +89,7 @@ class MacAudioUploadTest {
     fun anOpenStreamCarriesTheChunksAndReturnsTheTextAndDuration() =
         runTest {
             val transport = FakeTransport()
-            val upload = uploader(transport).begin(OggOpusUploadEncoder.CONTENT_TYPE)!!
+            val upload = uploader(transport).begin(OggOpusUploadEncoder.CONTENT_TYPE, UploadCaptureKind.DICTATION)!!
             runCurrent()
             assertTrue(upload.offer(chunk(1), 100))
             assertTrue(upload.offer(chunk(2), 100))
@@ -104,7 +104,7 @@ class MacAudioUploadTest {
     fun aBlankTextIsEmpty() =
         runTest {
             val transport = FakeTransport(reply = UploadReply(200, """{"text":"  ","duration":0.4}"""))
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             assertEquals(UploadResult.Empty, upload.close())
         }
 
@@ -112,7 +112,7 @@ class MacAudioUploadTest {
     fun aMissingDurationDefaultsToZero() =
         runTest {
             val transport = FakeTransport(reply = UploadReply(200, """{"text":"hi"}"""))
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             assertEquals(UploadResult.Ok("hi", 0.0), upload.close())
         }
 
@@ -120,7 +120,7 @@ class MacAudioUploadTest {
     fun aStreamThatOpensAt900msStillGetsEveryQueuedChunkInOrder() =
         runTest {
             val transport = FakeTransport(openDelayMs = 900)
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             upload.offer(chunk(1), 100)
             advanceTimeBy(300)
             upload.offer(chunk(2), 100)
@@ -139,7 +139,7 @@ class MacAudioUploadTest {
     fun aStreamThatOpensAt1100msIsDroppedAtOneSecondAndNeverUsed() =
         runTest {
             val transport = FakeTransport(openDelayMs = 1100)
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             upload.offer(chunk(1), 100)
             advanceTimeBy(999)
             assertEquals(UploadState.OPENING, upload.state.value)
@@ -157,7 +157,7 @@ class MacAudioUploadTest {
     fun anOpenErrorFailsTheCaptureWithoutRetry() =
         runTest {
             val transport = FakeTransport(openError = IOException("no tunnel"))
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             assertEquals(UploadResult.Failed(UploadFailure.LINK_ERROR), upload.close())
             assertEquals(1, transport.opens)
         }
@@ -167,7 +167,7 @@ class MacAudioUploadTest {
         runTest {
             val transport = FakeTransport(failWritesFrom = 3, reply = UploadReply(200, OK_BODY))
             transport.reply = UploadReply(-1, "")
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             runCurrent()
             repeat(5) { upload.offer(chunk(it), 100) }
             runCurrent()
@@ -184,12 +184,12 @@ class MacAudioUploadTest {
         runTest {
             val transport = FakeTransport(failWritesFrom = 1, reply = UploadReply(503, ""))
             val up = uploader(transport)
-            val upload = up.begin("x")!!
+            val upload = up.begin("x", UploadCaptureKind.DICTATION)!!
             runCurrent()
             upload.offer(chunk(1), 100)
             runCurrent()
             assertEquals(UploadResult.Refused503, upload.close())
-            assertNull(up.begin("x"))
+            assertNull(up.begin("x", UploadCaptureKind.DICTATION))
         }
 
     @Test
@@ -197,13 +197,13 @@ class MacAudioUploadTest {
         runTest {
             val transport = FakeTransport(reply = UploadReply(503, """{"error":"busy"}"""))
             val up = uploader(transport)
-            assertEquals(UploadResult.Refused503, up.begin("x")!!.close())
+            assertEquals(UploadResult.Refused503, up.begin("x", UploadCaptureKind.DICTATION)!!.close())
             val seen = currentTime
-            assertNull(up.begin("x"))
+            assertNull(up.begin("x", UploadCaptureKind.DICTATION))
             advanceTimeBy(29_999 - (currentTime - seen))
-            assertNull(up.begin("x"))
+            assertNull(up.begin("x", UploadCaptureKind.DICTATION))
             advanceTimeBy(1)
-            val next = up.begin("x")
+            val next = up.begin("x", UploadCaptureKind.DICTATION)
             assertNotNull(next)
             runCurrent()
             assertEquals("the skipped captures opened nothing", 2, transport.opens)
@@ -215,8 +215,9 @@ class MacAudioUploadTest {
         runTest {
             val transport = FakeTransport(reply = UploadReply(422, ""))
             val up = uploader(transport)
-            assertEquals(UploadResult.Failed(UploadFailure.HTTP_ERROR), up.begin("x")!!.close())
-            val next = up.begin("x")
+            val upload = up.begin("x", UploadCaptureKind.DICTATION)!!
+            assertEquals(UploadResult.Failed(UploadFailure.HTTP_ERROR), upload.close())
+            val next = up.begin("x", UploadCaptureKind.DICTATION)
             assertNotNull(next)
             next!!.cancel()
         }
@@ -225,14 +226,15 @@ class MacAudioUploadTest {
     fun aMalformedReplyFails() =
         runTest {
             val transport = FakeTransport(reply = UploadReply(200, "not json"))
-            assertEquals(UploadResult.Failed(UploadFailure.BAD_RESPONSE), uploader(transport).begin("x")!!.close())
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
+            assertEquals(UploadResult.Failed(UploadFailure.BAD_RESPONSE), upload.close())
         }
 
     @Test
     fun aLateResponseAfterTheCallersTimeoutIsDiscardedAndTheStreamAborted() =
         runTest {
             val transport = FakeTransport(finishDelayMs = 2000)
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             runCurrent()
             val early = withTimeoutOrNull(500) { upload.close() }
             assertNull(early)
@@ -247,7 +249,7 @@ class MacAudioUploadTest {
     fun aCancelAbortsTheOpenStreamWithoutFinishingOrWaiting() =
         runTest {
             val transport = FakeTransport()
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             runCurrent()
             upload.offer(chunk(1), 100)
             runCurrent()
@@ -263,7 +265,7 @@ class MacAudioUploadTest {
     fun aCancelWhileTheTunnelIsStillOpeningNeverUsesTheLateStream() =
         runTest {
             val transport = FakeTransport(openDelayMs = 800)
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             upload.offer(chunk(1), 100)
             advanceTimeBy(100)
             upload.cancel()
@@ -277,7 +279,7 @@ class MacAudioUploadTest {
     fun fiveSecondsOfQueuedAudioIsAcceptedAndOneChunkMoreAbandonsTheUpload() =
         runTest {
             val transport = FakeTransport(openDelayMs = 900)
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             repeat(50) { assertTrue("chunk $it", upload.offer(chunk(it), 100)) }
             assertEquals(UploadState.OPENING, upload.state.value)
             assertFalse(upload.offer(chunk(50), 100))
@@ -291,7 +293,7 @@ class MacAudioUploadTest {
     fun theQueueDrainsOnceOpenSoALongCaptureIsNotAbandoned() =
         runTest {
             val transport = FakeTransport()
-            val upload = uploader(transport).begin("x")!!
+            val upload = uploader(transport).begin("x", UploadCaptureKind.DICTATION)!!
             runCurrent()
             repeat(200) {
                 assertTrue(upload.offer(chunk(it), 100))
@@ -302,13 +304,35 @@ class MacAudioUploadTest {
         }
 
     @Test
-    fun theLinkRttComesFromTheTransport() =
+    fun theSetupTimeComesFromTheTransport() =
         runTest {
-            val transport = FakeTransport(lastRttMillis = 37)
+            val transport = FakeTransport(lastSetupMillis = 37)
             val up = uploader(transport)
-            assertEquals(37L, up.lastRttMillis)
-            transport.lastRttMillis = null
-            assertNull(up.lastRttMillis)
+            assertEquals(37L, up.lastSetupMillis)
+            transport.lastSetupMillis = null
+            assertNull(up.lastSetupMillis)
+        }
+
+    @Test
+    fun theResponseLatencyRidesOnTheResultAndTheLog() =
+        runTest {
+            val log = mutableListOf<String>()
+            val transport = FakeTransport(reply = UploadReply(200, OK_BODY, responseLatencyMillis = 42))
+            val upload = uploader(transport, log).begin("x", UploadCaptureKind.DICTATION)!!
+            assertEquals(UploadResult.Ok("hello world", 1.5, responseLatencyMillis = 42), upload.close())
+            assertTrue(log.toString(), log.any { "response_ms=42" in it })
+        }
+
+    @Test
+    fun aConfirmationCaptureOpensNoUploadAndSendsNoBytes() =
+        runTest {
+            val transport = FakeTransport()
+            val up = uploader(transport)
+            assertNull(up.begin("x", UploadCaptureKind.CONFIRMATION))
+            runCurrent()
+            assertEquals(0, transport.opens)
+            assertEquals(0, transport.writeAttempts)
+            assertEquals(0, transport.streams.size)
         }
 
     @Test
@@ -316,7 +340,7 @@ class MacAudioUploadTest {
         runTest {
             val log = mutableListOf<String>()
             val transport = FakeTransport()
-            val upload = uploader(transport, log).begin("x")!!
+            val upload = uploader(transport, log).begin("x", UploadCaptureKind.DICTATION)!!
             runCurrent()
             upload.offer(chunk(1), 100)
             upload.close()
@@ -328,7 +352,7 @@ class MacAudioUploadTest {
     @Test
     fun closeTwiceReturnsTheSameResult() =
         runTest {
-            val upload = uploader(FakeTransport()).begin("x")!!
+            val upload = uploader(FakeTransport()).begin("x", UploadCaptureKind.DICTATION)!!
             val first = upload.close()
             assertEquals(first, upload.close())
         }
@@ -338,7 +362,9 @@ class MacAudioUploadTest {
         runTest {
             val transport = FakeTransport(reply = UploadReply(UploadReply.NO_STATUS, ""))
             val up = uploader(transport)
-            assertEquals(UploadResult.Failed(UploadFailure.LINK_ERROR), up.begin("x")!!.close())
-            assertNotNull("no refusal memory for a dropped link", up.begin("x")?.also { it.cancel() })
+            val first = up.begin("x", UploadCaptureKind.DICTATION)!!
+            assertEquals(UploadResult.Failed(UploadFailure.LINK_ERROR), first.close())
+            val next = up.begin("x", UploadCaptureKind.DICTATION)
+            assertNotNull("no refusal memory for a dropped link", next?.also { it.cancel() })
         }
 }
