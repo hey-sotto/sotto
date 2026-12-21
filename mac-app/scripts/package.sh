@@ -186,6 +186,21 @@ sys_tool() {
     exit 1
 }
 
+# resolve_staged_links FOLDER: replace each symlink under FOLDER whose target resolves to a regular
+# file inside FOLDER with a copy of that file. A link that dangles, names a directory or leaves
+# FOLDER is left in place, so the staged-app check still refuses it.
+resolve_staged_links() {
+    local folder root link target
+    folder="$1"
+    root="$(cd "$folder" && pwd -P)"
+    while IFS= read -r -d '' link; do
+        target="$(realpath "$link" 2>/dev/null)" || continue
+        [[ -f "$target" && "$target" == "$root"/* ]] || continue
+        rm "$link"
+        cp -p "$target" "$link"
+    done < <(find "$folder" -type l -print0)
+}
+
 build_phase() {
     local version update_feed update_key
     version="$(tr -d '[:space:]' <../VERSION)"
@@ -286,6 +301,11 @@ build_phase() {
         "$mac_app_dir/scripts/build-recognizer.sh" "$recognizer_build"
         cp -R "$recognizer_build/sotto-recognizer" "$contents_dir/Resources/sotto-recognizer"
     fi
+    # PyInstaller leaves file symlinks in _internal (the sherpa-onnx and onnxruntime dylibs point into
+    # sherpa_onnx/lib). The sign phase refuses links, so replace each one that resolves to a regular
+    # file inside this folder with a copy of it. Anything else (a dangling link, a directory, a target
+    # outside the folder) is left for the check below to refuse.
+    resolve_staged_links "$contents_dir/Resources/sotto-recognizer"
     /bin/bash "$mac_app_dir/scripts/check-recognizer-bundle.sh" "$contents_dir/Resources/sotto-recognizer"
 
     # The app icon (Dock + Finder). CFBundleIconFile in the rendered plist names AppIcon, so

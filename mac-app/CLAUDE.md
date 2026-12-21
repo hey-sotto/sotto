@@ -274,13 +274,13 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   (swift, cargo, `scripts/build-orchestrator.sh`: PyInstaller onedir from
   `server/orchestrator/packaging/orchestrator.spec`, private uv env, build-only `packaging` extra,
   `--locked`; the suite probe), assembles the unsigned app, writes `dist/unsigned/sotto-unsigned.tar`
-  and `build-manifest.txt`. It **exits non-zero when any signing variable is set**
-  (`SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV`,
-  `SIGN_KEYCHAIN`; `signing_variables()` is the one list) and fails on a symlink or special file in
-  the staged app. `sign --input TAR --sha256 HEX [--manifest FILE]` treats the tar as hostile (the
-  README table has the full list of refusals): it hashes and extracts only a private copy, then
-  signs with tools resolved by absolute path (`sys_tool`) under a fixed system `PATH`
-  (`sanitize_sign_environment` drops every other variable and imported functions). `--manifest`
+  and `build-manifest.txt`. It **exits non-zero when any signing variable is set** (`SOTTO_CODESIGN_*`,
+  `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV`, `SIGN_KEYCHAIN`;
+  `signing_variables()` is the one list) and fails on a symlink or special file in the staged app (after
+  `resolve_staged_links` copies in-folder recognizer file symlinks). `sign --input TAR --sha256 HEX
+  [--manifest FILE]` treats the tar as hostile (the README lists the refusals): it hashes and extracts
+  only a private copy, then signs with tools resolved by absolute path (`sys_tool`) under a fixed system
+  `PATH` (`sanitize_sign_environment` drops every other variable and imported functions). `--manifest`
   must start with the verified hash and list exactly the Mach-O files found. Relative paths resolve
   against the caller's directory. No mode runs both (`make package`, build child stripped).
 - **Keep the phases pure.** `build_phase` must not name a signing variable, `codesign`, a keychain,
