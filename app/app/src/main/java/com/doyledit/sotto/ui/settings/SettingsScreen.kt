@@ -38,6 +38,7 @@ import com.doyledit.sotto.WakeWordService
 import com.doyledit.sotto.settings.TextSizeOption
 import com.doyledit.sotto.settings.ThemeMode
 import com.doyledit.sotto.ui.conversation.VoicePreferencesForm
+import com.doyledit.sotto.voice.VoicePreferences
 
 /**
  * The settings screen: the Mac this phone is linked to, appearance, voice defaults, the relay
@@ -111,14 +112,8 @@ fun SettingsScreen(
         ) {
             YourMacSection(state, onPair)
             AppearanceSection(state, viewModel::setTheme, viewModel::setTextSize)
-            SectionCard("Voice defaults") {
-                VoicePreferencesForm(preferences = state.voice, onChange = viewModel::setVoice)
-                // The wake-word status screen: view the calibration, flip voice match, recalibrate
-                // (#390). Its own screen since it captures audio and re-arms the service.
-                Button(onClick = onOpenWakeWord, modifier = Modifier.fillMaxWidth()) {
-                    Text("Wake word & voice match")
-                }
-            }
+            VoiceDefaultsSection(state, viewModel::setVoice, onOpenWakeWord)
+            MacTranscriptionSection(state, viewModel::setMacTranscription, viewModel::acknowledgeMacNotice)
             AssistantRoleCard(modifier = Modifier.fillMaxWidth())
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
             StoreKeySection(state, viewModel)
@@ -130,6 +125,22 @@ fun SettingsScreen(
     ConfirmDialog(state.confirming, state.rotation.unresolved, viewModel::confirm, viewModel::dismiss)
     KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup, state.rotation.backupOwed)
     KeyRotationDialog(state.confirmingRotation, onRotate = viewModel::rotateKey, onCancel = viewModel::dismissRotateKey)
+}
+
+@Composable
+private fun VoiceDefaultsSection(
+    state: SettingsUiState,
+    onChange: (VoicePreferences) -> Unit,
+    onOpenWakeWord: () -> Unit,
+) {
+    SectionCard("Voice defaults") {
+        VoicePreferencesForm(preferences = state.voice, onChange = onChange)
+        // The wake-word status screen: view the calibration, flip voice match, recalibrate
+        // (#390). Its own screen since it captures audio and re-arms the service.
+        Button(onClick = onOpenWakeWord, modifier = Modifier.fillMaxWidth()) {
+            Text("Wake word & voice match")
+        }
+    }
 }
 
 @Composable

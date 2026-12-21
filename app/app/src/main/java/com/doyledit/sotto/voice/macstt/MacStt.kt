@@ -28,7 +28,7 @@ object MacStt {
     @Volatile private var graph: Graph? = null
 
     private class Graph(
-        val policy: MacTranscriptionPolicy,
+        val settings: MacTranscriptionSettings,
         val transcriber: MacTranscriber,
         val refresher: MacLinkRefresher,
     )
@@ -41,21 +41,33 @@ object MacStt {
     private fun build(app: Context): Graph {
         val connector = LocalSocketConnector(SidecarHost.socketPath(app))
         val peers = MacPeerStore.forContext(app)
-        val policy =
+        val stored =
             PreferenceMacTranscriptionPolicy(PreferenceBackend.forFile(app, PreferenceMacTranscriptionPolicy.FILE))
         val clock = { System.nanoTime() / NANOS_PER_MILLI }
         val link = MacLinkStatus(SidecarReadyProbe(connector, peers::load), clock)
         val uploader = MacAudioUploader(TunnelingUploadTransport(connector, peers::load), scope, clock)
         val selector = MacUploadEncoderSelector(opus = null)
-        val transcriber = UploadingMacTranscriber(policy, link, uploader, selector::create, scope, clock)
-        return Graph(policy, transcriber, MacLinkRefresher(link, policy, scope))
+        val transcriber = UploadingMacTranscriber(stored, link, uploader, selector::create, scope, clock)
+        val refresher = MacLinkRefresher(link, stored, scope)
+        // Turning the toggle on while the app is on screen starts probing at once.
+        val settings =
+            object : MacTranscriptionSettings by stored {
+                override fun setEnabled(enabled: Boolean) {
+                    stored.setEnabled(enabled)
+                    if (enabled) refresher.poke()
+                }
+            }
+        return Graph(settings, transcriber, refresher)
     }
 
     /** The transcriber every dictation capture asks for its upload. */
     fun transcriber(context: Context): MacTranscriber = graph(context).transcriber
 
     /** The policy gate in front of every upload. */
-    fun policy(context: Context): MacTranscriptionPolicy = graph(context).policy
+    fun policy(context: Context): MacTranscriptionPolicy = graph(context).settings
+
+    /** The toggle and one-time notice the Settings screen edits; the same store as [policy]. */
+    fun settings(context: Context): MacTranscriptionSettings = graph(context).settings
 
     /** Keep the link cache fresh while any activity of this app is started. */
     fun installRefreshOnForeground(application: Application) {

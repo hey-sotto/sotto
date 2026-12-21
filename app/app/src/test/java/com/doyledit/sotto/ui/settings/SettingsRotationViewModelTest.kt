@@ -26,6 +26,7 @@ import com.doyledit.sotto.storekey.StoreRotationClient
 import com.doyledit.sotto.storekey.storeKeyDigest
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import com.doyledit.sotto.voice.macstt.PreferenceMacTranscriptionPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +133,7 @@ class SettingsRotationViewModelTest {
         return SettingsViewModel(
             preferences = AppPreferencesStore(appBackend, chatBackend),
             voice = VoicePreferencesStore(voiceBackend),
+            macTranscription = PreferenceMacTranscriptionPolicy(FakePreferenceBackend()),
             eraser =
                 LocalDataEraser(
                     filesDir = filesDir,

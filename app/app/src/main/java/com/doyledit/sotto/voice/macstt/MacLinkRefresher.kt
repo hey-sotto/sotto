@@ -5,9 +5,10 @@ package com.doyledit.sotto.voice.macstt
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Keeps [MacLinkStatus] fresh in the background while the app is on screen: a probe at once and
@@ -25,6 +26,7 @@ class MacLinkRefresher(
     private val scope: CoroutineScope,
 ) {
     private var job: Job? = null
+    private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /** Begin refreshing. A second call while running does nothing. */
     @Synchronized
@@ -34,9 +36,15 @@ class MacLinkRefresher(
             scope.launch {
                 while (isActive) {
                     if (policy.enabled()) runCatching { link.refresh() }
-                    delay(MacLinkStatus.REFRESH_MS)
+                    // A poke ends the wait early, so a toggle turned on probes now, not up to 30 s later.
+                    withTimeoutOrNull(MacLinkStatus.REFRESH_MS) { wake.receive() }
                 }
             }
+    }
+
+    /** Probe now instead of at the next tick (the policy is still checked first). */
+    fun poke() {
+        wake.trySend(Unit)
     }
 
     /** Stop refreshing; the cached answer simply ages out after 60 s. */

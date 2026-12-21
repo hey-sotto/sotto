@@ -27,6 +27,7 @@ import com.doyledit.sotto.storekey.WrappedFileKeyVault
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import com.doyledit.sotto.voice.macstt.PreferenceMacTranscriptionPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,6 +58,7 @@ import java.io.File
  * for, since unpairing and erasing are not undoable.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass") // one shared rig for one ViewModel; a split would copy the whole rig
 class SettingsViewModelTest {
     @get:Rule
     val tmp = TemporaryFolder()
@@ -76,6 +78,8 @@ class SettingsViewModelTest {
     private val appBackend = FakePreferenceBackend()
     private val chatBackend = FakePreferenceBackend()
     private val voiceBackend = FakePreferenceBackend()
+    private val macBackend = FakePreferenceBackend()
+    private val macSettings = PreferenceMacTranscriptionPolicy(macBackend)
     private val preferences = AppPreferencesStore(appBackend, chatBackend)
     private val voice = VoicePreferencesStore(voiceBackend)
     private val nodeId = "a".repeat(64)
@@ -131,10 +135,11 @@ class SettingsViewModelTest {
         return SettingsViewModel(
             preferences = preferences,
             voice = voice,
+            macTranscription = macSettings,
             eraser =
                 LocalDataEraser(
                     filesDir = filesDir,
-                    preferences = listOf(appBackend, chatBackend, voiceBackend),
+                    preferences = listOf(appBackend, chatBackend, voiceBackend, macBackend),
                     revoker = { revoked += it },
                 ),
             pairedPeer = { MacPeerStore(peerFile).load() },
@@ -164,6 +169,65 @@ class SettingsViewModelTest {
                 ),
         )
     }
+
+    @Test
+    fun macTranscriptionIsOnByDefaultWithTheNoticeShowing() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            assertTrue(subject.state.value.macTranscription)
+            assertTrue(subject.state.value.macNoticeVisible)
+        }
+
+    @Test
+    fun turningMacTranscriptionOffPersistsAndSurvivesRecreation() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            subject.setMacTranscription(false)
+            assertFalse(subject.state.value.macTranscription)
+            assertFalse(macSettings.enabled())
+
+            assertFalse(viewModel().state.value.macTranscription)
+
+            subject.setMacTranscription(true)
+            assertTrue(macSettings.enabled())
+            assertTrue(subject.state.value.macTranscription)
+        }
+
+    @Test
+    fun gotItHidesTheNoticeForGoodWithoutFlippingTheToggle() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            subject.setMacTranscription(false)
+            subject.acknowledgeMacNotice()
+            assertFalse(subject.state.value.macNoticeVisible)
+            assertFalse(subject.state.value.macTranscription)
+            assertFalse(viewModel().state.value.macNoticeVisible)
+        }
+
+    @Test
+    fun theToggleNeverNeedsTheNotice() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            subject.setMacTranscription(false)
+            subject.setMacTranscription(true)
+            assertTrue(subject.state.value.macNoticeVisible)
+        }
+
+    @Test
+    fun erasingEverythingBringsBackTheDefaultAndTheNotice() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            subject.setMacTranscription(false)
+            subject.acknowledgeMacNotice()
+
+            subject.ask(DestructiveAction.ERASE)
+            subject.confirm()
+            advanceUntilIdle()
+
+            assertTrue(subject.state.value.macTranscription)
+            assertTrue(subject.state.value.macNoticeVisible)
+            assertTrue(macSettings.enabled())
+        }
 
     @Test
     fun aKeyMismatchReportedByTheDelivererShowsInTheSettingsState() =
