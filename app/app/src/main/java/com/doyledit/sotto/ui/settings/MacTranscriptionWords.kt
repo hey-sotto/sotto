@@ -10,14 +10,14 @@ internal object MacTranscriptionWords {
     const val SUPPORT =
         "Your voice goes to your paired Mac only when it runs the speech recognizer and the " +
             "link is fast. Otherwise your phone keeps its own text."
-    const val NOTICE_TITLE = "Your voice can now go to your Mac"
+    const val NOTICE_TITLE = "Your voice can go to your Mac"
     const val NOTICE_BODY =
-        "Your voice now goes to your Mac for transcription when your Mac runs the speech " +
-            "recognizer. The audio is decoded in memory and never stored there. Yes or no " +
+        "If your paired Mac runs the speech recognizer, your voice goes to it for " +
+            "transcription. The audio is decoded in memory and never stored there. Yes or no " +
             "confirmations stay on your phone. You can turn this off below."
     const val GOT_IT = "Got it"
     const val GOT_IT_DESCRIPTION = "Got it, hide this notice"
 
-    /** What TalkBack reads for the toggle row: the label and the state. */
-    fun toggleDescription(on: Boolean): String = "$LABEL, ${if (on) "on" else "off"}"
+    /** What TalkBack reads for the toggle row: the label, the state, then what the switch does. */
+    fun toggleDescription(on: Boolean): String = "$LABEL, ${if (on) "on" else "off"}. $SUPPORT"
 }

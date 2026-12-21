@@ -26,17 +26,20 @@ class MacTranscriptionWordsTest {
     }
 
     @Test
-    fun theSpokenToggleCarriesTheLabelAndTheState() {
-        assertTrue(MacTranscriptionWords.toggleDescription(true).startsWith(MacTranscriptionWords.LABEL))
-        assertTrue(MacTranscriptionWords.toggleDescription(true).endsWith("on"))
-        assertTrue(MacTranscriptionWords.toggleDescription(false).endsWith("off"))
+    fun theSpokenToggleCarriesTheLabelTheStateAndTheSupportingLine() {
+        val on = MacTranscriptionWords.toggleDescription(true)
+        val off = MacTranscriptionWords.toggleDescription(false)
+        assertTrue(on.startsWith("${MacTranscriptionWords.LABEL}, on."))
+        assertTrue(off.startsWith("${MacTranscriptionWords.LABEL}, off."))
+        assertTrue(on.endsWith(MacTranscriptionWords.SUPPORT))
+        assertTrue(off.endsWith(MacTranscriptionWords.SUPPORT))
     }
 
     @Test
     fun theNoticeSaysWhereTheAudioGoesWhenAndThatItIsNeverStoredAndCanBeTurnedOff() {
         val body = MacTranscriptionWords.NOTICE_BODY
-        assertTrue("goes to your Mac" in body)
-        assertTrue("when your Mac runs the speech recognizer" in body)
+        assertTrue("your voice goes to it" in body)
+        assertTrue("If your paired Mac runs the speech recognizer" in body)
         assertTrue("never stored" in body)
         assertTrue("turn this off" in body)
     }
