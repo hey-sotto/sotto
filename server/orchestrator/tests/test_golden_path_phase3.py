@@ -22,7 +22,7 @@ recognizer that decodes the bundled WAV with the standard library, a scripted
 synthesizer that emits Ogg/Opus container bytes, and the in-process fake model
 client: no microphone, no GPU, no network, and no real model tag. The whole flow
 is therefore ``test:ci`` and a runner can close on it (testing.md section 2). The
-same bundled WAV fixture is replayed against real Parakeet V3 and Kokoro in the
+same bundled WAV fixture is replayed against the real recognizer and Kokoro in the
 ``test:hardware`` acceptance slice.
 """
 
@@ -228,7 +228,7 @@ async def test_phase3_golden_path(
     transcription = await client.post(
         "/v1/audio/transcriptions",
         files={"file": (_MANIFEST["audio"], wav_bytes, "audio/wav")},
-        data={"model": "parakeet-v3", "language": "en", "response_format": "verbose_json"},
+        data={"model": "parakeet-tdt-0.6b-v2", "language": "en", "response_format": "verbose_json"},
         headers={"X-Sotto-Contract": "1"},
     )
     assert transcription.status_code == 200
@@ -239,7 +239,7 @@ async def test_phase3_golden_path(
     # (set_a_timer.json). The recognizer really decoded the clip, so the duration
     # is the WAV's own, not a canned value.
     assert transcript == _MANIFEST["expected_transcript"]
-    assert transcript_body["model"] == "parakeet-v3"
+    assert transcript_body["model"] == "parakeet-tdt-0.6b-v2"
     assert transcript_body["duration"] == pytest.approx(_MANIFEST["duration_seconds"])
 
     # 3. Flow the transcript through the text loop, streamed as the voice loop does.
@@ -302,7 +302,7 @@ async def test_stt_service_rejects_a_non_wav_uplink(
     resp = await client.post(
         "/v1/audio/transcriptions",
         files={"file": ("not-audio.wav", b"this is not a wav clip", "audio/wav")},
-        data={"model": "parakeet-v3", "response_format": "verbose_json"},
+        data={"model": "parakeet-tdt-0.6b-v2", "response_format": "verbose_json"},
         headers={"X-Sotto-Contract": "1"},
     )
     assert resp.status_code == 422

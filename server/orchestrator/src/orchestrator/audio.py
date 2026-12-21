@@ -5,10 +5,12 @@
 
 ``POST /v1/audio/transcriptions`` is the composable STT primitive from
 docs/specs/audio.md section 5. It accepts a complete utterance two ways, the live
-streaming uplink (``audio/ogg; codecs=opus`` request body, the voice-loop
-default) and OpenAI multipart (``file`` field, for SDKs, tests, and file replay),
-hands the bytes to the configured recognizer through the
-:class:`~orchestrator.stt.types.SttClient` boundary, and shapes the reply.
+streaming uplink (``audio/ogg; codecs=opus`` or ``audio/L16`` request body, the
+voice-loop default) and OpenAI multipart (``file`` field, for SDKs, tests, and file
+replay), hands it to the configured recognizer through the
+:class:`~orchestrator.stt.types.SttClient` boundary, and shapes the reply. A raw
+uplink body is streamed through to the recognizer as it arrives, never buffered or
+written to disk (section 12.2); multipart is buffered.
 
 ``POST /v1/audio/speech`` is the composable TTS primitive from audio.md section 6.
 It takes plain text and a selectable voice, and streams the synthesized audio
@@ -26,12 +28,14 @@ never return 401/403.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.requests import ClientDisconnect
 
 from orchestrator import audio_contract
 from orchestrator.config import SttConfig, load_stt_config, load_tts_config
@@ -40,6 +44,7 @@ from orchestrator.stt.backends.parakeet import ParakeetSttClient
 from orchestrator.stt.backends.whisper import WhisperCppSttClient
 from orchestrator.stt.fallback import FallbackSttClient
 from orchestrator.stt.types import (
+    StreamingSttClient,
     SttBadAudioError,
     SttClient,
     SttUnavailableError,
@@ -69,6 +74,12 @@ _CONTRACT_HEADER = audio_contract.CONTRACT_HEADER
 # streaming path (audio.md section 3.3). Multipart is the SDK-compatibility mode.
 _OGG_PREFIX = "audio/ogg"
 _MULTIPART_PREFIX = "multipart/form-data"
+# PCM16 fallback uplink (audio.md section 12.8), streamed through like Ogg Opus. Its
+# rate and channel count are the recognizer's to check (415 on another value).
+_L16_PREFIX = "audio/l16"
+
+# A health probe must not stall a readiness answer.
+_STT_PROBE_TIMEOUT_S = 1.0
 
 _VALID_RESPONSE_FORMATS = audio_contract.STT_RESPONSE_FORMATS
 
@@ -288,6 +299,10 @@ def _verbose_body(transcript: Transcript) -> dict[str, object]:
         x_sotto["rtf"] = transcript.rtf
     if transcript.decode_ms is not None:
         x_sotto["decode_ms"] = transcript.decode_ms
+    if transcript.speculative is not None:
+        x_sotto["speculative"] = transcript.speculative
+    if transcript.forward_ms is not None:
+        x_sotto["forward_ms"] = transcript.forward_ms
     return {
         "task": "transcribe",
         "language": transcript.language,
@@ -311,6 +326,120 @@ def _verbose_body(transcript: Transcript) -> dict[str, object]:
     }
 
 
+def _bad_audio_error(exc: SttBadAudioError) -> APIError:
+    """The terminal 422 for audio the recognizer rejected (audio.md section 5.2).
+
+    Retrying the same bytes will fail again, unlike the 503 unavailable path.
+    """
+    logger.info("STT rejected the audio: %s", exc)
+    return _reject(
+        422,
+        "the audio could not be transcribed (undecodable or too short)",
+        code="audio_undecodable",
+        type_="invalid_request_error",
+    )
+
+
+def _unavailable_response(exc: SttUnavailableError) -> JSONResponse:
+    """The 503 with ``Retry-After`` for a cold, busy or crashed recognizer.
+
+    Returned directly rather than via APIError so the retry hint rides the response.
+    The recognizer's own hint is passed through when it sent one (a streamed request
+    cannot be replayed, so the phone decides what to do with it).
+    """
+    logger.warning("STT backend unavailable: %s", exc)
+    retry_after = exc.retry_after if exc.retry_after is not None else _RETRY_AFTER_SECONDS
+    return JSONResponse(
+        status_code=503,
+        headers={"Retry-After": str(retry_after), _CONTRACT_HEADER: CONTRACT_VERSION},
+        content=error_body(
+            "the speech recognizer is not available",
+            type_="upstream_error",
+            param=None,
+            code="stt_model_unavailable",
+        ),
+    )
+
+
+def _is_streamed_uplink(content_type: str) -> bool:
+    """Whether a request body is a raw uplink that can be streamed through."""
+    lowered = content_type.lower()
+    return lowered.startswith(_OGG_PREFIX) or lowered.startswith(_L16_PREFIX)
+
+
+async def _body_chunks(request: Request) -> AsyncIterator[bytes]:
+    """Yield the request body as it arrives, one non-empty chunk at a time.
+
+    The consumer pulls the next chunk only after the last was forwarded, so reading
+    ahead is bounded by the transport's buffers. A phone that disconnects mid-body
+    raises ``ClientDisconnect`` here, which aborts the upstream request.
+    """
+    async for chunk in request.stream():
+        if chunk:
+            yield chunk
+
+
+async def _stream_uplink(
+    request: Request, stt: StreamingSttClient, model: str, content_type: str
+) -> Response:
+    """Stream a raw uplink body to the recognizer and shape the reply.
+
+    Arguments:
+        request: The incoming request; its body is forwarded unread-ahead.
+        stt: A recognizer client that takes a stream.
+        model: The server default model tag, used when the query names none.
+        content_type: The uplink media type, forwarded unchanged.
+
+    Returns:
+        The transcript in the requested format, or the recognizer's own 503 with its
+        ``Retry-After``. A streamed body is never replayed to a fallback.
+
+    Raises:
+        APIError: 422 for a bad format or audio the recognizer rejected.
+    """
+    query = request.query_params
+    response_format = _validate_response_format(query.get("response_format"))
+    try:
+        transcript = await stt.transcribe_stream(
+            _body_chunks(request),
+            content_type=content_type,
+            model=query.get("model") or model,
+            language=query.get("language") or "en",
+            prompt=query.get("prompt") or "",
+        )
+    except ClientDisconnect:
+        # The phone cancelled the capture: the upstream request is already aborted,
+        # and nobody is left to answer.
+        return Response(status_code=499)
+    except SttBadAudioError as exc:
+        raise _bad_audio_error(exc) from exc
+    except SttUnavailableError as exc:
+        return _unavailable_response(exc)
+    return _serialize(transcript, response_format)
+
+
+async def stt_available(stt: SttClient) -> bool:
+    """Whether the phone may stream its uplink to the Mac recognizer right now.
+
+    True when streaming is configured and the recognizer's health probe answers 200
+    (its model is loaded). The probe sends no audio and the recognizer logs no text
+    for it; it is bounded so a hung recognizer cannot stall the caller.
+
+    Arguments:
+        stt: The configured recognizer client.
+
+    Returns:
+        False when streaming is off, the client cannot stream, or the probe fails.
+    """
+    probe = getattr(stt, "streaming_health", None)
+    if probe is None or not load_stt_config().stream:
+        return False
+    try:
+        return bool(await asyncio.wait_for(probe(), timeout=_STT_PROBE_TIMEOUT_S))
+    except (TimeoutError, OSError):
+        return False
+
+
 @router.post("/v1/audio/transcriptions")
 async def transcriptions(
     request: Request,
@@ -319,9 +448,10 @@ async def transcriptions(
 ) -> Response:
     """Transcribe a complete utterance (audio.md section 5).
 
-    Accepts the streaming Opus uplink or an OpenAI multipart body, forwards the
-    bytes to the configured recognizer, and returns the transcript in the
-    requested format. The phone owns endpointing, so the server transcribes
+    Accepts a raw streaming uplink (Ogg Opus or L16) or an OpenAI multipart body. A
+    raw body is streamed to the recognizer as it arrives (audio.md section 12.2) when
+    streaming is configured and the client supports it; otherwise, and for multipart,
+    the body is buffered. The phone owns endpointing, so the server transcribes
     whatever arrived when the body closed and never imposes its own silence
     detection (audio.md section 4).
 
@@ -350,6 +480,10 @@ async def transcriptions(
         )
 
     config = load_stt_config()
+    content_type = request.headers.get("content-type", "")
+    if config.stream and _is_streamed_uplink(content_type) and hasattr(stt, "transcribe_stream"):
+        return await _stream_uplink(request, stt, config.model, content_type)  # type: ignore[arg-type]
+
     response_format, params = await _read_uplink(request, config.model)
 
     # The phone discards a false trigger before it sends, so an empty body means
@@ -366,31 +500,9 @@ async def transcriptions(
     try:
         transcript = await stt.transcribe(params)
     except SttBadAudioError as exc:
-        # The recognizer decoded the utterance and rejected it: terminal, so 422
-        # with no Retry-After (audio.md section 5.2). Retrying the same bytes will
-        # fail again, unlike the 503 unavailable path below.
-        logger.info("STT rejected the audio: %s", exc)
-        raise _reject(
-            422,
-            "the audio could not be transcribed (undecodable or too short)",
-            code="audio_undecodable",
-            type_="invalid_request_error",
-        ) from exc
+        raise _bad_audio_error(exc) from exc
     except SttUnavailableError as exc:
-        # A cold or crashed recognizer is transient: signal 503 with Retry-After
-        # so the client backs off and retries (audio.md section 5.2). Returned
-        # directly rather than via APIError so the retry hint rides the response.
-        logger.warning("STT backend unavailable: %s", exc)
-        return JSONResponse(
-            status_code=503,
-            headers={"Retry-After": str(_RETRY_AFTER_SECONDS), _CONTRACT_HEADER: CONTRACT_VERSION},
-            content=error_body(
-                "the speech recognizer is not available",
-                type_="upstream_error",
-                param=None,
-                code="stt_model_unavailable",
-            ),
-        )
+        return _unavailable_response(exc)
 
     return _serialize(transcript, response_format)
 

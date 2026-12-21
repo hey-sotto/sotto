@@ -3,12 +3,14 @@
 
 """Shared OpenAI-compatible transcription backend.
 
-Both recognizers sotto ships (Parakeet V3 via parakeet-mlx on the Mac, whisper.cpp
-in the Linux container path and as the multilingual fallback) expose the same
-OpenAI transcription shape: a multipart ``POST /v1/audio/transcriptions``
-returning ``verbose_json`` plus a ``GET /health`` probe (server/stt/README.md,
-docs/specs/audio.md section 5). This client speaks exactly that shape, so the two
-backends are thin subclasses that differ only in the name they log.
+Both recognizers sotto ships (the Mac recognizer service running Parakeet TDT 0.6B
+v2 on the CPU through sherpa-onnx, and whisper.cpp in the Linux container path and
+as the multilingual fallback) expose the same OpenAI transcription shape: a
+``POST /v1/audio/transcriptions`` returning ``verbose_json`` plus a ``GET /health``
+probe (server/stt/README.md, docs/specs/audio.md section 5). whisper.cpp takes a
+multipart body; the Mac recognizer takes only a raw streamed body, which
+:meth:`OpenAiTranscriptionSttClient.transcribe_stream` sends (audio.md section
+12.2). The two backends are thin subclasses that differ only in the name they log.
 
 The orchestrator never loads a model in-process: it forwards the complete
 utterance to the recognizer over HTTP and normalizes the reply. CI exercises this
@@ -19,6 +21,7 @@ hardware-backed, self-hosted concern.
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator
 from types import TracebackType
 from typing import Any
 
@@ -44,6 +47,12 @@ _BAD_AUDIO_STATUSES = frozenset({400, 413, 415, 422})
 # first request can take a while, so the read timeout is generous. Injected
 # clients (tests) keep their own timeout.
 _DEFAULT_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
+
+
+def _retry_after(response: httpx.Response) -> int | None:
+    """Return the reply's ``Retry-After`` as whole seconds, or None when absent."""
+    raw = response.headers.get("retry-after", "")
+    return int(raw) if raw.isdigit() else None
 
 
 def _segment_from(payload: dict[str, Any], fallback_index: int) -> TranscriptSegment:
@@ -135,7 +144,58 @@ class OpenAiTranscriptionSttClient:
             response = await self._client.post(self._url(_TRANSCRIBE_PATH), files=files, data=data)
         except httpx.HTTPError as exc:
             raise SttUnavailableError(f"{self._backend_name} backend is unreachable") from exc
+        return self._read_response(response, model=model, started=started)
 
+    async def transcribe_stream(
+        self,
+        chunks: AsyncIterator[bytes],
+        *,
+        content_type: str,
+        model: str,
+        language: str = "en",
+        prompt: str = "",
+    ) -> Transcript:
+        """Stream a raw uplink body to the recognizer as it arrives (audio.md 12.2).
+
+        The body is the audio itself, sent chunked, with the parameters in the query
+        string (audio.md section 5.1, mode A). httpx pulls the next chunk only after
+        the last one was written to the socket, so a slow recognizer limits how far
+        ahead the caller reads, and nothing is buffered or written to disk. If
+        ``chunks`` raises (the phone disconnected) the request is aborted and the
+        error propagates. A body that cannot be replayed is never retried here.
+
+        Arguments:
+            chunks: The body, yielded as it arrives. Exhausting it ends the utterance.
+            content_type: The uplink media type, sent unchanged.
+            model: The STT model tag; empty means this client's default.
+            language: Source-language hint.
+            prompt: Accepted for the shared interface and not forwarded. The recognizer
+                ignores it, and a query-string value would land in httpx's request log.
+
+        Returns:
+            The normalized transcript with the recognizer's ``x_sotto`` timings and
+            this client's own ``forward_ms``.
+
+        Raises:
+            SttBadAudioError: If the recognizer rejects the audio (400/413/415/422).
+            SttUnavailableError: If it is unreachable, busy, or not loaded.
+        """
+        model = model or self._model
+        params = {"model": model, "language": language, "response_format": "verbose_json"}
+        started = time.perf_counter()
+        try:
+            response = await self._client.post(
+                self._url(_TRANSCRIBE_PATH),
+                params=params,
+                content=chunks,
+                headers={"Content-Type": content_type},
+            )
+        except httpx.HTTPError as exc:
+            raise SttUnavailableError(f"{self._backend_name} backend is unreachable") from exc
+        return self._read_response(response, model=model, started=started)
+
+    def _read_response(self, response: httpx.Response, *, model: str, started: float) -> Transcript:
+        """Map a recognizer reply to a Transcript or the matching error."""
         status = response.status_code
         if status >= 400:
             # A decode/reject (bad or too-short audio) is terminal and maps to
@@ -144,7 +204,10 @@ class OpenAiTranscriptionSttClient:
                 raise SttBadAudioError(
                     f"{self._backend_name} backend rejected the audio ({status})"
                 )
-            raise SttUnavailableError(f"{self._backend_name} backend returned {status}")
+            raise SttUnavailableError(
+                f"{self._backend_name} backend returned {status}",
+                retry_after=_retry_after(response),
+            )
 
         try:
             payload = response.json()
@@ -152,9 +215,9 @@ class OpenAiTranscriptionSttClient:
             raise SttUnavailableError(
                 f"{self._backend_name} backend returned a non-JSON body"
             ) from exc
-        decode_ms = (time.perf_counter() - started) * 1000.0
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
 
-        return self._transcript_from(payload, requested_model=model, decode_ms=decode_ms)
+        return self._transcript_from(payload, requested_model=model, decode_ms=elapsed_ms)
 
     @staticmethod
     def _transcript_from(
@@ -165,12 +228,13 @@ class OpenAiTranscriptionSttClient:
         Arguments:
             payload: The decoded recognizer response.
             requested_model: The tag sent, used when the reply omits ``model``.
-            decode_ms: Measured wall-clock decode time, in milliseconds.
+            decode_ms: Measured wall-clock time from request to reply, in milliseconds.
 
         Returns:
-            The normalized transcript. ``rtf`` is taken from the backend when it
-            reports one under ``x_sotto``, otherwise derived from ``decode_ms``
-            over the reported duration so diagnostics are always populated.
+            The normalized transcript. ``rtf`` and ``decode_ms`` are taken from the
+            backend when it reports them under ``x_sotto``; otherwise they derive
+            from the measured time so diagnostics are always populated.
+            ``forward_ms`` is always the measured time.
         """
         duration = float(payload.get("duration", 0.0))
         segments = [_segment_from(seg, i) for i, seg in enumerate(payload.get("segments") or [])]
@@ -181,6 +245,8 @@ class OpenAiTranscriptionSttClient:
             if backend_rtf is not None
             else (decode_ms / 1000.0 / duration if duration > 0 else None)
         )
+        backend_decode = x_sotto.get("decode_ms")
+        speculative = x_sotto.get("speculative")
         return Transcript(
             text=str(payload.get("text", "")),
             language=str(payload.get("language", "en")),
@@ -188,7 +254,9 @@ class OpenAiTranscriptionSttClient:
             segments=segments,
             model=str(payload.get("model") or requested_model),
             rtf=rtf,
-            decode_ms=decode_ms,
+            decode_ms=float(backend_decode) if backend_decode is not None else decode_ms,
+            speculative=bool(speculative) if speculative is not None else None,
+            forward_ms=decode_ms,
         )
 
     async def health(self) -> bool:
@@ -198,6 +266,10 @@ class OpenAiTranscriptionSttClient:
         except httpx.HTTPError:
             return False
         return response.status_code == 200
+
+    async def streaming_health(self) -> bool:
+        """Return True if the recognizer is healthy (its model is loaded)."""
+        return await self.health()
 
     async def aclose(self) -> None:
         """Close the underlying client if this instance owns it."""

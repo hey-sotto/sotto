@@ -179,7 +179,7 @@ Field semantics:
     }
   ],
   "model": "parakeet-tdt-0.6b-v2",
-  "x_sotto": { "rtf": 0.06, "decode_ms": 142 }
+  "x_sotto": { "rtf": 0.06, "decode_ms": 142, "speculative": false, "forward_ms": 168 }
 }
 ```
 
@@ -187,7 +187,7 @@ Rules:
 
 - `text` is the only field a minimal client must read. `segments` carries per-segment timing; `words` is omitted unless the request asked for word granularity (Parakeet batch mode does not emit word timestamps by default, so the field is absent rather than empty).
 - `model` echoes the resolved model name (important because the requested tag is placeholder-safe and may differ).
-- `x_sotto` is a sotto-namespaced diagnostics object: `rtf` is the real-time factor, `decode_ms` is wall-clock decode time. Clients MUST ignore unknown keys under `x_sotto` and MUST NOT depend on it for correctness.
+- `x_sotto` is a sotto-namespaced diagnostics object: `rtf` is the real-time factor, `decode_ms` is the recognizer's decode time (wall clock when it reports none), `speculative` is true when the Mac recognizer answered from its cached decode (section 12.3, absent when not reported) and `forward_ms` is the orchestrator's own time from forwarding the body to the recognizer's reply (absent on a buffered request that never reached a recognizer). All are content-free numbers. Clients MUST ignore unknown keys under `x_sotto` and MUST NOT depend on it for correctness.
 - `with response_format=text`, the body is `text/plain` with just the transcript and no JSON.
 
 Errors: `415` wrong uplink content type, `422` undecodable or too-short audio, `503` model not loaded (with `Retry-After`).
@@ -393,6 +393,10 @@ The upload opens at the same moment the microphone does. Frames queue in memory 
 ### 12.2 Streaming pass-through
 
 The orchestrator passes the uplink body through to the recognizer service as a stream as it arrives. It does not read the whole body first, because that would make the speculative decode of section 12.3 impossible. The recognizer service listens on loopback only, decodes Opus incrementally in memory, and holds PCM in memory only. Closing the uplink body remains the end-of-utterance signal (section 4). There is no extra control message.
+
+The orchestrator forwards the body unchanged, with the content type and the query parameters, and reads from the phone only as fast as the recognizer takes the bytes, so a slow recognizer limits how far it reads ahead. It buffers nothing and writes nothing to disk. A phone that disconnects mid-body cancels the upstream request. An `audio/ogg; codecs=opus` or `audio/L16` body is streamed; a multipart body (mode B) is buffered and sent as multipart. `SOTTO_STT_STREAM=0` makes every body buffered, for a recognizer that takes multipart only (the whisper.cpp container stack).
+
+A streamed body cannot be replayed, so there is no fallback for it: the whisper.cpp switchover (`SOTTO_STT_FALLBACK_URL`) applies only to buffered requests. When the recognizer answers `503` (`busy`, `model_not_loaded`) or cannot be reached, the phone gets `503` `stt_model_unavailable` with the recognizer's own `Retry-After` (the default of `audio_contract.RETRY_AFTER_SECONDS` when it sent none) and keeps its own text (section 12.7). A recognizer reject of the audio (`400`, `413`, `415`, `422`) is `422 audio_undecodable`. `GET /health/ready` carries `stt_available` (`api.md` section 4), so the phone knows whether to open the upload at all. The orchestrator logs no audio, transcript or `prompt` text, and does not forward `prompt` (the recognizer ignores it, and a query value would reach the HTTP client's request log).
 
 ### 12.3 Speculative decode rule
 

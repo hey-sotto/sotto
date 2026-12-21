@@ -70,6 +70,7 @@ from orchestrator.agent import (
     run_agent_turn_buffered,
     turn_notes_generation,
 )
+from orchestrator.audio import get_stt_client, stt_available
 from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog, ToolInvocation
@@ -194,6 +195,7 @@ from orchestrator.store import (
     TurnReply,
     TurnToolCall,
 )
+from orchestrator.stt.types import SttClient
 from orchestrator.sync import Change
 from orchestrator.sync_acceptor import SyncAcceptor
 from orchestrator.sync_engine import SyncHub
@@ -2448,6 +2450,7 @@ async def health() -> dict[str, str]:
 @app.get("/health/ready")
 async def health_ready(
     client: ModelClient = Depends(get_model_client),
+    stt: SttClient = Depends(get_stt_client),
 ) -> JSONResponse:
     """Report whether the model backend can actually serve a turn.
 
@@ -2486,7 +2489,7 @@ async def health_ready(
     if panic.is_locked():
         return _locked_response()
     if await client.health():
-        content: dict[str, object] = {"status": "ready"}
+        content: dict[str, object] = {"status": "ready", "stt_available": await stt_available(stt)}
         status = pin_status()
         if status is not None:
             model: dict[str, object] = {

@@ -63,3 +63,38 @@ def test_fallback_model_defaults_when_only_url_set(monkeypatch: pytest.MonkeyPat
 
     assert config.has_fallback is True
     assert config.fallback_model == DEFAULT_STT_FALLBACK_MODEL
+
+
+def test_default_model_is_the_recognizer_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default tag is the recognizer's documented model, not the retired v3 name."""
+    monkeypatch.delenv("SOTTO_STT_MODEL", raising=False)
+
+    assert DEFAULT_STT_MODEL == "parakeet-tdt-0.6b-v2"
+    assert load_stt_config().model == "parakeet-tdt-0.6b-v2"
+
+
+def test_host_variable_from_compose_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The compose files set SOTTO_STT_HOST; the loader accepts it as the base URL."""
+    monkeypatch.delenv("SOTTO_STT_URL", raising=False)
+    monkeypatch.setenv("SOTTO_STT_HOST", "http://stt:8001")
+
+    assert load_stt_config().base_url == "http://stt:8001"
+
+
+def test_url_wins_over_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SOTTO_STT_URL is the primary name; HOST is only the compose-file alias."""
+    monkeypatch.setenv("SOTTO_STT_URL", "http://127.0.0.1:9000")
+    monkeypatch.setenv("SOTTO_STT_HOST", "http://stt:8001")
+
+    assert load_stt_config().base_url == "http://127.0.0.1:9000"
+
+
+def test_streaming_uplink_is_on_by_default_and_can_be_turned_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A whisper.cpp primary takes multipart only, so a stack can switch streaming off."""
+    monkeypatch.delenv("SOTTO_STT_STREAM", raising=False)
+    assert load_stt_config().stream is True
+
+    monkeypatch.setenv("SOTTO_STT_STREAM", "0")
+    assert load_stt_config().stream is False

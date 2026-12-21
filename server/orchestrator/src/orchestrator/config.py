@@ -46,17 +46,16 @@ REMOVED_MODEL_ENV_VARS: tuple[str, ...] = (
 # a relative ``data/`` cannot be created.
 DEFAULT_MODEL_PREFS_NAME = "model_prefs.json"
 
-# Native STT default: the Parakeet V3 recognizer runs on the Mac as a local
-# OpenAI-compatible server (parakeet-mlx on the Neural Engine), supervised by the
-# mac-app, not containerized (server/stt/README.md). The orchestrator dials it
-# over loopback. The container path points this at the whisper.cpp server instead.
+# Native STT default: the Mac recognizer service (Parakeet TDT 0.6B v2 int8 through
+# sherpa-onnx, on the CPU) listens on loopback port 8001, supervised by the mac-app and
+# not containerized (server/stt/CLAUDE.md). The orchestrator dials it over loopback. The
+# container path points this at the whisper.cpp server instead.
 DEFAULT_STT_URL = "http://127.0.0.1:8001"
 
-# Placeholder STT model tag (audio.md section 5.1, field ``model``). The tag is
-# placeholder-safe: the recognizer maps an unknown tag to its loaded model and
-# echoes the resolved name, so swapping the verified Parakeet V3 tag is a config
-# change with no code edit. Override via SOTTO_STT_MODEL.
-DEFAULT_STT_MODEL = "parakeet-v3"
+# STT model tag (audio.md section 5.1, field ``model``): the recognizer's documented
+# default. The recognizer accepts any tag and echoes the model it loaded, so a change
+# is a config edit with no code edit. Override via SOTTO_STT_MODEL.
+DEFAULT_STT_MODEL = "parakeet-tdt-0.6b-v2"
 
 # Placeholder tag for the whisper.cpp fallback recognizer (server/stt/README.md,
 # the multilingual standby whisper Large V3 Turbo per config-and-secrets.md). The
@@ -229,6 +228,10 @@ class SttConfig:
             the Mac). May carry a path prefix; the client preserves it.
         model: The default STT model tag sent when a request names none.
             Placeholder-safe (audio.md section 5.1).
+        stream: Whether a raw uplink body (Ogg Opus or L16) is streamed through to the
+            primary as it arrives (audio.md section 12.2). A primary that takes
+            multipart only (the whisper.cpp container stack) sets this off, and the
+            body is then buffered and sent as multipart.
         fallback_url: Base URL of the whisper.cpp switchover recognizer. Empty when
             no fallback is configured, which leaves a single primary in the path.
         fallback_model: The default STT model tag for the fallback recognizer.
@@ -237,6 +240,7 @@ class SttConfig:
 
     base_url: str
     model: str
+    stream: bool = True
     fallback_url: str = ""
     fallback_model: str = ""
 
@@ -249,10 +253,11 @@ class SttConfig:
 def load_stt_config() -> SttConfig:
     """Load speech-to-text configuration from the environment.
 
-    Reads ``SOTTO_STT_URL`` and ``SOTTO_STT_MODEL`` (audio.md section 5), falling
+    Reads ``SOTTO_STT_URL`` (or ``SOTTO_STT_HOST``, the name the compose files set,
+    used when the URL is unset) and ``SOTTO_STT_MODEL`` (audio.md section 5), falling
     back to the loopback native defaults when unset so a Mac install that runs the
-    Parakeet server locally works with no configuration. The container path
-    overrides ``SOTTO_STT_URL`` to reach the whisper.cpp service.
+    recognizer service locally works with no configuration. ``SOTTO_STT_STREAM=0``
+    turns the streamed uplink off for a primary that takes multipart only.
 
     The whisper.cpp switchover is opt-in: ``SOTTO_STT_FALLBACK_URL`` arms it (for
     example a Mac install that also runs a standby whisper.cpp server), and
@@ -263,8 +268,12 @@ def load_stt_config() -> SttConfig:
         The resolved STT configuration.
     """
     return SttConfig(
-        base_url=os.environ.get("SOTTO_STT_URL", DEFAULT_STT_URL),
+        base_url=(
+            os.environ.get("SOTTO_STT_URL") or os.environ.get("SOTTO_STT_HOST") or DEFAULT_STT_URL
+        ),
         model=os.environ.get("SOTTO_STT_MODEL", DEFAULT_STT_MODEL),
+        stream=os.environ.get("SOTTO_STT_STREAM", "1").strip().lower()
+        not in {"0", "false", "no", "off"},
         fallback_url=os.environ.get("SOTTO_STT_FALLBACK_URL", ""),
         fallback_model=os.environ.get("SOTTO_STT_FALLBACK_MODEL", DEFAULT_STT_FALLBACK_MODEL),
     )

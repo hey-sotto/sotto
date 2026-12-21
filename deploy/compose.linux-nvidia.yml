@@ -55,6 +55,9 @@ services:
       # The .env.example loopback defaults do not resolve across the network.
       SOTTO_TTS_HOST: http://tts:8880
       SOTTO_STT_HOST: http://stt:8001
+      # whisper.cpp takes multipart only, so the raw uplink is buffered, not streamed
+      # (config-and-secrets.md section 4.4).
+      SOTTO_STT_STREAM: "0"
       # Tool dispatch is off in the orchestrator unless a deployment opts in
       # (config-and-secrets.md section 4.9). SOTTO_SEARXNG_URL points web_search at a
       # SearXNG instance; empty or unset withholds web_search from the model.

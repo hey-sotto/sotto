@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 SOTTO contributors
 
-"""Parakeet V3 STT backend.
+"""Parakeet STT backend.
 
-Talks to a Parakeet V3 recognizer exposed as an OpenAI-compatible transcription
-server (parakeet-mlx on Apple Silicon) and normalizes its ``verbose_json``
-response into a Transcript.
+Talks to the Mac recognizer service (Parakeet TDT 0.6B v2 int8 through sherpa-onnx,
+on the CPU, loopback port 8001; server/stt/CLAUDE.md) and normalizes its
+``verbose_json`` response into a Transcript.
 
-Parakeet runs natively on the Mac's Neural Engine, supervised by the mac-app, so
-this backend never loads a model in-process: it forwards the complete utterance
-to the recognizer over HTTP and shapes the reply (server/stt/README.md,
-docs/specs/audio.md section 5). The wire behavior lives in the shared
+The service is a separate process supervised by the mac-app, so this backend never
+loads a model in-process: it forwards the utterance to the recognizer over HTTP, as
+a stream when the body arrives raw, and shapes the reply (docs/specs/audio.md
+sections 5 and 12). The wire behavior lives in the shared
 :class:`~orchestrator.stt.backends.openai_compatible.OpenAiTranscriptionSttClient`;
 this subclass only fixes the backend label. CI exercises it only through a mocked
 transport; a live run against a real recognizer is a hardware-backed, self-hosted
