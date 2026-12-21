@@ -215,7 +215,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   resume or oversized `.part` restarts at 0 once; Cancel keeps `.part` and terminates `tar`, `remove()` deletes
   it, nothing extracts after a cancel). `TarArchiveExtractor` lists first, refuses absolute or `..` paths and
   symlink targets and any entry behind a symlink; the hash is the trust anchor. Tag, pin and size live only in
-  `RecognizerModel`. `MacTranscriptionModel`: `.stopping` after Cancel and for all of `disable()`; enabling is refused until it returns.
+  `RecognizerModel`. `MacTranscriptionModel`: one `operation` generation guards every write after an `await`, and `disable()` owns the model exclusively (`isDisabling`, `.stopping` throughout), awaiting the install and the start before it stops, so a stale enable continuation never revives the recognizer and the stop always follows the start; `.stopping` after Cancel too; enabling is refused until the stop returns.
 - `adoptExternal` (only Ollama): a healthy instance already on the port is tracked as running-external, with
   no owned process (telemetry `--`, monitor re-probes the endpoint). An adopted instance keeps its own
   binary and env, so sotto's `OLLAMA_KEEP_ALIVE=-1` and MLX build guarantees do not apply. Settings -> Model

@@ -77,7 +77,7 @@ struct MacTranscriptionSection: View {
             ProgressView()
                 .progressViewStyle(.linear)
                 .tint(SottoColor.amber)
-                .accessibilityLabel("Stopping the speech model install")
+                .accessibilityLabel("Stopping")
         } else if case let .installing(step) = model.phase {
             if case let .downloading(fraction) = step, let fraction {
                 ProgressView(value: fraction, total: 1)
