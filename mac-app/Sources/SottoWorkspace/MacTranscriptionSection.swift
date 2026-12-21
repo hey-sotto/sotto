@@ -40,7 +40,7 @@ struct MacTranscriptionSection: View {
 
     private var isBusy: Bool {
         switch model.phase {
-        case .installing, .stopping: true
+        case .installing, .stopping, .starting: true
         default: false
         }
     }
@@ -60,6 +60,7 @@ struct MacTranscriptionSection: View {
         case .confirming: model.notice
         case let .installing(step): Self.words(for: step)
         case .stopping: "Stopping. Finishing the current step."
+        case .starting: "Starting the speech service."
         case .active: "On. Audio from your paired phone is transcribed on this Mac."
         case let .failed(message): message
         }
@@ -78,6 +79,11 @@ struct MacTranscriptionSection: View {
                 .progressViewStyle(.linear)
                 .tint(SottoColor.amber)
                 .accessibilityLabel("Stopping")
+        } else if case .starting = model.phase {
+            ProgressView()
+                .progressViewStyle(.linear)
+                .tint(SottoColor.amber)
+                .accessibilityLabel("Starting the speech service")
         } else if case let .installing(step) = model.phase {
             if case let .downloading(fraction) = step, let fraction {
                 ProgressView(value: fraction, total: 1)

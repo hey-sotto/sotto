@@ -59,6 +59,13 @@ public protocol RecognizerSupervising: Sendable {
 /// Off by default. Turning it on shows the first-run notice, downloads the model once (hash
 /// checked before it is unpacked), then starts the service. Turning it off stops the service and
 /// keeps the model, so turning it back on is instant. A launch never downloads on its own.
+///
+/// Every mutation that drives the service (`enable`, `disable`, `removeModel`, `resume`) is one
+/// operation on a serial queue: each runs to completion before the next starts, so no two ever
+/// interleave. There is no generation counter and no "disabling" flag to get wrong. The only
+/// things that act outside the queue are `cancelInstall()` and the toggle's Cancel: they cancel
+/// the operation now running and show `.stopping`, and that operation, seeing cancellation,
+/// finishes its own transition.
 @MainActor
 public final class MacTranscriptionModel: ObservableObject {
     /// Where the switch is.
@@ -67,9 +74,12 @@ public final class MacTranscriptionModel: ObservableObject {
         /// The first-run notice is showing, waiting for the owner.
         case confirming
         case installing(RecognizerInstallProgress)
-        /// A cancel was asked for and the install has not returned yet (a running unpack stops
-        /// at its next step). Nothing can be turned on until it has.
+        /// A cancel was asked for and the operation has not returned yet (a running unpack stops
+        /// at its next step, a start runs to the end). Nothing can be turned on until it has.
         case stopping
+        /// The model is on disk and the recognizer is being started. Not idle: the toggle is
+        /// disabled and reads on, and there is no Cancel (the download is already done).
+        case starting
         case active
         /// The install did not finish. The text says why in plain words.
         case failed(String)
@@ -86,20 +96,26 @@ public final class MacTranscriptionModel: ObservableObject {
     private let preferences: MacTranscriptionPreferences
     private let installer: RecognizerInstalling
     private let supervisor: RecognizerSupervising
-    private var installTask: Task<Void, Error>?
-    /// The current enable's handle on `startRecognizer()`, so a `disable()` awaits the start and
-    /// its stop always follows the start.
-    private var startTask: Task<Void, Never>?
-    /// Names the install `installTask` holds, so a finished call never clears a newer one's handle.
-    private var installID = 0
-    /// Bumped by every operation that drives the service (`enable`, `disable`, `resume`). A call
-    /// that resumes after an `await` only writes state while this still names its own generation,
-    /// so a stale continuation left behind by a newer operation never touches state.
-    private var operation = 0
-    /// Set synchronously at the start of `disable()` (so `removeModel()`, which awaits it, sets it
-    /// too) and cleared only by the owning `disable()` at the very end. While it is set, `disable()`
-    /// owns the model: `enable()` continuations never write `phase`, `isEnabled` or `installTask`.
-    private var isDisabling = false
+
+    /// One operation queued for the serial consumer, with the continuation that resumes its caller
+    /// once the operation has run to completion.
+    private struct QueuedOperation {
+        let body: @MainActor () async -> Void
+        let done: CheckedContinuation<Void, Never>
+    }
+
+    /// The in-order queue and its single consumer. Only one operation runs at a time.
+    private var queue: [QueuedOperation] = []
+    private var draining = false
+    /// The task running the current operation's body. `cancelInstall()` and `disable()` cancel it
+    /// to interrupt a running install; the operation handles the cancellation itself.
+    private var currentTask: Task<Void, Never>?
+    /// Disables (and removes) queued or running. While it is above zero, `enable` and `resume` are
+    /// refused synchronously, so a toggle click during a stop cannot turn the recognizer back on.
+    private var pendingDisables = 0
+    /// Names the install whose progress is being reported, so a cancelled install's late progress
+    /// callback never writes over a newer install's phase.
+    private var installToken = 0
 
     /// Creates the model.
     public init(
@@ -115,134 +131,148 @@ public final class MacTranscriptionModel: ObservableObject {
     /// Whether the switch reads as on, including while it is getting there.
     public var isOn: Bool {
         switch phase {
-        case .active, .installing: true
+        case .active, .installing, .starting: true
         case .off, .confirming, .failed, .stopping: false
         }
     }
 
     /// The owner flipped the switch on. Shows the notice first, once.
     public func requestEnable() async {
-        guard phase != .stopping else { return }
-        if preferences.noticeAcknowledged {
-            await enable()
-        } else {
-            phase = .confirming
+        guard pendingDisables == 0 else { return }
+        switch phase {
+        case .off, .failed:
+            if preferences.noticeAcknowledged {
+                await enqueueEnable()
+            } else {
+                phase = .confirming
+            }
+        default:
+            return
         }
     }
 
     /// The owner accepted the notice.
     public func confirmEnable() async {
+        guard phase == .confirming else { return }
         preferences.noticeAcknowledged = true
-        await enable()
+        await enqueueEnable()
     }
 
-    /// The owner dismissed the notice.
+    /// The owner dismissed the notice. Only acts while the notice is showing, so it can never
+    /// break a stop in flight.
     public func cancelEnable() {
+        guard phase == .confirming else { return }
         phase = .off
     }
 
     /// Tries again after a failure.
     public func retry() async {
-        await enable()
+        guard pendingDisables == 0, case .failed = phase else { return }
+        await enqueueEnable()
     }
 
-    /// Stops a running install. The partial file stays, so the next enable resumes. The phase
-    /// reads `.stopping` until the install has returned.
+    /// Stops a running install. The partial file stays, so the next enable resumes. The phase reads
+    /// `.stopping` until the install has returned. Does nothing once the download is done and only
+    /// the start remains, so a dead Cancel is never shown.
     public func cancelInstall() {
-        guard let task = installTask, case .installing = phase else { return }
+        guard case .installing = phase, let task = currentTask else { return }
         phase = .stopping
         task.cancel()
     }
 
-    /// Turns it off. The service stops; the model stays. A running install is cancelled, and this
-    /// waits for it (and any start in flight) to return, so the stop always follows the start and a
-    /// later enable never shares the partial file. `disable()` is the exclusive owner of the model
-    /// from here until it writes `.off`: the phase reads `.stopping` throughout and enabling is
-    /// refused, so no `enable()` continuation and no new request can start the recognizer.
+    /// Turns it off. The service stops; the model stays. Queued as one operation, so it runs after
+    /// any enable it follows. A running install is cancelled first (the enable, seeing that, keeps
+    /// the partial file and leaves the phase to this stop), and `.stopping` shows until the stop
+    /// returns. While this is queued or running, enabling is refused.
     public func disable() async {
-        operation += 1
-        let generation = operation
-        // Set before the first await so a request that interleaves is refused, and the owning
-        // enable()'s continuation sees it and leaves state alone.
-        isDisabling = true
+        pendingDisables += 1
+        defer { pendingDisables -= 1 }
         phase = .stopping
-        if let task = installTask {
-            task.cancel()
-            _ = await task.result
-        }
-        installTask = nil
-        // Await a start in flight so the stop below runs after it, never races it.
-        if let start = startTask {
-            await start.value
-        }
-        startTask = nil
-        preferences.isEnabled = false
-        await supervisor.stopRecognizer()
-        // Only the latest disable finalizes; an older one that a newer operation overtook stops here.
-        guard operation == generation else { return }
-        isDisabling = false
-        phase = .off
+        currentTask?.cancel()
+        await enqueue { await self.runDisable() }
     }
 
-    /// Turns it off and deletes the model, only after the recognizer has stopped. `disable()` runs
-    /// to completion first, and there is no suspension between it and the delete, so the model is
-    /// never removed while the recognizer could be running.
+    /// Turns it off and deletes the model, only after the recognizer has stopped. The stop and the
+    /// delete are one operation with no suspension between them, so the model is never removed
+    /// while the recognizer could be running.
     public func removeModel() async {
-        await disable()
-        installer.remove()
+        pendingDisables += 1
+        defer { pendingDisables -= 1 }
+        phase = .stopping
+        currentTask?.cancel()
+        await enqueue {
+            await self.runDisable()
+            self.installer.remove()
+        }
     }
 
-    /// At launch: start the service when it is on and the model is there. Never downloads.
+    /// At launch: start the service when it is on and the model is there. Never downloads. Queued
+    /// like an enable, so it serializes with a user enable or disable arriving at the same moment.
     public func resume() async {
-        guard preferences.isEnabled, phase != .stopping, !isDisabling else { return }
+        guard pendingDisables == 0, phase == .off, preferences.isEnabled else { return }
         guard installer.isInstalled else {
             preferences.isEnabled = false
             return
         }
-        operation += 1
-        let generation = operation
-        let start = Task { await supervisor.startRecognizer() }
-        startTask = start
-        await start.value
-        guard operation == generation, !isDisabling else { return }
-        startTask = nil
-        phase = .active
+        await enqueue { await self.runStart() }
     }
 
-    private func enable() async {
-        // One install at a time: a cancelled one may still be unwinding and holds the partial file.
-        // Refused while a stop (cancel or disable) is in flight.
-        guard installTask == nil, phase != .stopping, !isDisabling else { return }
-        operation += 1
-        let generation = operation
+    private func enqueueEnable() async {
+        await enqueue { await self.runEnable() }
+    }
+
+    /// Appends an operation and suspends until the consumer has run it to completion.
+    private func enqueue(_ body: @escaping @MainActor () async -> Void) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.append(QueuedOperation(body: body, done: continuation))
+            startDraining()
+        }
+    }
+
+    /// Starts the single consumer if it is not already running. Each operation runs inside its own
+    /// task so `cancelInstall()` and `disable()` can cancel the one in flight.
+    private func startDraining() {
+        guard !draining else { return }
+        draining = true
+        Task { @MainActor in
+            while !queue.isEmpty {
+                let operation = queue.removeFirst()
+                let task = Task { @MainActor in await operation.body() }
+                currentTask = task
+                await task.value
+                currentTask = nil
+                operation.done.resume()
+            }
+            draining = false
+        }
+    }
+
+    private func runEnable() async {
+        // A disable queued ahead of this enable (or arriving during it) owns the model now.
+        guard pendingDisables == 0 else { return }
+        switch phase {
+        case .active, .starting: return
+        default: break
+        }
         if !installer.isInstalled {
             phase = .installing(.downloading(nil))
-            let task = Task { [installer] in
+            installToken += 1
+            let token = installToken
+            do {
                 try await installer.install { [weak self] progress in
                     Task { @MainActor in
-                        guard let self, self.operation == generation, case .installing = self.phase
+                        guard let self, self.installToken == token, case .installing = self.phase
                         else { return }
                         self.phase = .installing(progress)
                     }
                 }
-            }
-            installID += 1
-            let id = installID
-            installTask = task
-            let result = await task.result
-            // A newer operation (always a disable, since enabling is refused meanwhile) took over:
-            // leave the task handle and all state to it.
-            guard operation == generation, !isDisabling else { return }
-            clearInstall(id)
-            switch result {
-            case .success:
-                if task.isCancelled {
-                    phase = .off
-                    return
-                }
-            case let .failure(error):
-                if error is CancellationError {
-                    phase = .off
+            } catch {
+                // Cancelled by cancelInstall() or by a disable. The partial file is kept. A plain
+                // cancel settles to .off; a cancel by a disable leaves the phase to the stop.
+                if error is CancellationError || Task.isCancelled {
+                    if pendingDisables == 0 {
+                        phase = .off
+                    }
                     return
                 }
                 preferences.isEnabled = false
@@ -250,21 +280,30 @@ public final class MacTranscriptionModel: ObservableObject {
                 return
             }
         }
+        // A disable interrupted the install: do not start the recognizer.
+        guard pendingDisables == 0 else { return }
         preferences.isEnabled = true
-        let start = Task { await supervisor.startRecognizer() }
-        startTask = start
-        await start.value
-        // A disable that arrived while the start was in flight awaited this same task and owns the
-        // stop; do not claim `.active` or clear its handle.
-        guard operation == generation, !isDisabling else { return }
-        startTask = nil
+        await runStart()
+    }
+
+    /// Starts the recognizer, holding `.starting` until it is up. Skips a start that a disable
+    /// arriving during it has taken over.
+    private func runStart() async {
+        guard pendingDisables == 0 else { return }
+        switch phase {
+        case .active, .starting: return
+        default: break
+        }
+        phase = .starting
+        await supervisor.startRecognizer()
+        guard pendingDisables == 0 else { return }
         phase = .active
     }
 
-    private func clearInstall(_ id: Int) {
-        if installID == id {
-            installTask = nil
-        }
+    private func runDisable() async {
+        preferences.isEnabled = false
+        await supervisor.stopRecognizer()
+        phase = .off
     }
 
     private static func message(for error: Error) -> String {

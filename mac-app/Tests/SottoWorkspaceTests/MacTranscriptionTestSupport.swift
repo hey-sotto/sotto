@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 SOTTO contributors
 
+import Combine
 import Foundation
 @testable import SottoWorkspace
 import Supervisor
 import XCTest
 
-/// Shared rig and controllable fakes for the `MacTranscriptionModel` tests.
+/// Shared rig and controllable fakes for the `MacTranscriptionModel` tests. The fakes gate with
+/// continuations, never a sleep-poll, so the interleavings are deterministic: a test releases a
+/// gate and the awaiting side resumes on the next main-actor turn.
 @MainActor
 class MacTranscriptionTestCase: XCTestCase {
-    func waitUntil(_ condition: @escaping () -> Bool) async {
-        for _ in 0 ..< 500 where !condition() {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+    /// Waits until the model publishes `target`, driven by the phase publisher rather than a poll.
+    func waitForPhase(_ model: MacTranscriptionModel, _ target: MacTranscriptionModel.Phase) async {
+        if model.phase == target {
+            return
+        }
+        for await phase in model.$phase.values where phase == target {
+            return
         }
     }
 
@@ -35,6 +42,28 @@ class MacTranscriptionTestCase: XCTestCase {
     }
 }
 
+/// A one-shot gate: `wait()` suspends until `open()`, and returns at once once open.
+actor AsyncGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        isOpen = true
+        let resume = waiters
+        waiters.removeAll()
+        for waiter in resume {
+            waiter.resume()
+        }
+    }
+
+    func wait() async {
+        if isOpen {
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+}
+
 final class FakePreferences: MacTranscriptionPreferences, @unchecked Sendable {
     var isEnabled: Bool
     var noticeAcknowledged: Bool
@@ -54,11 +83,12 @@ final class FakeInstaller: RecognizerInstalling, @unchecked Sendable {
     @MainActor weak var model: MacTranscriptionModel?
     /// Waits for cancellation instead of finishing.
     let blocking: Bool
-    /// Keeps running through a cancel until `release()`, then throws, like a blocking extraction.
+    /// Holds the first install until `release()`, then throws if cancelled, like a blocking unpack.
     let gated: Bool
-    private(set) var started = false
     private(set) var cancelled = false
-    private var released = false
+
+    private let startedGate = AsyncGate()
+    private let releaseGate = AsyncGate()
 
     init(installed: Bool, failure: RecognizerInstallError?, blocking: Bool = false, gated: Bool = false) {
         self.installed = installed
@@ -67,8 +97,14 @@ final class FakeInstaller: RecognizerInstalling, @unchecked Sendable {
         self.gated = gated
     }
 
+    /// Awaits the first install reaching its body.
+    func awaitStarted() async {
+        await startedGate.wait()
+    }
+
+    /// Releases a gated install so it can see the cancellation and unwind.
     func release() {
-        released = true
+        Task { await releaseGate.open() }
     }
 
     var isInstalled: Bool {
@@ -77,20 +113,20 @@ final class FakeInstaller: RecognizerInstalling, @unchecked Sendable {
 
     func install(progress: @Sendable (RecognizerInstallProgress) -> Void) async throws {
         installCalls += 1
-        started = true
+        await startedGate.open()
         if gated, installCalls == 1 {
-            while !released {
-                try? await Task.sleep(nanoseconds: 5_000_000)
-            }
+            await releaseGate.wait()
             try Task.checkCancellation()
         }
         if blocking {
-            do {
-                try await Task.sleep(nanoseconds: 3_000_000_000)
-            } catch {
-                cancelled = true
-                throw error
+            await withTaskCancellationHandler {
+                await releaseGate.wait()
+            } onCancel: {
+                self.release()
             }
+            cancelled = true
+            try Task.checkCancellation()
+            return
         }
         progress(.downloading(0.5))
         await settle()
@@ -118,38 +154,80 @@ final class FakeInstaller: RecognizerInstalling, @unchecked Sendable {
     }
 }
 
-final class FakeSupervising: RecognizerSupervising, @unchecked Sendable {
+@MainActor
+final class FakeSupervising: RecognizerSupervising {
     private(set) var events: [String] = []
-    /// Holds `stopRecognizer()` until `releaseStop()`.
-    var gateStop = false
-    private(set) var stopStarted = false
-    private var stopReleased = false
     /// Holds `startRecognizer()` until `releaseStart()`.
     var gateStart = false
-    private(set) var startStarted = false
-    private var startReleased = false
+    /// Holds `stopRecognizer()` until `releaseStop()`.
+    var gateStop = false
 
-    func releaseStop() {
-        stopReleased = true
-    }
+    private var startReleased = false
+    private var stopReleased = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+    private var startEnteredWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var stopEnteredWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var startEntries = 0
+    private var stopEntries = 0
 
     func releaseStart() {
         startReleased = true
+        let resume = startWaiters
+        startWaiters.removeAll()
+        for waiter in resume {
+            waiter.resume()
+        }
+    }
+
+    func releaseStop() {
+        stopReleased = true
+        let resume = stopWaiters
+        stopWaiters.removeAll()
+        for waiter in resume {
+            waiter.resume()
+        }
+    }
+
+    /// Awaits the n-th `startRecognizer()` entering (1 by default).
+    func awaitStartEntered(count: Int = 1) async {
+        if startEntries >= count {
+            return
+        }
+        await withCheckedContinuation { startEnteredWaiters.append((count, $0)) }
+    }
+
+    /// Awaits the n-th `stopRecognizer()` entering (1 by default).
+    func awaitStopEntered(count: Int = 1) async {
+        if stopEntries >= count {
+            return
+        }
+        await withCheckedContinuation { stopEnteredWaiters.append((count, $0)) }
     }
 
     func startRecognizer() async {
         events.append("start")
-        startStarted = true
-        while gateStart, !startReleased {
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        startEntries += 1
+        startEnteredWaiters.removeAll { entry in
+            guard startEntries >= entry.count else { return false }
+            entry.continuation.resume()
+            return true
+        }
+        if gateStart, !startReleased {
+            await withCheckedContinuation { startWaiters.append($0) }
         }
     }
 
     func stopRecognizer() async {
         events.append("stop")
-        stopStarted = true
-        while gateStop, !stopReleased {
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        stopEntries += 1
+        stopEnteredWaiters.removeAll { entry in
+            guard stopEntries >= entry.count else { return false }
+            entry.continuation.resume()
+            return true
+        }
+        if gateStop, !stopReleased {
+            await withCheckedContinuation { stopWaiters.append($0) }
         }
     }
 }

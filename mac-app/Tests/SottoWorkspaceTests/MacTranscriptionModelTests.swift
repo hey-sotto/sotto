@@ -85,7 +85,7 @@ final class MacTranscriptionModelTests: MacTranscriptionTestCase {
     func testDisablingDuringAnInstallCancelsIt() async {
         let (model, preferences, installer, supervising) = make(acknowledged: true, blocking: true)
         let enabling = Task { await model.requestEnable() }
-        await waitUntil { installer.started }
+        await installer.awaitStarted()
         await model.disable()
         await enabling.value
         XCTAssertTrue(installer.cancelled)
@@ -97,7 +97,7 @@ final class MacTranscriptionModelTests: MacTranscriptionTestCase {
     func testCancelInstallStopsTheDownloadAndLeavesTheSwitchOff() async {
         let (model, preferences, installer, supervising) = make(acknowledged: true, blocking: true)
         let enabling = Task { await model.requestEnable() }
-        await waitUntil { installer.started }
+        await installer.awaitStarted()
         model.cancelInstall()
         await enabling.value
         XCTAssertTrue(installer.cancelled)
@@ -109,7 +109,7 @@ final class MacTranscriptionModelTests: MacTranscriptionTestCase {
     func testCancelShowsStoppingUntilTheInstallActuallyReturns() async {
         let (model, _, installer, _) = make(acknowledged: true, gated: true)
         let enabling = Task { await model.requestEnable() }
-        await waitUntil { installer.started }
+        await installer.awaitStarted()
         model.cancelInstall()
         XCTAssertEqual(model.phase, .stopping)
         XCTAssertFalse(model.isOn)
@@ -121,9 +121,9 @@ final class MacTranscriptionModelTests: MacTranscriptionTestCase {
     func testEnablingAgainWhileACancelledInstallUnwindsStartsNoSecondInstall() async {
         let (model, _, installer, supervising) = make(acknowledged: true, gated: true)
         let first = Task { await model.requestEnable() }
-        await waitUntil { installer.started }
+        await installer.awaitStarted()
         let disabling = Task { await model.disable() }
-        await waitUntil { model.phase == .stopping }
+        await waitForPhase(model, .stopping)
         XCTAssertEqual(model.phase, .stopping)
 
         await model.requestEnable()
@@ -145,7 +145,7 @@ final class MacTranscriptionModelTests: MacTranscriptionTestCase {
         let (model, _, installer, supervising) = make(acknowledged: true, blocking: true)
         supervising.gateStop = true
         let disabling = Task { await model.disable() }
-        await waitUntil { supervising.stopStarted }
+        await supervising.awaitStopEntered()
         await model.requestEnable()
         XCTAssertEqual(installer.installCalls, 0, "an enable during the stop is refused")
         supervising.releaseStop()
@@ -159,7 +159,7 @@ final class MacTranscriptionModelTests: MacTranscriptionTestCase {
         await model.resume()
         supervising.gateStop = true
         let disabling = Task { await model.disable() }
-        await waitUntil { supervising.stopStarted }
+        await supervising.awaitStopEntered()
         XCTAssertEqual(model.phase, .stopping)
         await model.requestEnable()
         XCTAssertEqual(model.phase, .stopping, "an enable during the stop is refused")
@@ -175,7 +175,7 @@ final class MacTranscriptionModelTests: MacTranscriptionTestCase {
         await model.resume()
         supervising.gateStop = true
         let removing = Task { await model.removeModel() }
-        await waitUntil { supervising.stopStarted }
+        await supervising.awaitStopEntered()
         await model.requestEnable()
         XCTAssertEqual(installer.removeCalls, 0, "the recognizer is still running")
         supervising.releaseStop()
