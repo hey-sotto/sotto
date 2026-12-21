@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.30] - 2026-12-21
+
+### Changed
+
+- feat(app): keep the phone's resolved contact name in the Mac text (#117) (@doyled-it)
+
 ## [0.46.29] - 2026-12-21
 
 ### Changed
