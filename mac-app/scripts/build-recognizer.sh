@@ -8,8 +8,9 @@
 # Runs from server/stt/recognizer with the build-only `packaging` extra (never `dev`) and writes
 # the folder to <output-dir>/sotto-recognizer/ (the executable plus _internal). The build then
 # runs check-recognizer-bundle.sh, which fails on a GPL or FFmpeg library, a model, or a
-# missing libopus. The libopus dylib is supplied through SOTTO_RECOGNIZER_LIBOPUS (an arm64
-# build of the pinned upstream source, BSD-3-Clause).
+# missing libopus. libopus comes from build-libopus.sh (pinned upstream source, sha256
+# checked, arm64, BSD-3-Clause) and is handed to the spec through SOTTO_RECOGNIZER_LIBOPUS; set
+# that variable yourself to use a prebuilt dylib instead.
 #
 # Usage:
 #   ./scripts/build-recognizer.sh [output-dir]      (default: mac-app/dist/recognizer-build)
@@ -23,6 +24,12 @@ mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
 work_dir="$output_dir/.work"
 
+libopus_dir="$output_dir/.libopus"
+if [[ -z "${SOTTO_RECOGNIZER_LIBOPUS:-}" ]]; then
+    "$mac_app_dir/scripts/build-libopus.sh" "$libopus_dir"
+    export SOTTO_RECOGNIZER_LIBOPUS="$libopus_dir/libopus.dylib"
+fi
+
 cd "$recognizer_dir"
 echo "==> Building the recognizer with PyInstaller (onedir) into $output_dir"
 python_version="3.13"
@@ -32,7 +39,7 @@ UV_PROJECT_ENVIRONMENT="$output_dir/.venv" uv run --python "$python_version" --l
     --distpath "$output_dir" \
     --workpath "$work_dir" \
     packaging/recognizer.spec
-rm -rf "$work_dir" "$output_dir/.venv"
+rm -rf "$work_dir" "$output_dir/.venv" "$libopus_dir"
 
 built="$output_dir/sotto-recognizer"
 if [[ ! -x "$built/sotto-recognizer" || ! -d "$built/_internal" ]]; then
