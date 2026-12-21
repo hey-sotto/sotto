@@ -1,7 +1,7 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 23",
-  "date": "2026-12-14",
+  "version": "Version 24",
+  "date": "2026-12-21",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
@@ -2171,7 +2171,7 @@
       "title": "Mac transcription specs and privacy page",
       "detail": "audio.md Mac-assisted dictation section, threat model, latency budgets, privacy page with the owner's default (on for every paired phone once the Mac runs the service, with a one-time notice), config docs, Parakeet V3 renamed to v2. Design section 8.",
       "epic": "mac-stt",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [],
       "gates": [
         {
@@ -2181,10 +2181,27 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-15"
         },
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/106"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/106"
+        }
       ],
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#106",
+          "url": "https://github.com/hey-sotto/sotto/pull/106",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
@@ -2192,7 +2209,7 @@
       "title": "Parakeet recognizer service on the Mac",
       "detail": "A supervised loopback service on port 8001: sherpa-onnx Parakeet v2, streaming Opus body decoded in memory, speculative decode after a 300 ms gap, single worker queue, 503 when busy, no audio or text on disk or in logs. Design sections 5.2, 5.3, 5.8, item 2.",
       "epic": "mac-stt",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "stt-docs"
       ],
@@ -2204,18 +2221,75 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-15"
         },
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/108"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/108"
+        }
       ],
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#108",
+          "url": "https://github.com/hey-sotto/sotto/pull/108",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
+      "release": "v1.0"
+    },
+    {
+      "id": "stt-recognizer-libopus",
+      "title": "Recognizer decodes Opus with libopus instead of PyAV",
+      "detail": "PyAV's macOS wheel links FFmpeg to GPL x264 and x265, which cannot be left out of the bundle. The owner chose on 2026-12-21 to decode Opus through libopus (BSD-3) with ctypes, which removes FFmpeg, the GPL libraries, the LGPL source offer and about 40 MB.",
+      "epic": "mac-stt",
+      "status": "done",
+      "depends_on": [
+        "stt-service"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "approved_by": "the owner",
+          "approved_on": "2026-12-21",
+          "evidence": "https://github.com/hey-sotto/sotto/pull/110"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/110"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/110"
+        }
+      ],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#110",
+          "url": "https://github.com/hey-sotto/sotto/pull/110",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
       "id": "stt-link",
       "title": "Chunked uploads through the sotto/data/1 bridge",
-      "detail": "Prove a 1 to 30 s chunked request body flows through the sidecar bridge while the response is read, on direct and relay paths; fix only what fails. Design item 5.",
+      "detail": "Prove a 1 to 30 s chunked request body flows through the sidecar bridge while the response is read, on the direct path (a relay test needs a production test hook, so a real relay upload moved to stt-acceptance); fix only what fails. Design item 5.",
       "epic": "mac-stt",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "stt-docs"
       ],
@@ -2227,10 +2301,27 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-15"
         },
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/107"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/107"
+        }
       ],
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#107",
+          "url": "https://github.com/hey-sotto/sotto/pull/107",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
@@ -2238,7 +2329,7 @@
       "title": "Phone Opus encoder and upload client",
       "detail": "Chunked upload over SidecarDataPlane with a 1 s open limit and a 5 s queue; Opus encoder and Ogg page writer from the existing frames, PCM16 fallback. Design item 6.",
       "epic": "mac-stt",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "stt-docs"
       ],
@@ -2250,10 +2341,27 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-15"
         },
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/109"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/109"
+        }
       ],
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#109",
+          "url": "https://github.com/hey-sotto/sotto/pull/109",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
@@ -2261,7 +2369,7 @@
       "title": "Orchestrator streams the uplink to the recognizer",
       "detail": "Stream the uplink body through instead of buffering it, expose Mac STT availability to the phone, model tag default, x_sotto timings. Design item 3.",
       "epic": "mac-stt",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "stt-service"
       ],
@@ -2273,10 +2381,27 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-15"
         },
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/112"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/112"
+        }
       ],
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#112",
+          "url": "https://github.com/hey-sotto/sotto/pull/112",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
@@ -2284,9 +2409,10 @@
       "title": "Mac app installs and supervises the recognizer",
       "detail": "Services row, launchd agent, opt-in switch, model download with a pinned hash, CC-BY-4.0 attribution. Design item 4.",
       "epic": "mac-stt",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
-        "stt-service"
+        "stt-service",
+        "stt-recognizer-libopus"
       ],
       "gates": [
         {
@@ -2296,11 +2422,28 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-15"
         },
-        "R",
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/111"
+        },
         "S",
-        "M"
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/111"
+        }
       ],
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#111",
+          "url": "https://github.com/hey-sotto/sotto/pull/111",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
@@ -2308,7 +2451,7 @@
       "title": "Phone uses the Mac text at endpoint",
       "detail": "MacTranscriber seam in OnDeviceDictation, timeout rule (350 ms + 50 ms per second + 2 RTT, cap 900 ms), normalization to rawFull, name correction on the Mac text, composer replace-if-unedited, confirmations stay on the phone, content-free mac_stt outcome log. Push to talk uses the Mac text too. Design items 7 and 5.5.",
       "epic": "mac-stt",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "stt-orchestrator",
         "stt-link",
@@ -2322,11 +2465,28 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-15"
         },
-        "R",
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/113"
+        },
         "S",
-        "M"
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/113"
+        }
       ],
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#113",
+          "url": "https://github.com/hey-sotto/sotto/pull/113",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
@@ -2334,7 +2494,7 @@
       "title": "Mac transcription setting and notice",
       "detail": "Toggle on by default for every paired phone, existing installs included, with a one-time notice. The setting stays on; a session whose link RTT is over 150 ms uses the phone's own text. Design item 9 and section 5.3.",
       "epic": "mac-stt",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "stt-phone-wiring"
       ],
@@ -2356,7 +2516,7 @@
     {
       "id": "stt-acceptance",
       "title": "Hardware acceptance for Mac transcription",
-      "detail": "On the phone and the mini: Mac final-text latency by length for hands-free and push to talk, real-voice accuracy against the zipformer, gemma time to first token with a concurrent decode, memory. Design item 10.",
+      "detail": "On the phone and the mini: Mac final-text latency by length for hands-free and push to talk, real-voice accuracy against the zipformer, gemma time to first token with a concurrent decode, memory. Design item 10. Also a real upload over the relay and the relay RTT, which stt-link could only prove on the direct path.",
       "epic": "mac-stt",
       "status": "to_do",
       "depends_on": [
@@ -2404,9 +2564,9 @@
     {
       "id": "stt-name-hints",
       "title": "Measure contact-name hints for Parakeet",
-      "detail": "The owner asked for this measurement before any names reach the Mac: hotwords with a real SentencePiece vocabulary, up to 50 names per capture. Ships nothing; names go to the Mac only with a measured gain and the owner's approval. Design item 11. The design's other optional spikes (Parakeet re-decode partials, Core ML Parakeet) are deferred and not on this roadmap.",
+      "detail": "The owner asked for this measurement before any names reach the Mac: hotwords with a real SentencePiece vocabulary, up to 50 names per capture. Ships nothing; names go to the Mac only with a measured gain and the owner's approval. Design item 11. The design's other optional spikes (Parakeet re-decode partials, Core ML Parakeet) are deferred and not on this roadmap. Result: Measured on synthetic speech: hints help in a narrow score band but insert listed names beyond it. The owner chose on 2026-12-21 that no names go to the Mac in v1.0; nothing ships, so R and M do not apply.",
       "epic": "mac-stt",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "stt-service"
       ],
@@ -2418,8 +2578,13 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-15"
         },
-        "R",
-        "M"
+        {
+          "gate": "U",
+          "passed": true,
+          "approved_by": "the owner",
+          "approved_on": "2026-12-21",
+          "evidence": "https://github.com/hey-sotto/sotto/issues/103#issuecomment-7927368897"
+        }
       ],
       "merge_requests": [],
       "release": "v1.0"
@@ -2427,9 +2592,9 @@
     {
       "id": "stt-threads",
       "title": "Phone decodes speech on fewer threads",
-      "detail": "Measure the zipformer at 1 to 4 threads with wake word contention on the owner's phone (plus Moonshine base and Parakeet 110M for the offline path), then set the thread count that keeps it under real time. Design section 6, item 12.",
+      "detail": "Measure the zipformer at 1 to 4 threads with wake word contention on the owner's phone (plus Moonshine base and Parakeet 110M for the offline path), then set the thread count that keeps it under real time. Design section 6, item 12. Result: Measured on the phone: the shipped config keeps up (burst RTF p95 about 0.6 with an emulated wake word load), so no code change ships; R and M do not apply.",
       "epic": "mac-stt",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [],
       "gates": [
         {
@@ -2439,8 +2604,13 @@
           "approved_by": "the owner",
           "approved_on": "2026-12-15"
         },
-        "R",
-        "M"
+        {
+          "gate": "U",
+          "passed": true,
+          "approved_by": "the owner",
+          "approved_on": "2026-12-20",
+          "evidence": "https://github.com/hey-sotto/sotto/issues/103#issuecomment-7927368897"
+        }
       ],
       "merge_requests": [],
       "release": "v1.0"
@@ -2922,6 +3092,12 @@
       "author": "claude",
       "title": "Mac transcription design approved; v1.0 now waits for it (Version 23)",
       "text": "The owner approved the Mac transcription design (PR #104, #103) on 2026-12-15: the phone keeps live words and its own model, the Mac's Parakeet text replaces the final text when the link is up. The owner's answers: measure contact-name hints before any names reach the Mac, on by default for every paired phone with a one-time notice, push to talk uses the Mac text, and v1.0 holds until hardware acceptance passes. Twelve issues join a new mac-stt epic, and first-release now depends on stt-acceptance, stt-name-slot, stt-name-hints and stt-threads (the owner held v1.0 for all twelve). stt-threads, the phone measurement, started first. #95 stays open until the owner's idle first-reply retest."
+    },
+    {
+      "date": "2026-12-21",
+      "author": "claude",
+      "title": "Mac transcription: eight issues done, settings in progress (Version 24)",
+      "text": "Merged and done: stt-docs (#106), stt-link (#107), stt-service (#108), stt-phone-upload (#109), stt-recognizer-libopus (#110, a new issue the owner approved on 2026-12-21 to drop PyAV and its GPL libraries) and stt-orchestrator (#112). stt-mac-app (#111) and stt-phone-wiring (#113) are merged and wait on the owner's screen checks. stt-threads and stt-name-hints finished as measurements with no code: the phone keeps up as shipped, and the owner chose that no contact names go to the Mac in v1.0. stt-mac-app now also depends on stt-recognizer-libopus, which the app bundles. stt-settings (on by default with a one-time notice) is in progress under its own lead, and a fresh lead is fixing a packaging failure in stt-mac-app that the first real build of the app found. stt-acceptance now also covers a real relay upload. The owner set two token rules: a fresh lead per issue, and at most 2 Opus review rounds per issue (3 for security and privacy)."
     }
   ],
   "agreed_by": "the owner",
@@ -2933,7 +3109,8 @@
       },
       "epic": {
         "model": "claude-sonnet-5-5",
-        "effort": "high"
+        "effort": "high",
+        "note": "Fresh lead per issue (owner, 2026-12-21): a new lead session for each issue, closed when that issue is done; state lives in this roadmap and the report files. Sub-sessions run as nested Orca workers."
       },
       "worker": {
         "implementer": {
@@ -2948,7 +3125,7 @@
         "reviewer": {
           "model": "claude-opus-4-8",
           "effort": "medium",
-          "note": "tight budget, prepared diff package, findings only; run with claude -p or an Orca worker (the Agent tool's opus alias is blocked); owner 2026-12-11"
+          "note": "tight budget, prepared diff package, findings only; run as a nested Orca worker, never claude -p (owner, 2026-12-21) (the Agent tool's opus alias is blocked); owner, 2026-12-11; review cap (owner, 2026-12-21): at most 2 Opus 4.8 rounds per issue, the first review plus one re-review, later rounds Sonnet or Haiku"
         },
         "re_reviewer": {
           "model": "claude-sonnet-5-5",
@@ -2963,7 +3140,7 @@
         "security_reviewer": {
           "model": "claude-opus-4-8",
           "effort": "high",
-          "note": "security, credential and privacy reviews"
+          "note": "security, credential and privacy reviews; security, credential and privacy issues may take a third Opus 4.8 round (owner, 2026-12-21)"
         }
       },
       "parallel_epics": 2,
