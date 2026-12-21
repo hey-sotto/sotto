@@ -4455,4 +4455,11 @@ def run() -> None:
 
     configure_logging()
     config = load_server_config()
-    uvicorn.run("orchestrator.main:app", host=config.host, port=config.port, reload=False)
+    # access_log off: uvicorn's access line carries the query string (``prompt``, ``model``).
+    uvicorn.run(
+        "orchestrator.main:app",
+        host=config.host,
+        port=config.port,
+        reload=False,
+        access_log=False,
+    )

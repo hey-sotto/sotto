@@ -662,7 +662,9 @@ async def test_a_voice_turn_is_gated_and_matches_the_anchored_block(
 ) -> None:
     a = _Stream(_PEER_A)
     channel = await _channel(a)
-    stt = ScriptedSttClient([Transcript(text="set a timer", duration=1.0, model="parakeet-v3")])
+    stt = ScriptedSttClient(
+        [Transcript(text="set a timer", duration=1.0, model="parakeet-tdt-0.6b-v2")]
+    )
     tts = ScriptedTtsClient([b"OpusHead", b"OpusTags", b"audio"])
     model = ScriptedModelClient(matcher=lambda _r: ScriptedStep(text="Done."))
     app.dependency_overrides[get_stt_client] = lambda: stt

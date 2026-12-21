@@ -155,7 +155,7 @@ as "Search engines did not answer"); answering engines with no hits stay `ok` an
   goes through `transcribe_stream` as it arrives, with no temp file; `ClientDisconnect` cancels the upstream request. Multipart
   and `SOTTO_STT_STREAM=0` (both compose files, whisper.cpp takes multipart only) buffer. **A streamed body has no fallback:** 503
   passes the recognizer's `Retry-After` to the phone. See `server/stt/CLAUDE.md`.
-- `GET /health/ready` adds `stt_available` (health probe, 1 s bound). `prompt` is not forwarded: httpx logs the URL.
+- `GET /health/ready` adds `stt_available` (health probe, 1 s bound). `prompt` is not forwarded: httpx logs the URL, and `run()` sets uvicorn `access_log=False` for the same reason.
   `x_sotto` has the recognizer's `rtf`, `decode_ms`, `speculative` and our `forward_ms`. Never log audio or text.
 
 ## Activity

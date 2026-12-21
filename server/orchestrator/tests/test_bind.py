@@ -25,7 +25,8 @@ def test_run_binds_loopback_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 
     captured: dict[str, Any] = {}
 
-    def fake_uvicorn_run(app: str, *, host: str, port: int, reload: bool) -> None:
+    def fake_uvicorn_run(app: str, *, host: str, port: int, reload: bool, **kw: Any) -> None:
+        captured.update(kw)
         captured["host"] = host
         captured["port"] = port
 
@@ -45,7 +46,8 @@ def test_run_honors_public_bind_override(monkeypatch: pytest.MonkeyPatch) -> Non
 
     captured: dict[str, Any] = {}
 
-    def fake_uvicorn_run(app: str, *, host: str, port: int, reload: bool) -> None:
+    def fake_uvicorn_run(app: str, *, host: str, port: int, reload: bool, **kw: Any) -> None:
+        captured.update(kw)
         captured["host"] = host
 
     monkeypatch.setattr("uvicorn.run", fake_uvicorn_run)
@@ -53,3 +55,64 @@ def test_run_honors_public_bind_override(monkeypatch: pytest.MonkeyPatch) -> Non
     main.run()
 
     assert captured["host"] == "0.0.0.0"
+
+
+def test_run_disables_the_uvicorn_access_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The access line carries the query string (``prompt``), so ``run()`` turns it off."""
+    captured: dict[str, Any] = {}
+
+    def fake_uvicorn_run(app: str, **kw: Any) -> None:
+        captured.update(kw)
+
+    monkeypatch.setattr("uvicorn.run", fake_uvicorn_run)
+
+    main.run()
+
+    assert captured["access_log"] is False
+
+
+def test_real_server_never_logs_the_query(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A real uvicorn started by ``run()`` writes no line containing a request's query value."""
+    import contextlib
+    import socket
+    import threading
+    import time
+    import urllib.request
+
+    import uvicorn
+
+    secret = "distinctive-query-secret-7f3a"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setenv("SOTTO_ORCH_HOST", "127.0.0.1")
+    monkeypatch.setenv("SOTTO_ORCH_PORT", str(port))
+
+    servers: list[uvicorn.Server] = []
+    real_config = uvicorn.Config
+
+    def run_capturing(app: str, **kw: Any) -> None:
+        server = uvicorn.Server(real_config(app=main.app, **kw))
+        servers.append(server)
+        server.run()
+
+    monkeypatch.setattr("uvicorn.run", run_capturing)
+    thread = threading.Thread(target=main.run, daemon=True)
+    thread.start()
+    for _ in range(200):
+        if servers and servers[0].started:
+            break
+        time.sleep(0.05)
+    assert servers and servers[0].started
+    try:
+        # The status is irrelevant, only the logs matter.
+        with contextlib.suppress(Exception):
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/health?prompt={secret}", timeout=5)
+    finally:
+        servers[0].should_exit = True
+        thread.join(timeout=10)
+
+    out = capfd.readouterr()
+    assert secret not in out.out + out.err

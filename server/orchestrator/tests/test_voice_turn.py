@@ -57,7 +57,9 @@ def scripted(request: pytest.FixtureRequest) -> Iterator[dict[str, object]]:
     reply = params.get("reply", "Your ten minute timer is set.")
     audio_chunks = params.get("audio", [b"OpusHead", b"OpusTags", b"sentence-audio"])
 
-    stt = ScriptedSttClient([Transcript(text=transcript, duration=1.9, model="parakeet-v3")])  # type: ignore[arg-type]
+    stt = ScriptedSttClient(
+        [Transcript(text=transcript, duration=1.9, model="parakeet-tdt-0.6b-v2")]
+    )  # type: ignore[arg-type]
     tts = ScriptedTtsClient(list(audio_chunks))  # type: ignore[arg-type]
     model = ScriptedModelClient([ScriptedStep(text=reply)])  # type: ignore[arg-type]
 
