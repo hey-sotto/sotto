@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.29] - 2026-12-21
+
+### Changed
+
+- feat(app): Mac speech recognition setting and one-time notice (#115) (@doyled-it)
+
 ## [0.46.28] - 2026-12-21
 
 ### Changed
