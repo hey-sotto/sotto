@@ -1,5 +1,5 @@
 # Pre-commit hooks for sotto. Install with: pre-commit install
-# The ruff hooks are scoped to server/ and the cargo hooks to sidecar/ so they do
+# The ruff hooks are scoped to server/ (the orchestrator and server/stt/recognizer) and the cargo hooks to sidecar/ so they do
 # not run against the Kotlin or Swift trees. The license-headers hook spans every
 # stamped language. Keep this file, the CI jobs, and the gate commands in
 # CONTRIBUTING.md in sync in the same commit.

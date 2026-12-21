@@ -40,11 +40,12 @@ locally needs no config):
   recognizer maps an unknown tag to its loaded model and echoes the resolved name, so
   swapping the verified Parakeet tag is a config change, not a code edit.
 
-The recognizer must expose the OpenAI transcription shape: a multipart
-`POST /v1/audio/transcriptions` (`file`, `model`, `language`, `response_format`,
-optional `prompt`, `temperature`) returning `verbose_json`, plus a `GET /health`
-readiness probe. parakeet-mlx and the whisper.cpp server both speak this, so both
-backends (`stt/backends/parakeet.py`, `stt/backends/whisper.py`) share one client.
+The recognizer must expose the OpenAI transcription shape returning `verbose_json`,
+plus a `GET /health` readiness probe. The whisper.cpp server takes a multipart body.
+The Mac recognizer service takes the raw streamed body of `audio.md` section 5.1 mode A
+and answers multipart `415`; both backends (`stt/backends/parakeet.py`,
+`stt/backends/whisper.py`) share one client, which the orchestrator streaming issue
+moves to the raw body for the Mac leg.
 
 ## The whisper.cpp fallback and switchover
 

@@ -170,16 +170,23 @@ The per-tier and router variables were removed in #418 (`SOTTO_MODEL_FAST`, `SOT
 
 #### Mac recognizer service (Parakeet TDT 0.6B v2)
 
-The Mac recognizer service (`docs/specs/audio.md` section 12, `server/stt/README.md`) is a supervised loopback service that the orchestrator calls over `SOTTO_STT_URL` and `SOTTO_STT_MODEL` above. Its own settings are **planned, defined by the stt-service issue**: the names below are placeholders for the settings, not variables that exist in code yet, and that issue fixes the final names. Defaults and behavior come from the approved design (`docs/superpowers/specs/2026-12-15-mac-stt-design.md`, section 5.8).
+The Mac recognizer service (`docs/specs/audio.md` section 12, `server/stt/CLAUDE.md`) is a supervised loopback service that the orchestrator calls over `SOTTO_STT_URL` and `SOTTO_STT_MODEL` above. Its own settings are the `SOTTO_RECOGNIZER_*` variables below, read once at start by `python -m recognizer`. Defaults and behavior come from the approved design (`docs/superpowers/specs/2026-12-15-mac-stt-design.md`, section 5.8).
 
-| Setting (planned) | Default | Contract |
+| Variable | Default | Contract |
 | --- | --- | --- |
-| Bind address and port | `127.0.0.1:8001` | Loopback only. The orchestrator is the only caller and `enforce_peer_header` stays in force. Nothing is exposed to the internet. |
-| Decode threads | 4 | One decode at a time. Eight threads oversubscribed the 12-core test Mac and produced tail spikes. |
-| Queue depth | 2 | A third request gets `503` with `Retry-After`, and the phone falls back to its own text. |
-| Speculative gap | 300 ms | No speech-bearing packet for this long after speech triggers a cached decode (`audio.md` section 12.3). |
-| Model directory | under the app support directory, never in the app bundle | Holds `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8` (about 634 MB on disk, about 2.2 GB resident). Downloaded when the owner enables the setting in the Mac app. |
-| Pinned model hash | a SHA-256 pinned in the release, like `fetch-sherpa-models.sh` | The download is verified against it before use. |
+| (bind address) | `127.0.0.1`, not configurable | Loopback only. The orchestrator is the only caller and `enforce_peer_header` stays in force. Nothing is exposed to the internet. |
+| `SOTTO_RECOGNIZER_PORT` | `8001` | Port the service binds. Matches the default `SOTTO_STT_URL`. |
+| `SOTTO_RECOGNIZER_MODEL_DIR` | unset (required) | Directory holding `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt` of `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8` (about 634 MB on disk, about 1.7 to 2.2 GB resident). Lives under the app support directory, never in the app bundle. The Mac app downloads it when the owner enables the setting. Unset or missing, the service starts but answers `503 model_not_loaded`. |
+| `SOTTO_RECOGNIZER_MODEL_TAG` | `parakeet-tdt-0.6b-v2` | The name echoed in the response `model` field. |
+| `SOTTO_RECOGNIZER_THREADS` | `4` | Decode threads. One decode at a time. Eight threads oversubscribed the 12-core test Mac and produced tail spikes. |
+| `SOTTO_RECOGNIZER_QUEUE_DEPTH` | `2` | Requests admitted at once (one decoding, the rest waiting or still uploading). A third gets `503` with `Retry-After`, and the phone falls back to its own text. |
+| `SOTTO_RECOGNIZER_GAP_MS` | `300` | No speech-bearing packet for this long after speech triggers a cached decode (`audio.md` section 12.3). |
+| `SOTTO_RECOGNIZER_MAX_AUDIO_S` | `30` | Hard cap of audio per request. Beyond it the service answers `413 audio_too_long`. |
+| `SOTTO_RECOGNIZER_MIN_AUDIO_MS` | `100` | Shorter audio answers `422 audio_too_short`. |
+| `SOTTO_RECOGNIZER_DTX_UPDATE_BYTES` | `2` | An Opus packet this size or smaller is a DTX update and never speech-bearing. |
+| `SOTTO_RECOGNIZER_RMS_FLOOR` | `150` | int16 RMS a decoded packet must reach to be speech-bearing. |
+
+The pinned SHA-256 of the model archive belongs to the Mac app's download step (the same pinned-hash practice as `fetch-sherpa-models.sh`), not to the service.
 
 The service writes no audio file, temporary file, or log line containing audio or transcript text, and the logging rule of section 4.7 applies.
 

@@ -398,7 +398,7 @@ The orchestrator passes the uplink body through to the recognizer service as a s
 
 The Mac does not endpoint. The upload runs in real time, so arrival time tracks audio time.
 
-- A packet is speech-bearing if it is larger than a DTX update packet or decodes above a fixed RMS floor.
+- A packet is speech-bearing if it is larger than a DTX update packet and decodes above a fixed RMS floor. Both tests must hold: with "or", an encoder that ignores DTX sends small comfort-noise packets during silence and the gap would never fire.
 - Opus DTX stops sending packets during silence (apart from an occasional small update), so the trigger is a gap, not a count of silent frames. The service keeps a timeline from the Ogg granule positions, with silence between packets counted as elapsed time, because DTX leaves no samples for silent stretches. If the platform encoder does not honor DTX, the same rule works on the RMS test.
 - When no speech-bearing packet has arrived for 300 ms after speech, the service decodes the PCM received so far and caches the result with the audio position it covered.
 - When the body closes, the service returns the cache if no speech-bearing packet arrived after that position. Otherwise it decodes the full buffer.
@@ -458,6 +458,10 @@ If the platform Opus encoder or the phone's Ogg page writer proves unusable on a
 ### 12.9 Privacy
 
 Audio is ephemeral on the Mac. The service decodes in memory and writes no audio file, no temporary file, and no log line containing audio or transcript text (it logs counts, durations, and timings only). See `docs/specs/threat-model.md` ("Audio: ephemeral").
+
+### 12.10 Request and error details of the recognizer service
+
+The recognizer service behind the orchestrator takes the mode A request of section 5.1 only: a raw body, so there is no multipart path and every other `Content-Type` is `415`. The body type is `audio/ogg; codecs=opus` or `audio/L16; rate=16000; channels=1` (section 12.8); an `audio/L16` type with another rate or channel count is `415`. The remaining parameters ride in the query string exactly as in section 5.1 (`model`, `language`, `response_format` of `json`, `verbose_json` or `text`, default `json`; `prompt` is accepted and ignored). `language` is accepted and the reply says `en`, because the model is English only; `model` is accepted and the reply names the loaded model. Errors use `{"error": {"message", "type", "code"}}`: `413 audio_too_long` when the audio passes the 30 s cap of section 4, `422 undecodable_audio` or `422 audio_too_short` (under 100 ms), `503 model_not_loaded` (`Retry-After: 5`) and `503 busy` (`Retry-After: 1`) when two requests are already in flight. The error `type` is `service_unavailable` for a `503` (`busy`, `model_not_loaded`), as `api.md` types it, `server_error` for any other 5xx (`decode_failed`) and `invalid_request_error` for a 4xx. `GET /health` is `200` once the model is loaded and `503` before, with no audio or text in the body. `x_sotto` carries `speculative: true` when the reply came from the cached decode of section 12.3.
 
 ## References
 

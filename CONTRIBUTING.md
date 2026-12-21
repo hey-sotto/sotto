@@ -12,6 +12,7 @@ development environment, the expected code style, and the pull request workflow.
 | --- | --- | --- |
 | `server/orchestrator/` | FastAPI brain, OpenAI-compatible API, chat/project store | Python 3.13+, uv, ruff, pytest |
 | `sidecar/` | iroh transport daemon and local socket protocol | Rust, cargo, rustfmt, clippy |
+| `server/stt/recognizer/` | Mac recognizer service (Parakeet via sherpa-onnx, loopback) | Python 3.13+, uv, ruff, pytest |
 | `server/tts/`, `server/stt/` | Kokoro TTS and whisper.cpp STT services | Docker, upstream projects |
 | `app/` | Android client | Kotlin, Gradle, ktlint, detekt |
 | `mac-app/` | macOS menu-bar supervisor | Swift, Xcode, swiftformat, swiftlint |
@@ -59,6 +60,9 @@ These are the same commands CI runs. Run the one matching what you changed.
 # server/orchestrator
 uv run ruff format --check . && uv run ruff check . && uv run pytest
 
+# server/stt/recognizer (the model-backed test skips without the model)
+cd server/stt/recognizer && uv sync --extra dev && uv run ruff format --check . && uv run ruff check . && uv run pytest
+
 # sidecar  (Rust)
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
@@ -98,7 +102,7 @@ Steps 1 to 5 and 8 are required green. Step 6 (relay fallback) runs only with
 ### Commit hooks
 
 The repository uses [pre-commit](https://pre-commit.com/) with the tracked
-`.pre-commit-config.yaml`. The ruff hooks are scoped to `server/`, the cargo hooks
+`.pre-commit-config.yaml`. The ruff hooks are scoped to `server/` (both Python projects), the cargo hooks
 to `sidecar/`, and the `license-headers` hook runs `scripts/license_headers.py
 --check` over every stamped language so a file missing its AGPL-3.0 header is caught
 before the commit rather than after CI. Do not bypass hooks with `--no-verify`. If a

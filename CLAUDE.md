@@ -32,6 +32,7 @@ file stays short; the detail lives there.
 | `server/orchestrator/` (Python brain) | [`server/orchestrator/CLAUDE.md`](server/orchestrator/CLAUDE.md) |
 | Model evaluation: `server/orchestrator/src/orchestrator/eval/`, `server/orchestrator/eval/`, `scripts/eval_*`, `scripts/prompt_notes_*`, `docs/evaluations*.html` | [`server/orchestrator/src/orchestrator/eval/CLAUDE.md`](server/orchestrator/src/orchestrator/eval/CLAUDE.md) |
 | `mac-app/` (SwiftUI app, packaging, release) | [`mac-app/CLAUDE.md`](mac-app/CLAUDE.md) |
+| `server/stt/` (Mac recognizer service, Parakeet via sherpa-onnx) | [`server/stt/CLAUDE.md`](server/stt/CLAUDE.md) |
 | `sidecar/` (Rust iroh transport) | [`sidecar/CLAUDE.md`](sidecar/CLAUDE.md) |
 | `deploy/` (mini ops, CI runners, sitrep, SearXNG) | [`deploy/CLAUDE.md`](deploy/CLAUDE.md) |
 
