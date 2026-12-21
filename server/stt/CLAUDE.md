@@ -76,7 +76,7 @@ section 4.4. Bind host is `127.0.0.1` and has no setting.
 - `opus.py`: libopus (BSD-3-Clause) through `ctypes`: `opus_decoder_create`, `opus_decode`,
   `opus_decoder_destroy`. One decoder per request, one packet at a time, 48 kHz mono int16.
   Packet length comes from the TOC byte, so the timeline needs no decode. Bounds: a packet
-  over 61 296 bytes or 120 ms is `OpusDecodeError` before libopus sees it, output is a fixed
+  over 61 200 bytes or 120 ms is `OpusDecodeError` before libopus sees it, output is a fixed
   5760-sample buffer, `close()` is idempotent and `__del__` calls it. No PCM leaves the
   process and no file is opened.
 - `utterance.py`: the pure core. Timeline in samples. A page's packets are placed from its
