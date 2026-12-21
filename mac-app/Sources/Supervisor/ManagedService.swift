@@ -10,8 +10,8 @@ import Foundation
 public enum ManagedService: String, CaseIterable, Sendable {
     /// The model engine (Gemma 4 via Ollama on Metal).
     case ollama
-    /// Native Parakeet speech-to-text on the Neural Engine.
-    case parakeet
+    /// The Mac recognizer: speech-to-text for audio a paired phone sends, opt-in.
+    case recognizer
     /// Kokoro streaming text-to-speech.
     case kokoro
     /// The FastAPI orchestrator (the brain and the contract).
@@ -23,7 +23,7 @@ public enum ManagedService: String, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .ollama: "Model engine (Ollama)"
-        case .parakeet: "Speech to text (Parakeet)"
+        case .recognizer: "Mac transcription"
         case .kokoro: "Text to speech (Kokoro)"
         case .orchestrator: "Orchestrator"
         case .sidecar: "Transport (sidecar)"
@@ -35,13 +35,13 @@ public enum ManagedService: String, CaseIterable, Sendable {
     /// On-device STT/TTS is canonical (#242), so the phone does speech locally and the
     /// Mac never has to transcribe or synthesize on the hot path. That makes the model
     /// engine, the orchestrator, and the transport sidecar the required fleet, and the
-    /// Mac speech services (Parakeet, Kokoro) optional: they only back the unused Mac
-    /// fused `/v1/voice/turn` fallback, are not launched by default, and their absence
-    /// is not an unhealthy state.
+    /// Mac speech services optional: the recognizer runs only after the owner enables Mac
+    /// transcription, Kokoro backs the unused Mac fused `/v1/voice/turn` fallback, neither is
+    /// launched by default, and their absence is not an unhealthy state.
     public var isRequired: Bool {
         switch self {
         case .ollama, .orchestrator, .sidecar: true
-        case .parakeet, .kokoro: false
+        case .recognizer, .kokoro: false
         }
     }
 

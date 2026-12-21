@@ -125,6 +125,32 @@ final class OrchestratorStagingTests: XCTestCase {
         XCTAssertTrue(result.output.contains("folder build"), "the output says which source it staged")
     }
 
+    func testTheRecognizerFolderIsStagedAndSignedUnderItsOwnName() throws {
+        let folder = root.appendingPathComponent("build/sotto-recognizer")
+        let internalDir = folder.appendingPathComponent("_internal")
+        try files.createDirectory(at: internalDir, withIntermediateDirectories: true)
+        let machOs = [
+            folder.appendingPathComponent("sotto-recognizer"),
+            internalDir.appendingPathComponent("libopus.0.dylib"),
+        ]
+        for url in machOs {
+            try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: url)
+        }
+        let log = root.appendingPathComponent("codesign.log")
+        let stub = try makeCodesignStub(log: log)
+        let contents = root.appendingPathComponent("sotto.app/Contents")
+        let result = try stage(
+            source: folder, contents: contents,
+            environment: ["SOTTO_STAGE_NAME": "sotto-recognizer", "SOTTO_TEST_CODESIGN": stub.path]
+        )
+        XCTAssertEqual(result.status, 0, result.output)
+        let staged = contents.appendingPathComponent("Resources/sotto-recognizer")
+        XCTAssertTrue(files.isExecutableFile(atPath: staged.appendingPathComponent("sotto-recognizer").path))
+        XCTAssertTrue(files.fileExists(atPath: staged.appendingPathComponent("_internal/libopus.0.dylib").path))
+        let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertTrue(lines.last?.hasSuffix("Resources/sotto-recognizer/sotto-recognizer") == true, "\(lines)")
+    }
+
     func testASingleBinaryOverrideKeepsTheMacOSLocation() throws {
         let binary = root.appendingPathComponent("prebuilt-orchestrator")
         try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: binary)

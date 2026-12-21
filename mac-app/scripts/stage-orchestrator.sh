@@ -22,6 +22,8 @@
 # Usage: stage-orchestrator.sh SOURCE CONTENTS_DIR ENTITLEMENTS_FILE
 # Environment:
 #   SOTTO_CODESIGN_IDENTITY  Identity to sign with (default: ad-hoc "-").
+#   SOTTO_STAGE_NAME         The folder and executable name (default sotto-orchestrator). The
+#                            recognizer is staged and signed the same way with sotto-recognizer.
 #   SOTTO_TEST_CODESIGN      Tests only: a codesign stand-in. The default is /usr/bin/codesign
 #                            and the ops workflow never sets it.
 #   SOTTO_TEST_TOOL_DIR      Tests only: a folder searched first for `file` and the other tools.
@@ -43,6 +45,14 @@ fi
 source_path="$1"
 contents_dir="$2"
 entitlements="$3"
+stage_name="${SOTTO_STAGE_NAME:-sotto-orchestrator}"
+case "$stage_name" in
+sotto-orchestrator | sotto-recognizer) ;;
+*)
+    echo "stage-orchestrator.sh: unknown SOTTO_STAGE_NAME: $stage_name" >&2
+    exit 2
+    ;;
+esac
 identity="${SOTTO_CODESIGN_IDENTITY:--}"
 codesign_bin="${SOTTO_TEST_CODESIGN:-/usr/bin/codesign}"
 
@@ -52,19 +62,19 @@ if [[ "$identity" != "-" ]]; then
 fi
 
 if [[ -d "$source_path" ]]; then
-    if [[ ! -x "$source_path/sotto-orchestrator" ]]; then
-        echo "stage-orchestrator.sh: $source_path has no executable sotto-orchestrator" >&2
+    if [[ ! -x "$source_path/$stage_name" ]]; then
+        echo "stage-orchestrator.sh: $source_path has no executable $stage_name" >&2
         exit 1
     fi
     echo "==> Staging the orchestrator (folder build) from $source_path"
-    dest="$contents_dir/Resources/sotto-orchestrator"
+    dest="$contents_dir/Resources/$stage_name"
     # SOURCE may already be the staged folder (the sign phase signs the unpacked app in place).
     if [[ "$source_path" != "$dest" ]]; then
         rm -rf "$dest"
         mkdir -p "$(dirname "$dest")"
         cp -R "$source_path" "$dest"
     fi
-    main="$dest/sotto-orchestrator"
+    main="$dest/$stage_name"
 
     # Every Mach-O under the folder, deepest path first. `file` is matched with [[ ]] (not a
     # pipe into grep -q) so pipefail cannot misread an early grep exit.

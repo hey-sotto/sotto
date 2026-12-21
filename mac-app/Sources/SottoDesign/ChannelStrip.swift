@@ -103,7 +103,7 @@ public struct ChannelStrip: View {
 #Preview {
     VStack(spacing: 0) {
         ChannelStrip(name: "Model engine (Ollama)", state: .running, onStart: {}, onStop: {}, onRestart: {})
-        ChannelStrip(name: "Speech to text (Parakeet)", state: .starting, onStart: {}, onStop: {}, onRestart: {})
+        ChannelStrip(name: "Mac transcription", state: .starting, onStart: {}, onStop: {}, onRestart: {})
         ChannelStrip(name: "Text to speech (Kokoro)", state: .stopped, onStart: {}, onStop: {}, onRestart: {})
     }
     .frame(width: 300)

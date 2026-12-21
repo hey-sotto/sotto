@@ -168,7 +168,7 @@ public struct SottoSettings: Sendable, Equatable {
     private static let bindablePorts = 1024 ... 65535
 
     /// Ports the appliance already spends on services with no knob of their own:
-    /// Parakeet on 8001 and Kokoro on 8880 (config-and-secrets.md section 11, and the
+    /// The recognizer on 8001 and Kokoro on 8880 (config-and-secrets.md section 11, and the
     /// orchestrator's own `SOTTO_TTS_HOST`). Handing one of these to a configurable
     /// service breaks whichever of the two loses the race to bind.
     private static let reservedPorts: Set<Int> = [8001, 8880]

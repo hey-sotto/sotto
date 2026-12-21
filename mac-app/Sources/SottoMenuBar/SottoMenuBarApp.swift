@@ -42,9 +42,20 @@ struct SottoMenuBarApp: App {
         service: SottoMenuBarApp.makeModelsService(),
         servedModels: SottoMenuBarApp.servedModels
     )
+    @StateObject private var transcription = MacTranscriptionModel(
+        preferences: SottoMenuBarApp.transcriptionPreferences,
+        installer: RecognizerModelInstaller(),
+        supervisor: AppRecognizerSupervisor(
+            supervisor: SottoMenuBarApp.supervisor,
+            configuration: { SottoMenuBarApp.settingsStore.load().serviceConfiguration }
+        )
+    )
     @StateObject private var settings = SettingsModel(
         store: SottoMenuBarApp.settingsStore,
-        applier: AppSettingsApplier(supervisor: SottoMenuBarApp.supervisor),
+        applier: AppSettingsApplier(
+            supervisor: SottoMenuBarApp.supervisor,
+            macTranscription: { SottoMenuBarApp.transcriptionPreferences.isEnabled }
+        ),
         tools: SottoMenuBarApp.makeToolPolicyService(),
         searxng: NativeSearxngProbe()
     )
@@ -73,6 +84,9 @@ struct SottoMenuBarApp: App {
     /// Where the operator's settings live. One instance, so the launch configuration the
     /// supervisor starts with and the values Settings edits are the same values.
     private static let settingsStore = UserDefaultsSettingsStore()
+
+    /// The owner's Mac transcription choices, shared by the switch and the settings applier.
+    private static let transcriptionPreferences = UserDefaultsMacTranscriptionPreferences()
 
     /// The one feed of served models: Chats reports each reply's model and Models shows
     /// it as the model in use, so the two surfaces never disagree.
@@ -124,6 +138,7 @@ struct SottoMenuBarApp: App {
                 projects: projects,
                 memories: memories,
                 models: models,
+                transcription: transcription,
                 logs: logs,
                 settings: settings,
                 updates: updates,
@@ -143,6 +158,7 @@ struct SottoMenuBarApp: App {
                 .task { await updates.runAutomaticChecks() }
                 // Before any service starts, so the first plist write keeps a found URL.
                 .task { await settings.detectSearxng() }
+                .task { await transcription.resume() }
         }
         .menuBarExtraStyle(.window)
 
@@ -253,6 +269,7 @@ struct WorkspaceContent: View {
     @ObservedObject var projects: ProjectsModel
     @ObservedObject var memories: MemoriesModel
     @ObservedObject var models: ModelsModel
+    @ObservedObject var transcription: MacTranscriptionModel
     @ObservedObject var logs: ServiceLogsModel
     @ObservedObject var settings: SettingsModel
     @ObservedObject var updates: UpdatesModel
@@ -277,6 +294,7 @@ struct WorkspaceContent: View {
             projects: projects,
             memories: memories,
             models: models,
+            transcription: transcription,
             logs: logs,
             settings: settings,
             updates: updates,

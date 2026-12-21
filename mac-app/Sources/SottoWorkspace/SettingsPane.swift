@@ -9,7 +9,7 @@ import SwiftUI
 /// The Settings section of the workspace: everything about how this Mac runs the
 /// appliance, in one scrolling column.
 ///
-/// Six groups, in the order they matter to somebody who just installed this: how sotto
+/// Seven groups, in the order they matter to somebody who just installed this: how sotto
 /// starts, where the services listen, which model answers, which tools the phone may
 /// run, how the link falls back, and how a newer sotto arrives. Ports, models, and the relay are saved together
 /// (they only reach a service when it next starts); a tool toggle is written through on
@@ -46,6 +46,7 @@ public struct SettingsPane: View {
                     toolsGroup
                     relayGroup
                     updatesGroup
+                    licensesGroup
                 }
                 .padding(24)
                 .frame(maxWidth: 640, alignment: .leading)
@@ -175,6 +176,12 @@ public struct SettingsPane: View {
             group("Updates", "How this Mac gets a newer sotto. Nothing installs itself.") {
                 UpdatesSection(model: updates)
             }
+        }
+    }
+
+    private var licensesGroup: some View {
+        group("Licenses", "Open source components that Mac transcription uses, and their notices.") {
+            LicensesSection()
         }
     }
 

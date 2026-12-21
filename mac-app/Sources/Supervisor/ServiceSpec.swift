@@ -71,7 +71,7 @@ public extension ServiceSpec {
     /// The default spec for a service in the native macOS posture.
     ///
     /// Ports and hosts follow `docs/specs/config-and-secrets.md` (the native column):
-    /// Ollama on `127.0.0.1:11434`, the orchestrator on `127.0.0.1:8000`, Parakeet on
+    /// Ollama on `127.0.0.1:11434`, the orchestrator on `127.0.0.1:8000`, the recognizer on
     /// `127.0.0.1:8001`, Kokoro on `127.0.0.1:8880`. Each carries a real readiness check
     /// rather than bare liveness:
     ///
@@ -81,7 +81,7 @@ public extension ServiceSpec {
     ///   not `/health/ready`: that one calls the model backend, so a down Ollama would
     ///   make the orchestrator read unhealthy and the supervisor would restart the wrong
     ///   service, repeatedly.
-    /// - Both recognizers and Kokoro answer `GET /health` (server/stt/README.md,
+    /// - The recognizer and Kokoro answer `GET /health` (server/stt/README.md,
     ///   docs/specs/testing.md section on the packaged golden path).
     /// - The sidecar has no HTTP surface, so its check is the control-socket `status`
     ///   call (transport.md section 2.6), which reports whether the iroh endpoint bound.
@@ -124,7 +124,7 @@ public extension ServiceSpec {
     ) -> ServiceSpec {
         switch service {
         case .ollama: ollama(configuration)
-        case .parakeet: parakeet
+        case .recognizer: recognizer
         case .kokoro: kokoro
         case .orchestrator: orchestrator(configuration, bundle: bundle)
         case .sidecar: sidecar(configuration)
@@ -183,11 +183,18 @@ public extension ServiceSpec {
         )
     }
 
-    /// Native Parakeet, ready once its recognizer answers `GET /health`.
-    private static var parakeet: ServiceSpec {
+    /// The Mac recognizer, ready once `GET /health` answers (it is 503 until the model loads).
+    ///
+    /// Loopback only: the service has no bind-host setting. The model folder is the only
+    /// configuration the app passes, so no model name is written here.
+    private static var recognizer: ServiceSpec {
         ServiceSpec(
-            service: .parakeet,
-            executable: "sotto-parakeet",
+            service: .recognizer,
+            executable: "sotto-recognizer",
+            environment: [
+                "SOTTO_RECOGNIZER_MODEL_DIR": RecognizerModel.installDirectory.path,
+                "SOTTO_RECOGNIZER_PORT": "8001",
+            ],
             readiness: .http(URL(string: "http://127.0.0.1:8001/health")!),
             readinessTimeout: 180
         )
@@ -309,10 +316,23 @@ public extension ServiceSpec {
     /// - Parameter configuration: The operator-edited ports and relay.
     /// - Returns: One spec per required service.
     static func defaults(configuration: ServiceConfiguration) -> [ServiceSpec] {
-        ManagedService.requiredServices.map { ServiceSpec.default(for: $0, configuration: configuration) }
+        defaults(configuration: configuration, macTranscription: false)
     }
 
-    /// Specs for the opt-in Mac speech services (Parakeet, Kokoro), in menu order.
+    /// The default fleet, plus the Mac recognizer when the owner has turned Mac transcription on.
+    ///
+    /// - Parameters:
+    ///   - configuration: The operator-edited ports and relay.
+    ///   - macTranscription: Whether the opt-in recognizer joins the fleet (last in menu order).
+    /// - Returns: One spec per required service, then the recognizer if on.
+    static func defaults(configuration: ServiceConfiguration, macTranscription: Bool) -> [ServiceSpec] {
+        let required = ManagedService.requiredServices.map {
+            ServiceSpec.default(for: $0, configuration: configuration)
+        }
+        return macTranscription ? required + [ServiceSpec.default(for: .recognizer)] : required
+    }
+
+    /// Specs for the opt-in Mac speech services (the recognizer, Kokoro), in menu order.
     ///
     /// These back only the optional, unused Mac fused `/v1/voice/turn` fallback. An
     /// operator can add them to a supervisor to run them, but they are never in the

@@ -17,9 +17,9 @@ enum ServiceGuide {
         case "ollama":
             "Runs the language model (Gemma 4) behind every reply. "
                 + "Needed for any conversation, whether you type or talk."
-        case "parakeet":
-            "Turns your speech into text. "
-                + "Needed only when you talk to sotto by voice, not for typing."
+        case "recognizer":
+            "Turns audio from your paired phone into text on this Mac, held in memory only. "
+                + "Off until you turn on Mac transcription in Models."
         case "kokoro":
             "Speaks sotto's replies out loud. "
                 + "Needed only when you want answers read back to you."
