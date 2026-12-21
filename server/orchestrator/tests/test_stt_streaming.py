@@ -512,3 +512,57 @@ async def test_the_health_probe_sends_no_audio_and_logs_no_text(
 
     assert fake.content_types == []
     assert "ZEBRAFINCH" not in caplog.text
+
+
+async def test_streamed_uplink_leaks_no_query_value_through_any_logger(
+    recognizer_factory: Callable[..., FakeRecognizer],
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """A distinctive ``model`` and ``language`` never reach a log line or the console.
+
+    The STT client sends its parameters in the query string, and httpx logs the request
+    URL. With every library logger forced to DEBUG and a handler on the root logger, no
+    captured record, stdout or stderr line may carry either value.
+    """
+    fake = recognizer_factory()
+    marker = "queryleak-9c41e2"
+    names = ("", "httpx", "httpcore", "uvicorn", "orchestrator")
+    saved = {n: (logging.getLogger(n).level, logging.getLogger(n).propagate) for n in names}
+    records: list[logging.LogRecord] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = Capture(logging.DEBUG)
+    logging.getLogger().addHandler(handler)
+    for n in names:
+        logging.getLogger(n).setLevel(logging.DEBUG)
+        if n:
+            logging.getLogger(n).propagate = True
+
+    async def body() -> AsyncIterator[bytes]:
+        yield b"OggS" + _AUDIO_MARK
+
+    try:
+        client = ParakeetSttClient(fake.url, model="parakeet-tdt-0.6b-v2")
+        try:
+            await client.transcribe_stream(
+                body(), content_type=_OPUS, model=f"model-{marker}", language=f"lang-{marker}"
+            )
+        finally:
+            await client.aclose()
+    finally:
+        logging.getLogger().removeHandler(handler)
+        for n, (level, propagate) in saved.items():
+            logging.getLogger(n).setLevel(level)
+            logging.getLogger(n).propagate = propagate
+
+    # The request really carried the values, so the absence below proves something.
+    assert fake.queries[0]["language"] == f"lang-{marker}"
+    upstream = [r for r in records if r.name.startswith(("httpx", "httpcore"))]
+    assert upstream, "no httpx or httpcore record was captured; the check proves nothing"
+    lines = [r.getMessage() for r in records]
+    assert not [line for line in lines if marker in line]
+    out = capfd.readouterr()
+    assert marker not in out.out + out.err

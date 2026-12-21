@@ -28,8 +28,9 @@ uv sync --extra dev
 
 ```bash
 uv run sotto-orchestrator
-# or, with autoreload during development:
-uv run uvicorn orchestrator.main:app --reload
+# or, with autoreload during development (keep --no-access-log: the access line
+# carries the query string):
+uv run uvicorn orchestrator.main:app --reload --no-access-log
 ```
 
 The service listens on `http://127.0.0.1:8000`. Interactive API docs are

@@ -20,6 +20,7 @@ hardware-backed, self-hosted concern.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import AsyncIterator
 from types import TracebackType
@@ -34,6 +35,27 @@ from orchestrator.stt.types import (
     Transcript,
     TranscriptSegment,
 )
+
+
+class _StripQueryFilter(logging.Filter):
+    """Drop the query string from any URL httpx puts in its request log line.
+
+    The client sends ``model`` and ``language`` in the query (audio.md 5.1), and httpx
+    logs the full URL at INFO. The values are client-supplied, so the log keeps the path only.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                a.copy_with(query=None, fragment=None) if isinstance(a, httpx.URL) else a
+                for a in record.args
+            )
+        return True
+
+
+# Added once at import: the filter is idempotent and applies to every httpx client in the process.
+if not any(isinstance(f, _StripQueryFilter) for f in logging.getLogger("httpx").filters):
+    logging.getLogger("httpx").addFilter(_StripQueryFilter())
 
 _TRANSCRIBE_PATH = "/v1/audio/transcriptions"
 _HEALTH_PATH = "/health"
