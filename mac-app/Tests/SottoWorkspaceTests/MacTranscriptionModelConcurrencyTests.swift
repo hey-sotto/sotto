@@ -216,4 +216,45 @@ final class MacTranscriptionModelConcurrencyTests: MacTranscriptionTestCase {
         XCTAssertEqual(model.phase, .off)
         XCTAssertEqual(supervising.events, ["start", "stop"], "stopped after the start, then removed")
     }
+
+    /// (g) A resume() queued before the notice shows must not overwrite it: the body re-checks the
+    /// phase when it runs. The tasks run in order on the main actor, so the notice shows after the
+    /// resume is queued and before the consumer starts it.
+    func testResumeQueuedBeforeTheNoticeShowsLeavesTheNoticeAlone() async {
+        let (model, _, _, supervising) = make(enabled: true, installed: true)
+        let resuming = Task { await model.resume() }
+        let requesting = Task { await model.requestEnable() }
+        await resuming.value
+        await requesting.value
+        XCTAssertEqual(model.phase, .confirming, "the notice stays showing")
+        XCTAssertEqual(supervising.events, [], "the queued resume did not start the recognizer")
+    }
+
+    /// (h) Two retries in the same turn after a failed install make one install attempt: the
+    /// second is refused at once because the first already moved the phase off .failed.
+    func testTwoRetriesInTheSameTurnAfterAFailedInstallInstallOnce() async {
+        let (model, _, installer, _) = make(acknowledged: true, failure: .offline)
+        await model.requestEnable()
+        XCTAssertEqual(installer.installCalls, 1)
+        guard case .failed = model.phase else { return XCTFail("expected a failed phase") }
+
+        let first = Task { await model.retry() }
+        let second = Task { await model.retry() }
+        await first.value
+        await second.value
+        XCTAssertEqual(installer.installCalls, 2, "one retry, not two")
+    }
+
+    /// (i) Two confirms in the same turn enqueue one enable.
+    func testTwoConfirmsInTheSameTurnInstallOnce() async {
+        let (model, _, installer, _) = make(failure: .offline)
+        await model.requestEnable()
+        XCTAssertEqual(model.phase, .confirming)
+
+        let first = Task { await model.confirmEnable() }
+        let second = Task { await model.confirmEnable() }
+        await first.value
+        await second.value
+        XCTAssertEqual(installer.installCalls, 1)
+    }
 }

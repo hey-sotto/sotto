@@ -214,10 +214,17 @@ public final class MacTranscriptionModel: ObservableObject {
             preferences.isEnabled = false
             return
         }
-        await enqueue { await self.runStart() }
+        await enqueue {
+            // The phase may have moved (the notice showing, an enable) while this waited its turn.
+            guard self.pendingDisables == 0, self.phase == .off else { return }
+            await self.runStart()
+        }
     }
 
+    /// Moves the phase to a non-idle value before returning, so a second toggle click, confirm or
+    /// retry in the same turn is refused by its phase guard instead of queuing a second enable.
     private func enqueueEnable() async {
+        phase = installer.isInstalled ? .starting : .installing(.downloading(nil))
         await enqueue { await self.runEnable() }
     }
 
@@ -250,10 +257,6 @@ public final class MacTranscriptionModel: ObservableObject {
     private func runEnable() async {
         // A disable queued ahead of this enable (or arriving during it) owns the model now.
         guard pendingDisables == 0 else { return }
-        switch phase {
-        case .active, .starting: return
-        default: break
-        }
         if !installer.isInstalled {
             phase = .installing(.downloading(nil))
             installToken += 1
@@ -287,13 +290,9 @@ public final class MacTranscriptionModel: ObservableObject {
     }
 
     /// Starts the recognizer, holding `.starting` until it is up. Skips a start that a disable
-    /// arriving during it has taken over.
+    /// arriving during it has taken over. Callers have already checked the phase allows a start.
     private func runStart() async {
         guard pendingDisables == 0 else { return }
-        switch phase {
-        case .active, .starting: return
-        default: break
-        }
         phase = .starting
         await supervisor.startRecognizer()
         guard pendingDisables == 0 else { return }
