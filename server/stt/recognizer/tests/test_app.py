@@ -7,6 +7,7 @@ import threading
 import httpx
 import numpy as np
 
+from recognizer.app import create_app
 from recognizer.config import Settings
 
 from .conftest import HEAD, OGG, SPEECH, URL, FakeEngine, chunks, ogg_utterance, timed
@@ -322,3 +323,24 @@ async def test_error_types_follow_the_orchestrator_table(settings):
         bad = await c.post(URL + "?response_format=xml", content=b"", headers=OGG)
     assert r.status_code == 503 and r.json()["error"]["type"] == "service_unavailable"
     assert bad.status_code == 400 and bad.json()["error"]["type"] == "invalid_request_error"
+
+
+async def test_health_and_opus_requests_are_503_when_libopus_is_missing(monkeypatch, engine):
+    from recognizer import opus
+
+    monkeypatch.setenv("SOTTO_RECOGNIZER_LIBOPUS", "/nonexistent/libopus.dylib")
+    opus.get_libopus.cache_clear()
+    try:
+        app = create_app(Settings(), engine)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://recognizer") as c:
+            h = await c.get("/health")
+            assert h.status_code == 503
+            assert h.json() == {"status": "libopus_unavailable", "model_loaded": True}
+            r = await c.post(URL, content=chunks(ogg_utterance()), headers=OGG)
+            assert r.status_code == 503
+            assert r.json()["error"]["code"] == "libopus_unavailable"
+            assert engine.calls == []
+    finally:
+        monkeypatch.undo()
+        opus.get_libopus.cache_clear()
