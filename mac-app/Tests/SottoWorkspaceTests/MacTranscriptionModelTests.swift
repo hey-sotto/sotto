@@ -22,10 +22,11 @@ final class MacTranscriptionModelTests: XCTestCase {
         acknowledged: Bool = false,
         installed: Bool = false,
         failure: RecognizerInstallError? = nil,
-        blocking: Bool = false
+        blocking: Bool = false,
+        gated: Bool = false
     ) -> Rig {
         let preferences = FakePreferences(isEnabled: enabled, noticeAcknowledged: acknowledged)
-        let installer = FakeInstaller(installed: installed, failure: failure, blocking: blocking)
+        let installer = FakeInstaller(installed: installed, failure: failure, blocking: blocking, gated: gated)
         let supervising = FakeSupervising()
         let model = MacTranscriptionModel(preferences: preferences, installer: installer, supervisor: supervising)
         installer.model = model
@@ -130,6 +131,41 @@ final class MacTranscriptionModelTests: XCTestCase {
         XCTAssertEqual(supervising.events, [])
     }
 
+    func testCancelShowsStoppingUntilTheInstallActuallyReturns() async {
+        let (model, _, installer, _) = make(acknowledged: true, gated: true)
+        let enabling = Task { await model.requestEnable() }
+        await waitUntil { installer.started }
+        model.cancelInstall()
+        XCTAssertEqual(model.phase, .stopping)
+        XCTAssertFalse(model.isOn)
+        installer.release()
+        await enabling.value
+        XCTAssertEqual(model.phase, .off)
+    }
+
+    func testEnablingAgainWhileACancelledInstallUnwindsStartsNoSecondInstall() async {
+        let (model, _, installer, supervising) = make(acknowledged: true, gated: true)
+        let first = Task { await model.requestEnable() }
+        await waitUntil { installer.started }
+        let disabling = Task { await model.disable() }
+        await waitUntil { model.phase == .stopping }
+        XCTAssertEqual(model.phase, .stopping)
+
+        await model.requestEnable()
+        XCTAssertEqual(installer.installCalls, 1, "the first install still holds the partial file")
+        XCTAssertEqual(model.phase, .stopping)
+
+        installer.release()
+        await first.value
+        await disabling.value
+        XCTAssertEqual(model.phase, .off)
+        XCTAssertEqual(supervising.events, ["stop"])
+
+        await model.requestEnable()
+        XCTAssertEqual(installer.installCalls, 2)
+        XCTAssertEqual(model.phase, .active)
+    }
+
     func testNewFailuresReadInPlainWords() async {
         let (space, _, _, _) = make(acknowledged: true, failure: .insufficientSpace)
         await space.requestEnable()
@@ -197,13 +233,21 @@ final class FakeInstaller: RecognizerInstalling, @unchecked Sendable {
     @MainActor weak var model: MacTranscriptionModel?
     /// Waits for cancellation instead of finishing.
     let blocking: Bool
+    /// Keeps running through a cancel until `release()`, then throws, like a blocking extraction.
+    let gated: Bool
     private(set) var started = false
     private(set) var cancelled = false
+    private var released = false
 
-    init(installed: Bool, failure: RecognizerInstallError?, blocking: Bool = false) {
+    init(installed: Bool, failure: RecognizerInstallError?, blocking: Bool = false, gated: Bool = false) {
         self.installed = installed
         self.failure = failure
         self.blocking = blocking
+        self.gated = gated
+    }
+
+    func release() {
+        released = true
     }
 
     var isInstalled: Bool {
@@ -213,6 +257,12 @@ final class FakeInstaller: RecognizerInstalling, @unchecked Sendable {
     func install(progress: @Sendable (RecognizerInstallProgress) -> Void) async throws {
         installCalls += 1
         started = true
+        if gated, installCalls == 1 {
+            while !released {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            try Task.checkCancellation()
+        }
         if blocking {
             do {
                 try await Task.sleep(nanoseconds: 3_000_000_000)

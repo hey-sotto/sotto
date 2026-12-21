@@ -67,6 +67,9 @@ public final class MacTranscriptionModel: ObservableObject {
         /// The first-run notice is showing, waiting for the owner.
         case confirming
         case installing(RecognizerInstallProgress)
+        /// A cancel was asked for and the install has not returned yet (a running unpack stops
+        /// at its next step). Nothing can be turned on until it has.
+        case stopping
         case active
         /// The install did not finish. The text says why in plain words.
         case failed(String)
@@ -84,6 +87,8 @@ public final class MacTranscriptionModel: ObservableObject {
     private let installer: RecognizerInstalling
     private let supervisor: RecognizerSupervising
     private var installTask: Task<Void, Error>?
+    /// Names the install `installTask` holds, so a finished call never clears a newer one's handle.
+    private var installID = 0
 
     /// Creates the model.
     public init(
@@ -100,12 +105,13 @@ public final class MacTranscriptionModel: ObservableObject {
     public var isOn: Bool {
         switch phase {
         case .active, .installing: true
-        case .off, .confirming, .failed: false
+        case .off, .confirming, .failed, .stopping: false
         }
     }
 
     /// The owner flipped the switch on. Shows the notice first, once.
     public func requestEnable() async {
+        guard phase != .stopping else { return }
         if preferences.noticeAcknowledged {
             await enable()
         } else {
@@ -129,14 +135,25 @@ public final class MacTranscriptionModel: ObservableObject {
         await enable()
     }
 
-    /// Stops a running download. The partial file stays, so the next enable resumes.
+    /// Stops a running install. The partial file stays, so the next enable resumes. The phase
+    /// reads `.stopping` until the install has returned.
     public func cancelInstall() {
-        installTask?.cancel()
+        guard let task = installTask, case .installing = phase else { return }
+        phase = .stopping
+        task.cancel()
     }
 
-    /// Turns it off. The service stops; the model stays. A running install is cancelled.
+    /// Turns it off. The service stops; the model stays. A running install is cancelled, and this
+    /// waits for it to return (the phase reads `.stopping`) so a later enable never shares its
+    /// partial file.
     public func disable() async {
-        installTask?.cancel()
+        if let task = installTask {
+            let id = installID
+            phase = .stopping
+            task.cancel()
+            _ = await task.result
+            clearInstall(id)
+        }
         preferences.isEnabled = false
         await supervisor.stopRecognizer()
         phase = .off
@@ -159,7 +176,15 @@ public final class MacTranscriptionModel: ObservableObject {
         phase = .active
     }
 
+    private func clearInstall(_ id: Int) {
+        if installID == id {
+            installTask = nil
+        }
+    }
+
     private func enable() async {
+        // One install at a time: a cancelled one may still be unwinding and holds the partial file.
+        guard installTask == nil, phase != .stopping else { return }
         if !installer.isInstalled {
             phase = .installing(.downloading(nil))
             let task = Task { [installer] in
@@ -170,8 +195,10 @@ public final class MacTranscriptionModel: ObservableObject {
                     }
                 }
             }
+            installID += 1
+            let id = installID
             installTask = task
-            defer { installTask = nil }
+            defer { clearInstall(id) }
             do {
                 try await task.value
                 if task.isCancelled {

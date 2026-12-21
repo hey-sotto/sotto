@@ -19,11 +19,20 @@ public enum RecognizerModel {
     )!
     /// SHA-256 of the archive. It matches the digest GitHub publishes for the asset.
     public static let sha256 = "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714"
-    /// The archive's known size in bytes (about 482 MB). The install needs room for about twice
-    /// this plus `freeSpaceMargin`, and aborts a download that runs past `maxArchiveBytes`.
-    public static let archiveBytes: Int64 = 482_000_000
+    /// The archive's exact size in bytes: the `Content-Length` of the pinned release asset, which
+    /// is also the `size` GitHub lists for it. The install needs room for about twice this plus
+    /// `freeSpaceMargin`, and aborts a download that runs past `maxArchiveBytes`.
+    public static let archiveBytes: Int64 = 482_440_461
     /// How far a download may run past `archiveBytes` before it is cut off, as a divisor (5%).
     public static let archiveToleranceDivisor: Int64 = 20
+    /// The most a download of the pinned archive may write: its size plus the tolerance.
+    public static let maxArchiveBytes: Int64 = cap(for: archiveBytes)
+
+    /// The download cap for an archive of `archiveBytes`: the size plus the tolerance.
+    public static func cap(for archiveBytes: Int64) -> Int64 {
+        archiveBytes + archiveBytes / archiveToleranceDivisor
+    }
+
     /// Free space kept beyond the archive and its unpacked copy.
     public static let freeSpaceMargin: Int64 = 200_000_000
     /// The files the service needs inside the model directory.

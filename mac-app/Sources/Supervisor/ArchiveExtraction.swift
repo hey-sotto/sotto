@@ -22,13 +22,19 @@ struct ArchiveEntry: Equatable {
     }
 }
 
-/// Refuses archive entries that could land outside the staging folder: an absolute path, a `..`
-/// component, or a link whose target resolves outside it.
+/// Refuses archive entries that could land outside the staging folder.
 ///
-/// This is defense in depth. The pinned SHA-256 is the trust anchor: the archive was already
-/// proven to be the known upstream file before this runs, and `tar` has its own secure defaults.
+/// The rule is strict so it needs no path resolution: an absolute path or a `..` component is
+/// refused anywhere, a symlink whose target is absolute or has a `..` component is refused, and
+/// no entry may pass through a symlink of the archive (so a chain of links cannot be walked out
+/// of staging). The model archive holds plain files, and the pinned SHA-256 fixes its content, so
+/// an archive that needs more is not the pinned one.
+///
+/// This is defense in depth. The hash is the trust anchor: the archive was already proven to be
+/// the known upstream file before this runs, and `tar` has its own secure defaults.
 enum ArchiveEntryGuard {
     static func validate(_ entries: [ArchiveEntry]) throws {
+        var symlinks: [[String]] = []
         for entry in entries {
             guard !entry.path.hasPrefix("/"), !components(entry.path).contains("..") else {
                 throw RecognizerInstallError.extractFailed
@@ -36,11 +42,20 @@ enum ArchiveEntryGuard {
             switch entry.link {
             case nil:
                 break
-            case let .symbolic(target):
-                let parent = components(entry.path).dropLast()
-                try requireInside(target, relativeTo: Array(parent))
-            case let .hard(target):
-                try requireInside(target, relativeTo: [])
+            case let .symbolic(target), let .hard(target):
+                guard !target.hasPrefix("/"), !components(target).contains("..") else {
+                    throw RecognizerInstallError.extractFailed
+                }
+                if case .symbolic = entry.link {
+                    symlinks.append(components(entry.path))
+                }
+            }
+        }
+        // Checked against every symlink, whatever the order, so no entry can sit behind one.
+        for entry in entries {
+            let parts = components(entry.path)
+            for link in symlinks where parts.count > link.count && Array(parts.prefix(link.count)) == link {
+                throw RecognizerInstallError.extractFailed
             }
         }
     }
@@ -80,48 +95,91 @@ enum ArchiveEntryGuard {
     private static func components(_ path: String) -> [String] {
         path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
     }
-
-    /// Walks `target` from `base` and fails if it ever steps above the archive root.
-    private static func requireInside(_ target: String, relativeTo base: [String]) throws {
-        guard !target.hasPrefix("/") else { throw RecognizerInstallError.extractFailed }
-        var depth = base.count
-        for part in components(target) {
-            if part == ".." {
-                depth -= 1
-            } else if part != "." {
-                depth += 1
-            }
-            if depth < 0 {
-                throw RecognizerInstallError.extractFailed
-            }
-        }
-    }
 }
 
 /// Unpacks with the system `tar`, which reads bzip2. It lists the entries first and refuses a
-/// hostile one (see `ArchiveEntryGuard`) before anything is written.
+/// hostile one (see `ArchiveEntryGuard`) before anything is written. Cancelling the task
+/// terminates the running `tar`, so a cancel does not wait for the unpack to finish.
 public struct TarArchiveExtractor: ArchiveExtracting {
-    /// Creates the extractor.
-    public init() {}
+    private let executable: URL
 
-    public func extract(archive: URL, into directory: URL) throws {
-        let listing = try run(["-tvjf", archive.path], capture: true)
-        try ArchiveEntryGuard.validate(ArchiveEntryGuard.parse(verboseListing: listing))
-        _ = try run(["-xjf", archive.path, "-C", directory.path], capture: false)
+    /// Creates the extractor.
+    ///
+    /// - Parameter executable: The `tar` to run. Defaults to the system one.
+    public init(executable: URL = URL(fileURLWithPath: "/usr/bin/tar")) {
+        self.executable = executable
     }
 
-    private func run(_ arguments: [String], capture: Bool) throws -> String {
+    public func extract(archive: URL, into directory: URL) async throws {
+        let listing = try await run(["-tvjf", archive.path], capture: true)
+        try ArchiveEntryGuard.validate(ArchiveEntryGuard.parse(verboseListing: listing))
+        _ = try await run(["-xjf", archive.path, "-C", directory.path], capture: false)
+    }
+
+    private func run(_ arguments: [String], capture: Bool) async throws -> String {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.executableURL = executable
         process.arguments = arguments
         let pipe = Pipe()
         process.standardOutput = capture ? pipe : FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        let running = RunningProcess(process)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                // The wait blocks, so it runs off the cooperative pool.
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        try running.start()
+                        // Read before waiting: a large listing would fill the pipe and stall the child.
+                        let data = capture ? pipe.fileHandleForReading.readDataToEndOfFile() : Data()
+                        process.waitUntilExit()
+                        if running.wasCancelled {
+                            throw CancellationError()
+                        }
+                        guard process.terminationStatus == 0 else { throw RecognizerInstallError.extractFailed }
+                        continuation.resume(returning: String(bytes: data, encoding: .utf8) ?? "")
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            running.cancel()
+        }
+    }
+}
+
+/// A `Process` that can be cancelled from another thread, before or after it starts.
+private final class RunningProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private let process: Process
+    private var cancelled = false
+
+    init(_ process: Process) {
+        self.process = process
+    }
+
+    var wasCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func start() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if cancelled {
+            throw CancellationError()
+        }
         try process.run()
-        // Read before waiting: a large listing would fill the pipe and stall the child.
-        let data = capture ? pipe.fileHandleForReading.readDataToEndOfFile() : Data()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw RecognizerInstallError.extractFailed }
-        return String(bytes: data, encoding: .utf8) ?? ""
+    }
+
+    func cancel() {
+        lock.lock()
+        defer { lock.unlock() }
+        cancelled = true
+        if process.isRunning {
+            process.terminate()
+        }
     }
 }

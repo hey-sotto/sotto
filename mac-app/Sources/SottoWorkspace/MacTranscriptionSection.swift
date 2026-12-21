@@ -39,10 +39,10 @@ struct MacTranscriptionSection: View {
     }
 
     private var isBusy: Bool {
-        if case .installing = model.phase {
-            return true
+        switch model.phase {
+        case .installing, .stopping: true
+        default: false
         }
-        return false
     }
 
     private var switchBinding: Binding<Bool> {
@@ -59,6 +59,7 @@ struct MacTranscriptionSection: View {
         case .off: "Off. Your phone transcribes on its own."
         case .confirming: model.notice
         case let .installing(step): Self.words(for: step)
+        case .stopping: "Stopping. Finishing the current step."
         case .active: "On. Audio from your paired phone is transcribed on this Mac."
         case let .failed(message): message
         }
@@ -72,7 +73,12 @@ struct MacTranscriptionSection: View {
     }
 
     @ViewBuilder private var progress: some View {
-        if case let .installing(step) = model.phase {
+        if case .stopping = model.phase {
+            ProgressView()
+                .progressViewStyle(.linear)
+                .tint(SottoColor.amber)
+                .accessibilityLabel("Stopping the speech model install")
+        } else if case let .installing(step) = model.phase {
             if case let .downloading(fraction) = step, let fraction {
                 ProgressView(value: fraction, total: 1)
                     .progressViewStyle(.linear)

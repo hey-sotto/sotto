@@ -57,6 +57,14 @@ final class RecognizerModelInstallerTests: XCTestCase {
         )
     }
 
+    func testThePinnedSizeIsTheExactUpstreamLengthAndTheCapIsDerivedFromIt() {
+        // Content-Length of the pinned release asset, also the GitHub asset `size`.
+        XCTAssertEqual(RecognizerModel.archiveBytes, 482_440_461)
+        XCTAssertEqual(RecognizerModel.cap(for: 1000), 1050)
+        XCTAssertEqual(RecognizerModel.maxArchiveBytes, RecognizerModel.cap(for: RecognizerModel.archiveBytes))
+        XCTAssertEqual(RecognizerModel.maxArchiveBytes, 482_440_461 + 482_440_461 / 20)
+    }
+
     func testGoodHashExtractsAndInstalls() async throws {
         let downloader = FakeDownloader(payload: payload)
         let extractor = FakeExtractor()
@@ -291,6 +299,27 @@ extension RecognizerModelInstallerTests {
         XCTAssertTrue(files.fileExists(atPath: part.path), "the partial stays so the next enable resumes")
     }
 
+    func testCancelDuringExtractionKeepsThePartAndRemovesStaging() async throws {
+        let extractor = FakeExtractor(blocksUntilCancelled: true)
+        let subject = installer(downloader: FakeDownloader(payload: payload), extractor: extractor)
+        let task = Task { try await subject.install { _ in } }
+        for _ in 0 ..< 500 where !extractor.started {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(extractor.started)
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertFalse(subject.isInstalled)
+        XCTAssertEqual(
+            try files.contentsOfDirectory(atPath: support.path),
+            ["\(RecognizerModel.archiveName).part"],
+            "the partial stays so the next enable resumes, and no staging folder is left"
+        )
+    }
+
     func testCancelDuringVerifyNeverExtracts() async throws {
         let extractor = FakeExtractor()
         let subject = installer(downloader: FakeDownloader(payload: payload), extractor: extractor)
@@ -307,75 +336,5 @@ extension RecognizerModelInstallerTests {
         } catch is CancellationError {}
         XCTAssertEqual(extractor.calls, 0)
         XCTAssertFalse(subject.isInstalled)
-    }
-}
-
-/// Writes `payload` from the resume offset on, or throws `failure`.
-final class FakeDownloader: ModelDownloading, @unchecked Sendable {
-    let payload: Data
-    let failure: Error?
-    /// Thrown instead of downloading when the request is a ranged one (offset above zero),
-    /// the way a server answers 416.
-    let rangeFailure: Error?
-    /// Cancels the running task after the first progress call, as the owner's Cancel does.
-    let cancelAfterFirstProgress: Bool
-    private(set) var resumeOffsets: [Int64] = []
-
-    init(payload: Data, failure: Error? = nil, rangeFailure: Error? = nil, cancelAfterFirstProgress: Bool = false) {
-        self.payload = payload
-        self.failure = failure
-        self.rangeFailure = rangeFailure
-        self.cancelAfterFirstProgress = cancelAfterFirstProgress
-    }
-
-    func download(
-        from _: URL,
-        to partial: URL,
-        resumeFrom offset: Int64,
-        progress: @Sendable (Int64, Int64?) throws -> Void
-    ) async throws {
-        resumeOffsets.append(offset)
-        if let failure {
-            throw failure
-        }
-        if offset > 0, let rangeFailure {
-            throw rangeFailure
-        }
-        let existing = (try? Data(contentsOf: partial)) ?? Data()
-        let kept = existing.prefix(Int(offset))
-        try (Data(kept) + payload.dropFirst(Int(offset))).write(to: partial)
-        try progress(Int64(payload.count) / 2, Int64(payload.count))
-        if cancelAfterFirstProgress {
-            withUnsafeCurrentTask { $0?.cancel() }
-        }
-        try progress(Int64(payload.count), Int64(payload.count))
-    }
-}
-
-/// A free-space reading that does not depend on the machine running the tests.
-struct FakeFreeSpace: FreeSpaceProviding {
-    let bytes: Int64
-
-    func availableBytes(at _: URL) -> Int64? {
-        bytes
-    }
-}
-
-/// Lays down the model files the real archive carries, in its top-level folder.
-final class FakeExtractor: ArchiveExtracting, @unchecked Sendable {
-    private(set) var calls = 0
-    private let skip: String?
-
-    init(skip: String? = nil) {
-        self.skip = skip
-    }
-
-    func extract(archive _: URL, into directory: URL) throws {
-        calls += 1
-        let top = directory.appendingPathComponent(RecognizerModel.directoryName)
-        try FileManager.default.createDirectory(at: top, withIntermediateDirectories: true)
-        for name in RecognizerModel.requiredFiles where name != skip {
-            try Data("x".utf8).write(to: top.appendingPathComponent(name))
-        }
     }
 }

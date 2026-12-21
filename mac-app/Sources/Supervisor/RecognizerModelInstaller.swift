@@ -71,7 +71,9 @@ public protocol ModelDownloading: Sendable {
 /// Unpacks a `.tar.bz2`. A seam so the flow is testable without the 482 MB archive.
 public protocol ArchiveExtracting: Sendable {
     /// Unpacks `archive` into `directory`.
-    func extract(archive: URL, into directory: URL) throws
+    ///
+    /// Cancelling the calling task stops the work and throws `CancellationError`.
+    func extract(archive: URL, into directory: URL) async throws
 }
 
 /// Installs the recognizer model: download, verify, then unpack.
@@ -139,7 +141,7 @@ public struct RecognizerModelInstaller: Sendable {
 
     /// The most a download may write: the pinned size plus the tolerance.
     private var maxBytes: Int64 {
-        archiveBytes + archiveBytes / RecognizerModel.archiveToleranceDivisor
+        RecognizerModel.cap(for: archiveBytes)
     }
 
     /// Deletes the installed model and any partial download.
@@ -191,7 +193,10 @@ public struct RecognizerModelInstaller: Sendable {
         defer { try? files.removeItem(at: staging) }
         do {
             try files.createDirectory(at: staging, withIntermediateDirectories: true)
-            try extractor.extract(archive: partial, into: staging)
+            try await extractor.extract(archive: partial, into: staging)
+        } catch is CancellationError {
+            // Cancelled mid-unpack: the partial stays for the next enable, staging goes via defer.
+            throw CancellationError()
         } catch {
             try? files.removeItem(at: partial)
             throw RecognizerInstallError.extractFailed

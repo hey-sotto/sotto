@@ -210,11 +210,12 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   (`ManagedService.isRequired`), their absence is not unhealthy. The recognizer (`sotto-recognizer`,
   loopback 8001, `/health`, 180 s window) is in the fleet only while the Models switch is on
   (`ServiceSpec.defaults(macTranscription:)`; `AppSettingsApplier` must pass it or a save drops it;
-  switch-off deletes the plist). `RecognizerModelInstaller`: free-space check (2x archive plus margin),
-  download cut off past the pinned size +5%, sha256 before extract, mismatch deleted, `.part` resumed
-  by Range (a refused resume or an oversized `.part` restarts at 0 once; Cancel keeps `.part`, `remove()`
-  deletes it, nothing extracts after a cancel). `TarArchiveExtractor` lists first and refuses absolute,
-  `..` or escaping link entries; the hash stays the trust anchor. Tag and pin live only in `RecognizerModel`.
+  switch-off deletes the plist). `RecognizerModelInstaller`: free-space check (2x archive plus margin), download
+  cut off past the pinned size +5%, sha256 before extract, mismatch deleted, `.part` resumed by Range (a refused
+  resume or oversized `.part` restarts at 0 once; Cancel keeps `.part` and terminates `tar`, `remove()` deletes
+  it, nothing extracts after a cancel). `TarArchiveExtractor` lists first, refuses absolute or `..` paths and
+  symlink targets and any entry behind a symlink; the hash is the trust anchor. Tag, pin and size live only in
+  `RecognizerModel`. `MacTranscriptionModel`: `.stopping` after Cancel; `enable()` refused until the install returns.
 - `adoptExternal` (only Ollama): a healthy instance already on the port is tracked as running-external, with
   no owned process (telemetry `--`, monitor re-probes the endpoint). An adopted instance keeps its own
   binary and env, so sotto's `OLLAMA_KEEP_ALIVE=-1` and MLX build guarantees do not apply. Settings -> Model
