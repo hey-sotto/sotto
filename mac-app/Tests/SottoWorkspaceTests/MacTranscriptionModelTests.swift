@@ -166,6 +166,35 @@ final class MacTranscriptionModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .active)
     }
 
+    func testEnablingDuringTheStopKeepsTheNewInstall() async {
+        let (model, _, installer, supervising) = make(acknowledged: true, blocking: true)
+        supervising.gateStop = true
+        let disabling = Task { await model.disable() }
+        await waitUntil { supervising.stopStarted }
+        let enabling = Task { await model.requestEnable() }
+        await waitUntil { installer.started }
+        supervising.releaseStop()
+        await disabling.value
+        XCTAssertEqual(model.phase, .installing(.downloading(nil)), "the late stop must not overwrite the install")
+        model.cancelInstall()
+        await enabling.value
+        XCTAssertEqual(model.phase, .off)
+    }
+
+    func testRemovingTheModelSkipsDeletionWhenAnInstallStartedDuringTheStop() async {
+        let (model, _, installer, supervising) = make(acknowledged: true, blocking: true)
+        supervising.gateStop = true
+        let removing = Task { await model.removeModel() }
+        await waitUntil { supervising.stopStarted }
+        let enabling = Task { await model.requestEnable() }
+        await waitUntil { installer.started }
+        supervising.releaseStop()
+        await removing.value
+        XCTAssertEqual(installer.removeCalls, 0, "an install is running, so the model is not deleted")
+        model.cancelInstall()
+        await enabling.value
+    }
+
     func testNewFailuresReadInPlainWords() async {
         let (space, _, _, _) = make(acknowledged: true, failure: .insufficientSpace)
         await space.requestEnable()
@@ -299,6 +328,14 @@ final class FakeInstaller: RecognizerInstalling, @unchecked Sendable {
 
 final class FakeSupervising: RecognizerSupervising, @unchecked Sendable {
     private(set) var events: [String] = []
+    /// Holds `stopRecognizer()` until `releaseStop()`.
+    var gateStop = false
+    private(set) var stopStarted = false
+    private var stopReleased = false
+
+    func releaseStop() {
+        stopReleased = true
+    }
 
     func startRecognizer() async {
         events.append("start")
@@ -306,5 +343,9 @@ final class FakeSupervising: RecognizerSupervising, @unchecked Sendable {
 
     func stopRecognizer() async {
         events.append("stop")
+        stopStarted = true
+        while gateStop, !stopReleased {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
     }
 }

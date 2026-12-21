@@ -136,6 +136,34 @@ final class ArchiveEntryGuardTests: XCTestCase {
         } catch is CancellationError {}
         XCTAssertLessThan(Date().timeIntervalSince(started), 15, "cancel must not wait for tar to finish")
     }
+
+    func testADotPrefixedSymlinkStillGuardsEntriesBeneathIt() {
+        let entries: [ArchiveEntry] = [
+            ArchiveEntry(path: "./l", link: .symbolic("sub")),
+            ArchiveEntry(path: "l/x"),
+        ]
+        XCTAssertThrowsError(try ArchiveEntryGuard.validate(entries)) { error in
+            XCTAssertEqual(error as? RecognizerInstallError, .extractFailed)
+        }
+    }
+
+    func testASymlinkIsMatchedWithoutRegardToCase() {
+        let entries: [ArchiveEntry] = [
+            ArchiveEntry(path: "L", link: .symbolic("sub")),
+            ArchiveEntry(path: "l/x"),
+        ]
+        XCTAssertThrowsError(try ArchiveEntryGuard.validate(entries)) { error in
+            XCTAssertEqual(error as? RecognizerInstallError, .extractFailed)
+        }
+    }
+
+    func testNestedPlainFilesStillPass() throws {
+        try ArchiveEntryGuard.validate([
+            ArchiveEntry(path: "./model/"),
+            ArchiveEntry(path: "./model/a/b/c.txt"),
+            ArchiveEntry(path: "model/A/d.txt"),
+        ])
+    }
 }
 
 private func XCTAssertThrowsErrorAsync(

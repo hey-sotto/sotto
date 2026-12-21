@@ -27,8 +27,10 @@ struct ArchiveEntry: Equatable {
 /// The rule is strict so it needs no path resolution: an absolute path or a `..` component is
 /// refused anywhere, a symlink whose target is absolute or has a `..` component is refused, and
 /// no entry may pass through a symlink of the archive (so a chain of links cannot be walked out
-/// of staging). The model archive holds plain files, and the pinned SHA-256 fixes its content, so
-/// an archive that needs more is not the pinned one.
+/// of staging). The target rule (no absolute path, no `..`) is the real containment guarantee,
+/// since every link then stays inside staging; the write-through rule is extra. It ignores `.`
+/// components and letter case (APFS is case-insensitive). The model archive holds plain files,
+/// and the pinned SHA-256 fixes its content, so an archive that needs more is not the pinned one.
 ///
 /// This is defense in depth. The hash is the trust anchor: the archive was already proven to be
 /// the known upstream file before this runs, and `tar` has its own secure defaults.
@@ -47,14 +49,14 @@ enum ArchiveEntryGuard {
                     throw RecognizerInstallError.extractFailed
                 }
                 if case .symbolic = entry.link {
-                    symlinks.append(components(entry.path))
+                    symlinks.append(components(entry.path).map { $0.lowercased() })
                 }
             }
         }
         // Checked against every symlink, whatever the order, so no entry can sit behind one.
         for entry in entries {
-            let parts = components(entry.path)
-            for link in symlinks where parts.count > link.count && Array(parts.prefix(link.count)) == link {
+            let folded = components(entry.path).map { $0.lowercased() }
+            for link in symlinks where folded.count > link.count && Array(folded.prefix(link.count)) == link {
                 throw RecognizerInstallError.extractFailed
             }
         }
@@ -93,7 +95,7 @@ enum ArchiveEntryGuard {
     }
 
     private static func components(_ path: String) -> [String] {
-        path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        path.split(separator: "/", omittingEmptySubsequences: true).map(String.init).filter { $0 != "." }
     }
 }
 

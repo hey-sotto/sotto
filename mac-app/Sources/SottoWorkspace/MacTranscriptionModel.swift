@@ -156,12 +156,16 @@ public final class MacTranscriptionModel: ObservableObject {
         }
         preferences.isEnabled = false
         await supervisor.stopRecognizer()
-        phase = .off
+        // An enable during the stop may have started a new install; leave its phase alone.
+        if installTask == nil {
+            phase = .off
+        }
     }
 
     /// Turns it off and deletes the model.
     public func removeModel() async {
         await disable()
+        guard installTask == nil else { return }
         installer.remove()
     }
 
