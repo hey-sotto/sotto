@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.31] - 2026-12-21
+
+### Changed
+
+- fix(mac-app): stage the recognizer's PyInstaller symlinks as regular files (#116) (@doyled-it)
+
 ## [0.46.30] - 2026-12-21
 
 ### Changed
