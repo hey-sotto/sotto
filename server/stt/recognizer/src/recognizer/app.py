@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -33,7 +34,8 @@ _FORMATS = {"json", "verbose_json", "text"}
 
 def _error(status: int, code: str, message: str, retry_after: int | None = None) -> JSONResponse:
     headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
-    body = {"error": {"message": message, "type": "invalid_request_error", "code": code}}
+    kind = "server_error" if status >= 500 else "invalid_request_error"
+    body = {"error": {"message": message, "type": kind, "code": code}}
     return JSONResponse(body, status_code=status, headers=headers)
 
 
@@ -64,16 +66,27 @@ class Service:
     )
     inflight: int = 0
 
-    async def decode(self, snap: Snapshot) -> tuple[str, float]:
+    async def decode(
+        self, snap: Snapshot, dropped: threading.Event | None = None
+    ) -> tuple[str, float]:
         """Run one decode on the single worker thread. Returns (text, decode_ms)."""
         loop = asyncio.get_running_loop()
 
+        dropped = dropped or threading.Event()
+
         def run() -> tuple[str, float]:
+            if dropped.is_set():
+                raise asyncio.CancelledError  # cancelled while queued: never touch the engine
             started = time.perf_counter()
             text = self.engine.transcribe(snap.samples, snap.rate)
             return text, (time.perf_counter() - started) * 1000.0
 
-        return await loop.run_in_executor(self.executor, run)
+        try:
+            return await loop.run_in_executor(self.executor, run)
+        except asyncio.CancelledError:
+            # A job already running cannot be interrupted; a queued one sees this flag.
+            dropped.set()
+            raise
 
 
 def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
@@ -145,19 +158,26 @@ async def _handle(request: Request, service: Service, kind: Kind, fmt: str) -> R
     s = service.settings
     utt = Utterance(kind, s)
     started = time.monotonic()
-    spec: tuple[Snapshot, asyncio.Task[tuple[str, float]]] | None = None
+    spec: tuple[Snapshot, asyncio.Task[tuple[str, float]], threading.Event] | None = None
     last_speech = started
     epoch = 0
     stream = request.stream().__aiter__()
     nxt: asyncio.Future[bytes] | None = None
     nbytes = 0
 
+    def drop_spec() -> None:
+        # Set the flag first: the worker may pick the job up before the cancel is delivered.
+        if spec is not None and not spec[1].done():
+            spec[2].set()
+            spec[1].cancel()
+
     def start_spec(snap: Snapshot) -> None:
         nonlocal spec
-        if spec is not None:
-            spec[1].cancel()
-        spec = (snap, asyncio.ensure_future(service.decode(snap)))
+        drop_spec()
+        dropped = threading.Event()
+        spec = (snap, asyncio.ensure_future(service.decode(snap, dropped)), dropped)
 
+    body_closed = False
     try:
         while True:
             if nxt is None:
@@ -174,6 +194,7 @@ async def _handle(request: Request, service: Service, kind: Kind, fmt: str) -> R
             try:
                 chunk = nxt.result()
             except StopAsyncIteration:
+                body_closed = True
                 break
             nxt = None
             nbytes += len(chunk)
@@ -194,6 +215,10 @@ async def _handle(request: Request, service: Service, kind: Kind, fmt: str) -> R
     finally:
         if nxt is not None and not nxt.done():
             nxt.cancel()
+        # Any exit before the body closed (disconnect, 422, 413, cancellation) drops the
+        # speculative decode: a queued one never runs, a running one is not awaited.
+        if not body_closed:
+            drop_spec()
 
     try:
         full = utt.full()
@@ -207,13 +232,12 @@ async def _handle(request: Request, service: Service, kind: Kind, fmt: str) -> R
                 text, decode_ms = await spec[1]
             except Exception:
                 speculative = False
-        elif spec is not None:
-            spec[1].cancel()
+        else:
+            drop_spec()
         if text is None:
             text, decode_ms = await service.decode(full)
     except asyncio.CancelledError:
-        if spec is not None:
-            spec[1].cancel()
+        drop_spec()
         raise
     except Exception:
         log.error("decode failed")

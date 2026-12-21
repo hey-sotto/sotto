@@ -2,7 +2,9 @@
 # Copyright (C) 2026 SOTTO contributors
 
 import asyncio
+import threading
 
+import httpx
 import numpy as np
 
 from recognizer.config import Settings
@@ -236,3 +238,87 @@ async def test_settings_from_env_defaults_and_overrides():
     )
     s = Settings.from_env({"SOTTO_RECOGNIZER_MODEL_DIR": "/m", "SOTTO_RECOGNIZER_THREADS": "2"})
     assert s.threads == 2 and str(s.model_dir) == "/m"
+
+
+async def _asgi_request(app, parts, *, disconnect: bool):
+    """Drive the app by hand: send (chunk, wait_after) parts, then close or disconnect."""
+    queue = list(parts)
+    out: list[dict] = []
+    owed = 0.0
+
+    async def receive():
+        nonlocal owed
+        if owed:
+            await asyncio.sleep(owed)
+            owed = 0.0
+        if queue:
+            data, owed = queue.pop(0)
+            return {"type": "http.request", "body": data, "more_body": True}
+        if disconnect:
+            return {"type": "http.disconnect"}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(msg):
+        out.append(msg)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "path": URL,
+        "raw_path": URL.encode(),
+        "query_string": b"",
+        "headers": [(b"content-type", b"audio/ogg; codecs=opus")],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8001),
+    }
+    await app(scope, receive, send)
+    return out
+
+
+async def _speculative_decode_is_dropped(app, engine, parts, *, disconnect: bool):
+    """Hold the worker with request X, let Y queue a speculative decode, end Y, release X."""
+    transport = httpx.ASGITransport(app=app)
+    engine.gate = threading.Event()
+    async with httpx.AsyncClient(transport=transport, base_url="http://r") as c:
+        first = asyncio.create_task(c.post(URL, content=chunks(ogg_utterance()), headers=OGG))
+        await asyncio.get_running_loop().run_in_executor(None, engine.entered.wait, 5)
+        out = await _asgi_request(app, parts, disconnect=disconnect)
+        engine.gate.set()
+        assert (await first).status_code == 200
+    await asyncio.sleep(0.1)
+    # only X reached the engine: Y's queued speculative decode was dropped, not run
+    assert len(engine.calls) == 1
+    assert app.state.service.inflight == 0
+    return out
+
+
+async def test_disconnect_after_speculative_start_drops_the_queued_decode(app, engine):
+    # Y streams speech and pauses past the 300 ms gap, so a speculative decode queues
+    # behind X on the single worker, then Y disconnects. The decode must never run.
+    await _speculative_decode_is_dropped(app, engine, [(ogg_utterance(), 0.45)], disconnect=True)
+
+
+async def test_413_after_speculative_start_drops_the_queued_decode(app, engine):
+    data = ogg_utterance()
+    over = OggBuilder(HEAD)
+    for i in range(0, 40, 5):
+        over.page(SPEECH[i : i + 5])
+    before = len(over.bytes())
+    over.page(SPEECH[:5], gap_samples=31 * 48000)
+    out = await _speculative_decode_is_dropped(
+        app, engine, [(data, 0.45), (over.bytes()[before:], 0.0)], disconnect=False
+    )
+    assert any(m.get("status") == 413 for m in out)
+
+
+async def test_server_errors_have_type_server_error(settings):
+    from recognizer.app import create_app
+
+    app = create_app(settings, FakeEngine(loaded=False))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://r") as c:
+        r = await c.post(URL, content=chunks(ogg_utterance()), headers=OGG)
+        bad = await c.post(URL + "?response_format=xml", content=b"", headers=OGG)
+    assert r.status_code == 503 and r.json()["error"]["type"] == "server_error"
+    assert bad.status_code == 400 and bad.json()["error"]["type"] == "invalid_request_error"

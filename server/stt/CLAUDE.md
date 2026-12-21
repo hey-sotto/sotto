@@ -45,7 +45,8 @@ Query parameters: `response_format` (`json` default, `verbose_json`, `text`; els
 whole utterance (empty list when the text is empty), `model`, and
 `x_sotto: {rtf, decode_ms, speculative}`. `json` is `{"text"}`; `text` is `text/plain`.
 
-Errors are `{"error": {"message", "type", "code"}}`:
+Errors are `{"error": {"message", "type", "code"}}`; `type` is `server_error` for 5xx
+(including `500 decode_failed`) and `invalid_request_error` for 4xx:
 
 | Status | Code | When |
 |---|---|---|
@@ -91,16 +92,18 @@ section 4.4. Bind host is `127.0.0.1` and has no setting.
 - uvicorn runs with `access_log=False` and `log_config=None`; the access line carries the
   query string. Do not turn it on.
 - No network calls. Loopback bind only. Do not add a flag to bind elsewhere.
-- A client that disconnects mid-body frees the buffer without decoding.
+- A client that disconnects mid-body frees the buffer without decoding. Every exit before
+  the body closes (disconnect, 422, 413, cancellation) cancels the speculative decode: a
+  queued one never runs, a running one cannot be interrupted but nothing awaits it.
 - The rule never cuts an utterance: it only caches a decode (`audio.md` 12.3).
 
 ## Traps
 
 - Speech-bearing is `size > SOTTO_RECOGNIZER_DTX_UPDATE_BYTES (2)` AND decoded int16 RMS
-  at least `SOTTO_RECOGNIZER_RMS_FLOOR (150)`. The spec text says "or". With "or", an
+  at least `SOTTO_RECOGNIZER_RMS_FLOOR (150)`. The specs say "and" too. With "or", an
   encoder that does not honor DTX sends 8 to 12 byte packets for silence and the rule
   would never fire. The AND form degrades to the RMS test, which is what the design says
-  must work without DTX. Raise it with the lead before changing it.
+  must work without DTX.
 - A packet's size alone is never speech: a DTX update decodes through concealment and can
   carry energy.
 - Opus output is 48 kHz whatever the encoder rate. Pre-skip samples are trimmed so the
