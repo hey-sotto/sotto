@@ -33,6 +33,7 @@ android {
         targetSdk = 36
         versionCode = projectVersionCode
         versionName = projectVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // The in-process iroh sidecar (cdylib) is built for arm64 only, and the two
         // trusted devices are arm64, so ship one ABI. This also drops the x86/x86_64/arm32
