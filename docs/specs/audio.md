@@ -418,6 +418,8 @@ The phone waits for the Mac text, from body close, for at most:
 
 with the whole expression capped at 900 ms. A 4 s command on a 20 ms RTT waits 590 ms. At expiry the phone sends its own final text, records `mac_stt=timeout` in the content-free turn timer log, and never retries. A Mac result that arrives after the timeout is discarded and never edits a turn that was already sent. If the last measured RTT is over 150 ms, the phone keeps its own text for that session and skips the upload.
 
+The RTT is the round trip of the phone's `GET /health/ready` request over the data plane, refreshed in the background outside capture (at session start and every 30 s while the app is on screen) and cached with a timestamp. It is never the dial or setup time. With no sample, or one older than 60 s, the phone proceeds with the upload and uses 2 times 25 ms as the working RTT. The phone also reads `stt_available` from the same probe and opens no upload when it is false or the probe failed (`mac_stt=skipped_unavailable`; over 150 ms is `skipped_rtt`; the setting off is `skipped_disabled`).
+
 ### 12.5 Merge behavior
 
 Parakeet returns punctuated, cased text, with some numbers as digits. The phone's fast-path matcher and name corrector read the zipformer's uppercase, unpunctuated form with numbers as words. On a Mac result the phone:

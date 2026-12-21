@@ -220,8 +220,8 @@ answered "Okay." by the Mac with no model call (orchestrator guide).
 
 ## Mac upload (`voice/macstt/`, audio.md section 12)
 
-Not wired to `OnDeviceDictation` yet (issue stt-phone-wiring). Everything is behind small interfaces
-so JVM tests fake it. Raw speech leaves the phone here, so it stays in memory: no file, no cache, no
+Wired into `OnDeviceDictation` through `MacTranscriber` (`MacStt` builds the graph for `VoiceEngines`);
+all behind small interfaces so JVM tests fake it. Raw speech leaves the phone here, so it stays in memory: no file, no cache, no
 temp file, no platform log (`MacUploadNoDiskGuardTest` scans the package; only `UploadLog` writes,
 and only counts, durations and outcome names).
 
@@ -241,9 +241,24 @@ and only counts, durations and outcome names).
 - `close()` returns `Ok`, `Empty`, `Failed`, `Refused503` or `Cancelled`. Cancelling the coroutine
   that awaits `close()` (the caller's response timeout) cancels the upload, so a late answer is
   discarded. `cancel()` drops the connection with no terminal chunk and no wait; the Mac frees its buffer.
-- `lastSetupMillis` is dial and setup time, not an RTT: never feed it to the 150 ms session gate. There
-  is no RTT source yet. The wiring takes RTT from a steady-state probe (`UploadReply.responseLatencyMillis`
-  is body end to first response byte); a null first-capture value means proceed and measure.
+- `lastSetupMillis` (dial time) and `responseLatencyMillis` (per upload) are never an RTT.
+- **Dictation wiring.** `MacDictationFlow` (pure, JVM-tested) is made per capture in `captureLoop`;
+  `produceFrames` feeds it mic frames and closes the body when the mic loop ends; `decodeLoop` calls
+  `resolve`. `contactBias == false` is the CONFIRMATION kind: no upload. `begin` gates: confirmation,
+  policy, `MacLinkStatus.gate()`, uploader refusal (each a `skipped_*` or `refused`). Expiry of `MacTimeout.millis` cancels the upload
+  (`timeout`, no retry, late reply dropped). Cancel publishes nothing; every handle is closed in `captureLoop`.
+- **RTT and availability**: `SidecarReadyProbe` times `GET /health/ready` (so it includes the local
+  sidecar handshake) and reads `stt_available`; `MacLinkStatus` caches it, `MacLinkRefresher` refreshes it
+  at once and every 30 s while an activity is started and the policy is on, never in capture start. No
+  sample or one over 60 s old uses 2 x 25 ms; over 150 ms skips.
+- **Merge** (`MacTextMerge`): `MacTextNormalizer` makes `rawFull`, the unchanged `SpeechBias.correct` runs
+  on it, and the Mac's punctuation and casing are `finalText` with the name rewrite carried onto one token
+  (first letter capital, rest lower: McDonald loses its inner capital). The phone's punctuation and
+  truecasing are skipped. Blank or unnormalizable Mac text falls back to the phone's; Mac text alone is used
+  when the phone recognizer failed. No name-slot arbitration.
+- `DictationState.macReport` feeds `TurnTimer.noteMacStt` (`mac_stt`, ms, no text); `ComposerDictation` keeps an owner edit.
+- **Policy off by default** (`PreferenceMacTranscriptionPolicy`, file `mac_stt_prefs`, boolean
+  `mac_transcription`, erased with the other preferences) until the settings issue: no upload, no probe.
 
 ## Wake word
 

@@ -31,8 +31,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,10 +71,14 @@ fun rememberVoiceControls(
         }
     // The dictation engine is shared with voice mode; ignore its state while voice mode is
     // driving it so a spoken utterance does not leak into the composer's text field.
+    // The box as it stood when the owner tapped stop: an edit made while the Mac was answering wins.
+    var atStop by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.finalText, active) {
         if (active) {
             state.finalText?.takeIf { it.isNotBlank() }?.let { text ->
-                chat.onIntent(ConversationIntent.InputChanged(text))
+                val current = chat.state.value.input
+                chat.onIntent(ConversationIntent.InputChanged(ComposerDictation.resolve(current, atStop, text)))
+                atStop = null
                 dictation.cancel()
             }
         }
@@ -91,7 +97,10 @@ fun rememberVoiceControls(
                 permission.launch(Manifest.permission.RECORD_AUDIO)
             }
         },
-        onConfirm = { dictation.stop() },
+        onConfirm = {
+            atStop = chat.state.value.input
+            dictation.stop()
+        },
         onCancel = { dictation.cancel() },
     )
 }

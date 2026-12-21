@@ -339,6 +339,7 @@ internal fun rememberVoiceLoop(
                 return@LaunchedEffect
             }
             timer.mark(TurnStage.FINAL_TRANSCRIPT)
+            dictationState.macReport?.let { timer.noteMacStt(it.outcome, it.waitMillis, it.responseMillis) }
             Log.i(VOICE_TAG, "utterance -> send (${text.length} chars)")
             phase = VoicePhase.Thinking
             segmenter.reset()

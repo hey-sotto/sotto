@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.diagnostics
 
+import com.doyledit.sotto.voice.macstt.MacSttOutcome
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -88,6 +89,12 @@ data class TurnEvent(
     val speechEndToTranscriptMillis: Long?,
     val transcriptToFirstByteMillis: Long?,
     val firstByteToFirstAudioMillis: Long?,
+    /** Whether the Mac's transcript was used, or why not: one fixed word. Null when no Mac was in play. */
+    @SerialName("mac_stt") val macStt: MacSttOutcome? = null,
+    /** How long the phone waited for the Mac after the body closed, milliseconds. */
+    val macSttWaitMillis: Long? = null,
+    /** The Mac's own response latency for the upload, milliseconds. */
+    val macSttResponseMillis: Long? = null,
 ) : DiagnosticsEvent
 
 /** The phone-handled request a [FastPathEvent] is about. Never the words the owner said. */

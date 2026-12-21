@@ -316,6 +316,7 @@ class MacAudioUpload internal constructor(
             transfer(stream)
         } catch (cancelled: CancellationException) {
             stream?.abort()
+            settle(UploadResult.Cancelled, UploadState.CANCELLED)
             throw cancelled
         }
     }
@@ -363,7 +364,7 @@ class MacAudioUpload internal constructor(
     /** A link error. [stream] is read once for an early 503 the Mac sent before the write broke. */
     private suspend fun fail(stream: UploadStream?) {
         queue.close()
-        val early = stream?.let { withTimeoutOrNull(EARLY_REPLY_MS) { runCatching { it.finish() }.getOrNull() } }
+        val early = stream?.let { withTimeoutOrNull(EARLY_REPLY_MS) { earlyReply(it) } }
         stream?.abort()
         if (early?.status == HTTP_BUSY) {
             onRefused()
@@ -396,6 +397,17 @@ class MacAudioUpload internal constructor(
         const val HTTP_OK_MAX = 299
     }
 }
+
+/** The Mac's early answer, or null on any failure. A cancellation is rethrown, never swallowed. */
+@Suppress("TooGenericExceptionCaught", "SwallowedException")
+private suspend fun earlyReply(stream: UploadStream): UploadReply? =
+    try {
+        stream.finish()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        null
+    }
 
 @Serializable
 private class TranscriptionReply(val text: String = "", val duration: Double = 0.0)

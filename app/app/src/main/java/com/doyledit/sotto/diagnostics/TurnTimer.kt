@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.diagnostics
 
+import com.doyledit.sotto.voice.macstt.MacSttOutcome
+
 /** The moments of a turn the timer stamps. Each is stamped once per turn. */
 enum class TurnStage { WAKE, MIC_OPEN, SPEECH_END, FINAL_TRANSCRIPT, FIRST_BYTE, FIRST_AUDIO }
 
@@ -23,6 +25,7 @@ enum class TurnStage { WAKE, MIC_OPEN, SPEECH_END, FINAL_TRANSCRIPT, FIRST_BYTE,
  *     monotonicClock: Milliseconds that never step (`SystemClock.elapsedRealtime`), for every stage
  *         stamp, so a network or manual time correction mid-turn cannot corrupt a duration.
  */
+@Suppress("TooManyFunctions") // one stamp method per stage, plus the content-free mac_stt note
 class TurnTimer(
     private val log: DiagnosticsLog,
     private val wallClock: () -> Long,
@@ -36,6 +39,9 @@ class TurnTimer(
         var servedBy = ServedBy.MAC
         var ok = true
         var failure: LinkFailure? = null
+        var macStt: MacSttOutcome? = null
+        var macSttWaitMillis: Long? = null
+        var macSttResponseMillis: Long? = null
         var finished = false
 
         fun has(stage: TurnStage) = stamps[stage.ordinal] != UNSET
@@ -116,6 +122,27 @@ class TurnTimer(
         current.finished = true
         val awaitingAudio = ok && current.mode != TurnMode.TYPED && !current.has(TurnStage.FIRST_AUDIO)
         if (!awaitingAudio) emitAndClear(current)
+    }
+
+    /**
+     * Record how the Mac's transcript fared for the open turn: a fixed outcome word and two
+     * integer timings, never text. The first note of a turn wins.
+     *
+     * Arguments:
+     *     outcome: The `mac_stt` word.
+     *     waitMillis: How long the phone waited after closing the body, or null when it did not.
+     *     responseMillis: The Mac's own response latency, or null.
+     */
+    @Synchronized
+    fun noteMacStt(
+        outcome: MacSttOutcome,
+        waitMillis: Long?,
+        responseMillis: Long?,
+    ) {
+        val current = turn?.takeIf { !it.finished && it.macStt == null } ?: return
+        current.macStt = outcome
+        current.macSttWaitMillis = waitMillis
+        current.macSttResponseMillis = responseMillis
     }
 
     /**
@@ -221,6 +248,9 @@ class TurnTimer(
                 speechEndToTranscriptMillis = current.gap(TurnStage.SPEECH_END, TurnStage.FINAL_TRANSCRIPT),
                 transcriptToFirstByteMillis = current.gap(TurnStage.FINAL_TRANSCRIPT, TurnStage.FIRST_BYTE),
                 firstByteToFirstAudioMillis = current.gap(TurnStage.FIRST_BYTE, TurnStage.FIRST_AUDIO),
+                macStt = current.macStt,
+                macSttWaitMillis = current.macSttWaitMillis,
+                macSttResponseMillis = current.macSttResponseMillis,
             ),
             current.clearsAtBegin,
         )

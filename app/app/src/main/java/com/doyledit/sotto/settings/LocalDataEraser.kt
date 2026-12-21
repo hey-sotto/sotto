@@ -20,6 +20,7 @@ import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
+import com.doyledit.sotto.voice.macstt.PreferenceMacTranscriptionPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -147,6 +148,8 @@ class LocalDataEraser(
                 PreferenceRotationStateStore.FILE,
                 // The diagnostics switch (issue #464).
                 FileDiagnosticsLog.PREFS_FILE,
+                // Whether dictation may go to the Mac (default off).
+                PreferenceMacTranscriptionPolicy.FILE,
             )
 
         /**
