@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.27] - 2026-12-21
+
+### Changed
+
+- feat(mac-app): install and supervise the Parakeet recognizer (#111) (@doyled-it)
+
 ## [0.46.26] - 2026-12-21
 
 ### Changed
