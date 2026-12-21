@@ -4,7 +4,7 @@
 """Tests for the STT client boundary and the Parakeet backend.
 
 The Parakeet backend is exercised with a mocked httpx transport so no live
-Parakeet server, model, or Neural Engine is needed. These assert the request
+recognizer or model is needed. These assert the request
 shape and the verbose_json normalization from docs/specs/audio.md section 5.
 """
 
@@ -26,7 +26,7 @@ def _request() -> TranscribeRequest:
     return TranscribeRequest(
         audio=b"OggS-fake-opus-bytes",
         content_type="audio/ogg; codecs=opus",
-        model="parakeet-v3",
+        model="parakeet-tdt-0.6b-v2",
         language="en",
     )
 
@@ -49,14 +49,14 @@ def _verbose_json() -> dict:
                 "compression_ratio": 1.04,
             }
         ],
-        "model": "parakeet-v3-resolved",
+        "model": "parakeet-tdt-0.6b-v2-resolved",
     }
 
 
 def _client(handler) -> ParakeetSttClient:
     transport = httpx.MockTransport(handler)
     http = httpx.AsyncClient(transport=transport, base_url="http://stt")
-    return ParakeetSttClient(base_url="http://stt", model="parakeet-v3", http_client=http)
+    return ParakeetSttClient(base_url="http://stt", model="parakeet-tdt-0.6b-v2", http_client=http)
 
 
 async def test_transcribe_posts_multipart_and_parses_verbose_json() -> None:
@@ -74,11 +74,11 @@ async def test_transcribe_posts_multipart_and_parses_verbose_json() -> None:
     assert captured["content_type"].startswith("multipart/form-data")
     # The audio rides as a binary file part, never base64 in JSON (audio.md 2).
     assert b"OggS-fake-opus-bytes" in captured["body"]
-    assert b"parakeet-v3" in captured["body"]
+    assert b"parakeet-tdt-0.6b-v2" in captured["body"]
     assert transcript.text == "set a timer for ten minutes"
     assert transcript.language == "en"
     assert transcript.duration == 2.34
-    assert transcript.model == "parakeet-v3-resolved"
+    assert transcript.model == "parakeet-tdt-0.6b-v2-resolved"
     assert len(transcript.segments) == 1
     assert transcript.segments[0].start == 0.18
     assert transcript.segments[0].text == "set a timer for ten minutes"
@@ -104,7 +104,7 @@ async def test_transcribe_missing_model_echo_falls_back_to_requested_tag() -> No
 
     transcript = await _client(handler).transcribe(_request())
 
-    assert transcript.model == "parakeet-v3"
+    assert transcript.model == "parakeet-tdt-0.6b-v2"
 
 
 async def test_transcribe_non_2xx_raises_unavailable() -> None:
@@ -167,7 +167,7 @@ async def test_base_url_path_prefix_is_preserved() -> None:
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     client = ParakeetSttClient(
-        base_url="http://gw:3000/api/stt", model="parakeet-v3", http_client=http
+        base_url="http://gw:3000/api/stt", model="parakeet-tdt-0.6b-v2", http_client=http
     )
 
     await client.transcribe(_request())
@@ -182,7 +182,7 @@ async def test_scripted_client_returns_queued_transcript() -> None:
 
     assert transcript.text == "hello world"
     assert len(scripted.calls) == 1
-    assert scripted.calls[0].model == "parakeet-v3"
+    assert scripted.calls[0].model == "parakeet-tdt-0.6b-v2"
 
 
 async def test_scripted_client_can_raise_unavailable() -> None:

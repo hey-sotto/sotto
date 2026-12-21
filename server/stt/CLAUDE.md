@@ -151,7 +151,7 @@ process as a launchd agent.
 
 ## Open gaps
 
-- No multipart body (mode B). The orchestrator client still sends multipart until the
-  orchestrator issue streams the raw body, so the service answers it `415` until then.
+- No multipart body (mode B). The orchestrator streams the raw body to it; multipart is buffered and
+  only the whisper.cpp stack receives it.
 - The phone encoder's DTX behavior is unverified on the device (design issue 6).
 - Name biasing and word timestamps are not supported.

@@ -3,8 +3,9 @@
 
 """The STT switchover: a primary recognizer with a whisper.cpp fallback.
 
-On the Mac, Parakeet V3 runs natively on the Neural Engine and whisper.cpp is a
-standby (server/stt/README.md). :class:`FallbackSttClient` composes two
+On the Mac, the recognizer service (Parakeet TDT 0.6B v2 on the CPU through
+sherpa-onnx) is primary and whisper.cpp is a standby (server/stt/README.md).
+:class:`FallbackSttClient` composes two
 :class:`~orchestrator.stt.types.SttClient` backends behind the same interface: it
 serves from the primary and fails over to the secondary only when the primary is
 unavailable (a cold or crashed recognizer), so a transient outage of one leg does
@@ -19,6 +20,7 @@ picked up immediately with no probe.
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
 from types import TracebackType
 
 from orchestrator.stt.types import (
@@ -72,6 +74,30 @@ class FallbackSttClient:
         except SttUnavailableError as exc:
             logger.warning("primary STT unavailable, switching to fallback: %s", exc)
         return await self._fallback.transcribe(request)
+
+    async def transcribe_stream(
+        self,
+        chunks: AsyncIterator[bytes],
+        *,
+        content_type: str,
+        model: str,
+        language: str = "en",
+        prompt: str = "",
+    ) -> Transcript:
+        """Stream a raw uplink body to the primary only.
+
+        A streamed body is consumed as it is forwarded and cannot be replayed, so
+        there is no switchover: an unavailable primary raises, the endpoint returns
+        its status and ``Retry-After``, and the phone keeps its own text
+        (audio.md section 12.7). Nothing is re-buffered for the fallback.
+        """
+        return await self._primary.transcribe_stream(  # type: ignore[attr-defined,no-any-return]
+            chunks, content_type=content_type, model=model, language=language, prompt=prompt
+        )
+
+    async def streaming_health(self) -> bool:
+        """Return True if the primary (the only streaming leg) is healthy."""
+        return await self._primary.streaming_health()  # type: ignore[attr-defined,no-any-return]
 
     async def health(self) -> bool:
         """Return True if either recognizer is reachable.

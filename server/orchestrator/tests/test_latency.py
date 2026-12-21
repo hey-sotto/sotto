@@ -40,7 +40,7 @@ def _transcribe_request() -> TranscribeRequest:
     return TranscribeRequest(
         audio=b"ogg-opus-bytes",
         content_type="audio/ogg; codecs=opus",
-        model="parakeet-v3",
+        model="parakeet-tdt-0.6b-v2",
     )
 
 
@@ -62,7 +62,7 @@ async def test_measure_transcription_reports_backend_and_wallclock() -> None:
         text="set a timer for ten minutes",
         language="en",
         duration=2.34,
-        model="parakeet-v3",
+        model="parakeet-tdt-0.6b-v2",
         rtf=0.06,
         decode_ms=142.0,
     )
@@ -75,12 +75,12 @@ async def test_measure_transcription_reports_backend_and_wallclock() -> None:
     assert result.decode_ms == 142.0
     assert result.rtf == 0.06
     assert result.audio_duration_s == 2.34
-    assert result.model == "parakeet-v3"
+    assert result.model == "parakeet-tdt-0.6b-v2"
 
 
 async def test_transcription_within_budget_classification() -> None:
     budget = LatencyBudget.design_default()
-    client = ScriptedSttClient([Transcript(text="ok", model="parakeet-v3")])
+    client = ScriptedSttClient([Transcript(text="ok", model="parakeet-tdt-0.6b-v2")])
 
     fast = await measure_transcription(client, _transcribe_request(), clock=_clock([0.0, 0.15]))
     slow = await measure_transcription(client, _transcribe_request(), clock=_clock([0.0, 0.30]))

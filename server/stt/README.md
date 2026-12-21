@@ -34,9 +34,9 @@ have loopback native defaults, so a Mac install that runs the Parakeet service
 locally needs no config):
 
 - `SOTTO_STT_URL`: base URL of the recognizer (default `http://127.0.0.1:8001`). The
-  container path overrides this to reach the whisper.cpp service in this directory.
-- `SOTTO_STT_MODEL`: the STT model tag (documented default `parakeet-tdt-0.6b-v2`; the orchestrator's built-in default moves
-  from `parakeet-v3` with the orchestrator issue). Placeholder-safe: the
+  compose files set the alias `SOTTO_STT_HOST` to reach the whisper.cpp service in this
+  directory, with `SOTTO_STT_STREAM=0` so the raw uplink is sent as multipart.
+- `SOTTO_STT_MODEL`: the STT model tag (default `parakeet-tdt-0.6b-v2`). Placeholder-safe: the
   recognizer maps an unknown tag to its loaded model and echoes the resolved name, so
   swapping the verified Parakeet tag is a config change, not a code edit.
 
@@ -44,8 +44,8 @@ The recognizer must expose the OpenAI transcription shape returning `verbose_jso
 plus a `GET /health` readiness probe. The whisper.cpp server takes a multipart body.
 The Mac recognizer service takes the raw streamed body of `audio.md` section 5.1 mode A
 and answers multipart `415`; both backends (`stt/backends/parakeet.py`,
-`stt/backends/whisper.py`) share one client, which the orchestrator streaming issue
-moves to the raw body for the Mac leg.
+`stt/backends/whisper.py`) share one client, whose `transcribe_stream` sends the raw
+body for the Mac leg.
 
 ## The whisper.cpp fallback and switchover
 

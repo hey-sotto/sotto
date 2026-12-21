@@ -29,7 +29,7 @@ A test is only `test:ci` if a fresh CI runner with no secrets and no hardware ca
 
 ### `test:hardware`: needs the real machine
 
-Runs to an objective pass/fail, but only on real sotto hardware: a Mac mini (Apple Silicon) for Metal and the Neural Engine, or a Linux + NVIDIA box for the in-container GPU path. No human judgment is required to read the result, but a human (or a self-hosted hardware runner) must execute it.
+Runs to an objective pass/fail, but only on real sotto hardware: a Mac mini (Apple Silicon) for Metal, or a Linux + NVIDIA box for the in-container GPU path. No human judgment is required to read the result, but a human (or a self-hosted hardware runner) must execute it.
 
 Belongs here:
 

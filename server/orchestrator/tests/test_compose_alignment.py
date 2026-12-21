@@ -117,6 +117,8 @@ def test_orchestrator_dials_speech_services_by_name(compose: dict[str, Any]) -> 
     env = compose["services"]["orchestrator"]["environment"]
     assert env["SOTTO_TTS_HOST"] == "http://tts:8880"
     assert env["SOTTO_STT_HOST"] == "http://stt:8001"
+    # whisper.cpp takes multipart only: a streamed raw body would be a 415.
+    assert str(env["SOTTO_STT_STREAM"]) == "0"
 
 
 def test_orchestrator_database_url_is_postgres_and_uninterpolated_secret(

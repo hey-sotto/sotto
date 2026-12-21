@@ -3,7 +3,7 @@
 
 """Tests for the whisper.cpp backend and the STT switchover logic.
 
-Parakeet V3 runs natively on the Mac; whisper.cpp is the multilingual fallback
+the Mac recognizer (Parakeet TDT 0.6B v2, CPU) is primary; whisper.cpp is the multilingual fallback
 and the container-path recognizer (server/stt/README.md, docs/specs/audio.md
 section 5). :class:`FallbackSttClient` is the switchover: it serves from the
 primary recognizer and fails over to the secondary when the primary is
@@ -32,7 +32,7 @@ def _request() -> TranscribeRequest:
     return TranscribeRequest(
         audio=b"OggS-fake-opus-bytes",
         content_type="audio/ogg; codecs=opus",
-        model="parakeet-v3",
+        model="parakeet-tdt-0.6b-v2",
         language="en",
     )
 
@@ -94,7 +94,7 @@ async def test_whisper_backend_transport_error_raises_unavailable() -> None:
 
 
 async def test_switchover_uses_primary_when_it_answers() -> None:
-    primary = ScriptedSttClient([Transcript(text="from parakeet", model="parakeet-v3")])
+    primary = ScriptedSttClient([Transcript(text="from parakeet", model="parakeet-tdt-0.6b-v2")])
     fallback = ScriptedSttClient([Transcript(text="from whisper", model="whisper")])
     client = FallbackSttClient(primary, fallback)
 
@@ -174,7 +174,7 @@ async def test_switchover_aclose_closes_both_owned_backends() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=_verbose_json())
 
-    primary = ParakeetSttClient(base_url="http://stt", model="parakeet-v3")
+    primary = ParakeetSttClient(base_url="http://stt", model="parakeet-tdt-0.6b-v2")
     fallback = WhisperCppSttClient(base_url="http://whisper", model="w")
     client = FallbackSttClient(primary, fallback)
 
@@ -188,7 +188,7 @@ async def test_switchover_aclose_closes_both_owned_backends() -> None:
 
 
 def test_build_stt_client_is_plain_primary_without_fallback() -> None:
-    config = SttConfig(base_url="http://stt", model="parakeet-v3")
+    config = SttConfig(base_url="http://stt", model="parakeet-tdt-0.6b-v2")
 
     client = build_stt_client(config)
 
@@ -198,7 +198,7 @@ def test_build_stt_client_is_plain_primary_without_fallback() -> None:
 def test_build_stt_client_wraps_in_switchover_when_fallback_configured() -> None:
     config = SttConfig(
         base_url="http://stt",
-        model="parakeet-v3",
+        model="parakeet-tdt-0.6b-v2",
         fallback_url="http://whisper",
         fallback_model=DEFAULT_STT_FALLBACK_MODEL,
     )

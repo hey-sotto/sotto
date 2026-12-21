@@ -9,14 +9,17 @@ docs/specs/audio.md section 5: the ``/v1/audio/transcriptions`` endpoint and
 every backend (the real Parakeet server, the scripted fake) speak in these types
 so the HTTP layer never depends on a concrete recognizer.
 
-Parakeet V3 is a batch recognizer: the phone owns endpointing and delimits a
-complete utterance by closing the uplink body (audio.md section 4), so the
-boundary takes the whole utterance's bytes and returns one transcript rather
-than a partial stream.
+The Mac recognizer (Parakeet TDT 0.6B v2 through sherpa-onnx, on the CPU) is a
+batch recognizer: the phone owns endpointing and delimits a complete utterance by
+closing the uplink body (audio.md section 4), so the boundary returns one transcript
+rather than a partial stream. A raw uplink body can be streamed in as it arrives
+(:meth:`StreamingSttClient.transcribe_stream`); a buffered utterance goes through
+:meth:`SttClient.transcribe`.
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -28,7 +31,16 @@ class SttUnavailableError(RuntimeError):
     endpoint maps it to ``503`` with a ``Retry-After`` (audio.md section 5.2). It
     is never raised for undecodable or too-short audio; that is the endpoint's
     ``422`` via :class:`SttBadAudioError`.
+
+    Arguments:
+        message: A content-free description, safe to log.
+        retry_after: The recognizer's own ``Retry-After`` seconds when it sent one, so
+            a streamed request can hand the same hint to the phone.
     """
+
+    def __init__(self, message: str = "", *, retry_after: int | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class SttBadAudioError(ValueError):
@@ -78,8 +90,12 @@ class Transcript:
         model: The resolved backend model name, echoed because the requested tag
             is placeholder-safe and may differ.
         rtf: Real-time factor (decode time over audio duration), or None.
-        decode_ms: Wall-clock decode time in milliseconds, or None. Surfaced under
-            the response ``x_sotto`` diagnostics object.
+        decode_ms: Decode time in milliseconds as the recognizer reports it (wall
+            clock when it reports none), or None. Surfaced under ``x_sotto``.
+        speculative: True when the recognizer answered from its speculative decode
+            (audio.md section 12.3), or None when it did not say.
+        forward_ms: The orchestrator's own time from the first byte forwarded to the
+            recognizer's reply, in milliseconds, or None. Content-free.
     """
 
     text: str
@@ -89,6 +105,8 @@ class Transcript:
     model: str = ""
     rtf: float | None = None
     decode_ms: float | None = None
+    speculative: bool | None = None
+    forward_ms: float | None = None
 
 
 @dataclass(slots=True)
@@ -135,4 +153,37 @@ class SttClient(Protocol):
 
     async def health(self) -> bool:
         """Return True if the backend is reachable."""
+        ...
+
+
+class StreamingSttClient(Protocol):
+    """An STT backend that takes a raw uplink body as a stream (audio.md section 12.2).
+
+    The body cannot be replayed, so there is no fallback for a streamed request: an
+    unavailable recognizer is the phone's cue to keep its own text.
+    """
+
+    async def transcribe_stream(
+        self,
+        chunks: AsyncIterator[bytes],
+        *,
+        content_type: str,
+        model: str,
+        language: str = "en",
+        prompt: str = "",
+    ) -> Transcript:
+        """Forward ``chunks`` as they arrive and return the recognizer's transcript.
+
+        Closing the iterator is the end of the utterance. If the iterator raises (the
+        phone disconnected), the upstream request is cancelled and the error
+        propagates unchanged.
+
+        Raises:
+            SttUnavailableError: If the recognizer is unreachable, busy, or not loaded.
+            SttBadAudioError: If the recognizer rejects the audio.
+        """
+        ...
+
+    async def streaming_health(self) -> bool:
+        """Return True if the streaming recognizer is healthy and its model loaded."""
         ...

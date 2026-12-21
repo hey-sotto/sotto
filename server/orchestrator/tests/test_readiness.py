@@ -63,7 +63,9 @@ async def test_ready_returns_200_when_backend_healthy(client: httpx.AsyncClient)
     response = await client.get("/health/ready")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ready"}
+    body = response.json()
+    # The recognizer on loopback is not running in the suite, so the flag is false.
+    assert body == {"status": "ready", "stt_available": False}
 
 
 async def test_ready_returns_503_envelope_when_backend_unhealthy(

@@ -1,8 +1,7 @@
 # Orchestrator guide
 
-`server/orchestrator/` is the Python FastAPI brain: agent loop, tools, chats, memory, sync, model
-management, voice. The root `CLAUDE.md` still applies. Interface detail lives in `docs/specs/`;
-this file records invariants and traps the specs do not. Model evaluation: `src/orchestrator/eval/CLAUDE.md`.
+`server/orchestrator/` is the Python FastAPI brain: agent loop, tools, chats, memory, sync, model management, voice. The root `CLAUDE.md`
+still applies. Interface detail lives in `docs/specs/`; this file records invariants and traps the specs do not. Model evaluation: `src/orchestrator/eval/CLAUDE.md`.
 
 ## Layout
 
@@ -51,8 +50,7 @@ text. A turn that departs where no snapshot exists re-reads about 1,600 tokens, 
 word. Rules (agent-loop.md 7.1, 7.3):
 
 - **The system message is byte-identical across modes and turns.** One shared persona
-  (`agent.SYSTEM_PROMPT`); nothing per turn or per mode goes in it (two personas evict each other's
-  tool blocks).
+  (`agent.SYSTEM_PROMPT`); nothing per turn or per mode goes in it (two personas evict each other's tool blocks).
 - **Spoken-delivery rules stay out of the persona.** They live only in the per-turn note; in the
   system message `gemma4:31b-mlx` stopped calling `send_sms` and falsely claimed texts were sent.
 - **Per-turn values go at the end of the user message** as the `[sotto: <time>. Reply will be
@@ -68,8 +66,7 @@ word. Rules (agent-loop.md 7.1, 7.3):
   expires or evicts one, and a project delete that removes memories clear the whole memo
   (`main.forget_memory_notes` over `agent.forget_turn_notes`); a create never does. Each clear bumps
   a generation and a turn remembers notes only under the one it read before recall
-  (`TurnContext.memo_generation`), so a racing delete cannot be written back. A future sync applier
-  for memory records must clear it too.
+  (`TurnContext.memo_generation`), so a racing delete cannot be written back. A future sync applier for memory records must clear it too.
 - `prompt_anchor.py` sends two one-token requests after the startup pin, a model switch, and a
   deferred unlock, so the runner keeps a snapshot at the system/user boundary. Every anchor goes
   through `models_rest.schedule_anchor` (a newer anchor or switch cancels the one in flight; 120 s
@@ -98,8 +95,7 @@ word. Rules (agent-loop.md 7.1, 7.3):
   and fails its waiting invocations. A `tool.invoke` goes to the turn's own phone (`peer_id`, from
   `X-Sotto-Peer` via `TurnContext.peer_id`): only that peer's stream, waiting the attach budget, else
   `unavailable / phone_unreachable`, **never another phone**. A turn with no peer id (the Mac app's
-  own chats) uses the stream only when exactly one phone is attached. A new `ToolDispatcher` or
-  `ToolChannel` fake must accept `peer_id`.
+  own chats) uses the stream only when exactly one phone is attached. A new `ToolDispatcher` or `ToolChannel` fake must accept `peer_id`.
 - **Turn id scope.** The completion route binds `X-Sotto-Turn-Id` (api.md 7.7, `400
   invalid_turn_id` when malformed) as the `turn_id` of every `tool.invoke` and `turn.cancel`, opened
   inside the streamed body via `iterate_in_turn_scope` (a handler scope has exited by then). Breaking
@@ -153,6 +149,15 @@ question also queries `engines=openmeteo` with just the place (only a bare name 
 `web_search` returns `unavailable` / `search_blocked` (tell the user, do not retry; the activity row settles failed
 as "Search engines did not answer"); answering engines with no hits stay `ok` and empty. SearXNG stamps forecast hours in naive local time, so compose pins `TZ=UTC`.
 
+## Speech to text
+
+- **A raw uplink is streamed, never buffered** (`audio.transcriptions`, audio.md 12.2): `audio/ogg; codecs=opus` or `audio/L16`
+  goes through `transcribe_stream` as it arrives, with no temp file; `ClientDisconnect` cancels the upstream request. Multipart
+  and `SOTTO_STT_STREAM=0` (both compose files, whisper.cpp takes multipart only) buffer. **A streamed body has no fallback:** 503
+  passes the recognizer's `Retry-After` to the phone. See `server/stt/CLAUDE.md`.
+- `GET /health/ready` adds `stt_available` (health probe, 1 s bound). `prompt` is not forwarded, httpx's request log has its query stripped (`_StripQueryFilter`), and `run()` sets uvicorn `access_log=False`; a dev `uvicorn ...:app` needs `--no-access-log`.
+  `x_sotto` has the recognizer's `rtf`, `decode_ms`, `speculative` and our `forward_ms`. Never log audio or text.
+
 ## Activity
 
 - The loop yields an `ActivityUpdate` agent event; ids are deterministic (`ctx_notes`, `ctx_memory`,
@@ -165,8 +170,7 @@ as "Search engines did not answer"); answering engines with no hits stay `ok` an
   functions return the bare imperative and `display_for` adds the prefix.
 - `messages.activity` is a sealed (`EncryptedJSON`) column in the pinned sealed set. An errored or cancelled turn
   persists no assistant message, so a running item is never stored (`_turn_activity` turns a still-running one into
-  failed "Interrupted"). Stored replay emits settled items but skips `served` (the phone draws it from the chunk
-  model).
+  failed "Interrupted"). Stored replay emits settled items but skips `served` (the phone draws it from the chunk model).
 - `sotto.activity` events sit between the role-first and terminal chunks; stock OpenAI clients ignore them.
   Non-streamed `sotto_activity` is omitted when empty.
 
@@ -202,8 +206,7 @@ as "Search engines did not answer"); answering engines with no hits stay `ok` an
 - **Store lock order and SQLite.** A new store path must keep the SQL store's lock order (project
   row first; `sql_store` module docstring). On SQLite it must take the write lock before its first
   read (`sql_store._hold_sqlite_write_lock`): pysqlite opens its transaction only at the first write,
-  so an earlier check read is unprotected. The in-memory store runs every write and table-walking
-  read under one lock and returns copies.
+  so an earlier check read is unprotected. The in-memory store runs every write and table-walking read under one lock and returns copies.
   `SqlSyncStore.apply_change` does it with a no-op `UPDATE` of its own meta table (not `project`);
   never go back to retrying a `seq` `IntegrityError`. `db.make_engine` sets SQLite's 5 s busy timeout.
 - Typed store refusals map in `errors.install_error_handlers`: `ChatNotInProject` `409`,
@@ -263,8 +266,7 @@ as "Search engines did not answer"); answering engines with no hits stay `ok` an
 ## Projects REST
 
 - `PATCH /v1/projects/{id}` (data-and-rest.md 4.11) keys on presence: omitted leaves the value, a
-  present value replaces it, a present `null` clears it (`model_fields_set`). `tool_overrides` is a
-  replacement, not a merge.
+  present value replaces it, a present `null` clears it (`model_fields_set`). `tool_overrides` is a replacement, not a merge.
 - `DELETE /v1/projects/{id}` (4.12) cascades to chats, messages, chat- and project-scoped `tool_policy`
   rows and project-scoped memories (sync.md 9.1 ratifies it). The memory half is composed at the route (a
   separate store, not atomic). Order: check exists, tombstone every live toggle record, delete, sweep
@@ -350,8 +352,7 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   `crypto.configure(enabled=True)` without a key are locked; call `crypto.reset_for_test()` after.
 - **The store can fail closed.** `SOTTO_STORE_REQUIRE_EXISTING` (off by default) arms
   `db.preflight_store`, which aborts when the SQLite store file is absent, so an unmounted relocated
-  volume cannot make a fresh store on the boot disk. It checks the file, not the parent dir. Run
-  (config-and-secrets.md 8.1).
+  volume cannot make a fresh store on the boot disk. It checks the file, not the parent dir. Run (config-and-secrets.md 8.1).
 - **Unlock proves the key** (`unlock_check.prove_offered_key`, before `panic.unlock`; the rules are
   config-and-secrets.md 8.2). The canary is one plain-`Text` `store_canary` row made with `crypto.encrypt_with_key`,
   so it reads while locked; the offered key is tried with `crypto.decrypt_with_key`, so the process key is never set
@@ -396,5 +397,4 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   lock-exempt; checks the held key AND the live canary; no epoch bump or acceptor resume; `200` even with no copy) or an unlock that opens the canary deletes
   it; `{"probe": true}` (strict bool, extra fields rejected) runs the same checks, never deletes, answers `verified`. A restart changes nothing and every
   start warns while it exists. Any unlock with the new key deletes it before the backup if the phone has not
-  confirmed. A second phone fails closed with `key_mismatch` until it restores from phone A's backup
-  (config-and-secrets.md 8.2).
+  confirmed. A second phone fails closed with `key_mismatch` until it restores from phone A's backup (config-and-secrets.md 8.2).

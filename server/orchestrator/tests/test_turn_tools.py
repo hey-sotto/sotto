@@ -132,7 +132,9 @@ async def test_text_turn_offers_globally_enabled_tool(
 
 @pytest.fixture
 def voice_scripted() -> Iterator[ScriptedModelClient]:
-    stt = ScriptedSttClient([Transcript(text="set a timer", duration=1.0, model="parakeet-v3")])
+    stt = ScriptedSttClient(
+        [Transcript(text="set a timer", duration=1.0, model="parakeet-tdt-0.6b-v2")]
+    )
     tts = ScriptedTtsClient([b"OpusHead", b"OpusTags", b"audio"])
     model = ScriptedModelClient(matcher=lambda _r: ScriptedStep(text="Done."))
     app.dependency_overrides[get_stt_client] = lambda: stt
@@ -263,7 +265,9 @@ async def test_voice_turn_carries_confirm_overrides_and_peer(
             ScriptedStep(text="Sent."),
         ]
     )
-    stt = ScriptedSttClient([Transcript(text="text her", duration=1.0, model="parakeet-v3")])
+    stt = ScriptedSttClient(
+        [Transcript(text="text her", duration=1.0, model="parakeet-tdt-0.6b-v2")]
+    )
     tts = ScriptedTtsClient([b"OpusHead", b"OpusTags", b"audio"])
     app.dependency_overrides[get_stt_client] = lambda: stt
     app.dependency_overrides[get_tts_client] = lambda: tts

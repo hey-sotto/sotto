@@ -34,7 +34,7 @@ def _sample() -> Transcript:
                 id=0, seek=0, start=0.18, end=2.34, text="set a timer for ten minutes"
             )
         ],
-        model="parakeet-v3-resolved",
+        model="parakeet-tdt-0.6b-v2-resolved",
         rtf=0.06,
         decode_ms=142.0,
     )
@@ -71,7 +71,7 @@ async def test_streaming_verbose_json_returns_full_shape(
     assert body["text"] == "set a timer for ten minutes"
     assert body["language"] == "en"
     assert body["duration"] == 2.34
-    assert body["model"] == "parakeet-v3-resolved"
+    assert body["model"] == "parakeet-tdt-0.6b-v2-resolved"
     assert body["segments"][0]["start"] == 0.18
     assert body["x_sotto"]["rtf"] == 0.06
     # The uplink was handed to the STT client as the raw opus bytes.
@@ -110,13 +110,13 @@ async def test_query_params_reach_the_stt_client(
     client: httpx.AsyncClient, scripted: ScriptedSttClient
 ) -> None:
     await client.post(
-        "/v1/audio/transcriptions?model=parakeet-v3&language=fr&prompt=Kubernetes&temperature=0.2",
+        "/v1/audio/transcriptions?model=parakeet-tdt-0.6b-v2&language=fr&prompt=Kubernetes&temperature=0.2",
         content=b"OggS-fake-opus",
         headers={"Content-Type": _OPUS},
     )
 
     call = scripted.calls[0]
-    assert call.model == "parakeet-v3"
+    assert call.model == "parakeet-tdt-0.6b-v2"
     assert call.language == "fr"
     assert call.prompt == "Kubernetes"
     assert call.temperature == 0.2
@@ -128,12 +128,12 @@ async def test_multipart_mode_reads_the_file_field(
     resp = await client.post(
         "/v1/audio/transcriptions",
         files={"file": ("clip.ogg", b"OggS-multipart-bytes", _OPUS)},
-        data={"model": "parakeet-v3", "language": "en", "response_format": "verbose_json"},
+        data={"model": "parakeet-tdt-0.6b-v2", "language": "en", "response_format": "verbose_json"},
     )
 
     assert resp.status_code == 200
     assert scripted.calls[0].audio == b"OggS-multipart-bytes"
-    assert scripted.calls[0].model == "parakeet-v3"
+    assert scripted.calls[0].model == "parakeet-tdt-0.6b-v2"
 
 
 async def test_wrong_uplink_content_type_yields_415(

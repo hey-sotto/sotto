@@ -997,7 +997,7 @@ sotto/
 <pre><span class="k">services:</span>
   orchestrator:   <span class="c"># agent loop + OpenAI-compatible front door</span>
   tts:            <span class="c"># kokoro-fastapi</span>
-  stt:            <span class="c"># whisper.cpp (Linux GPU); Parakeet/ANE on Mac instead</span>
+  stt:            <span class="c"># whisper.cpp (Linux GPU); Parakeet TDT v2 on the CPU (sherpa-onnx) on Mac instead</span>
   <span class="c"># ollama: in-container on Linux/NVIDIA; on Mac point to</span>
   <span class="c"># OLLAMA_HOST=</span><span class="s">http://host.docker.internal:11434</span><span class="c"> (native, Metal)</span></pre>
     <p>A Linux user with an NVIDIA card runs <code>docker compose up</code> and the whole thing comes alive, GPU included. A Mac user opens the app, or runs <code>ollama serve</code> natively with <code>docker compose up</code> for the rest. The orchestrator speaks the OpenAI API, so contributors swap any piece without touching the app.</p>
