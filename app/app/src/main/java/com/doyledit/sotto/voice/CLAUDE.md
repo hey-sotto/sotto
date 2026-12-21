@@ -251,10 +251,10 @@ and only counts, durations and outcome names).
   capital). The phone's punctuation and truecasing are skipped. Blank or unnormalizable Mac text falls back to the phone's; Mac text alone
   is used when the phone recognizer failed.
 - **Name-slot splice** (`TranscriptNameCorrector.nameSlot`): only when the Mac's slot after an exact command names no contact and the phone's
-  corrected slot does, the phone's resolved words replace the same number of leading Mac words in `rawFull` and `finalText`; no name or number
-  goes to the Mac. A slot resolves on a full saved name or nickname, else a saved first word; a title-led one (`DOCTOR`) only on a full name
-  (`Dr Okafor` matches `DOCTOR OKAFOR`). Mac tokens keep their punctuation and an equal word stays as written (`Dr.`). Words that are not one
-  whole token each, or too few Mac words, leave the Mac text as is; a throwing corrector or slot reader keeps it. A Mac first word that is a saved first word is never spliced.
+  corrected slot does. The Mac span is bounded by alignment: the one length k (1 to span size + 2) after which the next 2 Mac words equal the
+  first 2 of the phone's tail (or the Mac text ends, when the phone's tail is empty). Zero or several k, or a tail that differs (`I'M` vs `I AM`),
+  leave the Mac text. Those k words become the phone's resolved words in `rawFull` and `finalText`; no Mac word outside the slot is dropped.
+  A slot resolves on a full saved name, nickname or saved first word; a title-led one (`DOCTOR`) only on a full name. Replaced words must be one whole token each (first token's leading and last token's trailing punctuation stay; an equal word stays as written, `Dr.`); a throwing corrector or slot reader keeps the Mac text. A Mac first word that is a saved first word is never spliced.
 - `DictationState.macReport` feeds `TurnTimer.noteMacStt` (`mac_stt`, ms, no text); `ComposerDictation` keeps an owner edit.
 - **Policy on by default** (`PreferenceMacTranscriptionPolicy`, file `mac_stt_prefs`: `mac_transcription` absent reads on,
   `mac_transcription_notice_seen` default false). UI: Settings "Speech recognition" (`MacTranscriptionSection`); turning it on
