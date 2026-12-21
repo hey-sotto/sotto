@@ -313,12 +313,12 @@ async def test_413_after_speculative_start_drops_the_queued_decode(app, engine):
     assert any(m.get("status") == 413 for m in out)
 
 
-async def test_server_errors_have_type_server_error(settings):
+async def test_error_types_follow_the_orchestrator_table(settings):
     from recognizer.app import create_app
 
     app = create_app(settings, FakeEngine(loaded=False))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://r") as c:
         r = await c.post(URL, content=chunks(ogg_utterance()), headers=OGG)
         bad = await c.post(URL + "?response_format=xml", content=b"", headers=OGG)
-    assert r.status_code == 503 and r.json()["error"]["type"] == "server_error"
+    assert r.status_code == 503 and r.json()["error"]["type"] == "service_unavailable"
     assert bad.status_code == 400 and bad.json()["error"]["type"] == "invalid_request_error"

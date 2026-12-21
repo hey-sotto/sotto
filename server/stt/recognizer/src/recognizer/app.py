@@ -34,7 +34,12 @@ _FORMATS = {"json", "verbose_json", "text"}
 
 def _error(status: int, code: str, message: str, retry_after: int | None = None) -> JSONResponse:
     headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
-    kind = "server_error" if status >= 500 else "invalid_request_error"
+    if status == 503:
+        kind = "service_unavailable"
+    elif status >= 500:
+        kind = "server_error"
+    else:
+        kind = "invalid_request_error"
     body = {"error": {"message": message, "type": kind, "code": code}}
     return JSONResponse(body, status_code=status, headers=headers)
 

@@ -45,8 +45,9 @@ Query parameters: `response_format` (`json` default, `verbose_json`, `text`; els
 whole utterance (empty list when the text is empty), `model`, and
 `x_sotto: {rtf, decode_ms, speculative}`. `json` is `{"text"}`; `text` is `text/plain`.
 
-Errors are `{"error": {"message", "type", "code"}}`; `type` is `server_error` for 5xx
-(including `500 decode_failed`) and `invalid_request_error` for 4xx:
+Errors are `{"error": {"message", "type", "code"}}`; `type` is `service_unavailable` for 503
+(as `docs/specs/api.md` types it), `server_error` for other 5xx (`500 decode_failed`) and
+`invalid_request_error` for 4xx:
 
 | Status | Code | When |
 |---|---|---|
