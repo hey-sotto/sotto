@@ -373,8 +373,8 @@ class OnDeviceDictation(
             // phone's punctuation and truecasing run only when the phone's text is the one used.
             val phoneRaw = rawFull.trim().ifBlank { null }
             if (!ledger.mayPublish(capture)) mac.cancel()
-            val resolution =
-                mac.resolve(phoneRaw, { punctuate(punct, case, rawFull).trim().ifBlank { null } }, bias::correct)
+            val phoneFinal = { punctuate(punct, case, rawFull).trim().ifBlank { null } }
+            val resolution = mac.resolve(phoneRaw, phoneFinal, bias::correct, bias::nameSlot)
             val full = resolution.finalText.orEmpty()
             // A discarded capture publishes nothing, however a later start has reset the state.
             if (ledger.mayPublish(capture)) {
