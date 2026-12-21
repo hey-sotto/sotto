@@ -20,6 +20,9 @@ uv sync --extra dev
 uv run ruff format --check . && uv run ruff check . && uv run pytest
 ```
 
+The tests need libopus (`apt-get install libopus0`, or `brew install opus` plus the
+`SOTTO_RECOGNIZER_LIBOPUS` path on macOS, see "Finding libopus").
+
 CI never fetches the 634 MB model. `tests/test_model_smoke.py` skips unless
 `SOTTO_RECOGNIZER_TEST_MODEL_DIR` points at an extracted
 `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8` directory. Run it by hand after touching
@@ -52,13 +55,15 @@ Errors are `{"error": {"message", "type", "code"}}`; `type` is `service_unavaila
 | Status | Code | When |
 |---|---|---|
 | 413 | `audio_too_long` | audio passes `SOTTO_RECOGNIZER_MAX_AUDIO_S` (30 s), counting silence gaps |
+| 503 | `libopus_unavailable` | libopus did not load (Ogg Opus requests only) |
 | 422 | `undecodable_audio` | not Ogg Opus, bad head, stereo, a packet that will not decode |
 | 422 | `audio_too_short` | under 100 ms |
 | 503 | `model_not_loaded` | `Retry-After: 5`, checked before the body is read |
 | 503 | `busy` | `Retry-After: 1`, more than `SOTTO_RECOGNIZER_QUEUE_DEPTH` (2) requests in flight |
 | 499 | none | client left mid-body, nothing decoded, nothing returned |
 
-`GET /health`: `200 {"status":"ok","model_loaded":true}`, else `503` with `loading`. This
+`GET /health`: `200 {"status":"ok","model_loaded":true}`, else `503` with `loading` (or
+`libopus_unavailable`). This
 is the shape `OpenAiTranscriptionSttClient.health` already expects (200 only).
 
 Settings are the `SOTTO_RECOGNIZER_*` variables in `docs/specs/config-and-secrets.md`
@@ -68,8 +73,12 @@ section 4.4. Bind host is `127.0.0.1` and has no setting.
 
 - `ogg.py`: incremental page parser. Packets come out when their page completes; the last
   packet of a page carries its granule position. Bounded buffer.
-- `opus.py`: PyAV `libopus` decoder, one packet at a time, 48 kHz mono int16. Packet
-  length comes from the TOC byte, so the timeline needs no decode.
+- `opus.py`: libopus (BSD-3-Clause) through `ctypes`: `opus_decoder_create`, `opus_decode`,
+  `opus_decoder_destroy`. One decoder per request, one packet at a time, 48 kHz mono int16.
+  Packet length comes from the TOC byte, so the timeline needs no decode. Bounds: a packet
+  over 61 296 bytes or 120 ms is `OpusDecodeError` before libopus sees it, output is a fixed
+  5760-sample buffer, `close()` is idempotent and `__del__` calls it. No PCM leaves the
+  process and no file is opened.
 - `utterance.py`: the pure core. Timeline in samples. A page's packets are placed from its
   granule position (minus pre-skip), and any jump past what was decoded is filled with
   zeros, because DTX leaves no samples for silence. It queues a snapshot when the audio
@@ -116,12 +125,29 @@ section 4.4. Bind host is `127.0.0.1` and has no setting.
 - A speculative decode queued behind another request's decode waits its turn on the
   single worker. That is intended.
 
+## Finding libopus
+
+`opus.load_libopus` tries, in order: `SOTTO_RECOGNIZER_LIBOPUS` (a path; if set and it will
+not load that is the error, no fallback), a `libopus.dylib` next to the frozen executable
+(or in PyInstaller's `_MEIPASS`), then `ctypes.util.find_library("opus")`. Nothing loads:
+`create_app` logs an error naming the setting and `/health` and Ogg Opus requests answer
+`503 libopus_unavailable`; L16 requests still work. Never download a library at runtime.
+
+- Trap: on macOS `find_library` does not search `/opt/homebrew/lib`. Dev and tests there
+  run with `SOTTO_RECOGNIZER_LIBOPUS=/opt/homebrew/lib/libopus.dylib`. CI installs
+  `libopus0` with apt and finds it on its own.
+
 ## Packaging notes for the Mac app issue
 
 The service is PyInstaller friendly: one entry point (`python -m recognizer`), static
-imports, no data files read from the package. It needs `av` (its `.dylibs` carry FFmpeg
-and libopus, about 46 MB), `sherpa_onnx` and `numpy`. The model is not in the bundle;
-the app sets `SOTTO_RECOGNIZER_MODEL_DIR` and supervises the process as a launchd agent.
+imports, no data files read from the package. It needs `sherpa_onnx` and `numpy`; there is
+no codec package (PyAV is gone, its bundle linked GPL libx264 and libx265). The bundle must
+carry `libopus.dylib` beside the executable: `mac-app/scripts/build-libopus.sh <dir>`
+builds the pinned, sha256-checked opus release as an arm64 dylib with install name
+`@loader_path/libopus.dylib` and writes `LICENSE-libopus.txt` (BSD-3, for the licenses
+screen). Copy both next to the frozen executable, then codesign with the rest of the app.
+The model is not in the bundle; the app sets `SOTTO_RECOGNIZER_MODEL_DIR` and supervises the
+process as a launchd agent.
 
 ## Open gaps
 

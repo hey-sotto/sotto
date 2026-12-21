@@ -157,6 +157,10 @@ jobs:
       - name: Set up Python
         run: uv python install 3.13
 
+      # The recognizer decodes Opus with the system libopus through ctypes (no Python package).
+      - name: Install libopus
+        run: sudo apt-get install -y --no-install-recommends libopus0
+
       - name: Install dependencies
         run: uv sync --extra dev
 

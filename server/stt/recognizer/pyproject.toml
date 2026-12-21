@@ -14,8 +14,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
     "numpy>=2.0",
-    # Opus decode (bundled FFmpeg with libopus, BSD wheel, LGPL FFmpeg).
-    "av>=14.0",
+    # Opus decode is libopus through ctypes (docs in server/stt/CLAUDE.md), no Python package.
     # The offline transducer recognizer that runs Parakeet TDT.
     "sherpa-onnx>=1.12",
 ]
