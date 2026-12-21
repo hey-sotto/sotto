@@ -147,25 +147,23 @@ public final class MacTranscriptionModel: ObservableObject {
     /// waits for it to return (the phase reads `.stopping`) so a later enable never shares its
     /// partial file.
     public func disable() async {
+        // Held for the whole call: enabling is refused in this phase, so nothing starts the
+        // recognizer or an install while the stop is in flight.
+        phase = .stopping
         if let task = installTask {
             let id = installID
-            phase = .stopping
             task.cancel()
             _ = await task.result
             clearInstall(id)
         }
         preferences.isEnabled = false
         await supervisor.stopRecognizer()
-        // An enable during the stop may have started a new install; leave its phase alone.
-        if installTask == nil {
-            phase = .off
-        }
+        phase = .off
     }
 
-    /// Turns it off and deletes the model.
+    /// Turns it off and deletes the model, only after the recognizer has stopped.
     public func removeModel() async {
         await disable()
-        guard installTask == nil else { return }
         installer.remove()
     }
 

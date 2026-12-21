@@ -166,33 +166,48 @@ final class MacTranscriptionModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .active)
     }
 
-    func testEnablingDuringTheStopKeepsTheNewInstall() async {
+    func testEnablingDuringTheStopStartsNoInstall() async {
         let (model, _, installer, supervising) = make(acknowledged: true, blocking: true)
         supervising.gateStop = true
         let disabling = Task { await model.disable() }
         await waitUntil { supervising.stopStarted }
-        let enabling = Task { await model.requestEnable() }
-        await waitUntil { installer.started }
+        await model.requestEnable()
+        XCTAssertEqual(installer.installCalls, 0, "an enable during the stop is refused")
         supervising.releaseStop()
         await disabling.value
-        XCTAssertEqual(model.phase, .installing(.downloading(nil)), "the late stop must not overwrite the install")
-        model.cancelInstall()
-        await enabling.value
         XCTAssertEqual(model.phase, .off)
+        XCTAssertEqual(installer.installCalls, 0)
     }
 
-    func testRemovingTheModelSkipsDeletionWhenAnInstallStartedDuringTheStop() async {
-        let (model, _, installer, supervising) = make(acknowledged: true, blocking: true)
+    func testEnablingDuringTheStopOfAnInstalledModelIsRefused() async {
+        let (model, preferences, _, supervising) = make(enabled: true, acknowledged: true, installed: true)
+        await model.resume()
+        supervising.gateStop = true
+        let disabling = Task { await model.disable() }
+        await waitUntil { supervising.stopStarted }
+        XCTAssertEqual(model.phase, .stopping)
+        await model.requestEnable()
+        XCTAssertEqual(model.phase, .stopping, "an enable during the stop is refused")
+        supervising.releaseStop()
+        await disabling.value
+        XCTAssertEqual(model.phase, .off)
+        XCTAssertFalse(preferences.isEnabled)
+        XCTAssertEqual(supervising.events, ["start", "stop"], "the recognizer was not started again")
+    }
+
+    func testRemovingAnInstalledModelDeletesItOnlyAfterTheStopReturns() async {
+        let (model, _, installer, supervising) = make(enabled: true, acknowledged: true, installed: true)
+        await model.resume()
         supervising.gateStop = true
         let removing = Task { await model.removeModel() }
         await waitUntil { supervising.stopStarted }
-        let enabling = Task { await model.requestEnable() }
-        await waitUntil { installer.started }
+        await model.requestEnable()
+        XCTAssertEqual(installer.removeCalls, 0, "the recognizer is still running")
         supervising.releaseStop()
         await removing.value
-        XCTAssertEqual(installer.removeCalls, 0, "an install is running, so the model is not deleted")
-        model.cancelInstall()
-        await enabling.value
+        XCTAssertEqual(installer.removeCalls, 1)
+        XCTAssertEqual(model.phase, .off)
+        XCTAssertEqual(supervising.events, ["start", "stop"])
     }
 
     func testNewFailuresReadInPlainWords() async {
