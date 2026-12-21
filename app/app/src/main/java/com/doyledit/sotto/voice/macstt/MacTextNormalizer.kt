@@ -84,8 +84,10 @@ object MacTextNormalizer {
     private fun spellMoney(match: MatchResult): String {
         val (symbol, amount, cents) = match.destructured
         val (major, minor) = currencies.getValue(symbol.single())
-        val whole = amount.replace(",", "").toLong()
-        val parts = mutableListOf(plural(spellInt(whole), major, whole))
+        val digitsOnly = amount.replace(",", "")
+        val whole = digitsOnly.toLongOrNull()
+        val words = whole?.let { spellInt(it) } ?: digits(digitsOnly)
+        val parts = mutableListOf(plural(words, major, whole ?: Long.MAX_VALUE))
         if (cents.isNotEmpty()) {
             val value = (if (cents.length == 1) cents + "0" else cents).toLong()
             if (value > 0) parts += "AND ${plural(spellInt(value), minor, value)}"

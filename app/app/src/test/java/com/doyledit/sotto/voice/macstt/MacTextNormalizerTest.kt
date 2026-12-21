@@ -46,6 +46,13 @@ class MacTextNormalizerTest {
     }
 
     @Test
+    fun amountsPastLongRangeSpellDigitByDigitInsteadOfThrowing() {
+        val ten = "ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE ZERO"
+        assertEquals("$ten $ten DOLLARS", norm("\$12345678901234567890"))
+        assertEquals("$ten $ten ONE TWO THREE FOUR FIVE", norm("1234567890123456789012345"))
+    }
+
+    @Test
     fun foldsAccents() {
         assertEquals("CALL JOSE AT THE CAFE", norm("Call José at the café"))
     }

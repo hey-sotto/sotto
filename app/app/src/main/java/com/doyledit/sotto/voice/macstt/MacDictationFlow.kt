@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.voice.macstt
 
+import kotlinx.coroutines.CancellationException
+
 /**
  * What a capture publishes after the Mac had its say.
  *
@@ -58,7 +60,7 @@ class MacDictationFlow(
         phoneFinal: () -> String?,
         correct: (String) -> String,
     ): MacResolution {
-        val report = runCatching { capture.await() }.getOrNull()
+        val report = runCatching { capture.await() }.getOrElse { if (it is CancellationException) throw it else null }
         val macText = report?.takeIf { it.outcome == MacSttOutcome.OK }?.text
         val merged = MacTextMerge.merge(macText, phoneRaw, null, correct)
         val text = if (merged.usedMac) merged else MacTextMerge.Merged(phoneRaw, phoneFinal(), usedMac = false)

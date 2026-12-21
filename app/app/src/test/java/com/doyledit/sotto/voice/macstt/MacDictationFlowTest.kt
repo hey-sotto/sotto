@@ -4,6 +4,7 @@
 package com.doyledit.sotto.voice.macstt
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -75,6 +76,25 @@ class MacDictationFlowTest {
             runCurrent()
             assertEquals("Text Tom.", resolution.finalText)
             assertTrue(transport.streams.single().aborted)
+        }
+
+    @Test
+    fun cancellingTheCoroutineSuspendedInResolveCancelsItInsteadOfPublishing() =
+        runTest {
+            val flow = MacDictationFlow(transcriber(ScriptedTransport(finishDelayMs = 5_000)), contactBias = true)
+            repeat(10) { flow.offer(frame) }
+            flow.endOfSpeech()
+            var published = false
+            val job =
+                launch {
+                    flow.resolve("TEXT TOM", { "Text Tom." }, identity)
+                    published = true
+                }
+            runCurrent()
+            job.cancel()
+            runCurrent()
+            assertTrue(job.isCancelled)
+            assertTrue(!published)
         }
 
     @Test
