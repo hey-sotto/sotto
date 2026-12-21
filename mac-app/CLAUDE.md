@@ -274,16 +274,16 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   (swift, cargo, `scripts/build-orchestrator.sh`: PyInstaller onedir from
   `server/orchestrator/packaging/orchestrator.spec`, private uv env, build-only `packaging` extra,
   `--locked`; the suite probe), assembles the unsigned app, writes `dist/unsigned/sotto-unsigned.tar`
-  and `build-manifest.txt`. It **exits non-zero when any signing variable is set**
-  (`SOTTO_CODESIGN_*`, `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV`,
-  `SIGN_KEYCHAIN`; `signing_variables()` is the one list) and fails on a symlink or special file in
-  the staged app, after `resolve_staged_links` copies over each recognizer symlink PyInstaller leaves
-  that targets a regular file in the same folder (others still fail). `sign --input TAR --sha256 HEX [--manifest FILE]` treats the tar as hostile (the
-  README table has the full list of refusals): it hashes and extracts only a private copy, then
-  signs with tools resolved by absolute path (`sys_tool`) under a fixed system `PATH`
-  (`sanitize_sign_environment` drops every other variable and imported functions). `--manifest`
-  must start with the verified hash and list exactly the Mach-O files found. Relative paths resolve
-  against the caller's directory. No mode runs both (`make package`, build child stripped).
+  and `build-manifest.txt`. It **exits non-zero when any signing variable is set** (`SOTTO_CODESIGN_*`,
+  `SOTTO_NOTARY_*`, `SOTTO_SIGN_*`, `SOTTO_ANDROID_KEY*`, `SOTTO_RELEASE_ENV`, `SIGN_KEYCHAIN`;
+  `signing_variables()` is the one list) and fails on a symlink or special file in the staged app (after
+  `resolve_staged_links` copies in-folder recognizer file symlinks). `sign --input TAR --sha256 HEX
+  [--manifest FILE]` treats the tar as hostile (the README table has the full list of refusals): it
+  hashes and extracts only a private copy, then signs with tools resolved by absolute path (`sys_tool`)
+  under a fixed system `PATH` (`sanitize_sign_environment` drops every other variable and imported
+  functions). `--manifest` must start with the verified hash and list exactly the Mach-O files found.
+  Relative paths resolve against the caller's directory. No mode runs both (`make package`, build child
+  stripped).
 - **Keep the phases pure.** `build_phase` must not name a signing variable, `codesign`, a keychain,
   `notarytool`, `hdiutil` or `stage-orchestrator`; `sign_phase` must not run swift, cargo, uv, pip,
   python, gradle, npm or `sotto-package`, nor call a signing tool by bare name. `PackageModesTests`
@@ -392,7 +392,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   made before the rename is still `Sotto.app`: the updater keeps the installed name and finds the
   new bundle in the image by a case-insensitive match (`DiskImageInstaller.imageEntry`), so it never
   relies on the volume's case rules. The data and log directories stay `SOTTO`.
-- Async tests wait on the thing itself (a task's `value`, a continuation gate), never on a `Task.yield()` count or a sleep.
+- Async tests wait on the thing itself (a task's `value`, a continuation gate, a `$published.values`
+  loop), never on a `Task.yield()` count or a sleep: loaded CI runners flake on those.
 
 ## Keeping this file current
 
