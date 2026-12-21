@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.23] - 2026-12-21
+
+### Changed
+
+- feat(app): add the Opus encoder and chunked upload client for Mac transcription (#109) (@doyled-it)
+
 ## [0.46.22] - 2026-12-21
 
 ### Changed
