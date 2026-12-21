@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.28] - 2026-12-21
+
+### Changed
+
+- docs: record Mac transcription progress and the owner's token rules (Version 24) (#114) (@doyled-it)
+
 ## [0.46.27] - 2026-12-21
 
 ### Changed
