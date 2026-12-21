@@ -100,6 +100,12 @@ struct MacTranscriptionSection: View {
                     .foregroundStyle(SottoColor.slate)
             }
             .font(SottoFont.body(size: 11))
+        case .installing:
+            Button("Cancel") { model.cancelInstall() }
+                .buttonStyle(.plain)
+                .font(SottoFont.body(size: 11))
+                .foregroundStyle(SottoColor.slate)
+                .accessibilityHint("Stops the download. Turning it on again resumes where it stopped.")
         case .failed:
             Button("Try again") { Task { await model.retry() } }
                 .buttonStyle(.plain)

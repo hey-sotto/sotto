@@ -28,13 +28,16 @@ final class RecognizerModelInstallerTests: XCTestCase {
     private func installer(
         downloader: FakeDownloader,
         extractor: FakeExtractor = FakeExtractor(),
-        sha256: String? = nil
+        sha256: String? = nil,
+        freeSpace: FakeFreeSpace = FakeFreeSpace(bytes: .max)
     ) -> RecognizerModelInstaller {
         RecognizerModelInstaller(
             supportDirectory: support,
             sha256: sha256 ?? hex(payload),
+            archiveBytes: Int64(payload.count),
             downloader: downloader,
-            extractor: extractor
+            extractor: extractor,
+            freeSpace: freeSpace
         )
     }
 
@@ -171,6 +174,54 @@ final class RecognizerModelInstallerTests: XCTestCase {
         XCTAssertEqual(fractions, fractions.sorted())
     }
 
+    func testAPartFileAtOrBeyondTheArchiveRestartsFromZeroInsteadOfWedging() async throws {
+        let part = support.appendingPathComponent("\(RecognizerModel.archiveName).part")
+        try Data(repeating: 7, count: payload.count + 100).write(to: part)
+        // The server answers 416 to the ranged request, as GitHub does.
+        let downloader = FakeDownloader(payload: payload, rangeFailure: URLError(.badServerResponse))
+        let subject = installer(downloader: downloader)
+
+        try await subject.install { _ in }
+
+        XCTAssertEqual(downloader.resumeOffsets, [Int64(payload.count + 100), 0])
+        XCTAssertTrue(subject.isInstalled)
+        XCTAssertFalse(files.fileExists(atPath: part.path))
+    }
+
+    func testAPartFileBeyondAnyRealArchiveIsDeletedBeforeDownloading() async throws {
+        let part = support.appendingPathComponent("\(RecognizerModel.archiveName).part")
+        try Data(repeating: 7, count: payload.count * 2).write(to: part)
+        let downloader = FakeDownloader(payload: payload, rangeFailure: URLError(.badServerResponse))
+        let subject = installer(downloader: downloader)
+
+        try await subject.install { _ in }
+
+        XCTAssertEqual(downloader.resumeOffsets, [0])
+        XCTAssertTrue(subject.isInstalled)
+    }
+
+    func testAFailedResumeRestartsOnceAndAFailedRestartIsReported() async throws {
+        let part = support.appendingPathComponent("\(RecognizerModel.archiveName).part")
+        try payload.prefix(100).write(to: part)
+        let downloader = FakeDownloader(payload: payload, failure: URLError(.badServerResponse))
+        let subject = installer(downloader: downloader)
+        do {
+            try await subject.install { _ in }
+            XCTFail("expected a download failure")
+        } catch let error as RecognizerInstallError {
+            XCTAssertEqual(error, .downloadFailed)
+        }
+        // One resume, one restart from zero, then it gives up.
+        XCTAssertEqual(downloader.resumeOffsets, [100, 0])
+    }
+
+    func testRemoveAlsoDeletesTheStalePartFile() throws {
+        let part = support.appendingPathComponent("\(RecognizerModel.archiveName).part")
+        try Data(repeating: 1, count: 10).write(to: part)
+        installer(downloader: FakeDownloader(payload: payload)).remove()
+        XCTAssertFalse(files.fileExists(atPath: part.path))
+    }
+
     func testRemoveDeletesTheInstalledModel() async throws {
         let subject = installer(downloader: FakeDownloader(payload: payload))
         try await subject.install { _ in }
@@ -179,32 +230,134 @@ final class RecognizerModelInstallerTests: XCTestCase {
     }
 }
 
+/// Space, size cap and cancellation.
+extension RecognizerModelInstallerTests {
+    func testTooLittleFreeSpaceFailsEarlyWithoutDownloading() async {
+        let downloader = FakeDownloader(payload: payload)
+        let subject = installer(downloader: downloader, freeSpace: FakeFreeSpace(bytes: Int64(payload.count)))
+        do {
+            try await subject.install { _ in }
+            XCTFail("expected a space failure")
+        } catch let error as RecognizerInstallError {
+            XCTAssertEqual(error, .insufficientSpace)
+        } catch {
+            XCTFail("unexpected \(error)")
+        }
+        XCTAssertEqual(downloader.resumeOffsets, [])
+    }
+
+    func testEnoughFreeSpaceIsTwiceTheArchivePlusTheMargin() async throws {
+        let need = Int64(payload.count) * 2 + RecognizerModel.freeSpaceMargin
+        let short = installer(downloader: FakeDownloader(payload: payload), freeSpace: FakeFreeSpace(bytes: need - 1))
+        do {
+            try await short.install { _ in }
+            XCTFail("one byte short must fail")
+        } catch let error as RecognizerInstallError {
+            XCTAssertEqual(error, .insufficientSpace)
+        }
+        let exact = installer(downloader: FakeDownloader(payload: payload), freeSpace: FakeFreeSpace(bytes: need))
+        try await exact.install { _ in }
+        XCTAssertTrue(exact.isInstalled)
+    }
+
+    func testADownloadPastTheSizeCapIsAbortedAndDeleted() async throws {
+        // The pinned archive is payload.count bytes; the endpoint sends far more.
+        let flood = Data(repeating: 9, count: payload.count * 3)
+        let downloader = FakeDownloader(payload: flood)
+        let extractor = FakeExtractor()
+        let subject = installer(downloader: downloader, extractor: extractor)
+        do {
+            try await subject.install { _ in }
+            XCTFail("expected an oversize failure")
+        } catch let error as RecognizerInstallError {
+            XCTAssertEqual(error, .oversizedDownload)
+        }
+        XCTAssertEqual(extractor.calls, 0)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: support.path), [])
+    }
+
+    func testCancelMidDownloadStopsAndKeepsThePartForResume() async throws {
+        let downloader = FakeDownloader(payload: payload, cancelAfterFirstProgress: true)
+        let extractor = FakeExtractor()
+        let subject = installer(downloader: downloader, extractor: extractor)
+        let task = Task { try await subject.install { _ in } }
+        do {
+            try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(extractor.calls, 0)
+        XCTAssertFalse(subject.isInstalled)
+        let part = support.appendingPathComponent("\(RecognizerModel.archiveName).part")
+        XCTAssertTrue(files.fileExists(atPath: part.path), "the partial stays so the next enable resumes")
+    }
+
+    func testCancelDuringVerifyNeverExtracts() async throws {
+        let extractor = FakeExtractor()
+        let subject = installer(downloader: FakeDownloader(payload: payload), extractor: extractor)
+        let task = Task {
+            try await subject.install { step in
+                if step == .verifying {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        do {
+            try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(extractor.calls, 0)
+        XCTAssertFalse(subject.isInstalled)
+    }
+}
+
 /// Writes `payload` from the resume offset on, or throws `failure`.
 final class FakeDownloader: ModelDownloading, @unchecked Sendable {
     let payload: Data
     let failure: Error?
+    /// Thrown instead of downloading when the request is a ranged one (offset above zero),
+    /// the way a server answers 416.
+    let rangeFailure: Error?
+    /// Cancels the running task after the first progress call, as the owner's Cancel does.
+    let cancelAfterFirstProgress: Bool
     private(set) var resumeOffsets: [Int64] = []
 
-    init(payload: Data, failure: Error? = nil) {
+    init(payload: Data, failure: Error? = nil, rangeFailure: Error? = nil, cancelAfterFirstProgress: Bool = false) {
         self.payload = payload
         self.failure = failure
+        self.rangeFailure = rangeFailure
+        self.cancelAfterFirstProgress = cancelAfterFirstProgress
     }
 
     func download(
         from _: URL,
         to partial: URL,
         resumeFrom offset: Int64,
-        progress: @Sendable (Int64, Int64?) -> Void
+        progress: @Sendable (Int64, Int64?) throws -> Void
     ) async throws {
         resumeOffsets.append(offset)
         if let failure {
             throw failure
         }
+        if offset > 0, let rangeFailure {
+            throw rangeFailure
+        }
         let existing = (try? Data(contentsOf: partial)) ?? Data()
         let kept = existing.prefix(Int(offset))
         try (Data(kept) + payload.dropFirst(Int(offset))).write(to: partial)
-        progress(Int64(payload.count) / 2, Int64(payload.count))
-        progress(Int64(payload.count), Int64(payload.count))
+        try progress(Int64(payload.count) / 2, Int64(payload.count))
+        if cancelAfterFirstProgress {
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        try progress(Int64(payload.count), Int64(payload.count))
+    }
+}
+
+/// A free-space reading that does not depend on the machine running the tests.
+struct FakeFreeSpace: FreeSpaceProviding {
+    let bytes: Int64
+
+    func availableBytes(at _: URL) -> Int64? {
+        bytes
     }
 }
 

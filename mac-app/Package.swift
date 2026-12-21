@@ -9,7 +9,7 @@
 //   TransportClient the control client for the iroh sidecar's local socket
 //   OrchestratorClient the HTTP + SSE data-plane client for the orchestrator
 //   Pairing         the SAS pairing UI (QR ticket, SAS compare) over TransportClient
-//   Supervisor      a placeholder manager for the native services (Ollama, Parakeet, ...)
+//   Supervisor      a placeholder manager for the native services (Ollama, the recognizer, ...)
 //   Packaging       the app-bundle manifest (Info.plist) rendered for distribution
 //   Updater         the signed self-update mechanism (appcast, verify, install)
 //   sotto-package   a CLI that emits the Info.plist and the appcast for scripts/package.sh

@@ -4,7 +4,7 @@
 @testable import Supervisor
 import XCTest
 
-/// The Mac recognizer (Parakeet through sherpa-onnx) as a supervised, opt-in service.
+/// The Mac recognizer (the speech model through sherpa-onnx) as a supervised, opt-in service.
 final class RecognizerServiceTests: XCTestCase {
     func testRecognizerIsOptionalAndOutOfTheDefaultFleet() {
         XCTAssertFalse(ManagedService.recognizer.isRequired)
@@ -36,7 +36,7 @@ final class RecognizerServiceTests: XCTestCase {
         XCTAssertEqual(Set(with.dropLast()), Set(ManagedService.requiredServices))
     }
 
-    func testLaunchdAgentLogsStayUnderTheLogDirectoryAndCarryNoRequestData() throws {
+    func testLaunchdAgentWritesOnlyTheTwoLogFilesAndPassesNoRequestCarryingValue() throws {
         // launchd writes only what the process prints; the recognizer prints counts
         // (server/stt/CLAUDE.md), and the agent adds no request capture of its own.
         let spec = ServiceSpec.default(for: .recognizer)
@@ -53,6 +53,20 @@ final class RecognizerServiceTests: XCTestCase {
         XCTAssertEqual(plist["Label"] as? String, "com.doyled-it.sotto.recognizer")
         XCTAssertEqual(plist["KeepAlive"] as? Bool, true)
         XCTAssertEqual(plist["StandardOutPath"] as? String, "/logs/recognizer.out.log")
+        XCTAssertEqual(plist["StandardErrorPath"] as? String, "/logs/recognizer.err.log")
+        // No argument, and only the two config variables (a model folder and a loopback port):
+        // nothing in the plist can hold audio, text or a request.
+        XCTAssertEqual(plist["ProgramArguments"] as? [String], ["/x/sotto-recognizer"])
+        let environment = try XCTUnwrap(plist["EnvironmentVariables"] as? [String: String])
+        XCTAssertEqual(Set(environment.keys), ["SOTTO_RECOGNIZER_MODEL_DIR", "SOTTO_RECOGNIZER_PORT"])
+        XCTAssertEqual(environment["SOTTO_RECOGNIZER_PORT"], "8001")
+        XCTAssertTrue(try XCTUnwrap(environment["SOTTO_RECOGNIZER_MODEL_DIR"]).hasSuffix(RecognizerModel.directoryName))
+        // The agent taps no other stream: no stdin file, socket or watched path.
+        let allowed: Set = [
+            "Label", "ProgramArguments", "RunAtLoad", "KeepAlive", "ThrottleInterval",
+            "EnvironmentVariables", "StandardOutPath", "StandardErrorPath",
+        ]
+        XCTAssertTrue(Set(plist.keys).isSubset(of: allowed))
     }
 
     func testDisplayNameDoesNotNameAModelVersion() {

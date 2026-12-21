@@ -83,7 +83,7 @@ public final class MacTranscriptionModel: ObservableObject {
     private let preferences: MacTranscriptionPreferences
     private let installer: RecognizerInstalling
     private let supervisor: RecognizerSupervising
-    private var installTask: Task<Void, Never>?
+    private var installTask: Task<Void, Error>?
 
     /// Creates the model.
     public init(
@@ -129,7 +129,12 @@ public final class MacTranscriptionModel: ObservableObject {
         await enable()
     }
 
-    /// Turns it off. The service stops; the model stays.
+    /// Stops a running download. The partial file stays, so the next enable resumes.
+    public func cancelInstall() {
+        installTask?.cancel()
+    }
+
+    /// Turns it off. The service stops; the model stays. A running install is cancelled.
     public func disable() async {
         installTask?.cancel()
         preferences.isEnabled = false
@@ -157,12 +162,21 @@ public final class MacTranscriptionModel: ObservableObject {
     private func enable() async {
         if !installer.isInstalled {
             phase = .installing(.downloading(nil))
-            do {
+            let task = Task { [installer] in
                 try await installer.install { [weak self] progress in
                     Task { @MainActor in
                         guard let self, case .installing = self.phase else { return }
                         self.phase = .installing(progress)
                     }
+                }
+            }
+            installTask = task
+            defer { installTask = nil }
+            do {
+                try await task.value
+                if task.isCancelled {
+                    phase = .off
+                    return
                 }
             } catch is CancellationError {
                 phase = .off
@@ -186,6 +200,10 @@ public final class MacTranscriptionModel: ObservableObject {
             "The download did not match its expected checksum, so it was deleted. Try again."
         case .extractFailed, .incomplete:
             "The model could not be unpacked. Try again."
+        case .insufficientSpace:
+            "Not enough free disk space. The model needs about 1.2 GB free. Free some space and try again."
+        case .oversizedDownload:
+            "The download was larger than expected, so it was stopped and deleted. Try again later."
         case .downloadFailed, nil:
             "The download did not finish. Try again."
         }

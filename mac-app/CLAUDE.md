@@ -175,54 +175,53 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   in flight or finished stays the selection across a reload. Continue is blocked only when the engine
   answered and no pulled model is selected and no download started or finished (a line under the list
   says why); an unreachable engine is unknown and never blocks.
-- **Download** is an explicit tap, never on step entry or Continue. It goes straight to Ollama's
-  `POST /api/pull` (`OllamaEnginePuller`, `EnginePulling`), because `/v1/models/pull` needs the
-  orchestrator and the sidecar peer identity, neither up during a first run. It always targets
-  sotto's own engine authority, never the proxy. Same rule as the Models pane: finished only on the
-  terminal `success` line; a stream that stops is a failed, partial download. A non-200 answer fails
-  with the engine's own `{"error"}` text. Never call it in tests. VoiceOver hears quarter milestones of
-  the largest layer only (at most every 10 s), the outcome once, and "stopped" when Stop is pressed
-  (`DownloadAnnouncer`, `stoppedTag`); Stop is amber, never coral. An engine refusal shows the
-  engine's own text (`describeWorkspaceError`).
-- **Persistence** reuses the orchestrator's prefs file: `FileModelPickStore` writes
-  `{"active": <tag or null>}` to `~/Library/Application Support/SOTTO/model_prefs.json` (the app
-  sets no `SOTTO_MODEL_PREFS_FILE`) with `.atomic` (a unique temp, never the server's
-  `model_prefs.json.tmp`), default file mode like the server's writer. Choosing the recommended
-  model writes nothing, except `null` to clear a stale different pick. The pick is committed on
-  leaving the step; a failed write keeps the operator there. Never invent a fallback tag in the
-  orchestrator. **Trap:** the orchestrator reads the file once at startup, so a pick written while
-  the brain runs (Run setup again) applies only after the model engine and brain restart. The step
-  shows that note while `/health` answers; there is no restart action (the app has no supervisor
-  seam from the wizard), and the step never claims the model is live.
-- **Observability proxy** (`routeThroughProxy`, off by default) is a switch above
-  `ollamaHostOverride` and `ollamaApiKey` (`ProxyFields`, shared by the step and Settings -> Model
-  engine; the key is a `SecureField`). Off keeps the typed values but `serviceConfiguration`
-  applies none of them; on applies them only when the URL is a valid http(s) URL. A saved
-  configuration from before the flag loads as on when it already named a proxy. The first run
-  saves only the proxy fields (`saveProxyPreferences`), like the launch toggles, and saves nothing
-  while the switch is on with a bad URL; the step reports that (`modelStepBlocker`) and holds
-  Continue until the URL is valid or the switch is off.
+- **Download** is an explicit tap, never on step entry or Continue. It goes straight to Ollama's `POST
+  /api/pull` (`OllamaEnginePuller`, `EnginePulling`), because `/v1/models/pull` needs the orchestrator and the
+  sidecar peer identity, neither up during a first run. It always targets sotto's own engine authority, never
+  the proxy. Same rule as the Models pane: finished only on the terminal `success` line; a stream that stops is
+  a failed, partial download. A non-200 answer fails with the engine's own `{"error"}` text. Never call it in
+  tests. VoiceOver hears quarter milestones of the largest layer only (at most every 10 s), the outcome once,
+  and "stopped" when Stop is pressed (`DownloadAnnouncer`, `stoppedTag`); Stop is amber, never coral. An engine
+  refusal shows the engine's own text (`describeWorkspaceError`).
+- **Persistence** reuses the orchestrator's prefs file: `FileModelPickStore` writes `{"active": <tag or null>}`
+  to `~/Library/Application Support/SOTTO/model_prefs.json` (the app sets no `SOTTO_MODEL_PREFS_FILE`) with
+  `.atomic` (a unique temp, never the server's `model_prefs.json.tmp`), default file mode like the server's
+  writer. Choosing the recommended model writes nothing, except `null` to clear a stale different pick. The pick
+  is committed on leaving the step; a failed write keeps the operator there. Never invent a fallback tag in the
+  orchestrator. **Trap:** the orchestrator reads the file once at startup, so a pick written while the brain
+  runs (Run setup again) applies only after the model engine and brain restart. The step shows that note while
+  `/health` answers; there is no restart action (the app has no supervisor seam from the wizard), and the step
+  never claims the model is live.
+- **Observability proxy** (`routeThroughProxy`, off by default) is a switch above `ollamaHostOverride` and
+  `ollamaApiKey` (`ProxyFields`, shared by the step and Settings -> Model engine; the key is a `SecureField`).
+  Off keeps the typed values but `serviceConfiguration` applies none of them; on applies them only when the URL
+  is a valid http(s) URL. A saved configuration from before the flag loads as on when it already named a proxy.
+  The first run saves only the proxy fields (`saveProxyPreferences`), like the launch toggles, and saves nothing
+  while the switch is on with a bad URL; the step reports that (`modelStepBlocker`) and holds Continue until the
+  URL is valid or the switch is off.
 
 ## Supervision
 
-- Default runner is `LaunchdServiceRunner`: each spec becomes a `com.doyled-it.sotto.<service>`
-  LaunchAgent driven by `launchctl bootstrap`/`bootout`/`print`. Services survive an app quit.
-  launchd writes logs to `~/Library/Logs/SOTTO/<service>.{out,err}.log`, so the Services log pane
-  does not tail them live (`ProcessServiceRunner` and its `ServiceLogStore` ring remain for the
-  child-process posture).
+- Default runner is `LaunchdServiceRunner`: each spec becomes a `com.doyled-it.sotto.<service>` LaunchAgent
+  driven by `launchctl bootstrap`/`bootout`/`print`. Services survive an app quit. launchd writes logs to
+  `~/Library/Logs/SOTTO/<service>.{out,err}.log`, so the Services log pane does not tail them live
+  (`ProcessServiceRunner` and its `ServiceLogStore` ring remain for the child-process posture).
 - Fleet: orchestrator, sidecar, Ollama are required; Kokoro and the recognizer are opt-in
   (`ManagedService.isRequired`), their absence is not unhealthy. The recognizer (`sotto-recognizer`,
   loopback 8001, `/health`, 180 s window) is in the fleet only while the Models switch is on
   (`ServiceSpec.defaults(macTranscription:)`; `AppSettingsApplier` must pass it or a save drops it;
-  switch-off deletes the plist). `RecognizerModelInstaller` checks the pinned sha256 before extract,
-  deletes a mismatch, resumes `.part` by Range. Tag and pin live only in `RecognizerModel`.
-- `adoptExternal` (only Ollama): a healthy instance already on the port is tracked as
-  running-external, with no owned process (telemetry `--`, monitor re-probes the endpoint). An
-  adopted instance keeps its own binary and env, so sotto's `OLLAMA_KEEP_ALIVE=-1` and MLX
-  build guarantees do not apply. Settings -> Model engine "Let sotto run the model engine"
-  (`manageModelEngine`, off by default) turns adoption off; it needs no competing Ollama on the
-  port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a proxy. Bundled
-  services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to restart.
+  switch-off deletes the plist). `RecognizerModelInstaller`: free-space check (2x archive plus margin),
+  download cut off past the pinned size +5%, sha256 before extract, mismatch deleted, `.part` resumed
+  by Range (a refused resume or an oversized `.part` restarts at 0 once; Cancel keeps `.part`, `remove()`
+  deletes it, nothing extracts after a cancel). `TarArchiveExtractor` lists first and refuses absolute,
+  `..` or escaping link entries; the hash stays the trust anchor. Tag and pin live only in `RecognizerModel`.
+- `adoptExternal` (only Ollama): a healthy instance already on the port is tracked as running-external, with
+  no owned process (telemetry `--`, monitor re-probes the endpoint). An adopted instance keeps its own
+  binary and env, so sotto's `OLLAMA_KEEP_ALIVE=-1` and MLX build guarantees do not apply. Settings -> Model
+  engine "Let sotto run the model engine" (`manageModelEngine`, off by default) turns adoption off; it needs
+  no competing Ollama on the port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a
+  proxy. Bundled services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to
+  restart.
 - **The supervisor stands back from Ollama while an autobump lock is live** (`AutobumpLock`, injected
   into `Supervisor`): `~/.local/state/sotto-autobump/{run,switch}.lock` (names and JSON format from
   `eval/autobump/lock.py`), held while the `pid` is alive, its real start time equals `start_time`
@@ -248,8 +247,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   restart the wrong service in a loop. Sidecar uses the control-socket `status` and passes only
   on `bound: true`. Windows are per-spec (`readinessTimeout`: orchestrator 120 s, speech 180 s,
   Ollama and sidecar 30 s). Keep the orchestrator's 120 s: cold imports take real time.
-- Telemetry: **`ri_user_time` / `ri_system_time` are mach absolute time units, not nanoseconds**.
-  Read as ns, CPU is 42x too low; `LibprocSamplerTests` guards it. Unmeasured shows `--`, never `0`.
+- Telemetry: **`ri_user_time` / `ri_system_time` are mach absolute time units, not nanoseconds**. Read as ns,
+  CPU is 42x too low; `LibprocSamplerTests` guards it. Unmeasured shows `--`, never `0`.
 - `ServiceTelemetry.restarts` (shown, operator-reset) is deliberately not `Supervisor.restartCount`
   (the consecutive-failure budget, reset on every healthy tick).
 
@@ -306,10 +305,10 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   there as nested code, so its data files (`.py`, `.dist-info`) fail the outer app signature.
   `ProcessServiceRunner.bundledOrchestratorDirectory` names the Resources path (first trusted
   directory, then `Contents/MacOS`).
-- Signing order (sign phase) is inside out: every nested Mach-O (dylibs, `.so`), deepest path first,
-  then `sotto-orchestrator` last (hardened runtime; only it gets
-  `Signing/orchestrator.entitlements`), then the sidecar, then the app. Never sign the app first
-  or `--deep`. `OrchestratorStagingTests` pins the order with a logging codesign stub.
+- Signing order (sign phase) is inside out: every nested Mach-O (dylibs, `.so`), deepest path first, then
+  `sotto-orchestrator` last (hardened runtime; only it gets `Signing/orchestrator.entitlements`), then the
+  sidecar, then the app. Never sign the app first or `--deep`. `OrchestratorStagingTests` pins the order
+  with a logging codesign stub.
 - The frozen build finds `migrations/` through `db.alembic_ini_path()` (`sys._MEIPASS`). A new
   runtime data file or dynamically imported module needs a line in the spec, or the frozen app
   fails only where it is used. Smoke: the stub-engine run in `mac-app/README.md`.
@@ -334,18 +333,17 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   (`errSecInternalComponent`), and the job never touches it. Only non-secret keys go job-wide
   (`release-env.sh print`); the `.p12` and its password reach the keychain step alone (`run`).
   `run` scopes environment variables, not the filesystem: a step can read what its user can read.
-- The `apk` job (in `sotto-ops`) builds the phone app (`assembleRelease`, no `signingConfig`) and
-  signs it outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the
-  upload). The script requires `--sha256` (`--allow-unhashed` is local only, never in a workflow)
-  and the pinned build-tools version. Keystore and mode-600 pass files come from `release.env`;
-  the keys reach only the preflight and sign steps. Model fetches are hash-pinned
-  (`app/scripts/fetch-wake-models.sh` with `app/wakeword-models.sha256`,
+- The `apk` job (in `sotto-ops`) builds the phone app (`assembleRelease`, no `signingConfig`) and signs it
+  outside Gradle with `app/scripts/sign-apk.sh` (zipalign, apksigner, verify gates the upload). The script
+  requires `--sha256` (`--allow-unhashed` is local only, never in a workflow) and the pinned build-tools
+  version. Keystore and mode-600 pass files come from `release.env`; the keys reach only the preflight and sign
+  steps. Model fetches are hash-pinned (`app/scripts/fetch-wake-models.sh` with `app/wakeword-models.sha256`,
   `scripts/fetch-sherpa-models.sh` with `scripts/sherpa-models.sha256`). Runbook: README.
-- Release triggers: `workflow_dispatch` only in `sotto-ops`, never push or `pull_request` (it
-  would run on the signing runner). `version-bump.yml` here only pushes the `vX.Y.Z` tag (its
-  commit carries `[skip ci]`) and cannot dispatch across repos. The owner starts a release in
-  `sotto-ops`: `gh workflow run release.yml --repo hey-sotto/sotto-ops --ref main -f tag=vX.Y.Z`.
-  That dispatch is the approval: `sotto-ops` is a single-writer private repo, no environment gate.
+- Release triggers: `workflow_dispatch` only in `sotto-ops`, never push or `pull_request` (it would run on
+  the signing runner). `version-bump.yml` here only pushes the `vX.Y.Z` tag (its commit carries `[skip ci]`)
+  and cannot dispatch across repos. The owner starts a release in `sotto-ops`: `gh workflow run release.yml
+  --repo hey-sotto/sotto-ops --ref main -f tag=vX.Y.Z`. That dispatch is the approval: `sotto-ops` is a
+  single-writer private repo, no environment gate.
 - Release `resolve` job (hosted `ubuntu-latest`): fails closed unless `sotto-ops` has exactly one
   writer, no outside collaborator, pending invitation or fork, and this repo has an active `v*` tag
   ruleset with no bypass actor that forbids deleting, moving and updating tags (an owner step in

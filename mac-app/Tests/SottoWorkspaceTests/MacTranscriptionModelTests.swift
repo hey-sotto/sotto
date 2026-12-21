@@ -8,6 +8,12 @@ import XCTest
 
 @MainActor
 final class MacTranscriptionModelTests: XCTestCase {
+    private func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0 ..< 500 where !condition() {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
     // swiftlint:disable:next large_tuple
     typealias Rig = (MacTranscriptionModel, FakePreferences, FakeInstaller, FakeSupervising)
 
@@ -15,10 +21,11 @@ final class MacTranscriptionModelTests: XCTestCase {
         enabled: Bool = false,
         acknowledged: Bool = false,
         installed: Bool = false,
-        failure: RecognizerInstallError? = nil
+        failure: RecognizerInstallError? = nil,
+        blocking: Bool = false
     ) -> Rig {
         let preferences = FakePreferences(isEnabled: enabled, noticeAcknowledged: acknowledged)
-        let installer = FakeInstaller(installed: installed, failure: failure)
+        let installer = FakeInstaller(installed: installed, failure: failure, blocking: blocking)
         let supervising = FakeSupervising()
         let model = MacTranscriptionModel(preferences: preferences, installer: installer, supervisor: supervising)
         installer.model = model
@@ -99,6 +106,41 @@ final class MacTranscriptionModelTests: XCTestCase {
         XCTAssertEqual(installer.removeCalls, 0)
     }
 
+    func testDisablingDuringAnInstallCancelsIt() async {
+        let (model, preferences, installer, supervising) = make(acknowledged: true, blocking: true)
+        let enabling = Task { await model.requestEnable() }
+        await waitUntil { installer.started }
+        await model.disable()
+        await enabling.value
+        XCTAssertTrue(installer.cancelled)
+        XCTAssertEqual(model.phase, .off)
+        XCTAssertFalse(preferences.isEnabled)
+        XCTAssertEqual(supervising.events, ["stop"])
+    }
+
+    func testCancelInstallStopsTheDownloadAndLeavesTheSwitchOff() async {
+        let (model, preferences, installer, supervising) = make(acknowledged: true, blocking: true)
+        let enabling = Task { await model.requestEnable() }
+        await waitUntil { installer.started }
+        model.cancelInstall()
+        await enabling.value
+        XCTAssertTrue(installer.cancelled)
+        XCTAssertEqual(model.phase, .off)
+        XCTAssertFalse(preferences.isEnabled)
+        XCTAssertEqual(supervising.events, [])
+    }
+
+    func testNewFailuresReadInPlainWords() async {
+        let (space, _, _, _) = make(acknowledged: true, failure: .insufficientSpace)
+        await space.requestEnable()
+        guard case let .failed(spaceMessage) = space.phase else { return XCTFail("expected failed") }
+        XCTAssertTrue(spaceMessage.contains("space"))
+        let (big, _, _, _) = make(acknowledged: true, failure: .oversizedDownload)
+        await big.requestEnable()
+        guard case let .failed(bigMessage) = big.phase else { return XCTFail("expected failed") }
+        XCTAssertTrue(bigMessage.contains("larger"))
+    }
+
     func testResumeAtLaunchStartsOnlyWhenEnabledAndInstalled() async {
         let (enabled, _, _, supervisingA) = make(enabled: true, acknowledged: true, installed: true)
         await enabled.resume()
@@ -153,10 +195,15 @@ final class FakeInstaller: RecognizerInstalling, @unchecked Sendable {
     private(set) var removeCalls = 0
     private(set) var phasesSeen: [MacTranscriptionModel.Phase] = []
     @MainActor weak var model: MacTranscriptionModel?
+    /// Waits for cancellation instead of finishing.
+    let blocking: Bool
+    private(set) var started = false
+    private(set) var cancelled = false
 
-    init(installed: Bool, failure: RecognizerInstallError?) {
+    init(installed: Bool, failure: RecognizerInstallError?, blocking: Bool = false) {
         self.installed = installed
         self.failure = failure
+        self.blocking = blocking
     }
 
     var isInstalled: Bool {
@@ -165,6 +212,15 @@ final class FakeInstaller: RecognizerInstalling, @unchecked Sendable {
 
     func install(progress: @Sendable (RecognizerInstallProgress) -> Void) async throws {
         installCalls += 1
+        started = true
+        if blocking {
+            do {
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+            } catch {
+                cancelled = true
+                throw error
+            }
+        }
         progress(.downloading(0.5))
         await settle()
         progress(.verifying)
