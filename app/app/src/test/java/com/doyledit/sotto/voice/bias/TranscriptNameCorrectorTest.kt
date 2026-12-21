@@ -281,6 +281,12 @@ class TranscriptNameCorrectorTest {
     }
 
     @Test
+    fun aBareTitleAbbreviationNeverResolvesAsAContactName() {
+        assertNull(slot("CALL DR SMITH")!!.resolved)
+        assertEquals(listOf("DR", "OKAFOR"), slot("CALL DR OKAFOR")!!.resolved)
+    }
+
+    @Test
     fun aSlotThatNamesNoOneHasNoResolvedSpan() {
         assertNull(slot("TEXT K LEONAKIMIORI HI")!!.resolved)
         assertNull(slot("CALL ME WHEN YOU LAND")!!.resolved)

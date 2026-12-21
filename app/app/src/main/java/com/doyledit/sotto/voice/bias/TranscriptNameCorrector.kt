@@ -103,8 +103,9 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
      * The name slot of [text], an already corrected transcript: where the slot starts after an
      * exact command, and the words at its start that name a saved contact. Those are a full saved
      * name or nickname when the slot opens with one, else its first word when that is a saved
-     * first word. A title-led slot (`DOCTOR`, `MISTER`) resolves only on a full saved name, since
-     * the title alone names no one. Null when [text] has no exact command or nothing follows it.
+     * first word. A title-led slot (`DOCTOR`, `MISTER`, or the abbreviation `DR`) resolves only
+     * on a full saved name, since the title alone names no one. Null when [text] has no exact
+     * command or nothing follows it.
      *
      * Arguments:
      *     text: The recognizer's text, uppercase and unpunctuated, after [correct].
@@ -118,7 +119,7 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
         val resolved =
             when {
                 full != null -> full
-                slot.first() in TITLES -> null
+                slot.first() in TITLES || slot.first() in TITLE_ABBREVIATIONS -> null
                 slot.first() in firstWords -> listOf(slot.first())
                 else -> null
             }
