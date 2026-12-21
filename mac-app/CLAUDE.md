@@ -353,7 +353,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   of `origin/main`, and outputs one SHA that `dmg` and `apk` check out.
 - The in-file `if`, tag checks and preflight are consistency guards, not a boundary against someone
   who can push a branch. The boundary is owner setup (`sotto-ops` README): single-writer private
-  repo, signing runner registered to it alone, dedicated runner user, two secrets expiring in 30 days.
+  repo, a signing runner registered to it alone, a dedicated user, two secrets expiring in 30 days.
 - Release privilege: no job writes to `sotto-ops`; checkouts here use `persist-credentials: false`;
   no token sits on the signing machine. Only the hosted `publish` job writes, through
   `SOTTO_RELEASES_TOKEN`: it fills or creates a draft, fails on a published release, never

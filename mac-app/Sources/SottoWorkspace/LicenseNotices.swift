@@ -54,7 +54,7 @@ public enum LicenseNotices {
         name: "libopus",
         license: "BSD-3-Clause",
         text: """
-        Copyright 2001-2023 Xiph.Org, Skype Limited, Broadcom, Octasic, Jean-Marc Valin, Timothy B. \
+        The copyright holders, 2001-2023, are Xiph.Org, Skype Limited, Broadcom, Octasic, Jean-Marc Valin, Timothy B. \
         Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon. \
         Redistribution and use in source and binary forms, with or without modification, are \
         permitted provided that the copyright notice, this list of conditions and the disclaimer \
