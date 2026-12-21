@@ -4,15 +4,54 @@
 package com.doyledit.sotto.voice.macstt
 
 import com.doyledit.sotto.settings.FakePreferenceBackend
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MacTranscriptionPolicyTest {
     @Test
-    fun theStoredPolicyIsOffUntilSomethingTurnsItOn() {
+    fun theStoredPolicyIsOnWhenNothingHasBeenStored() {
         val backend = FakePreferenceBackend()
+        assertTrue(PreferenceMacTranscriptionPolicy(backend).enabled())
+    }
+
+    @Test
+    fun anExplicitOffStaysOff() {
+        val backend = FakePreferenceBackend()
+        val settings = PreferenceMacTranscriptionPolicy(backend)
+        settings.setEnabled(false)
         assertFalse(PreferenceMacTranscriptionPolicy(backend).enabled())
+        assertEquals(false, backend.boolean(PreferenceMacTranscriptionPolicy.KEY, true))
+    }
+
+    @Test
+    fun theNoticeIsUnseenUntilAcknowledged() {
+        val backend = FakePreferenceBackend()
+        val settings = PreferenceMacTranscriptionPolicy(backend)
+        assertFalse(settings.noticeSeen())
+        settings.acknowledgeNotice()
+        assertTrue(PreferenceMacTranscriptionPolicy(backend).noticeSeen())
+        assertEquals(true, backend.boolean(PreferenceMacTranscriptionPolicy.NOTICE_KEY, false))
+    }
+
+    @Test
+    fun acknowledgingTheNoticeNeverChangesTheToggle() {
+        val backend = FakePreferenceBackend()
+        val settings = PreferenceMacTranscriptionPolicy(backend)
+        settings.setEnabled(false)
+        settings.acknowledgeNotice()
+        assertFalse(settings.enabled())
+        settings.setEnabled(true)
+        assertTrue(settings.noticeSeen())
+    }
+
+    @Test
+    fun turningTheToggleOffOrOnNeverMarksTheNoticeSeen() {
+        val settings = PreferenceMacTranscriptionPolicy(FakePreferenceBackend())
+        settings.setEnabled(false)
+        settings.setEnabled(true)
+        assertFalse(settings.noticeSeen())
     }
 
     @Test

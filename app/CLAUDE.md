@@ -154,7 +154,7 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
   `SmsToolExecutor` refuses in `prepare` and `execute` with `unavailable` (`assistant_role_required`),
   and `CapabilityProbe` leaves `sms` out of `caps.report` so the Mac stops offering `send_sms`;
   `MainActivity.onStart` runs `AssistantRoleWatcher`, which re-reports when the role changed.
-  Settings > About links the privacy policy (`AboutInfo.privacyPolicyUrl`).
+  Settings > About links the privacy policy (`AboutInfo.privacyPolicyUrl`). Settings > Speech recognition is the Mac transcription toggle and one-time notice (default on, voice guide).
 
 ### Fast path (`fastpath/`)
 

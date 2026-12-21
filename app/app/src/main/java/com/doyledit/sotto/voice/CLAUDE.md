@@ -240,8 +240,7 @@ and only counts, durations and outcome names).
   A link error is `Failed` with no retry. `offer` never blocks; the worker runs on the scope given.
 - `close()` returns `Ok`, `Empty`, `Failed`, `Refused503` or `Cancelled`. Cancelling the coroutine
   that awaits `close()` (the caller's response timeout) cancels the upload, so a late answer is
-  discarded. `cancel()` drops the connection with no terminal chunk and no wait; the Mac frees its buffer.
-- `lastSetupMillis` (dial time) and `responseLatencyMillis` (per upload) are never an RTT.
+  discarded. `cancel()` drops the connection with no terminal chunk and no wait. `lastSetupMillis` and `responseLatencyMillis` are never an RTT.
 - **Dictation wiring.** `MacDictationFlow` (pure, JVM-tested) is made per capture in `captureLoop`;
   `produceFrames` feeds it mic frames and closes the body when the mic loop ends; `decodeLoop` calls
   `resolve`. `contactBias == false` is the CONFIRMATION kind: no upload. `begin` gates: confirmation,
@@ -257,8 +256,9 @@ and only counts, durations and outcome names).
   truecasing are skipped. Blank or unnormalizable Mac text falls back to the phone's; Mac text alone is used
   when the phone recognizer failed. No name-slot arbitration.
 - `DictationState.macReport` feeds `TurnTimer.noteMacStt` (`mac_stt`, ms, no text); `ComposerDictation` keeps an owner edit.
-- **Policy off by default** (`PreferenceMacTranscriptionPolicy`, file `mac_stt_prefs`, boolean
-  `mac_transcription`, erased with the other preferences) until the settings issue: no upload, no probe.
+- **Policy on by default** (`PreferenceMacTranscriptionPolicy`, file `mac_stt_prefs`: `mac_transcription` absent reads on,
+  `mac_transcription_notice_seen` default false). UI: Settings "Speech recognition" (`MacTranscriptionSection`); turning it on
+  pokes `MacLinkRefresher`. A wipe returns the default and the notice. Unpaired or no `stt_available`: no upload, no probe.
 
 ## Wake word
 

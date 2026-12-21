@@ -211,4 +211,41 @@ class MacTranscriberTest {
             assertTrue(rig.encoders.isNotEmpty())
             assertFalse(rig.encoders.any { !it.released })
         }
+
+    @Test
+    fun aDefaultOnPolicyOnAnUnpairedPhoneUploadsNothingAndProbesNothing() =
+        runTest {
+            // Nothing stored: the real policy reads on. The link has no paired Mac (no health).
+            val policy = PreferenceMacTranscriptionPolicy(com.doyledit.sotto.settings.FakePreferenceBackend())
+            assertTrue(policy.enabled())
+            val probe = FakeHealthProbe(null)
+            val link = MacLinkStatus(probe) { currentTime }
+            val transport = ScriptedTransport()
+            val transcriber =
+                UploadingMacTranscriber(
+                    policy = policy,
+                    link = link,
+                    uploader = MacAudioUploader(transport, this, { currentTime }),
+                    newEncoder = { CountingEncoder() },
+                    scope = this,
+                    clock = { currentTime },
+                )
+            link.refresh()
+            val capture = transcriber.begin(UploadCaptureKind.DICTATION)
+            repeat(10) { capture.offer(frame) }
+            capture.endOfSpeech()
+            assertEquals(MacSttOutcome.SKIPPED_UNAVAILABLE, capture.await()!!.outcome)
+            runCurrent()
+            assertEquals(0, transport.opens)
+            assertEquals(1, probe.calls)
+        }
+
+    @Test
+    fun aMacWithoutTheRecognizerSkipsTheUploadEvenWhenTheToggleIsOn() =
+        runTest {
+            val rig = rig(health = LinkHealth(rttMillis = 20, sttAvailable = false))
+            rig.link.refresh()
+            assertEquals(MacSttOutcome.SKIPPED_UNAVAILABLE, rig.speak()!!.outcome)
+            assertEquals(0, rig.transport.opens)
+        }
 }

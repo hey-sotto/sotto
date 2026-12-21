@@ -64,6 +64,8 @@ enum class DestructiveAction {
  *     keyRetry: How the last Retry went, or null before one.
  *     rotation: The store-key rotation section: progress, last result, what it still owes.
  *     confirmingRotation: The rotate-key confirmation dialog is open.
+ *     macTranscription: Whether dictation may go to the paired Mac for recognition.
+ *     macNoticeVisible: The one-time notice about that has not been acknowledged yet.
  */
 data class SettingsUiState(
     val paired: Boolean = false,
@@ -82,6 +84,8 @@ data class SettingsUiState(
     val keyRetry: KeyRetryStatus? = null,
     val rotation: RotationStatus = RotationStatus(),
     val confirmingRotation: Boolean = false,
+    val macTranscription: Boolean = true,
+    val macNoticeVisible: Boolean = true,
 ) {
     /** The offered text size the stored scale reads as, for the chips. */
     val textSize: TextSizeOption get() = preferences.textSize

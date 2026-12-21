@@ -148,7 +148,7 @@ class LocalDataEraser(
                 PreferenceRotationStateStore.FILE,
                 // The diagnostics switch (issue #464).
                 FileDiagnosticsLog.PREFS_FILE,
-                // Whether dictation may go to the Mac (default off).
+                // Whether dictation may go to the Mac, and whether its notice was seen (a wipe restores both defaults).
                 PreferenceMacTranscriptionPolicy.FILE,
             )
 

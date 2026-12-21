@@ -30,6 +30,8 @@ import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoicePreferences
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import com.doyledit.sotto.voice.macstt.MacStt
+import com.doyledit.sotto.voice.macstt.MacTranscriptionSettings
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +58,7 @@ import java.io.File
  * Arguments:
  *     preferences: The app-wide preference store (theme, text scale, relay override).
  *     voice: The voice defaults, shared with the in-conversation voice sheet.
+ *     macTranscription: The Mac speech recognition toggle and its one-time notice.
  *     eraser: The unpair and erase actions, as file and preference deletes.
  *     pairedPeer: Reads the paired Mac; re-read on every resume, since pairing happens elsewhere.
  *     about: The installed build's identity.
@@ -68,6 +71,7 @@ import java.io.File
 class SettingsViewModel(
     private val preferences: AppPreferencesStore,
     private val voice: VoicePreferencesStore,
+    private val macTranscription: MacTranscriptionSettings,
     private val eraser: LocalDataEraser,
     private val pairedPeer: () -> MacPeer?,
     about: AboutInfo,
@@ -120,6 +124,8 @@ class SettingsViewModel(
                 voice = voice.state.value,
                 relayInput = preferences.state.value.relayUrl.orEmpty(),
                 about = about,
+                macTranscription = macTranscription.enabled(),
+                macNoticeVisible = !macTranscription.noticeSeen(),
             ).withPeer(pairedPeer()),
         )
 
@@ -341,6 +347,18 @@ class SettingsViewModel(
         }
     }
 
+    /** Turn Mac speech recognition on or off. Takes effect on the next capture. */
+    fun setMacTranscription(enabled: Boolean) {
+        macTranscription.setEnabled(enabled)
+        _state.value = _state.value.copy(macTranscription = macTranscription.enabled())
+    }
+
+    /** Dismiss the one-time notice for good. The toggle is left as it is. */
+    fun acknowledgeMacNotice() {
+        macTranscription.acknowledgeNotice()
+        _state.value = _state.value.copy(macNoticeVisible = !macTranscription.noticeSeen())
+    }
+
     /** Record the relay field as typed, clearing the last save result. */
     fun onRelayInputChange(input: String) {
         _state.value = _state.value.copy(relayInput = input, relayInvalid = false, relaySaved = false)
@@ -404,7 +422,18 @@ class SettingsViewModel(
             }
             _state.value =
                 _state.value
-                    .let { if (action == DestructiveAction.ERASE) it.copy(relayInput = "") else it }
+                    .let {
+                        // The wipe restored the Mac transcription default and its notice.
+                        if (action == DestructiveAction.ERASE) {
+                            it.copy(
+                                relayInput = "",
+                                macTranscription = macTranscription.enabled(),
+                                macNoticeVisible = !macTranscription.noticeSeen(),
+                            )
+                        } else {
+                            it
+                        }
+                    }
                     .copy(relayInvalid = false, relaySaved = false)
                     .withPeer(pairedPeer())
             if (action != DestructiveAction.ERASE) return@launch
@@ -424,6 +453,7 @@ class SettingsViewModel(
                     SettingsViewModel(
                         preferences = AppPreferencesStore.forContext(app),
                         voice = VoicePreferencesStore.forContext(app),
+                        macTranscription = MacStt.settings(app),
                         eraser = LocalDataEraser.forContext(app),
                         // The raw pairing record, not MacPeerStore.forContext: that one already
                         // substitutes the relay override, and this screen has to show the relay
