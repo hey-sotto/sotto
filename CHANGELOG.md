@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.24] - 2026-12-21
+
+### Changed
+
+- refactor(stt): decode Opus with libopus through ctypes instead of PyAV (#110) (@doyled-it)
+
 ## [0.46.23] - 2026-12-21
 
 ### Changed
