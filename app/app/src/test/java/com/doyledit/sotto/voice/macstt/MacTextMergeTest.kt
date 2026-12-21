@@ -137,15 +137,15 @@ class MacTextMergeTest {
 
     @Test
     fun aSavedFirstWordFromThePhoneReplacesTheMacsGarbledName() {
-        val merged = splice("Text Quill Anko, I'm late.", "TEXT CHIDI I AM LATE")
+        val merged = splice("Text Quill Anko, I'm late.", "TEXT CHIDI I'M LATE")
         assertTrue(merged.usedMac)
-        assertEquals("TEXT CHIDI ANKO I'M LATE", merged.rawFull)
-        assertEquals("Text Chidi Anko, I'm late.", merged.finalText)
+        assertEquals("TEXT CHIDI I'M LATE", merged.rawFull)
+        assertEquals("Text Chidi, I'm late.", merged.finalText)
     }
 
     @Test
-    fun aFullSavedNameFromThePhoneReplacesAsManyMacWordsAsItHas() {
-        val merged = splice("Text K. Leonakimiori, I'm late.", "TEXT AALIYAH NAKAMURA I AM LATE")
+    fun aFullSavedNameFromThePhoneReplacesTheMacWordsBeforeTheMatchingTail() {
+        val merged = splice("Text K. Leonakimiori, I'm late.", "TEXT AALIYAH NAKAMURA I'M LATE")
         assertEquals("TEXT AALIYAH NAKAMURA I'M LATE", merged.rawFull)
         assertEquals("Text Aaliyah Nakamura, I'm late.", merged.finalText)
     }
@@ -209,10 +209,10 @@ class MacTextMergeTest {
     }
 
     @Test
-    fun aMacSlotShorterThanTheSpanIsLeftAsHeard() {
+    fun aMacSlotShorterThanTheSpanIsSplicedWhenTheTextEndsThere() {
         val merged = splice("Text Quill.", "TEXT AALIYAH NAKAMURA")
-        assertEquals("Text Quill.", merged.finalText)
-        assertEquals("TEXT QUILL", merged.rawFull)
+        assertEquals("Text Aaliyah Nakamura.", merged.finalText)
+        assertEquals("TEXT AALIYAH NAKAMURA", merged.rawFull)
     }
 
     @Test
@@ -245,6 +245,55 @@ class MacTextMergeTest {
                 spliceBias.nameSlot(it)
             }
         assertTrue(seen.any { it == "TEXT CHIDI HI" })
-        assertEquals("Text Chidi Anko, hi.", merged.finalText)
+        assertEquals("Text Chidi, hi.", merged.finalText)
+    }
+
+    @Test
+    fun aNameParakeetMergedIntoOneWordKeepsTheMessageWords() {
+        val merged = splice("text Leonakimiori I'm late", "TEXT AALIYAH NAKAMURA I'M LATE")
+        assertEquals("TEXT AALIYAH NAKAMURA I'M LATE", merged.rawFull)
+        assertEquals("text Aaliyah Nakamura I'm late", merged.finalText)
+    }
+
+    @Test
+    fun aCommaAfterAMergedNameStays() {
+        val merged = splice("text Leonakimiori, I'm late", "TEXT AALIYAH NAKAMURA I'M LATE")
+        assertEquals("TEXT AALIYAH NAKAMURA I'M LATE", merged.rawFull)
+        assertEquals("text Aaliyah Nakamura, I'm late", merged.finalText)
+    }
+
+    @Test
+    fun aNameTheMacSplitIntoMoreWordsLosesNoMessageWord() {
+        val merged = splice("Text K Leo Nakimiori, I'm late.", "TEXT CHIDI I'M LATE")
+        assertEquals("TEXT CHIDI I'M LATE", merged.rawFull)
+        assertEquals("Text Chidi, I'm late.", merged.finalText)
+    }
+
+    @Test
+    fun aNameAtTheEndOfTheTextIsSplicedWhenTheMacSlotRunsToTheEnd() {
+        val merged = splice("Text Quill Anko", "TEXT CHIDI")
+        assertEquals("TEXT CHIDI", merged.rawFull)
+        assertEquals("Text Chidi", merged.finalText)
+    }
+
+    @Test
+    fun noSpliceWhenTooManyMacWordsFollowAnEmptyPhoneTail() {
+        val merged = splice("Text Quill Anko one two three four", "TEXT CHIDI")
+        assertEquals("TEXT QUILL ANKO ONE TWO THREE FOUR", merged.rawFull)
+        assertEquals("Text Quill Anko one two three four", merged.finalText)
+    }
+
+    @Test
+    fun noSpliceWhenTheMacWordsAfterTheSlotDoNotMatchThePhonesTail() {
+        val merged = splice("Text Quill Anko, call me later.", "TEXT CHIDI I'M LATE")
+        assertEquals("TEXT QUILL ANKO CALL ME LATER", merged.rawFull)
+        assertEquals("Text Quill Anko, call me later.", merged.finalText)
+    }
+
+    @Test
+    fun noSpliceWhenTwoSpanLengthsAlign() {
+        val merged = splice("Text Quill hi hi", "TEXT CHIDI HI")
+        assertEquals("TEXT QUILL HI HI", merged.rawFull)
+        assertEquals("Text Quill hi hi", merged.finalText)
     }
 }

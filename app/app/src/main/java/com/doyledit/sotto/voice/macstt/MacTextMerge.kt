@@ -52,7 +52,8 @@ object MacTextMerge {
     /**
      * The Mac's raw and final text with the phone's resolved name words in place of the Mac's slot
      * words, or null to leave the Mac text. Only when the Mac's slot names no contact and the
-     * phone's does. The same number of leading Mac words is replaced, and only when each is one
+     * phone's does, and only when the Mac's span can be bounded: [spanLength] must find exactly
+     * one length whose following words match the phone's. Each replaced Mac word must be one
      * whole token of [final]; otherwise nothing changes, never a half rewrite.
      */
     private fun spliceName(
@@ -63,39 +64,96 @@ object MacTextMerge {
         nameSlot: (String) -> NameSlot?,
     ): Pair<String, String>? {
         val macSlot = nameSlot(raw)?.takeIf { it.resolved == null }
-        val span = if (macSlot == null) null else phoneRaw?.let { nameSlot(correct(it)) }?.resolved
+        val phoneText = if (macSlot == null || phoneRaw == null) null else correct(phoneRaw)
+        val phoneSlot = phoneText?.let(nameSlot)
+        val span = phoneSlot?.resolved
         val words = raw.split(' ')
-        val tokens = if (macSlot == null || span == null) null else spliceTokens(final, words.size, macSlot.start, span)
-        return if (macSlot == null || span == null || tokens == null) {
-            null
-        } else {
-            (words.take(macSlot.start) + span + words.drop(macSlot.start + span.size)).joinToString(" ") to tokens
-        }
+        val phone = phoneText?.split(' ')?.filter(String::isNotEmpty).orEmpty()
+        val tail = phone.drop((phoneSlot?.start ?: 0) + (span?.size ?: 0))
+        val length = if (macSlot == null || span == null) null else spanLength(words, macSlot.start, span.size, tail)
+        val tokens = if (length == null) null else spliceTokens(final, words.size, macSlot!!.start, length, span!!)
+        val rawSpliced = tokens?.let { words.take(macSlot!!.start) + span!! + words.drop(macSlot.start + length!!) }
+        return if (tokens == null || rawSpliced == null) null else rawSpliced.joinToString(" ") to tokens
     }
 
-    /** [final] with the [span] words in place of the tokens at word [first], or null unless each is one whole token. */
+    /**
+     * How many Mac words, from [first], are the name: the one length (1 to [spanSize] plus
+     * [EXTRA_WORDS]) after which the Mac's next words equal the phone's [tail] (the first
+     * [TAIL_WORDS] of it), or after which the Mac text ends when the phone's tail is empty. Null
+     * unless exactly one length aligns.
+     */
+    private fun spanLength(
+        words: List<String>,
+        first: Int,
+        spanSize: Int,
+        tail: List<String>,
+    ): Int? {
+        val compared = tail.take(TAIL_WORDS)
+        val aligned =
+            (1..spanSize + EXTRA_WORDS).filter { length ->
+                val end = first + length
+                end <= words.size &&
+                    if (tail.isEmpty()) end == words.size else words.drop(end).take(compared.size) == compared
+            }
+        return aligned.singleOrNull()
+    }
+
+    /**
+     * [final] with the [span] words in place of the [length] tokens at word [first], or null
+     * unless each replaced word is one whole token. The first token's leading punctuation and the
+     * last replaced token's trailing punctuation stay; a word equal to the phone's at the same
+     * position stays as written (`Dr.`) unless it is the span's last word and the last token.
+     */
     private fun spliceTokens(
         final: String,
         wordCount: Int,
         first: Int,
+        length: Int,
         span: List<String>,
     ): String? {
-        val tokens = final.split(' ').toMutableList()
+        val tokens = final.split(' ')
         val counts = tokens.map { wordCount(it) }
-        val last = first + span.size
-        var whole = last <= wordCount && counts.sum() == wordCount
-        var word = 0
-        for ((index, count) in counts.withIndex()) {
-            if (whole && word < last && word + count > first) {
-                whole = count == 1 && word >= first
-                val position = word - first
-                if (whole && MacTextNormalizer.normalize(tokens[index]) != span[position]) {
-                    tokens[index] = rewriteToken(tokens[index], capitalized(span[position]), position == span.size - 1)
-                }
-            }
-            word += count
+        val covered = coveredTokens(counts, first, first + length)
+        val whole =
+            first + length <= wordCount && counts.sum() == wordCount && covered.size == length &&
+                covered.all { counts[it] == 1 && core.containsMatchIn(tokens[it]) }
+        return if (whole) {
+            val replaced = replacement(covered.map { tokens[it] }, span)
+            (tokens.take(covered.first()) + replaced + tokens.drop(covered.last() + 1)).joinToString(" ")
+        } else {
+            null
         }
-        return if (whole) tokens.joinToString(" ") else null
+    }
+
+    /** The indices of the tokens that hold words [first] until [end], or sit between them. */
+    private fun coveredTokens(
+        counts: List<Int>,
+        first: Int,
+        end: Int,
+    ): List<Int> {
+        var word = 0
+        return counts.withIndex().filter { (_, count) ->
+            (word < end && word + count > first).also { word += count }
+        }.map { it.index }
+    }
+
+    /** The [span] words as tokens in place of the Mac's [old] tokens, which each hold one word with letters. */
+    private fun replacement(
+        old: List<String>,
+        span: List<String>,
+    ): List<String> {
+        val tail = old.last().let { it.substring(core.find(it)!!.range.last + 1) }
+        return span.mapIndexed { i, word ->
+            val source = old.getOrNull(i)
+            val isLast = i == span.size - 1
+            val closing = if (isLast) tail else ""
+            val keep = source != null && MacTextNormalizer.normalize(source) == word
+            when {
+                keep && (!isLast || old.size == span.size) -> source!!
+                source == null -> capitalized(word) + closing
+                else -> rewriteToken(source, capitalized(word), false) + closing
+            }
+        }
     }
 
     private fun wordCount(token: String): Int = MacTextNormalizer.normalize(token).split(' ').count(String::isNotEmpty)
@@ -141,6 +199,9 @@ object MacTextMerge {
     }
 
     private val core = Regex("[\\p{L}']+")
+
+    private const val TAIL_WORDS = 2
+    private const val EXTRA_WORDS = 2
 
     /** [replacement] in place of the letters of [token], keeping its trailing punctuation only when [keepTail]. */
     private fun rewriteToken(
