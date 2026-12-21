@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.32] - 2026-12-21
+
+### Changed
+
+- fix(app): bound the Mac name span before splicing the phone's name (#118) (@doyled-it)
+
 ## [0.46.31] - 2026-12-21
 
 ### Changed
