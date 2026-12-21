@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.22] - 2026-12-21
+
+### Changed
+
+- feat(stt): add the Parakeet recognizer service (#108) (@doyled-it)
+
 ## [0.46.21] - 2026-12-20
 
 ### Changed
