@@ -7,6 +7,11 @@ host ports (read that gotcha before touching any compose file that CI uses).
 
 Each subdirectory has its own `README.md` with the runbook. This file keeps the invariants.
 
+## Mac recognizer (`mac-app/`, not a deploy script)
+
+- The Mac app, not `install.sh`, installs and supervises the recognizer (`com.doyled-it.sotto.recognizer`, loopback 8001), and only after the owner turns on Mac transcription. Do not add it to the mini's plist templates. The model is downloaded by the app (pinned sha256, `RecognizerModel`); never copy it into a deploy kit or a CI cache.
+- The bundle ships no PyAV, FFmpeg, libx264 or libx265: `mac-app/scripts/check-recognizer-bundle.sh` fails the package on any of them, on a model file, or on a missing libopus.
+
 ## mac-mini (`deploy/mac-mini/`)
 
 - Contents: LaunchAgent templates (`launchd/*.plist.template`) for the orchestrator, the sidecar

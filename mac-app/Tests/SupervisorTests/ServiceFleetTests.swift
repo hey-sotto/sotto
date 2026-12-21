@@ -8,7 +8,7 @@ import XCTest
 /// Tests for the required-versus-optional split of the managed service fleet.
 ///
 /// The appliance's required fleet is the orchestrator, the transport sidecar, and
-/// Ollama. On-device STT/TTS is canonical (#242), so the Mac speech services (Parakeet,
+/// Ollama. On-device STT/TTS is canonical (#242), so the Mac speech services (the recognizer,
 /// Kokoro) are optional: not launched by default, and their absence is not an unhealthy
 /// state.
 final class ServiceFleetTests: XCTestCase {
@@ -20,7 +20,7 @@ final class ServiceFleetTests: XCTestCase {
         XCTAssertEqual(required.union(optional), Set(ManagedService.allCases))
         XCTAssertTrue(required.isDisjoint(with: optional))
         XCTAssertEqual(required, [.ollama, .orchestrator, .sidecar])
-        XCTAssertEqual(optional, [.parakeet, .kokoro])
+        XCTAssertEqual(optional, [.recognizer, .kokoro])
         for service in ManagedService.requiredServices {
             XCTAssertTrue(service.isRequired, "\(service) should be required")
         }

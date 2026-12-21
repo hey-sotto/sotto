@@ -8,7 +8,7 @@ import Foundation
 /// Everything here has a documented contract in `docs/specs/config-and-secrets.md`
 /// section 4, and nothing else is configurable: a knob whose consuming service has no
 /// published environment variable would be a setting that silently does nothing. That
-/// is why the optional speech services (Parakeet, Kokoro) carry no port here; they are
+/// is why the optional speech services (the recognizer, Kokoro) carry no port here; they are
 /// not in the default fleet and their bind contract is not a published one.
 ///
 /// The empty string means "unset", not "set to empty". An unset relay URL leaves the

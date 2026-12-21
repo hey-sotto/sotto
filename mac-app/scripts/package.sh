@@ -49,8 +49,10 @@
 # the standard package-manager and system locations, never PATH (see ProcessServiceRunner).
 # The build phase stages the helpers it can build reproducibly: the Rust iroh sidecar
 # (sotto-sidecar) and the orchestrator (a PyInstaller onedir folder at
-# Contents/Resources/sotto-orchestrator/). Ollama is not vendored. The Mac speech services
-# (Kokoro, whisper) are optional and are not staged here.
+# Contents/Resources/sotto-orchestrator/) and the Mac recognizer (the same shape at
+# Contents/Resources/sotto-recognizer/, no model inside; scripts/check-recognizer-bundle.sh
+# fails the build on a GPL library or a model). Ollama is not vendored. Kokoro is optional and
+# is not staged here.
 #
 # Distribution signing and notarization (sign phase only). Set SOTTO_CODESIGN_IDENTITY to a
 # Developer ID Application identity to sign with the hardened runtime. To also notarize, set
@@ -77,6 +79,7 @@
 #   SOTTO_UPDATE_FEED_URL     HTTPS appcast URL stamped into Info.plist (optional).
 #   SOTTO_UPDATE_PUBLIC_KEY   base64 Ed25519 public key releases are signed with
 #                             (optional, required together with the feed URL).
+#   SOTTO_RECOGNIZER_BIN      Dev override: a prebuilt recognizer folder (staged in place of a build).
 #   SOTTO_ORCHESTRATOR_BIN    Dev override: a prebuilt orchestrator binary (staged in
 #                             Contents/MacOS) or folder (staged in Contents/Resources) used
 #                             instead of building one (default: unset, build).
@@ -269,6 +272,21 @@ build_phase() {
         cp -R "$build_dir/sotto-orchestrator" "$contents_dir/Resources/sotto-orchestrator"
         rm -rf "$build_dir"
     fi
+
+    # The Mac recognizer: a self-contained PyInstaller onedir folder with no model, staged whole
+    # (unsigned) at Contents/Resources/sotto-recognizer/. The bundle check fails the package on a
+    # GPL library, an FFmpeg library, a model, or a missing libopus.
+    local recognizer_bin="${SOTTO_RECOGNIZER_BIN:-}"
+    if [[ -n "$recognizer_bin" ]]; then
+        echo "==> Using the SOTTO_RECOGNIZER_BIN override: $recognizer_bin (not building)"
+        cp -R "$recognizer_bin" "$contents_dir/Resources/sotto-recognizer"
+    else
+        echo "==> Building the recognizer (PyInstaller onedir)"
+        local recognizer_build="$unsigned_dir/recognizer-build"
+        "$mac_app_dir/scripts/build-recognizer.sh" "$recognizer_build"
+        cp -R "$recognizer_build/sotto-recognizer" "$contents_dir/Resources/sotto-recognizer"
+    fi
+    /bin/bash "$mac_app_dir/scripts/check-recognizer-bundle.sh" "$contents_dir/Resources/sotto-recognizer"
 
     # The app icon (Dock + Finder). CFBundleIconFile in the rendered plist names AppIcon, so
     # the .icns must land at Contents/Resources/AppIcon.icns.
@@ -565,6 +583,13 @@ sign_phase() {
 
     # The orchestrator is signed in place, inside out, by stage-orchestrator.sh (it alone gets
     # Signing/orchestrator.entitlements) and its signatures are verified there.
+    local recognizer_source="$contents_dir/Resources/sotto-recognizer"
+    if [[ -d "$recognizer_source" ]]; then
+        SOTTO_STAGE_NAME=sotto-recognizer SOTTO_CODESIGN_IDENTITY="$identity" \
+            SOTTO_TEST_CODESIGN="${SOTTO_TEST_TOOL_DIR:+$SOTTO_TEST_TOOL_DIR/codesign}" \
+            /bin/bash "$mac_app_dir/scripts/stage-orchestrator.sh" \
+            "$recognizer_source" "$contents_dir" "$mac_app_dir/Signing/orchestrator.entitlements"
+    fi
     local orchestrator_source="$contents_dir/Resources/sotto-orchestrator"
     if [[ ! -d "$orchestrator_source" ]]; then
         orchestrator_source="$contents_dir/MacOS/sotto-orchestrator"

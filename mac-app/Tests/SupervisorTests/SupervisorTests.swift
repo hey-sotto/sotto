@@ -16,7 +16,7 @@ final class SupervisorTests: XCTestCase {
         XCTAssertTrue(services.contains(.orchestrator))
         XCTAssertTrue(services.contains(.sidecar))
         XCTAssertFalse(services.contains(.kokoro))
-        XCTAssertFalse(services.contains(.parakeet))
+        XCTAssertFalse(services.contains(.recognizer))
     }
 
     func testServicesStartStopped() async {

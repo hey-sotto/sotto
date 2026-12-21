@@ -40,7 +40,7 @@ final class ServiceReadinessTests: XCTestCase {
         // (server/stt/README.md), and Kokoro-FastAPI answers GET /health on 8880. The
         // ports are the ones the orchestrator dials (config-and-secrets.md section 10).
         XCTAssertEqual(
-            ServiceSpec.default(for: .parakeet).readiness,
+            ServiceSpec.default(for: .recognizer).readiness,
             try httpCheck("http://127.0.0.1:8001/health")
         )
         XCTAssertEqual(
@@ -67,7 +67,7 @@ final class ServiceReadinessTests: XCTestCase {
         // it failed. The container stack allows the same probe 20 s plus 5 retries at
         // 10 s (server/docker-compose.yml), so these are not out of line.
         XCTAssertGreaterThanOrEqual(ServiceSpec.default(for: .orchestrator).readinessTimeout, 60)
-        XCTAssertGreaterThanOrEqual(ServiceSpec.default(for: .parakeet).readinessTimeout, 60)
+        XCTAssertGreaterThanOrEqual(ServiceSpec.default(for: .recognizer).readinessTimeout, 60)
         XCTAssertGreaterThanOrEqual(ServiceSpec.default(for: .kokoro).readinessTimeout, 60)
         XCTAssertGreaterThanOrEqual(ServiceSpec.default(for: .sidecar).readinessTimeout, 15)
         XCTAssertGreaterThanOrEqual(ServiceSpec.default(for: .ollama).readinessTimeout, 15)

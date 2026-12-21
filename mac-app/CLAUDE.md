@@ -18,21 +18,20 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness checks,
   telemetry, `LockController`.
 - `Sources/TransportClient`: sidecar control-socket client (pairing, trust, identity).
-- Pair window (`Sources/Pairing`): `PairingState.confirming` is the waiting phase ("Confirmed on this
-  device. Waiting for the other device. ...") while `driver.confirm(match: true)` is in flight. It has
-  no Cancel: `pair.cancel` after `pair.confirm` retracts nothing (both sides still commit if the peer
+- Pair window (`Sources/Pairing`): `PairingState.confirming` is the waiting phase ("Confirmed on this device. ...")
+  while `driver.confirm(match: true)` is in flight. It has no Cancel: `pair.cancel` after `pair.confirm` retracts nothing (both sides still commit if the peer
   confirms), so `PairingModel.cancel()` is inert then and Esc and window close do nothing. A "no"
-  (`reject()`) settles on `cancelled` at once; the `match: false` call finishes in the background
+  (`reject()`) settles on `cancelled` at once; the `match: false` call finishes in the background,
   writing no state, so `begin()` works again. A peer window end arrives as `pairing_mismatch` (also a
-  "no"), `bad_params` means our own window ended; every failure shows a fixed line (raw text is
+  "no"); `bad_params` means our own window ended. Every failure shows a fixed line (raw text is
   logged), "may or may not have finished" after a sent confirm. VoiceOver hears the waiting line once
   on appear (no live-region trait); coral is for failed only.
-- `Sources/SottoMenuBar`: the menu-bar app, `AppDelegate`, panic hot key.
-- `Sources/SottoDesign`: tokens, fonts, shared components. `Sources/Updater`, `Sources/Packaging`,
-  `Sources/sotto-package`: self-update and the release-side CLI.
+- `Sources/SottoMenuBar`: the menu-bar app, `AppDelegate`, panic hot key. `Sources/SottoDesign`:
+  tokens, fonts, shared components. `Sources/Updater`, `Sources/Packaging`, `Sources/sotto-package`:
+  self-update and the release-side CLI.
 - Every dependency sits behind a seam (`HTTPTransport`, `ChatsService`, `ProjectsService`,
-  `DevicesService`, `ServiceRunner`, `ProcessSampler`), so the unit gate needs no orchestrator,
-  sidecar, or network. Keep new code behind a seam too.
+  `DevicesService`, `ServiceRunner`, `ProcessSampler`, `ModelDownloading`), so the unit gate needs
+  no orchestrator, sidecar, or network. Keep new code behind a seam too.
 
 ## Transport to the orchestrator
 
@@ -70,9 +69,9 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - `OrchestratorClient.updateChat` hand-encodes a presence body (`ChatUpdateBody`) and reads the
   chat instead of sending `{}` when nothing changed, because an older brain reads `{}` as a
   title clear. `renameChat` always sends the `title` key (a clear is `"title": null`).
-- Selecting a chat fires `POST /v1/chats/{id}/warm`; failures are only logged.
-- `requestReveal(chatID:)` lets other panes open a chat. `load()` consumes the request whether or
-  not it can honor it, so it never fires on a later load, and never interrupts the open chat.
+- Selecting a chat fires `POST /v1/chats/{id}/warm` (failures only logged). `requestReveal(chatID:)`
+  lets other panes open a chat; `load()` consumes it whether or not it can honor it, so it never
+  fires on a later load, and never interrupts the open chat.
 - The Chats pane reads projects only on load and when a move needs an unknown default, never after
   a turn; a failed read keeps the last good list. Organization fields decode with defaults when
   absent, so an older brain still lists.
@@ -84,8 +83,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   present `null` clears it. Swift carries the three states in `ProjectEdit` / `FieldEdit` and
   hand-encodes the body, because a synthesized `Encodable` cannot tell omit from null.
 - `tool_overrides` is a replacement, not a merge. That is the only way to remove an override.
-- `DELETE` cascades to chats, messages, scoped `tool_policy` rows, and project memories (sync.md
-  9.1). Two paths for one user action must converge.
+- `DELETE` cascades to chats, messages, scoped `tool_policy` rows, and project memories (sync.md 9.1).
 - Project tool overrides are `tool_policy` rows. A phone tool's picker offers only Default and Off
   (a project `true` gets `422 invalid_tool_policy`), a stored `true` reads as Default, and Default
   names its resolved value ("Default (on)") from the global `GET /v1/tools/policy` `effective`.
@@ -133,8 +131,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - Control plane, not data plane: the trust store lives in the sidecar, so `SidecarDevicesService`
   rides the local NDJSON socket (`TrustDriver`), not `OrchestratorClient`. It uses `trust.list`,
   `trust.rename`, and `trust.revoke` (transport.md 5.5) and shows the `torn_down` count.
-- Not optimistic: re-read the listing after a rename or revoke (that file is the allowlist). Open
-  gap: no pane polls, so a change made elsewhere appears at the next list refresh.
+- Not optimistic: re-read after a rename or revoke (that file is the allowlist). Open gap: no pane
+  polls, so a change made elsewhere shows at the next refresh.
 
 ## Settings and first run
 
@@ -212,8 +210,12 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   launchd writes logs to `~/Library/Logs/SOTTO/<service>.{out,err}.log`, so the Services log pane
   does not tail them live (`ProcessServiceRunner` and its `ServiceLogStore` ring remain for the
   child-process posture).
-- Fleet: orchestrator, sidecar, Ollama are required. Kokoro and whisper are opt-in
-  (`ManagedService.isRequired`); their absence is not unhealthy.
+- Fleet: orchestrator, sidecar, Ollama are required; Kokoro and the recognizer are opt-in
+  (`ManagedService.isRequired`), their absence is not unhealthy. The recognizer (`sotto-recognizer`,
+  loopback 8001, `/health`, 180 s window) is in the fleet only while the Models switch is on
+  (`ServiceSpec.defaults(macTranscription:)`; `AppSettingsApplier` must pass it or a save drops it;
+  switch-off deletes the plist). `RecognizerModelInstaller` checks the pinned sha256 before extract,
+  deletes a mismatch, resumes `.part` by Range. Tag and pin live only in `RecognizerModel`.
 - `adoptExternal` (only Ollama): a healthy instance already on the port is tracked as
   running-external, with no owned process (telemetry `--`, monitor re-probes the endpoint). An
   adopted instance keeps its own binary and env, so sotto's `OLLAMA_KEEP_ALIVE=-1` and MLX
@@ -253,19 +255,18 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 
 ## Lock and panic
 
-- `LockController` (in `Supervisor`) drives `POST /v1/lock` / `/v1/unlock` and reads
-  `/health/ready` through `HTTPLockControl` (loopback, configured port). The menu-bar panel has
-  "Lock now", a locked banner with a re-unlock key field, and an indicator. The system-wide chord
-  Control-Option-Command-L (Carbon `GlobalHotKey`, `PanicHotKey.swift`) locks even when sotto is
-  not frontmost. A `409 key_mismatch` from unlock shows a Restore-the-key message
-  (`LockController.describe`). The Mac does not unmount volumes; an external script does that.
+- `LockController` (in `Supervisor`) drives `POST /v1/lock` / `/v1/unlock` and reads `/health/ready`
+  through `HTTPLockControl` (loopback, configured port). The menu-bar panel has "Lock now", a locked
+  banner with a re-unlock key field, and an indicator. The chord Control-Option-Command-L (Carbon
+  `GlobalHotKey`, `PanicHotKey.swift`) locks even when sotto is not frontmost. A `409 key_mismatch`
+  from unlock shows a Restore-the-key message (`LockController.describe`). The Mac does not unmount
+  volumes; an external script does that.
 
 ## Accessibility
 
-- `SottoFont` scales each point size on its own Dynamic Type ramp via
-  `SottoFont.textStyle(forSize:)`. macOS `.footnote` is 10pt and `.subheadline` is 11pt, so a
-  fixed `.system(size: 11)` maps to `.subheadline`. `SottoDesign/Accessibility.swift` has
-  `sottoHeading()` and the named `SottoReadingOrder` for the split view. A real VoiceOver pass is `test:manual`.
+- `SottoFont` scales each point size on its own Dynamic Type ramp via `SottoFont.textStyle(forSize:)`
+  (macOS `.footnote` is 10pt, `.subheadline` 11pt, so `.system(size: 11)` maps to `.subheadline`).
+  `SottoDesign/Accessibility.swift` has `sottoHeading()` and `SottoReadingOrder`. VoiceOver is `test:manual`.
 
 ## Packaging, signing, release
 
@@ -292,7 +293,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   by magic bytes fails on any Mach-O `file` missed) and refuses a single binary that sits beside
   `_internal` (pass the folder). It signs in place when SOURCE is already the staged path.
   `SOTTO_ORCHESTRATOR_BIN` is a dev override for the build phase (a prebuilt folder, or a single
-  binary in `Contents/MacOS`). `SOTTO_DIST_DIR` moves the output.
+  binary in `Contents/MacOS`); `SOTTO_RECOGNIZER_BIN` is the same for the recognizer folder, which
+  `SOTTO_STAGE_NAME=sotto-recognizer` stages and signs by the same script. `SOTTO_DIST_DIR` moves output.
 - **The two-user split lives in the ops repo.** `release-env.sh run` hides keys from a step's
   environment, not its filesystem. The build user never holds signing files; the sign user runs
   the pinned scripts by absolute path under `env -i` and `/bin/bash -p` (README has the call
@@ -349,14 +351,13 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   ruleset with no bypass actor that forbids deleting, moving and updating tags (an owner step in
   the README). It then requires a `vX.Y.Z` tag, `VERSION` equal to it, and its commit an ancestor
   of `origin/main`, and outputs one SHA that `dmg` and `apk` check out.
-- The in-file `if`, tag checks and preflight are consistency guards, not a boundary against
-  someone who can push a branch. The real boundary is owner setup (the `sotto-ops` README):
-  single-writer private repo, signing runner registered to it alone, dedicated runner user, two
-  repository secrets that expire within 30 days.
-- Release privilege: no job can write to `sotto-ops`; checkouts of this repo use
-  `persist-credentials: false`; no token sits on the signing machine. Only the hosted `publish`
-  job writes, through `SOTTO_RELEASES_TOKEN`: it fills or creates a draft, fails on a published
-  release, never overwrites assets. A 401 from either token means it has expired.
+- The in-file `if`, tag checks and preflight are consistency guards, not a boundary against someone
+  who can push a branch. The boundary is owner setup (`sotto-ops` README): single-writer private
+  repo, signing runner registered to it alone, dedicated runner user, two secrets expiring in 30 days.
+- Release privilege: no job writes to `sotto-ops`; checkouts here use `persist-credentials: false`;
+  no token sits on the signing machine. Only the hosted `publish` job writes, through
+  `SOTTO_RELEASES_TOKEN`: it fills or creates a draft, fails on a published release, never
+  overwrites assets. A 401 from either token means it has expired.
 - The release pipeline's tests live in `sotto-ops`. Canaries here: the Gradle wrapper jar's pin
   (`test_the_gradle_wrapper_jar_matches_the_pin_in_sotto_ops`) and the Python the ops dmg job
   installs (`test_packaging.py`).
@@ -364,11 +365,10 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   `release.env`) and fails before the build when either is missing or the URL is not HTTPS. The
   documented feed is `https://sotto.doyled-it.com/appcast.xml`, served from `docs/appcast.xml`.
 - `scripts/make-appcast.sh` is the owner's offline glue: `sotto-package sign` then `appcast` over the
-  draft's `.dmg`, written to `docs/appcast.xml`. It refuses a key inside any git work tree or
-  readable by group or others, a non-HTTPS URL, and a signature `sotto-package verify` rejects
-  against `--public-key` (or `SOTTO_UPDATE_PUBLIC_KEY`); `MakeAppcastScriptTests` runs it with a
-  throwaway key. Owner steps A to F (F gates publishing on an anonymous `curl -fsSIL`): README,
-  "Owner runbook". No release is published yet, so no feed exists.
+  draft's `.dmg`, written to `docs/appcast.xml`. It refuses a key in a git work tree or readable by
+  group or others, a non-HTTPS URL, and a signature `sotto-package verify` rejects against
+  `--public-key` (or `SOTTO_UPDATE_PUBLIC_KEY`); `MakeAppcastScriptTests` uses a throwaway key. Owner
+  steps A to F: README, "Owner runbook". No release is published yet, so no feed exists.
 - `mac-app/dist/` is git-ignored; `PackagingTests` fails if any build artifact is tracked.
   Human-only: Apple enrollment, Developer ID cert, notary key, the first notarized `.dmg`, the
   clean-Mac install, and making the draft public (#94, #471).
@@ -396,5 +396,5 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 
 ## Keeping this file current
 
-Edit it in the same PR as the code it describes. Replace stale lines, record current behavior and
-traps (not history), and keep it under 400 lines.
+Edit it in the same PR as the code it describes. Replace stale lines, record current behavior
+and traps (not history), and stay under 400 lines.

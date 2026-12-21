@@ -254,7 +254,7 @@ public struct PanelView: View {
         health: .healthy,
         services: [
             PanelService(id: "ollama", name: "Model engine (Ollama)", state: .running),
-            PanelService(id: "parakeet", name: "Speech to text (Parakeet)", state: .running),
+            PanelService(id: "recognizer", name: "Mac transcription", state: .running),
             PanelService(id: "kokoro", name: "Text to speech (Kokoro)", state: .starting),
             PanelService(id: "orchestrator", name: "Orchestrator", state: .running),
             PanelService(id: "sidecar", name: "Transport (sidecar)", state: .stopped),

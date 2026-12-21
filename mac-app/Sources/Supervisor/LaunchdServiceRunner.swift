@@ -138,8 +138,22 @@ public struct LaunchdServiceRunner: ServiceRunner {
         return LaunchdRunningService(label: label, control: control)
     }
 
+    /// Deletes a service's LaunchAgent plist, so an opt-in service that was switched off does
+    /// not come back at the next login. Stopping alone only boots the agent out.
+    ///
+    /// - Parameters:
+    ///   - service: The service whose plist to delete.
+    ///   - directory: The LaunchAgents directory. Defaults to `~/Library/LaunchAgents`.
+    public static func removeAgentPlist(
+        for service: ManagedService,
+        in directory: URL = LaunchdServiceRunner.defaultLaunchAgentsDirectory
+    ) {
+        let plist = directory.appendingPathComponent("\(label(for: service)).plist")
+        try? FileManager.default.removeItem(at: plist)
+    }
+
     /// The launchd label for a service, e.g. `com.doyled-it.sotto.orchestrator`.
-    static func label(for service: ManagedService) -> String {
+    public static func label(for service: ManagedService) -> String {
         "com.doyled-it.sotto.\(service.rawValue)"
     }
 

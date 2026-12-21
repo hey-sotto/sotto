@@ -152,8 +152,12 @@ class PackagingScriptTestCase: XCTestCase {
         try copyBinary(to: orchestrator.appendingPathComponent("sotto-orchestrator"))
         try copyBinary(to: orchestrator.appendingPathComponent("_internal/libpython.dylib"))
         try write("{}", to: orchestrator.appendingPathComponent("_internal/data.json"))
+        let recognizer = root.appendingPathComponent("prebuilt/sotto-recognizer")
+        try copyBinary(to: recognizer.appendingPathComponent("sotto-recognizer"))
+        try copyBinary(to: recognizer.appendingPathComponent("_internal/libopus.0.dylib"))
         return (stubs, [
             "CARGO_TARGET_DIR": cargoTarget.path,
+            "SOTTO_RECOGNIZER_BIN": recognizer.path,
             "SOTTO_ORCHESTRATOR_BIN": orchestrator.path,
         ])
     }

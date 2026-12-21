@@ -116,7 +116,7 @@ struct SottoSettingsTests {
         var settings = SottoSettings()
         settings.orchestratorPort = port
 
-        // Parakeet and Kokoro bind fixed ports (config-and-secrets.md section 11) and
+        // The recognizer and Kokoro bind fixed ports (config-and-secrets.md section 11) and
         // the orchestrator dials 8880 for TTS, so handing either away silently breaks
         // whichever one loses the race to bind.
         #expect(settings.issues.map(\.field) == [.orchestratorPort])

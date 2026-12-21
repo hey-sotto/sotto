@@ -25,6 +25,7 @@ public struct WorkspaceWindow: View {
     private let projects: ProjectsModel?
     private let memories: MemoriesModel?
     private let models: ModelsModel?
+    private let transcription: MacTranscriptionModel?
     private let logs: ServiceLogsModel?
     private let settings: SettingsModel?
     private let updates: UpdatesModel?
@@ -48,6 +49,7 @@ public struct WorkspaceWindow: View {
         projects: ProjectsModel? = nil,
         memories: MemoriesModel? = nil,
         models: ModelsModel? = nil,
+        transcription: MacTranscriptionModel? = nil,
         logs: ServiceLogsModel? = nil,
         settings: SettingsModel? = nil,
         updates: UpdatesModel? = nil,
@@ -66,6 +68,7 @@ public struct WorkspaceWindow: View {
         self.projects = projects
         self.memories = memories
         self.models = models
+        self.transcription = transcription
         self.logs = logs
         self.settings = settings
         self.updates = updates
@@ -129,7 +132,7 @@ public struct WorkspaceWindow: View {
         case .memory where memories != nil:
             memories.map { MemoriesPane(model: $0) }
         case .models where models != nil:
-            models.map { ModelsPane(model: $0) }
+            models.map { ModelsPane(model: $0, transcription: transcription) }
         case .settings where settings != nil:
             settings.map { model in
                 SettingsPane(
@@ -297,7 +300,7 @@ private struct OnboardingPresenter: ViewModifier {
         health: .healthy,
         services: [
             PanelService(id: "ollama", name: "Model engine (Ollama)", state: .running),
-            PanelService(id: "parakeet", name: "Speech to text (Parakeet)", state: .running),
+            PanelService(id: "recognizer", name: "Mac transcription", state: .running),
             PanelService(id: "kokoro", name: "Text to speech (Kokoro)", state: .starting),
             PanelService(id: "orchestrator", name: "Orchestrator", state: .running),
             PanelService(id: "sidecar", name: "Transport (sidecar)", state: .stopped),

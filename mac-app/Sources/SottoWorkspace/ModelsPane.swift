@@ -20,10 +20,16 @@ public struct ModelsPane: View {
     /// argument re-evaluates on every recomposition (an eval run's progress lines fire
     /// several a second), which turned that disk read into a per-frame cost.
     private let baselines = PackagedBaselines()
+    private let transcription: MacTranscriptionModel?
 
     /// Creates the pane over its model.
-    public init(model: ModelsModel) {
+    ///
+    /// - Parameters:
+    ///   - model: The Ollama models model.
+    ///   - transcription: The Mac transcription switch, or nil to leave it out (a preview).
+    public init(model: ModelsModel, transcription: MacTranscriptionModel? = nil) {
         self.model = model
+        self.transcription = transcription
     }
 
     public var body: some View {
@@ -105,6 +111,11 @@ public struct ModelsPane: View {
                 .foregroundStyle(SottoColor.amber)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
+            }
+
+            if let transcription {
+                Divider().overlay(SottoColor.slateDim.opacity(0.4))
+                MacTranscriptionSection(model: transcription)
             }
 
             if let download = model.download {

@@ -22,7 +22,7 @@ packaging helper executable, and their test targets:
   [`../docs/specs/transport.md`](../docs/specs/transport.md); the socket I/O lands
   with the sidecar wiring.
 - `Supervisor` (library): the process manager for the Mac's native services (Ollama,
-  Parakeet, Kokoro, the orchestrator, the sidecar). Each service carries a real
+  the Mac recognizer, Kokoro, the orchestrator, the sidecar). Each service carries a real
   readiness check rather than bare liveness (an HTTP endpoint, or the sidecar's
   control-socket `status`), and each running process is sampled for CPU, resident
   memory, and uptime through `proc_pid_rusage`, alongside the restart count the
@@ -157,8 +157,10 @@ build reproducibly:
 Ollama is not vendored (it is a large, separately-pinned third-party binary the runner
 resolves from `/opt/homebrew/bin`, `/usr/local/bin`, or an install path an installer
 provisions). The required fleet is the orchestrator, the sidecar, and Ollama. The Mac
-speech services (Kokoro, whisper) are optional (on-device STT/TTS is canonical), are not
-launched by default, and their absence is not an unhealthy state.
+speech services (the recognizer, Kokoro) are optional (on-device STT/TTS is canonical), are not
+launched by default, and their absence is not an unhealthy state. The recognizer is a PyInstaller
+folder the build stages at `Contents/Resources/sotto-recognizer/` without its model; turning on Mac
+transcription in the Models pane downloads the model and starts the service.
 
 ## Updates
 

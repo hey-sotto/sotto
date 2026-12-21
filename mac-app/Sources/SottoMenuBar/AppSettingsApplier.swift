@@ -13,9 +13,13 @@ import Supervisor
 /// model that mirrors it, because reconfiguring is the actor's own business.
 struct AppSettingsApplier: SettingsApplier {
     let supervisor: Supervisor
+    /// Whether Mac transcription is on, so a save keeps its service in the fleet.
+    let macTranscription: @Sendable () -> Bool
 
     func apply(_ configuration: ServiceConfiguration) async {
-        await supervisor.reconfigure(specs: ServiceSpec.defaults(configuration: configuration))
+        await supervisor.reconfigure(
+            specs: ServiceSpec.defaults(configuration: configuration, macTranscription: macTranscription())
+        )
     }
 
     /// Registers or unregisters sotto as a login item.
