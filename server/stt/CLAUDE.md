@@ -64,7 +64,9 @@ Errors are `{"error": {"message", "type", "code"}}`; `type` is `service_unavaila
 
 `GET /health`: `200 {"status":"ok","model_loaded":true}`, else `503` with `loading` (or
 `libopus_unavailable`). This
-is the shape `OpenAiTranscriptionSttClient.health` already expects (200 only).
+is the shape `OpenAiTranscriptionSttClient.health` already expects (200 only). `/health` is 200 only with the model loaded and
+libopus ready, so a libopus-less Mac reports unavailable even though it could serve PCM16 (deliberate: a phone with an Opus
+encoder would otherwise upload Opus and get 503).
 
 Settings are the `SOTTO_RECOGNIZER_*` variables in `docs/specs/config-and-secrets.md`
 section 4.4. Bind host is `127.0.0.1` and has no setting.

@@ -153,8 +153,8 @@ as "Search engines did not answer"); answering engines with no hits stay `ok` an
 
 - **A raw uplink is streamed, never buffered** (`audio.transcriptions`, audio.md 12.2): `audio/ogg; codecs=opus` or `audio/L16`
   goes through `transcribe_stream` as it arrives, with no temp file; `ClientDisconnect` cancels the upstream request. Multipart
-  and `SOTTO_STT_STREAM=0` (both compose files, whisper.cpp takes multipart only) buffer. **A streamed body has no fallback:** 503
-  passes the recognizer's `Retry-After` to the phone. See `server/stt/CLAUDE.md`.
+  and `SOTTO_STT_STREAM=0` (whisper.cpp takes multipart only) buffer; multipart (not the phone) may spool a large part to a
+  temp file closed at once. **A streamed body has no fallback:** 503 passes the recognizer's `Retry-After`. See `server/stt/CLAUDE.md`.
 - `GET /health/ready` adds `stt_available` (health probe, 1 s bound). `prompt` is not forwarded, httpx's request log has its query stripped (`_StripQueryFilter`), and `run()` sets uvicorn `access_log=False`; a dev `uvicorn ...:app` needs `--no-access-log`.
   `x_sotto` has the recognizer's `rtf`, `decode_ms`, `speculative` and our `forward_ms`. Never log audio or text.
 
