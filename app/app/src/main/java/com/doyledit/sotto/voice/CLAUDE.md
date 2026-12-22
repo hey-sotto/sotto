@@ -243,8 +243,8 @@ and only counts, durations and outcome names).
   `resolve`. `contactBias == false` is the CONFIRMATION kind: no upload. `begin` gates: confirmation,
   policy, `MacLinkStatus.gate()`, uploader refusal (each a `skipped_*` or `refused`). Expiry of `MacTimeout.millis` cancels the upload
   (`timeout`, no retry, late reply dropped). Cancel publishes nothing; every handle is closed in `captureLoop`.
-- **RTT and availability**: `SidecarReadyProbe` times `GET /health/ready` (so it includes the local sidecar handshake) and reads
-  `stt_available`; `MacLinkStatus` caches it, `MacLinkRefresher` refreshes it at once and every 30 s while an activity is started and the
+- **RTT and availability**: `SidecarReadyProbe` times `GET /health` (the cheap route, so Mac health work is not in the RTT; it still
+  includes the local sidecar handshake) and reads `stt_available` from `GET /health/ready`; `MacLinkStatus` caches it, `MacLinkRefresher` refreshes it at once and every 30 s while an activity is started and the
   policy is on, never in capture start. No sample or one over 60 s old uses 2 x 25 ms; over 150 ms skips.
 - **Merge** (`MacTextMerge`): `MacTextNormalizer` makes `rawFull`, the unchanged `SpeechBias.correct` runs on it, and the Mac's punctuation
   and casing are `finalText` with the name rewrite carried onto one token (first letter capital, rest lower: McDonald loses its inner

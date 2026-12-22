@@ -394,7 +394,7 @@ The upload opens at the same moment the microphone does. Frames queue in memory 
 
 The orchestrator passes the uplink body through to the recognizer service as a stream as it arrives. It does not read the whole body first, because that would make the speculative decode of section 12.3 impossible. The recognizer service listens on loopback only, decodes Opus incrementally in memory, and holds PCM in memory only. Closing the uplink body remains the end-of-utterance signal (section 4). There is no extra control message.
 
-The orchestrator forwards the body unchanged, with the content type and the query parameters, and reads from the phone only as fast as the recognizer takes the bytes, so a slow recognizer limits how far it reads ahead. It buffers nothing and writes nothing to disk. A phone that disconnects mid-body cancels the upstream request. An `audio/ogg; codecs=opus` or `audio/L16` body is streamed; a multipart body (mode B) is buffered and sent as multipart. `SOTTO_STT_STREAM=0` makes every body buffered, for a recognizer that takes multipart only (the whisper.cpp container stack).
+The orchestrator forwards the body unchanged, with the content type and the query parameters, and reads from the phone only as fast as the recognizer takes the bytes, so a slow recognizer limits how far it reads ahead. On the streamed path it buffers nothing and writes nothing to disk. A phone that disconnects mid-body cancels the upstream request. An `audio/ogg; codecs=opus` or `audio/L16` body is streamed; a multipart body (mode B, the OpenAI SDK and whisper.cpp compatibility mode, never the phone) is buffered and sent as multipart, and Starlette may spool a large part to a temporary file that the handler closes at once. `SOTTO_STT_STREAM=0` makes every body buffered, for a recognizer that takes multipart only (the whisper.cpp container stack).
 
 A streamed body cannot be replayed, so there is no fallback for it: the whisper.cpp switchover (`SOTTO_STT_FALLBACK_URL`) applies only to buffered requests. When the recognizer answers `503` (`busy`, `model_not_loaded`) or cannot be reached, the phone gets `503` `stt_model_unavailable` with the recognizer's own `Retry-After` (the default of `audio_contract.RETRY_AFTER_SECONDS` when it sent none) and keeps its own text (section 12.7). A recognizer reject of the audio (`400`, `413`, `415`, `422`) is `422 audio_undecodable`. `GET /health/ready` carries `stt_available` (`api.md` section 4), so the phone knows whether to open the upload at all. The orchestrator logs no audio, transcript or `prompt` text, and does not forward `prompt` (the recognizer ignores it, and a query value would reach the HTTP client's request log).
 
@@ -463,7 +463,7 @@ If the platform Opus encoder or the phone's Ogg page writer proves unusable on a
 
 ### 12.9 Privacy
 
-Audio is ephemeral on the Mac. The service decodes in memory and writes no audio file, no temporary file, and no log line containing audio or transcript text (it logs counts, durations, and timings only). See `docs/specs/threat-model.md` ("Audio: ephemeral").
+Audio is ephemeral on the Mac. The streamed dictation path (the phone's path) decodes in memory and writes no audio file, no temporary file, and no log line containing audio or transcript text (it logs counts, durations, and timings only). See `docs/specs/threat-model.md` ("Audio: ephemeral").
 
 ### 12.10 Request and error details of the recognizer service
 

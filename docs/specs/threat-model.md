@@ -166,8 +166,10 @@ peer is removing its NodeId from the allowlist. See `docs/specs/transport.md`.
 ### Audio: ephemeral
 
 Audio is transcribed, acted on, and discarded. Only the rolling text context is
-kept. There is no audio persistence anywhere in the system, so a later compromise
-of the store cannot recover past speech. See `docs/specs/audio.md`.
+kept. The streamed dictation path never writes audio to disk, and the store keeps no
+audio, so a later compromise of the store cannot recover past speech. The multipart
+compatibility mode (OpenAI SDK and whisper.cpp callers, not the phone) may spool a
+large part to a temp file that is closed at once. See `docs/specs/audio.md`.
 
 On the Mac, the recognizer service decodes the uplink to PCM in memory and holds
 it in memory only. It writes no audio file, no temporary file, and no log line
