@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.33] - 2026-12-22
+
+### Changed
+
+- fix(stt): time /health for the phone RTT and scope the audio-to-disk wording (#119) (@doyled-it)
+
 ## [0.46.32] - 2026-12-21
 
 ### Changed
