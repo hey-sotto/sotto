@@ -158,23 +158,22 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
 
 ### Fast path (`fastpath/`)
 
-- `FastPathMatcher.match(raw, contactWords, now)` runs the shared screen, the contact check and a whole-sentence grammar;
-  `FastPathReplies` renders the text. Both read `docs/specs/fast-path.json` (Gradle copies it into assets and test resources), the file
-  the Mac is locked to: change it, the Python `fast_path_reference.py` and this port together. `FastPathCorpusTest` runs every vector
-  and one false match fails. It runs on ART, not the unit tests' JDK: never pass `UNICODE_CHARACTER_CLASS` or `CANON_EQ` to a `Pattern`
-  or `Regex` (Android throws; `FastPathRegexFlagGuardTest`), and escape `{` `}` in a class. `FastPathInstrumentedTest` runs the corpus
-  on a device: run it after a regex change.
-- The voice loop sends `Send(rawTranscript = DictationState.rawFull)`; the matcher never reads `finalText`. `ConversationViewModel`
-  runs `FastPathCoordinator` (over the `FastPathHost` seam, `PhoneFastPathHost` in production) before the client and before
-  `refusedSpokenTurn`, which the loop skips when `fastPathApplies(raw)` holds, so a timer works offline. Typed turns and composer
-  dictation carry no raw transcript. The toggle is `VoicePreferences.quickCommands` (default on).
-- Preconditions are tools.md 6.4 (tool half: `FastPathToolGate`); each decline is silent and the turn goes to the Mac. The contact book
-  is read only after a match. Execution is `ToolLoop.localRunner` (`LocalToolRunner` over `GuardedToolExecution`, the handler's own
-  precheck and execute guard, through `AlertingToolExecutor`). Once attempted, a failure is answered from the failure template and
-  never retried on the Mac. The reply carries only the local `served` item (header "Answered on the phone"; still not
-  `servedOnDevice`); a media success is `ChatMessage.silent` plus `VoiceEarcon.playDone`, and the loop never speaks a silent reply.
-- `FastPathEvent` logs intent, outcome, step name and duration only. A matcher, match or contact-read fault is never silent:
-  `FastPathFaultEvent(stage)` plus one class-name `Log.w`; the turn goes to the Mac.
+- `FastPathMatcher.match(raw, contactWords, now)` runs the shared screen, the contact check and a whole-sentence grammar; `FastPathReplies` renders the text. Both
+  read `docs/specs/fast-path.json` (Gradle copies it into assets and test resources), the file the Mac is locked to: change it, the Python `fast_path_reference.py`
+  and this port together. `FastPathCorpusTest` runs every vector and one false match fails. It runs on ART, not the unit tests' JDK: never pass
+  `UNICODE_CHARACTER_CLASS`, `CANON_EQ` or an inline `(?U)` to a `Pattern` or `Regex` in `src/main` (Android throws; `FastPathRegexFlagGuardTest`), and escape `{`
+  `}` in a class. The JDK's `\w \d \b` are ASCII-only without that flag, ICU and Python `re` are not, so `FastPathMatcher` and `FastPathScreen` take a `compile`
+  function (default `Pattern::compile`) and only `FastPathFixture` injects the flag, under `src/test`. Corpus vectors with a non-ASCII letter beside `a.m` gate all
+  three engines. `FastPathInstrumentedTest` runs the corpus and the replies on a device: run it after a regex change.
+- The voice loop sends `Send(rawTranscript = DictationState.rawFull)`; the matcher never reads `finalText`. `ConversationViewModel` runs `FastPathCoordinator` (over
+  the `FastPathHost` seam, `PhoneFastPathHost` in production) before the client and before `refusedSpokenTurn`, which the loop skips when `fastPathApplies(raw)`
+  holds, so a timer works offline. Typed turns and composer dictation carry no raw transcript. The toggle is `VoicePreferences.quickCommands` (default on).
+- Preconditions are tools.md 6.4 (tool half: `FastPathToolGate`); each decline is silent and the turn goes to the Mac. The contact book is read only after a match.
+  Execution is `ToolLoop.localRunner` (`LocalToolRunner` over `GuardedToolExecution`, the handler's own precheck and execute guard, through `AlertingToolExecutor`).
+  Once attempted, a failure is answered from the failure template and never retried on the Mac. The reply carries only the local `served` item (header "Answered on
+  the phone"; still not `servedOnDevice`); a media success is `ChatMessage.silent` plus `VoiceEarcon.playDone`, and the loop never speaks a silent reply.
+- `FastPathEvent` logs intent, outcome, step name and duration only. A matcher, match, contact-read or replies fault (the replies are touched in `plan`, before the
+  turn commits) is never silent: `FastPathFaultEvent(stage)` plus one class-name `Log.w`; the turn goes to the Mac.
 - Phone-handled exchanges reach their Mac chat through the outbox (`outbox/`): read `outbox/CLAUDE.md` first.
 
 ### Contacts resolution

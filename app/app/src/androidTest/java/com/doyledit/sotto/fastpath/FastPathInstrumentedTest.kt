@@ -34,7 +34,8 @@ class FastPathInstrumentedTest {
         val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
         FastPathContract.parse(assets.open("fast-path.json").use { it.readBytes().toString(Charsets.UTF_8) })
     }
-    private val matcher: FastPathMatcher by lazy { FastPathMatcher(contract) }
+    private val matcher: FastPathMatcher by lazy { buildNamingThePattern { FastPathMatcher(contract) } }
+    private val replies: FastPathReplies by lazy { buildNamingThePattern { FastPathReplies(contract) } }
     private val clocks = listOf(LocalTime.of(0, 0), LocalTime.of(6, 30), LocalTime.of(12, 0), LocalTime.of(18, 45))
 
     private fun JsonElement.toPlain(): Any? =
@@ -43,6 +44,17 @@ class FastPathInstrumentedTest {
             is JsonPrimitive -> if (isString) content else booleanOrNull ?: longOrNull?.toInt() ?: content
             is JsonObject -> mapValues { it.value.toPlain() }
             is JsonArray -> map { it.toPlain() }
+        }
+
+    /** Builds [block]; a throw from ICU rejecting a pattern is rethrown with the pattern in the message. */
+    private fun <T> buildNamingThePattern(block: () -> T): T =
+        try {
+            block()
+        } catch (e: java.util.regex.PatternSyntaxException) {
+            throw AssertionError("ICU rejected pattern '${e.pattern}': ${e.description} at ${e.index}", e)
+        } catch (e: IllegalArgumentException) {
+            val pattern = contract.screen.normalization.dottedMeridiemPattern
+            throw AssertionError("building failed (${e.message}); dotted meridiem pattern is '$pattern'", e)
         }
 
     private fun report(failures: List<String>) {
@@ -55,6 +67,35 @@ class FastPathInstrumentedTest {
 
         assertNotNull(match)
         assertEquals("time", match?.intent)
+    }
+
+    @Test
+    fun aNonAsciiLetterNextToAMeridiemBlocksTheRewrite() {
+        // ICU is Unicode-aware like Python `re`; the screen declines these on the dot. Vectors in the corpus
+        // carry the same cases, this names them so a device failure is legible.
+        for (text in listOf("set an alarm for 7:30 \u00f1a.m.", "set an alarm for 7:30 a.m\u00e9")) {
+            val result = matcher.screen(text, emptySet())
+            assertTrue("'$text' should decline at punctuation, got $result", !result.passes && result.step == "punctuation")
+        }
+        val rewritten = matcher.screen("set an alarm for 7:30 a.m.\u00e9", emptySet())
+        assertTrue("a.m. then a letter still rewrites: $rewritten", rewritten.passes)
+    }
+
+    @Test
+    fun theRepliesBuildFromTheAssetAndRenderEveryPositive() {
+        val failures = mutableListOf<String>()
+        for (entry in contract.positives.filter { it.reply != null }) {
+            val match =
+                matcher.match(
+                    entry.text,
+                    matcher.contactWords(entry.contacts),
+                    entry.now?.let(LocalTime::parse) ?: LocalTime.of(9, 0),
+                )
+            val got = match?.let(replies::forMatch)
+            if (got != entry.reply) failures += "'${entry.text}' expected '${entry.reply}' got '$got'"
+        }
+        assertEquals("12:05 AM", replies.time(LocalTime.of(0, 5)).removePrefix("It's ").removeSuffix("."))
+        report(failures)
     }
 
     @Test

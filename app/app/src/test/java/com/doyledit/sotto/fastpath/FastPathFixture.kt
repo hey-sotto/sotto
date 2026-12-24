@@ -9,6 +9,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.time.LocalTime
+import java.util.regex.Pattern
 
 /** Loads the shared data file the Gradle build copies in as a test resource. */
 object FastPathFixture {
@@ -16,7 +17,14 @@ object FastPathFixture {
         FastPathContract.parse(resourceText("/fast-path.json") ?: error("fast-path.json missing"))
     }
 
-    val matcher: FastPathMatcher by lazy { FastPathMatcher(contract) }
+    /**
+     * The JDK's `\w \d \b` are ASCII-only unless `UNICODE_CHARACTER_CLASS` is set, while ICU (ART) and
+     * Python `re` are Unicode-aware, so the unit tests compile with the flag to match both. ART
+     * rejects the flag, so it may live only under `src/test` (`FastPathRegexFlagGuardTest`).
+     */
+    val unicodeCompile: (String) -> Pattern = { Pattern.compile(it, Pattern.UNICODE_CHARACTER_CLASS) }
+
+    val matcher: FastPathMatcher by lazy { FastPathMatcher(contract, unicodeCompile) }
 
     val replies: FastPathReplies by lazy { FastPathReplies(contract) }
 

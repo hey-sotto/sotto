@@ -25,15 +25,17 @@ class FastPathFaultTest {
     private val idle =
         FastPathScene(streaming = false, loadingChat = false, projectId = null, defaultProjectId = "p-default")
 
-    private fun coordinator(matcher: Lazy<FastPathMatcher>) =
-        FastPathCoordinator(
-            matcher,
-            lazyOf(FastPathFixture.replies),
-            host,
-            log,
-            wallClock = { 5_000L },
-            warn = { warnings += it },
-        )
+    private fun coordinator(
+        matcher: Lazy<FastPathMatcher>,
+        replies: Lazy<FastPathReplies> = lazyOf(FastPathFixture.replies),
+    ) = FastPathCoordinator(
+        matcher,
+        replies,
+        host,
+        log,
+        wallClock = { 5_000L },
+        warn = { warnings += it },
+    )
 
     private fun faults() = log.events.filterIsInstance<FastPathFaultEvent>()
 
@@ -73,6 +75,27 @@ class FastPathFaultTest {
         }
 
     @Test
+    fun replies_that_cannot_be_built_are_a_fault_before_the_turn_commits() =
+        runTest {
+            val broken = lazy<FastPathReplies> { throw IllegalArgumentException("Mom +1 555 0100") }
+
+            assertNull(coordinator(lazyOf(FastPathFixture.matcher), broken).plan("set a timer for five minutes", idle))
+
+            assertEquals(listOf(FastPathFaultEvent(5_000L, FastPathFaultStage.REPLIES)), faults())
+            assertEquals(listOf("quick commands fault at REPLIES: IllegalArgumentException"), warnings)
+        }
+
+    @Test
+    fun replies_are_not_touched_for_a_request_that_does_not_match() =
+        runTest {
+            val broken = lazy<FastPathReplies> { throw IllegalArgumentException("never read") }
+
+            assertNull(coordinator(lazyOf(FastPathFixture.matcher), broken).plan("tell me a story", idle))
+
+            assertTrue(faults().isEmpty())
+        }
+
+    @Test
     fun a_working_matcher_records_no_fault() =
         runTest {
             assertTrue(coordinator(lazyOf(FastPathFixture.matcher)).plan("set a timer for five minutes", idle) != null)
@@ -87,5 +110,8 @@ class FastPathFaultTest {
 
         assertEquals("Quick commands failed to run (matcher).", DiagnosticsWords.describe(event, spoken = false))
         assertEquals("1970-01-01T00:00:00Z fastpath_fault stage=MATCHER\n", DiagnosticsText.render(listOf(event)))
+        val replies = FastPathFaultEvent(0L, FastPathFaultStage.REPLIES)
+        assertEquals("Quick commands failed to run (replies).", DiagnosticsWords.describe(replies, spoken = false))
+        assertEquals("1970-01-01T00:00:00Z fastpath_fault stage=REPLIES\n", DiagnosticsText.render(listOf(replies)))
     }
 }

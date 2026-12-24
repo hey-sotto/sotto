@@ -137,6 +137,9 @@ class FastPathCoordinator(
             } else {
                 guarded(FastPathFaultStage.CONTACTS) { built.match(raw, contacts, now) } ?: return null
             }
+        // The replies are built lazily and first read in run(), after the turn has committed to the phone,
+        // so a construction fault is caught here, while the Mac can still take the turn.
+        guarded(FastPathFaultStage.REPLIES) { replies } ?: return null
         val started = monotonic()
         val arguments = argumentsOf(match)
         val declined = declineStep(match, scene, arguments)
