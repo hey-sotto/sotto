@@ -374,6 +374,9 @@ public actor Supervisor {
             }
             return nil
         }
+        // Not terminated: this relies on the overtaking launch replacing the same underlying resource
+        // (the launchd label, whose next bootout tears this agent down). A runner that hands out a
+        // distinct process per launch and truly suspends here would strand it, so it must clean up itself.
         guard launchTokens[service] == token else {
             return nil
         }
