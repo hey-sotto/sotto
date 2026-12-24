@@ -18,6 +18,7 @@ class FakeFastPathHost : FastPathHost {
     var ready = true
     var outcome: ToolOutcome = ToolOutcome.Ok(buildJsonObject { put("started", true) })
     var contacts: Set<String> = emptySet()
+    var contactFailure: Exception? = null
     val prepared = mutableListOf<Pair<String, JsonObject>>()
     val executed = mutableListOf<Pair<String, JsonObject>>()
     val blockQueries = mutableListOf<Pair<String, String?>>()
@@ -39,6 +40,7 @@ class FakeFastPathHost : FastPathHost {
 
     override suspend fun contactWords(): Set<String> {
         contactReads++
+        contactFailure?.let { throw it }
         return contacts
     }
 

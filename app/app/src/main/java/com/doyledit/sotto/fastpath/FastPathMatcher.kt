@@ -6,6 +6,7 @@
 package com.doyledit.sotto.fastpath
 
 import java.time.LocalTime
+import java.util.regex.Pattern
 
 /**
  * A fast-path match.
@@ -30,10 +31,18 @@ data class FastPathMatch(
  *
  * It is the Kotlin twin of `server/orchestrator/tests/fast_path_reference.py`, and the corpus in
  * `docs/specs/fast-path.json` locks the two together. Pure JVM; no Android types.
+ *
+ * Arguments:
+ *   contract: The parsed data file.
+ *   compile: How the screen compiles its pattern; production keeps the default, a JVM test injects
+ *     one that adds `UNICODE_CHARACTER_CLASS` (see [FastPathScreen]).
  */
-class FastPathMatcher(private val contract: FastPathContract) {
+class FastPathMatcher(
+    private val contract: FastPathContract,
+    compile: (String) -> Pattern = Pattern::compile,
+) {
     private val numbers = FastPathNumbers(contract.grammar.numberWords)
-    private val screen = FastPathScreen(contract, numbers)
+    private val screen = FastPathScreen(contract, numbers, compile)
     private val clock = FastPathClock(contract.grammar, numbers)
     private val lights = contract.grammar.lightWords.map { it.split(" ") }.toSet()
     private val intents =

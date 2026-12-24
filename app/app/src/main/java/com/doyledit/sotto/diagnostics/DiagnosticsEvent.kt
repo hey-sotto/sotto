@@ -130,3 +130,19 @@ data class FastPathEvent(
     val step: FastPathStep?,
     val durationMillis: Long,
 ) : DiagnosticsEvent
+
+/** Where the phone's quick commands broke, by stage only. */
+enum class FastPathFaultStage { MATCHER, MATCH, CONTACTS, REPLIES }
+
+/**
+ * The fast path could not run at all, so the turn went to the Mac. Written when the matcher cannot
+ * be built, a match call throws, the contact read throws or the replies cannot be built. It names
+ * the stage only, never the exception's message or the transcript, so a regression like a regex flag Android rejects is
+ * visible on the Diagnostics screen instead of silent.
+ */
+@Serializable
+@SerialName("fastpath_fault")
+data class FastPathFaultEvent(
+    override val atMillis: Long,
+    val stage: FastPathFaultStage,
+) : DiagnosticsEvent

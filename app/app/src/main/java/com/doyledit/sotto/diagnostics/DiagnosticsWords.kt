@@ -99,6 +99,7 @@ object DiagnosticsWords {
             is WakeEvent -> describeWake(event, spoken)
             is TurnEvent -> describeTurn(event, spoken)
             is FastPathEvent -> describeFastPath(event, spoken)
+            is FastPathFaultEvent -> "Quick commands failed to run (${event.stage.name.lowercase()})."
         }
 
     private fun describeFastPath(

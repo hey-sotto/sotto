@@ -32,10 +32,17 @@ data class FastPathScreenResult(
  * sentence punctuation only at the very end (digit joiners exempt), line breaks decline, dotted
  * meridiems read as `am` and `pm`, one polite prefix and one suffix stripped, at most 14 words,
  * and the veto list with its narrow `and` exception for durations.
+ *
+ * Arguments:
+ *   contract: The parsed data file.
+ *   numbers: The number-word reader.
+ *   compile: Builds the dotted-meridiem pattern. Production keeps the default; only a JVM test may
+ *     pass a compiler that adds `UNICODE_CHARACTER_CLASS`, which ART rejects.
  */
 internal class FastPathScreen(
     contract: FastPathContract,
     private val numbers: FastPathNumbers,
+    compile: (String) -> Pattern = Pattern::compile,
 ) {
     private val spec = contract.screen
     private val norm = spec.normalization
@@ -43,7 +50,11 @@ internal class FastPathScreen(
     private val suffixes = spec.politeSuffixes.map { it.split(" ") }
     private val veto = spec.veto.values.flatten().toSet()
     private val lookalikes = norm.apostropheLookalikes.toSet()
-    private val dotted = Pattern.compile(norm.dottedMeridiemPattern, Pattern.UNICODE_CHARACTER_CLASS)
+
+    // No flags here: Android's Pattern throws for UNICODE_CHARACTER_CLASS and CANON_EQ, and ICU is already
+    // Unicode-aware. The JDK is not, so the JVM tests inject a [compile] that sets the flag (see
+    // `FastPathFixture`). `FastPathRegexFlagGuardTest` and `FastPathInstrumentedTest` hold this.
+    private val dotted = compile(norm.dottedMeridiemPattern)
 
     /**
      * Step 1 of the screen: lowercase words, apostrophes kept only between letters.
