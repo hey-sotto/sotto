@@ -43,6 +43,8 @@ class CallPermissionPromptStateTest {
     fun clearPending() {
         CallPermissionRequests.takePending()
         ContactsAccessRequests.takePending()
+        CallPermissionRequests.takeReturned()
+        ContactsAccessRequests.takeReturned()
     }
 
     @Test

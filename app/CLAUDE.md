@@ -146,7 +146,7 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
   `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it). Erase records an off for
   every toggle and cached tool until it syncs to the next paired Mac.
 - **`place_call` is requestable.** `caps.report` carries optional `requestable` (`phone_call` while `CALL_PHONE` is off; never
-  `sms`) and `precheck` lets it through. `PlaceCallToolExecutor.prepare` resolves the contact first (rejects return as is, a
+  `sms`; `granted` stays truthful) and `precheck` lets it through. `PlaceCallToolExecutor.prepare` resolves the contact first (rejects return as is, a
   missing `to` stays `bad_arguments`), then with `CALL_PHONE` off raises `CallPermissionRequests` and rejects
   `permission_missing` (status `error`, data-free). Tools row: `accessTarget`.
 - Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still reports
