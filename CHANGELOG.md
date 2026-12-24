@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.39] - 2026-12-24
+
+### Changed
+
+- feat(app): upload Mac dictation as Opus and log each upload (#126) (@doyled-it)
+
 ## [0.46.38] - 2026-12-24
 
 ### Changed
