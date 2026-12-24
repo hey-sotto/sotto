@@ -114,6 +114,9 @@ enum class FastPathStep {
     HIGH_RISK,
     SYNCED_TOGGLE,
     NOT_READY,
+
+    /** A contact name shared a word with the request (name only, never the word or the name). */
+    CONTACT,
 }
 
 /**

@@ -34,7 +34,19 @@ data class FastPathContract(
         val politeSuffixes: List<String>,
         val veto: Map<String, List<String>>,
         val vetoContractionSuffix: String,
+        val contact: ContactSpec,
         val normalization: Normalization,
+    )
+
+    /**
+     * The contact check's rule: a name of more than [maxNameWords] words contributes no words, a
+     * shorter one contributes its words minus [ignoreWords].
+     */
+    @Serializable
+    data class ContactSpec(
+        val maxNameWords: Int,
+        val ignoreWords: List<String>,
+        val rule: String,
     )
 
     /** The normalization character sets and the dotted-meridiem pattern. */

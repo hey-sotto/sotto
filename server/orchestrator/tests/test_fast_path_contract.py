@@ -201,7 +201,7 @@ def test_screen_vector_under_the_reference_and_the_mac(vector: dict[str, Any]) -
     if vector.get("step") == "contact":
         # The contact step is phone only: the shared screen passes, then a contact word declines.
         assert result.passes
-        contact_words = {w for name in vector["contacts"] for w in SCREEN.normalize(name)}
+        contact_words = GRAMMAR.contact_words(vector["contacts"])
         assert vector["word"] in contact_words
         assert vector["word"] in (result.remainder or "").split()
         assert GRAMMAR.match(text, vector["contacts"]) is None
@@ -442,3 +442,48 @@ def test_reply_templates_match_the_rendered_vocabulary() -> None:
     assert replies["time"].format(time="6:42 PM") == "It's 6:42 PM."
     assert replies["failure"].format(action="set that timer") == "I couldn't set that timer."
     assert set(replies["phone_only"]) == {"time", "failure"}
+
+
+# ---------------------------------------------------------------------------
+# The contact rule
+# ---------------------------------------------------------------------------
+
+
+def _template_literals() -> set[str]:
+    words: set[str] = set()
+    for intent in CONTRACT["grammar"]["intents"]:
+        for template in intent["templates"]:
+            words |= template_words(template)
+    return words
+
+
+def test_contact_rule_is_declared_in_the_contract() -> None:
+    contact = CONTRACT["screen"]["contact"]
+    assert contact["max_name_words"] == 2
+    assert contact["rule"]
+    assert len(contact["ignore_words"]) == len(set(contact["ignore_words"]))
+
+
+def test_contact_ignore_words_are_template_literals_and_never_vetoed() -> None:
+    ignore = set(CONTRACT["screen"]["contact"]["ignore_words"])
+    assert ignore <= _template_literals(), ignore - _template_literals()
+    assert not ignore & fr.VETO_WORDS
+
+
+@pytest.mark.parametrize(
+    ("names", "words"),
+    [
+        (["Happy Time Dental"], set()),
+        (["The Home Depot"], set()),
+        (["Five Star Pizza", "Skip"], {"skip"}),
+        (["Skip Jones"], {"skip", "jones"}),
+        (["The It"], set()),
+        (["The Skip"], {"skip"}),
+        (["Mom"], {"mom"}),
+        (["Dr. Time Smith", "Time"], {"time"}),
+    ],
+)
+def test_contact_words_apply_the_name_length_and_ignore_rules(
+    names: list[str], words: set[str]
+) -> None:
+    assert GRAMMAR.contact_words(names) == words
