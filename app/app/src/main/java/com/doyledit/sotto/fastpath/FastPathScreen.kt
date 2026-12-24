@@ -43,7 +43,10 @@ internal class FastPathScreen(
     private val suffixes = spec.politeSuffixes.map { it.split(" ") }
     private val veto = spec.veto.values.flatten().toSet()
     private val lookalikes = norm.apostropheLookalikes.toSet()
-    private val dotted = Pattern.compile(norm.dottedMeridiemPattern, Pattern.UNICODE_CHARACTER_CLASS)
+
+    // No flags: Android's Pattern throws for UNICODE_CHARACTER_CLASS and CANON_EQ, and ICU is already
+    // Unicode-aware. `FastPathRegexFlagGuardTest` and `FastPathInstrumentedTest` hold this.
+    private val dotted = Pattern.compile(norm.dottedMeridiemPattern)
 
     /**
      * Step 1 of the screen: lowercase words, apostrophes kept only between letters.

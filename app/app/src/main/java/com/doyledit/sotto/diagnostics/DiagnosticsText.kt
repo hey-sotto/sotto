@@ -34,6 +34,7 @@ object DiagnosticsText {
                 is FastPathEvent ->
                     "fastpath intent=${event.intent} outcome=${event.outcome} step=${event.step.text()} " +
                         "durationMs=${event.durationMillis}"
+                is FastPathFaultEvent -> "fastpath_fault stage=${event.stage}"
                 is TurnEvent ->
                     "turn mode=${event.mode} servedBy=${event.servedBy} ok=${event.ok} " +
                         "failure=${event.failure.text()} wakeToMicOpen=${event.wakeToMicOpenMillis.text()} " +

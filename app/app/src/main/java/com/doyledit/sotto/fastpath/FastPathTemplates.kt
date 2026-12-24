@@ -20,7 +20,7 @@ internal sealed interface FastPathNode {
     data class Alt(val alts: List<List<FastPathNode>>, val optional: Boolean) : FastPathNode
 
     companion object {
-        private val TOKEN = Regex("""\{[a-z_]+\}|[()\[\]|]|[^\s()\[\]|{}]+""")
+        private val TOKEN = Regex("""\{[a-z_]+\}|[()\[\]|]|[^\s()\[\]|\{\}]+""")
 
         /** The tokens of a template string. */
         fun tokens(template: String): List<String> = TOKEN.findAll(template).map { it.value }.toList()

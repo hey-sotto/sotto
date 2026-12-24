@@ -3,14 +3,19 @@
 
 package com.doyledit.sotto.fastpath
 
+import android.util.Log
 import com.doyledit.sotto.diagnostics.DiagnosticsLog
 import com.doyledit.sotto.diagnostics.FastPathEvent
+import com.doyledit.sotto.diagnostics.FastPathFaultEvent
+import com.doyledit.sotto.diagnostics.FastPathFaultStage
 import com.doyledit.sotto.diagnostics.FastPathIntent
 import com.doyledit.sotto.diagnostics.FastPathOutcome
 import com.doyledit.sotto.diagnostics.FastPathStep
 import com.doyledit.sotto.tools.ToolOutcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** A matched request that passed every precondition and is ready to run. */
 class FastPathPlan internal constructor(
@@ -71,7 +76,10 @@ data class FastPathToolRun(
  *     log: The diagnostics log; events carry enums and a duration, never the transcript.
  *     wallClock: Epoch milliseconds, for the event stamp.
  *     monotonic: A monotonic millisecond clock, for the duration.
+ *     warn: Receives the one content-free line a fault writes (the stage and the exception class,
+ *         once per coordinator); logcat in production.
  */
+@Suppress("LongParameterList") // the seams a test replaces: host, log, two clocks, the warning line
 class FastPathCoordinator(
     matcher: Lazy<FastPathMatcher>,
     replies: Lazy<FastPathReplies>,
@@ -79,11 +87,14 @@ class FastPathCoordinator(
     private val log: DiagnosticsLog = DiagnosticsLog.None,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val monotonic: () -> Long = { System.nanoTime() / NANOS_PER_MILLI },
+    private val warn: (String) -> Unit = { Log.w(LOG_TAG, it) },
 ) {
     private val matcher by matcher
     private val replies by replies
+    private val warned = AtomicBoolean(false)
 
     /** A coordinator over a matcher and replies that are already built. */
+    @Suppress("LongParameterList")
     constructor(
         matcher: FastPathMatcher,
         replies: FastPathReplies,
@@ -91,7 +102,8 @@ class FastPathCoordinator(
         log: DiagnosticsLog = DiagnosticsLog.None,
         wallClock: () -> Long = System::currentTimeMillis,
         monotonic: () -> Long = { System.nanoTime() / NANOS_PER_MILLI },
-    ) : this(lazyOf(matcher), lazyOf(replies), host, log, wallClock, monotonic)
+        warn: (String) -> Unit = { Log.w(LOG_TAG, it) },
+    ) : this(lazyOf(matcher), lazyOf(replies), host, log, wallClock, monotonic, warn)
 
     /**
      * Match [raw] and check every precondition, in the design's order.
@@ -114,10 +126,17 @@ class FastPathCoordinator(
         // Match without the contact book first: it is read (a content-provider query) only for the
         // rare request that already matched, so a turn that goes to the Mac pays nothing for it.
         val now = host.now()
-        // An unreadable data file means no quick commands, never a failed turn.
-        val first = runCatching { matcher.match(raw, emptySet(), now) }.getOrNull() ?: return null
-        val contacts = host.contactWords()
-        val match = if (contacts.isEmpty()) first else matcher.match(raw, contacts, now) ?: return null
+        // A matcher that cannot be built or run means no quick commands, never a failed turn, and
+        // never a silent one: the fault is logged and recorded by stage.
+        val built = guarded(FastPathFaultStage.MATCHER) { matcher } ?: return null
+        val first = guarded(FastPathFaultStage.MATCH) { built.match(raw, emptySet(), now) } ?: return null
+        val contacts = guarded(FastPathFaultStage.CONTACTS) { host.contactWords() } ?: return null
+        val match =
+            if (contacts.isEmpty()) {
+                first
+            } else {
+                guarded(FastPathFaultStage.CONTACTS) { built.match(raw, contacts, now) } ?: return null
+            }
         val started = monotonic()
         val arguments = argumentsOf(match)
         val declined = declineStep(match, scene, arguments)
@@ -191,6 +210,31 @@ class FastPathCoordinator(
             ?: replies.failure(match.intent)
     }
 
+    /** [block]'s result, or null after recording a fault; cancellation is never a fault. */
+    private suspend fun <T> guarded(
+        stage: FastPathFaultStage,
+        block: suspend () -> T,
+    ): T? =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Exception,
+        ) {
+            fault(stage, e)
+            null
+        }
+
+    private fun fault(
+        stage: FastPathFaultStage,
+        cause: Exception,
+    ) {
+        log.record(FastPathFaultEvent(wallClock(), stage))
+        // The class name only: a message can carry the transcript or a contact name.
+        if (warned.compareAndSet(false, true)) warn("quick commands fault at $stage: ${cause.javaClass.simpleName}")
+    }
+
     private fun record(
         intent: FastPathIntent,
         outcome: FastPathOutcome,
@@ -212,6 +256,7 @@ class FastPathCoordinator(
     private fun intentOf(match: FastPathMatch): FastPathIntent = FastPathIntent.valueOf(match.intent.uppercase())
 
     private companion object {
+        const val LOG_TAG = "SottoFastPath"
         const val MEDIA_TOOL = "media_control"
         const val ERROR_CODE_MAX = 64
         const val NANOS_PER_MILLI = 1_000_000L

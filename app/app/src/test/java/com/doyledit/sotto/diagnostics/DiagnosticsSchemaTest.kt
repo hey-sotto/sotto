@@ -58,7 +58,7 @@ class DiagnosticsSchemaTest {
     @Test
     fun theGuardSeesEverySubtypeOfTheSealedEvent() {
         assertEquals(
-            setOf("link", "wake", "turn", "fastpath"),
+            setOf("link", "wake", "turn", "fastpath", "fastpath_fault"),
             subtypes().map { it.serialName }.toSet(),
         )
     }
