@@ -950,6 +950,11 @@ def is_phone_tool(tool_name: str) -> bool:
     return descriptor is not None and descriptor.executor == "phone"
 
 
+# The only capability keys a phone may report as ``requestable`` (tools.md 4.3). The Mac
+# ignores any other key, so ``sms`` (role-only, never requestable) cannot become callable.
+REQUESTABLE_CAPABILITIES: frozenset[str] = frozenset({"phone_call"})
+
+
 def capability_available(tool_name: str, *, granted: set[str], shizuku: bool) -> bool:
     """Return whether the phone can currently run a tool by name (tools.md 2.1).
 

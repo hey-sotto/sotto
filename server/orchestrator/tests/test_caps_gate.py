@@ -111,6 +111,12 @@ def _store() -> InMemoryChatStore:
     return store
 
 
+def _store_with_call() -> InMemoryChatStore:
+    store = _store()
+    store.set_tool_policy("place_call", "global", None, True)
+    return store
+
+
 def _apply(
     store: InMemoryChatStore,
     lookup: object = None,
@@ -214,16 +220,49 @@ async def test_requestable_capability_stays_callable_and_not_permission_needed()
     a = _Stream(_PEER_A)
     channel = await _channel(a)
     try:
+        a.report(["alarms"], requestable=["phone_call"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        ctx = _apply(_store_with_call(), channel.caps_report, peer=_PEER_A)
+        assert "place_call" in _callable(ctx)
+        assert "place_call" not in ctx.permission_needed
+        # The grant later lands: the phone stops reporting it as requestable.
+        a.report(["alarms", "phone_call"])
+        await _until(
+            lambda: channel.caps_report(_PEER_A) == ({"alarms", "phone_call"}, False), "grant"
+        )
+        ctx = _apply(_store_with_call(), channel.caps_report, peer=_PEER_A)
+        assert "place_call" in _callable(ctx)
+    finally:
+        await channel.aclose()
+
+
+async def test_a_non_allowed_requestable_key_is_ignored() -> None:
+    a = _Stream(_PEER_A)
+    channel = await _channel(a)
+    try:
         a.report(["alarms"], requestable=["sms"])
         await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
-        ctx = _apply(_store(), channel.caps_report, peer=_PEER_A)
-        assert "send_sms" in _callable(ctx)
-        assert "send_sms" not in ctx.permission_needed
-        # The grant later lands: the phone stops reporting it as requestable.
-        a.report(["alarms", "sms"])
-        await _until(lambda: channel.caps_report(_PEER_A) == ({"alarms", "sms"}, False), "grant")
-        ctx = _apply(_store(), channel.caps_report, peer=_PEER_A)
-        assert "send_sms" in _callable(ctx)
+        assert channel.caps_report(_PEER_A) == ({"alarms"}, False)
+        ctx = _apply(_store_with_call(), channel.caps_report, peer=_PEER_A)
+        assert "send_sms" not in _callable(ctx)
+        assert "send_sms" in ctx.permission_needed
+    finally:
+        await channel.aclose()
+
+
+async def test_requestable_to_granted_does_not_fire_the_gated_change_hook() -> None:
+    fired: list[int] = []
+    a = _Stream(_PEER_A)
+    channel = await _channel(a, on_gated_change=lambda: fired.append(1))
+    try:
+        a.report(["alarms"], requestable=["phone_call"])
+        await _until(lambda: len(fired) == 1, "first gating report")
+        a.report(["alarms", "phone_call"])
+        await _until(
+            lambda: channel.caps_report(_PEER_A) == ({"alarms", "phone_call"}, False), "grant"
+        )
+        await asyncio.sleep(0.05)
+        assert len(fired) == 1
     finally:
         await channel.aclose()
 

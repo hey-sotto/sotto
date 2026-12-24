@@ -525,9 +525,11 @@ async def test_malformed_requestable_is_ignored() -> None:
 
     stream.push({"type": "caps.report", "granted": ["alarms"], "requestable": "phone_call"})
     await _wait_for_caps(channel, "alarms")
-    stream.push({"type": "caps.report", "granted": ["alarms"], "requestable": [7, None, "sms"]})
-    granted, _ = await _wait_for_caps(channel, "sms")
-    assert granted == {"alarms", "sms"}
+    stream.push(
+        {"type": "caps.report", "granted": ["alarms"], "requestable": [7, None, "phone_call"]}
+    )
+    granted, _ = await _wait_for_caps(channel, "phone_call")
+    assert granted == {"alarms", "phone_call"}
     await channel.aclose()
 
 

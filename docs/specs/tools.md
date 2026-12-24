@@ -721,7 +721,7 @@ level. `requestable` is optional: the capability keys whose OS permission is not
 granted but which the phone can ask for at the point of use (for example
 `phone_call`, requested when a call is placed). `granted` stays truthful. An absent
 or malformed `requestable` means empty, so an older phone behaves as before;
-non-string entries are dropped and a key in both lists counts once. The Mac treats a
+non-string entries are dropped, the Mac ignores any key it does not allow as requestable (today only `phone_call`, so `sms` can never be), and a key in both lists counts once. The Mac treats a
 requestable capability as available for the two-tier split and for the dispatch-time
 backstop, so the call round-trips and the phone asks the owner; the tool is not
 marked `(permission needed)`. Once the owner grants it, the phone reports it in

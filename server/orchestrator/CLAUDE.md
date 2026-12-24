@@ -105,13 +105,13 @@ word. Rules (agent-loop.md 7.1, 7.3):
   `turn_gate.TurnGate` (30 s, then `503 busy_retry`), released by the response close hook, so a new
   exit path must release it. A rerun reuses a stored tool result (`turn_tool_calls`,
   `main._StoreToolLedger`) only when name and arguments match, auditing `reused=True`.
-- **Caps gate** (tools.md 2.1, 4.3). `apply_turn_tools(..., caps_lookup=)` (main passes
-  `main._caps_report`, over `SidecarControlChannel.prompt_caps_report(peer_id)`) reads the turn's phone
-  report once at turn start. A policy-enabled phone tool whose capability is not granted moves to
-  the catalog tier and into `TurnContext.permission_needed`, unless the report lists it in `requestable` (the phone asks at use: the `_Caps` callable set is `granted | requestable`, which `caps_report`, `prompt_caps_report`, `granted_capabilities` and the `invoke` backstop all return; the `permission_grants` audit records raw `granted` only) (`## Tools that need a permission on
-  the phone`, never the OFF heading). **A peer that never reported is policy-only**; the dispatch-time
-  backstop in `invoke` refuses an ungranted call. A mid-turn report does not change the running
-  turn; `GET /v1/tools/policy/effective` stays policy-only. A None peer is the only attached phone.
+- **Caps gate** (tools.md 2.1, 4.3). `apply_turn_tools(..., caps_lookup=)` (main passes `main._caps_report`, over `SidecarControlChannel.prompt_caps_report`) reads the turn's phone report once at turn start. A policy-enabled phone tool
+  whose capability is not granted moves to the catalog tier and into `TurnContext.permission_needed` (the prompt's "needs a permission
+  on the phone" section, never OFF), unless the report lists it in `requestable` (only `tools.REQUESTABLE_CAPABILITIES`, today
+  `phone_call`). The `_Caps` callable set is `granted | requestable`; every report accessor and the `invoke` backstop return it, while
+  the `permission_grants` audit records raw `granted` only. **A peer that never reported is policy-only**; the backstop in `invoke`
+  refuses an ungranted call. A mid-turn report does not change the running turn; `GET /v1/tools/policy/effective` stays policy-only. A
+  None peer is the only attached phone.
 - **A report lasts one connection, its prompt view longer.** A lost current stream drops the strict
   `caps_report` (dispatch), but `prompt_caps_report` (the gate, `_sole_gated`) keeps the peer's last
   report until the next, so the first turn after a flap renders the warmed tool block (else a cold

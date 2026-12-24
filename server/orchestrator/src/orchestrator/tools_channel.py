@@ -80,7 +80,7 @@ from orchestrator import appctrl
 from orchestrator.audit import AuditLog, PermissionGrant
 from orchestrator.model.types import ConfirmDecision, ToolCall, ToolResult, ToolSpec
 from orchestrator.sidecar import SidecarError
-from orchestrator.tools import capability_available, gated_tools
+from orchestrator.tools import REQUESTABLE_CAPABILITIES, capability_available, gated_tools
 
 _logger = logging.getLogger(__name__)
 
@@ -730,7 +730,7 @@ class SidecarControlChannel:
             )
             requestable = message.get("requestable")
             requestable_keys = (
-                frozenset(r for r in requestable if isinstance(r, str))
+                frozenset(r for r in requestable if r in REQUESTABLE_CAPABILITIES)
                 if isinstance(requestable, list)
                 else frozenset()
             )
