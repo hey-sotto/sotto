@@ -348,6 +348,46 @@ class MacAudioUploadTest {
         }
 
     @Test
+    fun aCancelDiscardsTheQueuedChunksAtOnce() =
+        runTest {
+            val upload = uploader(FakeTransport(openDelayMs = 900)).begin("x", UploadCaptureKind.DICTATION)!!
+            repeat(10) { upload.offer(chunk(it), 100) }
+            assertTrue(upload.holdsQueuedChunks)
+            upload.cancel()
+            assertFalse(upload.holdsQueuedChunks)
+        }
+
+    @Test
+    fun anOverflowDiscardsTheQueuedChunksAtOnce() =
+        runTest {
+            val upload = uploader(FakeTransport(openDelayMs = 900)).begin("x", UploadCaptureKind.DICTATION)!!
+            repeat(50) { upload.offer(chunk(it), 100) }
+            upload.offer(chunk(50), 100)
+            assertFalse(upload.holdsQueuedChunks)
+        }
+
+    @Test
+    fun anEncoderFailureDiscardsTheQueuedChunksAtOnce() =
+        runTest {
+            val upload = uploader(FakeTransport(openDelayMs = 900)).begin("x", UploadCaptureKind.DICTATION)!!
+            repeat(10) { upload.offer(chunk(it), 100) }
+            upload.failWith(UploadFailure.ENCODER_ERROR)
+            assertFalse(upload.holdsQueuedChunks)
+        }
+
+    @Test
+    fun anOverflowingUploadIsBucketedByTheAudioCapturedNotOnlyWhatWasQueued() =
+        runTest {
+            val events = mutableListOf<MacUploadEvent>()
+            val transport = FakeTransport(openDelayMs = 900)
+            val upload = uploader(transport, events).begin("x", UploadCaptureKind.DICTATION, opus)!!
+            repeat(50) { upload.offer(chunk(it), 100) }
+            // 5 s queued, then 6 s more arrive at once: over the cap, but the speaker spoke 11 s.
+            assertFalse(upload.offer(chunk(51), 6_000))
+            assertEquals(DurationBucket.OVER_10_S, events.single().durationBucket)
+        }
+
+    @Test
     fun theQueueDrainsOnceOpenSoALongCaptureIsNotAbandoned() =
         runTest {
             val transport = FakeTransport()

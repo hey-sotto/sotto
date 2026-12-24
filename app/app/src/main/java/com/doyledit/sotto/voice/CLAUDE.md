@@ -225,7 +225,7 @@ one content-free `MacUploadEvent` per upload, off the audio thread).
   page, EOS on close; `MediaMuxer` needs a file). Granules count 48 kHz samples read from each TOC byte.
 - Opus is on: `MacStt.build` passes `MediaCodecOpusEncoder` when `isAvailable()` and warms `probe()` once on the IO
   scope (1 s self-test, 25+ packets). `create()` never blocks (PCM16, reason `probing`, until then). PCM16 is `audio/L16`,
-  big-endian. No Settings switch forces PCM16 yet (`preferPcm16` unwired). **Whether GrapheneOS ships the Opus
+  big-endian, byte-swapped here. No Settings switch forces PCM16 yet (`preferPcm16` unwired). **Whether GrapheneOS ships the Opus
   encoder is unverified**; no DTX key, so the Mac uses its RMS rule.
 - `ActiveCapture.offer` only copies the frame into a queue (5 s cap, else `QUEUE_OVERFLOW`); one worker per
   capture encodes and uploads, so the audio thread never blocks. An encoder exception fails that upload

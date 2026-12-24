@@ -110,7 +110,7 @@ class MacOpusUploadInstrumentedTest {
     }
 
     @Test
-    fun anEncoderThatFailsMakesTheSelectorFallBackAfterTheReport() {
+    fun anEncoderThatFailsTheSelfTestMakesTheSelectorUsePcm16() {
         val failing =
             object : OpusPacketEncoder {
                 override val preSkip = 312
@@ -124,8 +124,12 @@ class MacOpusUploadInstrumentedTest {
         val selector = MacUploadEncoderSelector(opus = { failing })
         assertEquals(EncoderReason.SELF_TEST_FAILED, selector.probe().reason)
         assertEquals(UploadCodec.PCM16, selector.create().choice.codec)
-        val working = selector()
+    }
+
+    @Test
+    fun theRealEncoderIsChosenAgainAndFallsBackOnlyAfterTheReport() {
         assumeOpus()
+        val working = selector()
         working.probe()
         assertEquals(UploadCodec.OPUS, working.create().choice.codec)
         working.reportEncoderFailure()

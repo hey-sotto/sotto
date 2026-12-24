@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -129,7 +130,7 @@ class UploadingMacTranscriber(
     }
 
     @Suppress("TooManyFunctions")
-    private inner class ActiveCapture(
+    internal inner class ActiveCapture(
         private val upload: MacAudioUpload,
         private val encoder: MacUploadEncoder,
     ) : MacCapture {
@@ -141,6 +142,10 @@ class UploadingMacTranscriber(
         private val samplesSeen = AtomicLong(0)
         private val pendingMillis = AtomicLong(0)
         private val frames = Channel<FloatArray>(Channel.UNLIMITED)
+
+        /** True while the sample queue is still open for the worker to read. A test seam. */
+        @OptIn(DelicateCoroutinesApi::class)
+        val holdsWaitingAudio: Boolean get() = !frames.isClosedForReceive
 
         // Touched by the worker only.
         private var unaccountedMillis = 0L
@@ -160,6 +165,7 @@ class UploadingMacTranscriber(
             val millis = samples.size * MS_PER_SECOND / SAMPLE_RATE
             samplesSeen.addAndGet(samples.size.toLong())
             // The caller may reuse its buffer, and the worker reads this later.
+            // This sample queue cap (before encoding) is separate from the upload's body queue cap (after).
             if (pendingMillis.addAndGet(millis) > QUEUE_CAP_MS || !frames.trySend(samples.copyOf()).isSuccess) {
                 stop(UploadFailure.QUEUE_OVERFLOW)
             }
@@ -167,7 +173,7 @@ class UploadingMacTranscriber(
 
         private fun stop(reason: UploadFailure) {
             stopped = true
-            frames.close()
+            frames.cancel() // Abnormal end: discard the waiting audio now.
             upload.failWith(reason)
             worker.cancel()
         }
@@ -194,7 +200,7 @@ class UploadingMacTranscriber(
 
         private fun encoderFailed() {
             stopped = true
-            frames.close()
+            frames.cancel() // Abnormal end: discard the waiting audio now.
             onEncoderFailure()
             upload.failWith(UploadFailure.ENCODER_ERROR)
         }
@@ -258,7 +264,7 @@ class UploadingMacTranscriber(
 
         override fun cancel() {
             if (!cancelled.compareAndSet(false, true)) return
-            frames.close()
+            frames.cancel() // Abnormal end: discard the waiting audio now.
             upload.cancel()
             worker.cancel()
         }

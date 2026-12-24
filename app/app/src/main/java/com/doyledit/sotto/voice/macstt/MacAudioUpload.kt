@@ -8,6 +8,7 @@ import com.doyledit.sotto.diagnostics.MacUploadEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -282,7 +283,7 @@ class MacAudioUpload internal constructor(
     private val queuedMillis = AtomicLong(0)
     private val result = CompletableDeferred<UploadResult>()
     private val mutableState = MutableStateFlow(UploadState.OPENING)
-    private val offeredMillis = AtomicLong(0)
+    private val capturedMillis = AtomicLong(0)
     private val bytes = AtomicLong(0)
 
     @Volatile private var chunks = 0
@@ -295,6 +296,10 @@ class MacAudioUpload internal constructor(
 
     @Volatile private var waitMillis: Long? = null
     private val job = scope.launch { run() }
+
+    /** True while the chunk queue is still open for the transfer to read. A test seam. */
+    @OptIn(DelicateCoroutinesApi::class)
+    internal val holdsQueuedChunks: Boolean get() = !queue.isClosedForReceive
 
     /** Where the upload is. */
     val state: StateFlow<UploadState> get() = mutableState
@@ -314,9 +319,12 @@ class MacAudioUpload internal constructor(
         audioMillis: Long,
     ): Boolean {
         if (result.isCompleted) return false
+        // Captured length, counted before the cap, so an overflowing upload is still bucketed by what was spoken.
+        capturedMillis.addAndGet(audioMillis)
+        // This body queue cap (after encoding) is separate from the capture's sample queue cap (before encoding).
         val withinCap = queuedMillis.addAndGet(audioMillis) <= QUEUE_CAP_MS
         val queued = withinCap && queue.trySend(Queued(chunk, audioMillis)).isSuccess
-        if (queued) offeredMillis.addAndGet(audioMillis) else queuedMillis.addAndGet(-audioMillis)
+        if (!queued) queuedMillis.addAndGet(-audioMillis)
         if (!withinCap) drop(UploadResult.Failed(UploadFailure.QUEUE_OVERFLOW), UploadState.QUEUE_OVERFLOW)
         return queued
     }
@@ -353,7 +361,8 @@ class MacAudioUpload internal constructor(
         state: UploadState,
     ) {
         settle(outcome, state)
-        queue.close()
+        // Abnormal end: discard the buffered chunks now, nothing will drain them.
+        queue.cancel()
         job.cancel()
     }
 
@@ -369,7 +378,7 @@ class MacAudioUpload internal constructor(
                 encoder = hooks.encoding.codec,
                 encoderReason = hooks.encoding.reason,
                 bytes = bytes.get(),
-                durationBucket = DurationBucket.of(offeredMillis.get()),
+                durationBucket = DurationBucket.of(capturedMillis.get()),
                 outcome = outcome.outcome,
                 setupMillis = setupMillis,
                 writeMillis = writeMillis,
@@ -441,7 +450,7 @@ class MacAudioUpload internal constructor(
 
     /** A link error. [stream] is read once for an early 503 the Mac sent before the write broke. */
     private suspend fun fail(stream: UploadStream?) {
-        queue.close()
+        queue.cancel()
         val early = stream?.let { withTimeoutOrNull(EARLY_REPLY_MS) { earlyReply(it) } }
         stream?.abort()
         if (early?.status == HTTP_BUSY) {

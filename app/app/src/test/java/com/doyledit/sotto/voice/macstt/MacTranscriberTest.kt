@@ -341,6 +341,27 @@ class MacTranscriberTest {
         }
 
     @Test
+    fun anOverflowDiscardsTheWaitingAudioAtOnce() =
+        runTest {
+            val rig = rig()
+            val capture = rig.transcriber.begin(UploadCaptureKind.DICTATION)
+            repeat(60) { capture.offer(frame) }
+            assertFalse((capture as UploadingMacTranscriber.ActiveCapture).holdsWaitingAudio)
+        }
+
+    @Test
+    fun aCancelDiscardsTheWaitingAudioAtOnce() =
+        runTest {
+            val rig = rig()
+            val capture = rig.transcriber.begin(UploadCaptureKind.DICTATION)
+            repeat(5) { capture.offer(frame) }
+            val active = capture as UploadingMacTranscriber.ActiveCapture
+            assertTrue(active.holdsWaitingAudio)
+            capture.cancel()
+            assertFalse(active.holdsWaitingAudio)
+        }
+
+    @Test
     fun cancelStopsTheWorkerAndReleasesTheEncoderExactlyOnce() =
         runTest {
             val rig = rig()
