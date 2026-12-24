@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,6 +29,9 @@ class PlaceCallToolExecutorTest {
         }
     }
 
+    private var permissionRequests = 0
+    private val michaelOne = ContactEntry("Michael Smith", emptyList(), listOf(ContactNumber("415-555-0101", "mobile")))
+    private val michaelTwo = ContactEntry("Michael Jones", emptyList(), listOf(ContactNumber("415-555-0102", "mobile")))
     private val mom = ContactEntry("Mom", emptyList(), listOf(ContactNumber("(415) 555-0123", "mobile")))
     private val momTwoNumbers =
         ContactEntry(
@@ -51,6 +55,7 @@ class PlaceCallToolExecutorTest {
             caller = placer,
             contacts = ContactResolver { contacts },
             history = history,
+            onCallPermissionNeeded = { permissionRequests++ },
         )
 
     @Test
@@ -150,13 +155,54 @@ class PlaceCallToolExecutorTest {
         }
 
     @Test
-    fun prepareRefusesWithoutCallPhonePermissionSoNoCardIsShown() =
+    fun withoutCallPhoneAnAmbiguousNameIsStillAskedAbout() =
         runBlocking {
-            assertEquals(
-                ToolPreparation.Unavailable("permission_missing"),
+            val rejected =
+                executor(granted = false, contacts = listOf(michaelOne, michaelTwo))
+                    .prepare("place_call", buildJsonObject { put("to", "michael") }) as ToolPreparation.Rejected
+
+            assertEquals("ambiguous", rejected.failure.code)
+            assertEquals("no permission is asked for before the owner picks one", 0, permissionRequests)
+        }
+
+    @Test
+    fun withoutCallPhoneAnUnknownNameIsBadArgumentsAndAsksForNothing() =
+        runBlocking {
+            val rejected =
                 executor(granted = false, contacts = listOf(mom))
-                    .prepare("place_call", buildJsonObject { put("to", "mom") }),
-            )
+                    .prepare("place_call", buildJsonObject { put("to", "Grandma") }) as ToolPreparation.Rejected
+
+            assertEquals("bad_arguments", rejected.failure.code)
+            assertEquals(0, permissionRequests)
+        }
+
+    @Test
+    fun withoutCallPhoneAResolvedContactRaisesTheRequestAndRejectsAsAnError() =
+        runBlocking {
+            val placer = RecordingPlacer()
+            val args = buildJsonObject { put("to", "mom") }
+            val executor = executor(granted = false, placer = placer, contacts = listOf(mom))
+
+            val rejected = executor.prepare("place_call", args) as ToolPreparation.Rejected
+
+            assertEquals("permission_missing", rejected.failure.code)
+            assertEquals(1, permissionRequests)
+            assertTrue(placer.placed.isEmpty())
+            // The model relays this; it names neither the contact nor the number.
+            assertEquals(PlaceCallToolExecutor.PERMISSION_PROMPTED_MESSAGE, rejected.failure.message)
+            assertFalse(rejected.failure.message.contains("Mom"))
+            assertFalse(rejected.failure.message.contains("4155550123"))
+        }
+
+    @Test
+    fun withoutCallPhoneANumberRaisesTheRequestToo() =
+        runBlocking {
+            val rejected =
+                executor(granted = false).prepare("place_call", buildJsonObject { put("to", "+14155550123") })
+                    as ToolPreparation.Rejected
+
+            assertEquals("permission_missing", rejected.failure.code)
+            assertEquals(1, permissionRequests)
         }
 
     @Test

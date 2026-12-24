@@ -31,9 +31,25 @@ fun toolStatusLabel(
 }
 
 /**
- * The line offering a companion grant an enabled tool is missing, or null when it has none to
- * offer: "Contacts access off, tap to allow" under `send_sms` and `place_call`. A tool enabled
- * before the app asked for contacts never sees the enable-time dialog, so the row has to.
+ * The runtime-permission capabilities a tool is missing, in the order the row names them: its own
+ * (only `place_call`'s `CALL_PHONE`, which the app asks for at the point of use) then its
+ * companions (contacts). Empty for a tool that does not run on the phone.
+ */
+internal fun missingAccessCapabilities(
+    tool: CatalogTool,
+    granted: Set<String>,
+): List<String> {
+    val capability = tool.capability.takeIf { tool.runsOnPhone }
+    val own = listOfNotNull(capability?.takeIf { it in OWN_PERMISSION_NOTES })
+    return (own + CapabilityProbe.companionCapabilities(capability)).filter { it !in granted }
+}
+
+/**
+ * The line offering a grant an enabled tool is missing, or null when it has none to offer:
+ * "Call permission off, tap to allow" under `place_call`, "Contacts access off, tap to allow"
+ * under `send_sms` and `place_call`. A tool enabled before the app asked, or whose dialog was
+ * refused, never sees the enable-time dialog, so the row has to offer it. The tool's own
+ * permission is named first when both are off.
  *
  * Arguments:
  *     tool: The catalog tool.
@@ -45,16 +61,14 @@ fun companionAccessNote(
     granted: Set<String>,
     blocked: Set<String> = emptySet(),
 ): String? {
-    val missing =
-        CapabilityProbe.companionCapabilities(tool.capability.takeIf { tool.runsOnPhone })
-            .filter { it !in granted }
-    return when {
-        missing.isEmpty() -> null
-        // The system will not show its dialog again, so a tap has to go to the settings page.
-        missing.any { it in blocked } -> "Contacts access off, open settings to allow"
-        else -> "Contacts access off, tap to allow"
-    }
+    val missing = missingAccessCapabilities(tool, granted)
+    val first = missing.firstOrNull() ?: return null
+    val label = OWN_PERMISSION_NOTES[first] ?: "Contacts access"
+    // The system will not show its dialog again, so a tap has to go to the settings page.
+    return if (missing.any { it in blocked }) "$label off, open settings to allow" else "$label off, tap to allow"
 }
+
+private val OWN_PERMISSION_NOTES = mapOf(Capability.PHONE_CALL to "Call permission")
 
 /**
  * What the notice above the Tools list says, or null when there is nothing to say: loading,

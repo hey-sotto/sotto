@@ -148,6 +148,9 @@ class SottoVoiceInteractionSession(
                                 contactsPrompt = {
                                     startPopupActivity(Intent(context, ContactsPermissionActivity::class.java))
                                 },
+                                callPrompt = {
+                                    startPopupActivity(Intent(context, CallPermissionActivity::class.java))
+                                },
                                 appSettings = {
                                     startPopupActivity(
                                         Intent(

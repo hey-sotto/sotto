@@ -47,6 +47,45 @@ class CapabilityProbeTest {
     }
 
     @Test
+    fun aMissingCallPermissionIsReportedRequestableAndNotGranted() {
+        val snapshot = probe().snapshot()
+
+        assertFalse(Capability.PHONE_CALL in snapshot.granted)
+        assertEquals(setOf(Capability.PHONE_CALL), snapshot.requestable)
+    }
+
+    @Test
+    fun aHeldCallPermissionIsGrantedAndNoLongerRequestable() {
+        val snapshot = probe(permissions = setOf(PlaceCallToolExecutor.CALL_PHONE_PERMISSION)).snapshot()
+
+        assertTrue(Capability.PHONE_CALL in snapshot.granted)
+        assertTrue(snapshot.requestable.isEmpty())
+    }
+
+    @Test
+    fun smsIsNeverRequestableWithOrWithoutTheRole() {
+        assertFalse(Capability.SMS in probe(assistant = true).snapshot().requestable)
+        assertFalse(Capability.SMS in probe(assistant = false).snapshot().requestable)
+    }
+
+    @Test
+    fun aRequestableCapabilityMakesItsToolCallableButNotAvailable() {
+        val snapshot = probe().snapshot()
+
+        assertFalse(snapshot.available("place_call"))
+        assertTrue(snapshot.callableOrRequestable("place_call"))
+        assertFalse(snapshot.callableOrRequestable("send_sms"))
+    }
+
+    @Test
+    fun theReportCarriesTheRequestableKeysSorted() {
+        val report = CapabilitySnapshot(setOf("sms"), false, requestable = setOf("phone_call")).toReport("m", 1.0)
+
+        assertEquals(listOf("phone_call"), report.requestable)
+        assertEquals(listOf("sms"), report.granted)
+    }
+
+    @Test
     fun freshInstallReportsOnlyTheCapabilitiesNoGrantGates() {
         val snapshot = probe().snapshot()
 

@@ -3,11 +3,6 @@
 
 package com.doyledit.sotto.tools
 
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import java.util.concurrent.atomic.AtomicBoolean
-
 /**
  * The decisions and words around `READ_CONTACTS`, the grant that lets a text or call to a name
  * find its number on the phone. The grant is never needed for a number, and the book is read only
@@ -67,40 +62,6 @@ object ContactsAccess {
 /**
  * A process-wide signal that a turn needed contacts and the phone does not hold them. The tool
  * loop runs without an activity, so it cannot show the system dialog itself: it raises this and
- * the conversation screen, which can, asks (see `ContactsAccessPrompt`). It carries no data.
+ * the conversation screen, which can, asks (see `PermissionPromptState`). It carries no data.
  */
-object ContactsAccessRequests {
-    private val mutableRequests =
-        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-
-    /** One emission per lookup that was refused for want of contacts access. */
-    val requests: SharedFlow<Unit> = mutableRequests
-
-    private val pending = AtomicBoolean(false)
-
-    private val returned = AtomicBoolean(false)
-
-    /**
-     * Report that the permission screen the wake popup launches finished (allowed, refused or
-     * backed out of). Launching an assistant activity hides the popup's session, so the screen
-     * reopens the popup and the new one reads this with [takeReturned] to show the outcome.
-     */
-    fun answered() {
-        returned.set(true)
-    }
-
-    /** Whether the permission screen finished since the last call; clears the flag. */
-    fun takeReturned(): Boolean = returned.getAndSet(false)
-
-    /** Raise a request. Never blocks. It stays pending until a screen takes it (see [takePending]). */
-    fun raise() {
-        pending.set(true)
-        mutableRequests.tryEmit(Unit)
-    }
-
-    /**
-     * Whether a request was raised since the last take, clearing it. A screen calls this when it
-     * comes to the front, so a request raised while the app was in the background is asked then.
-     */
-    fun takePending(): Boolean = pending.getAndSet(false)
-}
+object ContactsAccessRequests : PermissionRequestSignal()

@@ -22,12 +22,15 @@ internal class GuardedToolExecution(
     private val executor: DeviceToolExecutor,
     private val elevated: ElevatedActionAuthorizer,
 ) {
-    /** The `unavailable` result for a tool the owner switched off or whose capability is missing, else null. */
+    /**
+     * The `unavailable` result for a tool the owner switched off or whose capability is missing, else
+     * null. A requestable capability passes: the executor asks the owner once the call is resolved.
+     */
     fun precheck(tool: String): Evaluated? =
         when {
             !availability.isEnabled(tool) ->
                 Evaluated.unavailable("not_enabled", "The tool is not enabled on this device.")
-            !availability.snapshot().available(tool) ->
+            !availability.snapshot().callableOrRequestable(tool) ->
                 Evaluated.unavailable("permission_missing", "The required permission is not granted.")
             else -> null
         }

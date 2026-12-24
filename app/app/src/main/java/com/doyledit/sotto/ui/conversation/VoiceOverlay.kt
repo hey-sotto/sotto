@@ -13,12 +13,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.doyledit.sotto.chat.ConversationViewModel
-import com.doyledit.sotto.tools.ContactsAccessRequests
 import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
-import kotlinx.coroutines.launch
 
 /**
  * The bottom-anchored voice overlay a background "Hey sotto" opens over whatever app is on
@@ -53,27 +51,42 @@ fun VoiceOverlay(
     val context = LocalContext.current
     val controller = remember(context) { ToolLoop.getInstance(context).confirmation }
     val confirmation by controller.state.collectAsStateWithLifecycle()
-    // A name lookup that needed contacts raises a request; the popup asks through the permission
-    // screen, then shows the same banner the conversation screen does (Allow, or Open settings).
+    // A lookup that needed contacts, or a call that needed CALL_PHONE, raises a request; the popup
+    // asks through its permission screen, then shows the same banner the conversation screen does.
     val contacts =
-        remember(context) {
-            ContactsAccessPromptState(
-                PopupContactsAccessDevice(context, launchers.appSettings),
-                BlockedGrantStore.forContext(context.applicationContext),
-            )
-        }
-    contacts.launch = launchers.contactsPrompt
-    LaunchedEffect(contacts) { if (ContactsAccessRequests.takeReturned()) contacts.onReturned() }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(contacts, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            launch { ContactsAccessRequests.requests.collect { contacts.onNeeded() } }
-        }
-    }
+        rememberPopupPermissionPrompt(PermissionKind.CONTACTS, launchers.contactsPrompt, launchers.appSettings)
+    val calls = rememberPopupPermissionPrompt(PermissionKind.CALL, launchers.callPrompt, launchers.appSettings)
     VoiceOverlayContent(
         ui = loop.ui,
         actions = loop.actions,
         settings = loop.settings,
-        notices = PopupNotices(confirmation.pending ?: confirmation.asking, controller::onIntent, contacts),
+        notices = PopupNotices(confirmation.pending ?: confirmation.asking, controller::onIntent, contacts, calls),
     )
+}
+
+/** The wake popup's prompt for [kind]: it launches [launch] (a permission screen) instead of asking itself. */
+@Composable
+private fun rememberPopupPermissionPrompt(
+    kind: PermissionKind,
+    launch: () -> Unit,
+    settings: () -> Unit,
+): PermissionPromptState {
+    val context = LocalContext.current
+    val prompt =
+        remember(context, kind) {
+            PermissionPromptState(
+                PopupPermissionDevice(context, kind.permission, settings),
+                BlockedGrantStore.forContext(context.applicationContext),
+                kind,
+            )
+        }
+    prompt.launch = launch
+    LaunchedEffect(prompt) { if (kind.requests.takeReturned()) prompt.onReturned() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(prompt, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            kind.requests.requests.collect { prompt.onNeeded() }
+        }
+    }
+    return prompt
 }

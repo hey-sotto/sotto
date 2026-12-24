@@ -72,7 +72,9 @@ class CapabilityProbe(
                     add(Capability.LOCATION)
                 }
             }
-        return CapabilitySnapshot(granted = granted, shizuku = shizukuGranted)
+        // Only calls can be asked for at the point of use; `sms` is the assistant role's alone.
+        val requestable = REQUESTABLE_CAPABILITIES.filterTo(mutableSetOf()) { it !in granted }
+        return CapabilitySnapshot(granted = granted, shizuku = shizukuGranted, requestable = requestable)
     }
 
     companion object {
@@ -100,6 +102,13 @@ class CapabilityProbe(
                 Capability.SMS to listOf(Capability.CONTACTS),
                 Capability.PHONE_CALL to listOf(Capability.CONTACTS),
             )
+
+        /**
+         * Capabilities whose permission the phone asks for at the point of use, so the Mac keeps
+         * offering the tool while it is missing and reports it in `requestable`. `sms` is not here
+         * on purpose (Play: `SEND_SMS` only through the assistant role).
+         */
+        val REQUESTABLE_CAPABILITIES: Set<String> = setOf(Capability.PHONE_CALL)
 
         /** The capability key whose runtime permission is [permission], or null. */
         fun capabilityForPermission(permission: String): String? =

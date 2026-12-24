@@ -143,11 +143,14 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
   the store's policy lock with a compare-and-set, so a tap is never undone by a sync. The first sync
   is the union of both sides ("on if on anywhere").
 - DataStore must stay at 1.3.0 or newer (older ones froze `ToolPolicyStore.toggles`;
-  `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it).
-- Erase records an off for every toggle and cached tool until it syncs to the next paired Mac.
-- Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still
-  reports them granted, so an enabled one fails only at dispatch (`unavailable`). The Mac's
-  compose-time caps gate has no live caller.
+  `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it). Erase records an off for
+  every toggle and cached tool until it syncs to the next paired Mac.
+- **`place_call` is requestable.** `caps.report` carries optional `requestable` (`phone_call` while `CALL_PHONE` is
+  off; never `sms`; `granted` stays truthful) and `precheck` lets it through. `PlaceCallToolExecutor.prepare` resolves
+  the contact first (rejects return as is), then with `CALL_PHONE` off raises `CallPermissionRequests` and rejects
+  `permission_missing` (status `error`, fixed data-free message); `execute` re-checks. Row note: `missingAccessCapabilities`.
+- Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still reports
+  them granted, so an enabled one fails only at dispatch (`unavailable`). The Mac's compose-time caps gate has no live caller.
 - **No phone number reaches the Mac from the phone.** A resolved number lives only in the arguments the phone executes, the confirmation, and the card.
 - **`SEND_SMS` only while sotto holds the Assistant role** (Play policy, every build). The SMS row
   cannot be enabled and never requests the permission otherwise (`ToolsListViewModel.canEnable`), and
@@ -158,22 +161,21 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
 
 ### Fast path (`fastpath/`)
 
-- Pure JVM: `FastPathMatcher.match(raw, contactWords, now)` runs the shared screen, the contact check
-  and a whole-sentence grammar; `FastPathReplies` renders the text. Both read `docs/specs/fast-path.json`
-  (Gradle copies it into assets and test resources), the file the Mac is locked to: change it, the
-  Python `fast_path_reference.py` and this port together. `FastPathCorpusTest` runs every vector and
-  one false match fails.
-- The voice loop sends `Send(rawTranscript = DictationState.rawFull)`; the matcher never reads
-  `finalText`. `ConversationViewModel` runs `FastPathCoordinator` (over the `FastPathHost` seam,
-  `PhoneFastPathHost` in production) before the client and before `refusedSpokenTurn`, which the loop
-  skips when `fastPathApplies(raw)` holds, so a timer works offline. Typed turns and composer
-  dictation carry no raw transcript. The toggle is `VoicePreferences.quickCommands` (default on).
-- Preconditions are tools.md 6.4 (tool half: `FastPathToolGate`); each decline is silent and the turn
-  goes to the Mac. The contact book is read only after a match. Execution is `ToolLoop.localRunner` (`LocalToolRunner` over `GuardedToolExecution`, the handler's
-  own precheck and execute guard, through `AlertingToolExecutor`). Once attempted, a failure is
-  answered from the failure template and never retried on the Mac. The reply carries only the local
-  `served` item (header "Answered on the phone"; still not `servedOnDevice`); a media success is `ChatMessage.silent` plus
-  `VoiceEarcon.playDone`, and the loop never speaks a silent reply.
+- Pure JVM: `FastPathMatcher.match(raw, contactWords, now)` runs the shared screen, the contact check and a
+  whole-sentence grammar; `FastPathReplies` renders the text. Both read `docs/specs/fast-path.json` (Gradle copies it
+  into assets and test resources), the file the Mac is locked to: change it, the Python `fast_path_reference.py` and
+  this port together. `FastPathCorpusTest` runs every vector and one false match fails.
+- The voice loop sends `Send(rawTranscript = DictationState.rawFull)`; the matcher never reads `finalText`.
+  `ConversationViewModel` runs `FastPathCoordinator` (over the `FastPathHost` seam, `PhoneFastPathHost` in production)
+  before the client and before `refusedSpokenTurn`, which the loop skips when `fastPathApplies(raw)` holds, so a timer
+  works offline. Typed turns and composer dictation carry no raw transcript. The toggle is
+  `VoicePreferences.quickCommands` (default on).
+- Preconditions are tools.md 6.4 (tool half: `FastPathToolGate`); each decline is silent and the turn goes to the Mac.
+  The contact book is read only after a match. Execution is `ToolLoop.localRunner` (`LocalToolRunner` over
+  `GuardedToolExecution`, the handler's own precheck and execute guard, through `AlertingToolExecutor`). Once
+  attempted, a failure is answered from the failure template and never retried on the Mac. The reply carries only the
+  local `served` item (header "Answered on the phone"; still not `servedOnDevice`); a media success is
+  `ChatMessage.silent` plus `VoiceEarcon.playDone`, and the loop never speaks a silent reply.
 - `FastPathEvent` logs intent, outcome, step name and duration only.
 - Phone-handled exchanges reach their Mac chat through the outbox (`outbox/`): read `outbox/CLAUDE.md` first.
 
@@ -188,13 +190,14 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
 - No match is `bad_arguments`. More than one number is the `ambiguous` error, listing choices by
   label only, never a number (over 5 matches says "too many" and names nobody). `PhoneNumberMask`
   masks numbers typed into display names or echoed by platform errors to `[number]`.
-- Resolution runs in `DeviceToolExecutor.prepare`, before the confirmation card, so an ambiguous or
-  unknown name is refused with no card and `ConfirmationRequest.recipient` names the real number.
-- `READ_CONTACTS` is asked at the point of use: a name lookup without it raises the data-free
-  `ContactsAccessRequests` (pending until a screen is in front); `ConversationScreen` shows the dialog,
-  or a banner when the system will not ask again (`ContactsAccess.step`); the wake popup cannot, so it
-  launches `ContactsPermissionActivity` (voice guide). The Tools screen has a standing Contacts card. A GrapheneOS Contact Scopes grant reads as granted and shares some contacts: an
-  unshared name is `bad_arguments` and the message says so.
+- Resolution runs in `DeviceToolExecutor.prepare`, before the card: an ambiguous or unknown name gets no
+  card, and `ConfirmationRequest.recipient` names the real number.
+- `READ_CONTACTS` and `CALL_PHONE` are asked at the point of use (`PermissionKind`): the loop raises a data-free
+  `ContactsAccessRequests` / `CallPermissionRequests` (pending until a screen is in front); `ConversationScreen`
+  shows the dialog or, when the system will not ask again, a banner (`PermissionPromptState`); the wake popup
+  launches `ContactsPermissionActivity` / `CallPermissionActivity` (voice guide). The Tools screen has a standing
+  Contacts card. A GrapheneOS Contact Scopes grant reads as granted and shares some contacts: an unshared name
+  is `bad_arguments` and the message says so.
 
 ## Sync mirror (phone half, sync.md)
 
@@ -248,46 +251,43 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
 
 ## Diagnostics log (`diagnostics/`)
 
-- A local, bounded, content-free log of link events, wake scores and turn timing: at most 7 days and
-  5,000 events (`FileDiagnosticsLog`), JSON lines in `diagnostics.jsonl`, batched off the caller's
-  thread (5 s or 50 events, and on activity stop). It never leaves the phone (no network, header,
-  sync record or notification text). On by default; the switch pauses and does not clear.
+- A local, bounded, content-free log of link events, wake scores and turn timing: at most 7 days and 5,000 events
+  (`FileDiagnosticsLog`), JSON lines in `diagnostics.jsonl`, batched off the caller's thread (5 s or 50 events, and on
+  activity stop). It never leaves the phone (no network, header, sync record or notification text). On by default; the
+  switch pauses and does not clear.
 - **The schema is closed.** Events hold numbers, booleans and enums only. A String property fails
-  `DiagnosticsSchemaTest`; never add one, and map failures to `LinkFailure`, never to a message. No
-  transcripts, contact data, chat, turn or project ids, or the Mac's address.
-- Link events: one `LinkEventCollapser` per plane (PROBE in `ProbingLinkStatusSource`, CONTROL in
-  `ToolLoopController`, SYNC in `SyncEngine`, DATA in `SidecarHttpExchange` and the chat SSE stream) folds
-  identical consecutive failures into one event with `repeats`, written when the streak ends, every 5
-  minutes of a continuing one, and on activity stop (`LinkEventCollapser.flushAll`). `LinkFailureMapper`
-  reads the exception type, HTTP status and the sidecar's fixed `error.code` (`SidecarErrorCode`), never a
-  message: unpaired is `NOT_PAIRED`, an internal fault or no code `SIDECAR_DOWN`, `dial_timeout` `TIMEOUT`,
-  `dial_failed` `REFUSED`; a stream that opened then ended is `DROPPED` with its lifetime (not an erase
-  pause or cancel). A rate-limited ok (CONTROL and SYNC 30 s, DATA 1 min) leaves a failure streak running; a
-  5xx is a failure, any other answer ok. REST and SSE clients are built per call, so they share
+  `DiagnosticsSchemaTest`; never add one, and map failures to `LinkFailure`, never to a message. No transcripts, contact
+  data, chat, turn or project ids, or the Mac's address.
+- Link events: one `LinkEventCollapser` per plane (PROBE in `ProbingLinkStatusSource`, CONTROL in `ToolLoopController`,
+  SYNC in `SyncEngine`, DATA in `SidecarHttpExchange` and the chat SSE stream) folds identical consecutive failures into
+  one event with `repeats`, written when the streak ends, every 5 minutes of a continuing one, and on activity stop
+  (`LinkEventCollapser.flushAll`). `LinkFailureMapper` reads the exception type, HTTP status and the sidecar's fixed
+  `error.code` (`SidecarErrorCode`), never a message: unpaired is `NOT_PAIRED`, an internal fault or no code
+  `SIDECAR_DOWN`, `dial_timeout` `TIMEOUT`, `dial_failed` `REFUSED`; a stream that opened then ended is `DROPPED` with
+  its lifetime (not an erase pause or cancel). A rate-limited ok (CONTROL and SYNC 30 s, DATA 1 min) leaves a failure
+  streak running; a 5xx is a failure, any other answer ok. REST and SSE clients are built per call, so they share
   `LinkEventCollapser.dataPlane(context)`. PROBE failures are only `TIMEOUT` or `OTHER`.
-- Turn timing: one `TurnTimer` per `ConversationViewModel` (`viewModel.turnTimer`), one `TurnEvent` per
-  turn. `begin` is the owner's invocation (a typed send or retry; the voice loop at mic start or hold),
-  `finish` the reply end or failure. A chat or project switch and `onCleared` call `abandon` (not ok, no
-  failure class) before the cancel, never from the cancelled coroutine, so stamps never leak into the next
-  turn (an unsent voice turn is left to `discardUnsent`). A stream's marks and finish carry the `serial` it
-  started under (`markFor`, `finishFor`), so a reply streaming at a barge-in cannot write to the next turn.
-  Stamps use `SystemClock.elapsedRealtime`. A successful voice turn is held after `finish` until first audio
-  or `settle()`. `ON_DEVICE` when `ServedLocally` arrived or the fast path answered. Failures come from
-  `LinkFailureMapper.fromTurnFailure`. The timer holds stamps and a mode only: never pass text, ids or names
-  into it. `mark` and `finish` are cheap and non-suspending, so the audio callback may call them.
-- Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws. `clear`
-  and the flush share one mutex, so a flush cannot re-create an erased file; `clear` does its file work on
-  `ioDispatcher` and is non-cancellable, with no suspension point between the file delete and the memory
-  wipe. It drops pending producer state by generation, never by timestamp: a producer holding an event
-  across a clear (`TurnTimer`, the wake listener's held miss) reads `clears` at start and writes with
-  `recordUnlessCleared`. A new producer that holds state must do the same.
-- Screen (`ui/diagnostics/`): one `LazyColumn`, newest 200 rows (`MAX_ROWS`) with a count of the rest;
-  Export carries everything. The privacy line names what is not stored, never "no numbers".
-- Export: `CreateDocument("text/plain")`, no permission. The ViewModel holds the text until the picker
-  answers (never `rememberSaveable`: it overruns the saved-state limit) and rebuilds it after process death.
-- Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`; clear is confirmed. Erase:
-  `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in `PREFERENCE_FILES` and the log in the
-  eraser's live stores; the eraser calls `clear` on the main thread (a test pins it).
+- Turn timing: one `TurnTimer` per `ConversationViewModel` (`viewModel.turnTimer`), one `TurnEvent` per turn. `begin` is
+  the owner's invocation (a typed send or retry; the voice loop at mic start or hold), `finish` the reply end or
+  failure. A chat or project switch and `onCleared` call `abandon` (not ok, no failure class) before the cancel, never
+  from the cancelled coroutine, so stamps never leak into the next turn (an unsent voice turn is left to
+  `discardUnsent`). A stream's marks and finish carry the `serial` it started under (`markFor`, `finishFor`), so a reply
+  streaming at a barge-in cannot write to the next turn. Stamps use `SystemClock.elapsedRealtime`. A successful voice
+  turn is held after `finish` until first audio or `settle()`. `ON_DEVICE` when `ServedLocally` arrived or the fast path
+  answered. Failures come from `LinkFailureMapper.fromTurnFailure`. The timer holds stamps and a mode only: never pass
+  text, ids or names into it. `mark` and `finish` are cheap and non-suspending, so the audio callback may call them.
+- Wake events come from `WakeWordListener` (see the voice guide). `record` never blocks or throws. `clear` and the flush
+  share one mutex, so a flush cannot re-create an erased file; `clear` does its file work on `ioDispatcher` and is
+  non-cancellable, with no suspension point between the file delete and the memory wipe. It drops pending producer state
+  by generation, never by timestamp: a producer holding an event across a clear (`TurnTimer`, the wake listener's held
+  miss) reads `clears` at start and writes with `recordUnlessCleared`. A new producer that holds state must do the same.
+- Screen (`ui/diagnostics/`): one `LazyColumn`, newest 200 rows (`MAX_ROWS`) with a count of the rest; Export carries
+  everything. The privacy line names what is not stored, never "no numbers".
+- Export: `CreateDocument("text/plain")`, no permission. The ViewModel holds the text until the picker answers (never
+  `rememberSaveable`: it overruns the saved-state limit) and rebuilds it after process death.
+- Words: `DiagnosticsWords` feeds the rows and `SpokenText.Diagnostics`; clear is confirmed. Erase: `diagnostics.jsonl`
+  is in `ERASABLE_FILES`, `diagnostics_prefs` in `PREFERENCE_FILES` and the log in the eraser's live stores; the eraser
+  calls `clear` on the main thread (a test pins it).
 
 ## Play bundle
 
