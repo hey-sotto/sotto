@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.40] - 2026-12-24
+
+### Changed
+
+- fix(orchestrator): warm the tool block a restarted phone will render and back off keep-warm (#129) (@doyled-it)
+
 ## [0.46.39] - 2026-12-24
 
 ### Changed
