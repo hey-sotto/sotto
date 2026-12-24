@@ -386,10 +386,10 @@ and only counts, durations and outcome names).
   window (`VoiceSettingsPanel`); only in-app voice mode uses the sheet. `VoiceOverlayNoDialogTest` fails
   on a dialog token in the overlay, settings form or `assist/` files.
 - **A session window cannot request a permission, and `startAssistantActivity` hides the session.**
-  A name lookup without `READ_CONTACTS` makes the popup launch `ContactsPermissionActivity` (translucent,
-  records a "don't ask again" like the conversation screen), which reopens the popup on return; the new
-  popup reads `ContactsAccessRequests.takeReturned` and shows the banner (Allow, or Open settings through
-  the session). The refused turn is not resumed: the owner says it again.
+  A name lookup without `READ_CONTACTS`, or a resolved call without `CALL_PHONE`, makes the popup launch
+  `ContactsPermissionActivity` or `CallPermissionActivity` (`PermissionRequestActivity`: translucent, records
+  a "don't ask again"), which reopens the popup on return; the new popup reads the kind's `takeReturned` and
+  shows the banner (Allow, or Open settings through the session). The refused turn is not resumed: say it again.
 - Open gap: no overlay over the lock screen (`supportsLaunchVoiceAssistFromKeyguard="false"`). Exact
   recorder open/close latency on real hardware is `test:hardware`. Reinstalling the app drops the VIS
   binding, so re-grant the assistant role when testing on a device.

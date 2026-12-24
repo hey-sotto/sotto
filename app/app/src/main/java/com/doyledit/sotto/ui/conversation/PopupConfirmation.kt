@@ -20,16 +20,18 @@ internal fun confirmationApproveLabel(tool: String): String =
         else -> "Approve"
     }
 
-/** What the wake popup shows above its orb: a pending confirmation and the contacts banner. */
+/** What the wake popup shows above its orb: a pending confirmation and the permission banners. */
 internal class PopupNotices(
     val confirmation: ConfirmationRequest? = null,
     val onConfirmation: (ToolConfirmationIntent) -> Unit = {},
-    val contacts: ContactsAccessPromptState? = null,
+    val contacts: PermissionPromptState? = null,
+    val calls: PermissionPromptState? = null,
 )
 
 /** What the session lends the popup, since its own window can start no activity or permission dialog. */
 class PopupLaunchers(
     val contactsPrompt: () -> Unit = {},
+    val callPrompt: () -> Unit = {},
     val appSettings: () -> Unit = {},
 )
 
@@ -39,7 +41,8 @@ class PopupLaunchers(
  */
 @Composable
 internal fun PopupNoticeColumn(notices: PopupNotices) {
-    notices.contacts?.let { ContactsAccessBanner(it) }
+    notices.contacts?.let { PermissionBanner(it) }
+    notices.calls?.let { PermissionBanner(it) }
     val confirmation = notices.confirmation ?: return
     ToolConfirmationCard(
         state = ToolConfirmationUiState(),

@@ -455,6 +455,105 @@ async def test_capability_gate_refuses_ungranted_tool() -> None:
     await channel.aclose()
 
 
+async def _warm(stream: FakeControlStream, channel: SidecarControlChannel) -> None:
+    """Attach the stream and start its reader with one throwaway call."""
+    warmup = asyncio.create_task(
+        channel.invoke(
+            ToolCall(id="w", name="get_battery", arguments={}),
+            _spec("get_battery"),
+            requires_confirmation=False,
+        )
+    )
+    invoke = await _next_invoke(stream)
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": invoke["turn_id"],
+            "invocation_id": "w",
+            "status": "ok",
+            "output": {},
+            "error": None,
+        }
+    )
+    await asyncio.wait_for(warmup, 1.0)
+
+
+async def test_requestable_capability_round_trips_instead_of_permission_missing() -> None:
+    stream = FakeControlStream()
+    channel = await _channel(stream)
+    await _warm(stream, channel)
+
+    stream.push(
+        {
+            "type": "caps.report",
+            "granted": ["alarms"],
+            "requestable": ["phone_call"],
+            "shizuku": False,
+        }
+    )
+    granted, _ = await _wait_for_caps(channel, "phone_call")
+    assert "phone_call" in granted
+
+    task = asyncio.create_task(
+        channel.invoke(
+            ToolCall(id="call_pc", name="place_call", arguments={}),
+            _spec("place_call", risk="high"),
+            requires_confirmation=False,
+        )
+    )
+    invoke = await _next_invoke(stream)
+    assert invoke["invocation_id"] == "call_pc"
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": invoke["turn_id"],
+            "invocation_id": "call_pc",
+            "status": "error",
+            "output": None,
+            "error": {"code": "permission_missing", "message": "allow calls to continue"},
+        }
+    )
+    result = await asyncio.wait_for(task, 1.0)
+    assert result.status == "error"
+    await channel.aclose()
+
+
+async def test_malformed_requestable_is_ignored() -> None:
+    stream = FakeControlStream()
+    channel = await _channel(stream)
+    await _warm(stream, channel)
+
+    stream.push({"type": "caps.report", "granted": ["alarms"], "requestable": "phone_call"})
+    await _wait_for_caps(channel, "alarms")
+    stream.push(
+        {"type": "caps.report", "granted": ["alarms"], "requestable": [7, None, "phone_call"]}
+    )
+    granted, _ = await _wait_for_caps(channel, "phone_call")
+    assert granted == {"alarms", "phone_call"}
+    await channel.aclose()
+
+
+async def test_requestable_is_not_written_to_the_audit_trail() -> None:
+    audit = InMemoryAuditLog()
+    stream = FakeControlStream()
+    channel = await _channel(stream, audit=audit)
+    await _warm(stream, channel)
+
+    stream.push(
+        {
+            "type": "caps.report",
+            "granted": ["alarms"],
+            "requestable": ["phone_call", "alarms"],
+            "shizuku": False,
+        }
+    )
+    await _wait_for_caps(channel, "phone_call")
+    grants = audit.list_grants().items
+    assert len(grants) == 1
+    assert set(grants[0].granted) == {"alarms"}
+    await channel.aclose()
+
+
 async def test_turn_cancel_fails_pending_invocations() -> None:
     stream = FakeControlStream()
     channel = await _channel(stream)

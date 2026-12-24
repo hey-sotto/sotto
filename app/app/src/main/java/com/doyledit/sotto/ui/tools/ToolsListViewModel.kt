@@ -92,13 +92,15 @@ data class ToolsListState(
     private fun needsRole(tool: CatalogTool) = !assistantHeld && tool.needsAssistantRole()
 }
 
+private fun ToolsListState.requestableGrants() = granted intersect CapabilityProbe.REQUESTABLE_CAPABILITIES
+
 private const val ASSISTANT_NOTE =
     "Texting needs sotto set as your default assistant. Tap to open assistant settings."
 
 /** Whether [this] sends texts, which Google Play allows only for the default assistant. */
 internal fun CatalogTool.needsAssistantRole(): Boolean = runsOnPhone && capability == Capability.SMS
 
-/** What tapping a row's "Contacts access off" line does. */
+/** What tapping a row's "... off, tap to allow" line does. */
 sealed interface AllowAction {
     /** Ask the system for [permissions]. */
     data class Request(val permissions: List<String>) : AllowAction
@@ -206,13 +208,16 @@ class ToolsListViewModel(
     fun canEnable(tool: CatalogTool): Boolean = !tool.needsAssistantRole() || mutableState.value.assistantHeld
 
     /**
-     * The runtime permissions [tool] is missing among its companions, for the row's "tap to
-     * allow". Empty once they are granted.
+     * The runtime permissions [tool] is missing (its own `CALL_PHONE`, then its companions), for
+     * the row's "tap to allow". Empty once they are granted.
      */
-    fun missingPermissionsFor(tool: CatalogTool): List<String> =
-        CapabilityProbe.companionCapabilities(tool.capability)
-            .filter { it !in mutableState.value.granted }
-            .flatMap(::runtimePermissions)
+    fun missingPermissionsFor(
+        tool: CatalogTool,
+        blocked: Set<String> = emptySet(),
+    ): List<String> =
+        missingAccessCapabilities(tool, mutableState.value.granted)
+            .filter { it !in blocked }
+            .mapNotNull(CapabilityProbe.CAPABILITY_PERMISSIONS::get)
 
     /**
      * Re-read the grants and re-report them after a permission dialog resolves. Android hands
@@ -229,25 +234,28 @@ class ToolsListViewModel(
     /**
      * Re-read the grants when the screen comes back to the foreground, so a grant made in system
      * settings (notification access, say) updates its row. The tool loop already hears of those
-     * through its own signals, so it is not poked here.
+     * through its own signals, but a runtime permission granted in settings tells no one, so a
+     * changed grant of a requestable capability (the Mac's tool gate hangs on it) is re-reported here.
      */
     fun onResume() {
+        val before = mutableState.value.requestableGrants()
         mutableState.update { it.withGrants(grantedCapabilities()).copy(assistantHeld = holdsAssistantRole()) }
         blockedStore.save(mutableState.value.blocked)
+        if (mutableState.value.requestableGrants() != before) onCapabilitiesChanged()
     }
 
     /**
-     * What tapping [tool]'s "Contacts access off" line should do, or null when it has no such line.
+     * What tapping [tool]'s "... off, tap to allow" line should do, or null when it has no such line.
      * The settings page when the system has stopped asking, otherwise the request itself.
      */
     fun allowActionFor(tool: CatalogTool): AllowAction? {
-        if (!canEnable(tool)) return null
         val state = mutableState.value
-        val missing = CapabilityProbe.companionCapabilities(tool.capability).filter { it !in state.granted }
+        val target = accessTarget(tool, state.granted, state.blocked)
         return when {
-            missing.isEmpty() -> null
-            missing.any { it in state.blocked } -> AllowAction.OpenSettings
-            else -> AllowAction.Request(missingPermissionsFor(tool))
+            !canEnable(tool) || target == null -> null
+            target.blocked -> AllowAction.OpenSettings
+            // Ask only for what the system will still show; a blocked companion would answer at once.
+            else -> AllowAction.Request(missingPermissionsFor(tool, state.blocked))
         }
     }
 

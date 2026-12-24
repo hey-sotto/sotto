@@ -24,7 +24,9 @@ The moving parts:
   rather than silently running (tools.md section 4.3, risk of the caps race). When
   an :class:`~orchestrator.audit.AuditLog` is attached, each report is also recorded
   as a :class:`~orchestrator.audit.PermissionGrant` so the granted-capability state
-  is auditable over time (tools.md section 7.2).
+  is auditable over time (tools.md section 7.2). An optional ``requestable`` list
+  (permission not granted, but the phone asks at use) counts as available for gating
+  and the dispatch backstop, and is never audited as granted.
 - The timeout split follows tools.md section 3.8: the orchestrator owns a 30 s wait
   for a non-confirming tool, but once a ``tool.confirm_request`` arrives it extends
   to the phone-owned 120 s human budget so it does not time out a legitimately
@@ -78,7 +80,7 @@ from orchestrator import appctrl
 from orchestrator.audit import AuditLog, PermissionGrant
 from orchestrator.model.types import ConfirmDecision, ToolCall, ToolResult, ToolSpec
 from orchestrator.sidecar import SidecarError
-from orchestrator.tools import capability_available, gated_tools
+from orchestrator.tools import REQUESTABLE_CAPABILITIES, capability_available, gated_tools
 
 _logger = logging.getLogger(__name__)
 
@@ -204,6 +206,14 @@ class _Caps:
 
     granted: frozenset[str]
     shizuku: bool
+    # Capabilities whose OS permission is not granted but the phone asks for at the
+    # point of use (tools.md 4.3). Callable for gating, never audited as granted.
+    requestable: frozenset[str] = frozenset()
+
+    @property
+    def callable(self) -> set[str]:
+        """The capabilities a gate treats as available: granted plus requestable."""
+        return set(self.granted | self.requestable)
 
 
 @dataclass(slots=True)
@@ -348,7 +358,7 @@ class SidecarControlChannel:
         caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
         if caps is None:
             return set(), False
-        return set(caps.granted), caps.shizuku
+        return caps.callable, caps.shizuku
 
     def caps_report(self, peer_node_id: str | None = None) -> tuple[set[str], bool] | None:
         """Return a peer's cached ``caps.report``, or None when it has sent none.
@@ -375,7 +385,7 @@ class SidecarControlChannel:
         caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
         if caps is None:
             return None
-        return set(caps.granted), caps.shizuku
+        return caps.callable, caps.shizuku
 
     def prompt_caps_report(self, peer_node_id: str | None = None) -> tuple[set[str], bool] | None:
         """Return the report that renders a prompt's tool block: the current one, else the last.
@@ -402,7 +412,7 @@ class SidecarControlChannel:
             caps = self._last_caps.get(peer_node_id)
         if caps is None:
             return None
-        return set(caps.granted), caps.shizuku
+        return caps.callable, caps.shizuku
 
     async def invoke(
         self,
@@ -468,7 +478,7 @@ class SidecarControlChannel:
         # backstop, and the compose-time gate (caps_report) likewise leaves an
         # unreported peer's tools exposed.
         if caps is not None and not capability_available(
-            spec.name, granted=set(caps.granted), shizuku=caps.shizuku
+            spec.name, granted=caps.callable, shizuku=caps.shizuku
         ):
             # The phone has reported its grants and this capability is not among
             # them, so refuse before the round-trip and let the loop drop the tool
@@ -718,6 +728,12 @@ class SidecarControlChannel:
                 if isinstance(granted, list)
                 else frozenset()
             )
+            requestable = message.get("requestable")
+            requestable_keys = (
+                frozenset(r for r in requestable if r in REQUESTABLE_CAPABILITIES)
+                if isinstance(requestable, list)
+                else frozenset()
+            )
             shizuku = bool(message.get("shizuku"))
             if self._streams.get(peer_node_id) is not stream:
                 # A report on a stream already replaced or retired describes a dead
@@ -725,7 +741,7 @@ class SidecarControlChannel:
                 return
             before = self._sole_gated()
             self._caps[peer_node_id] = self._last_caps[peer_node_id] = _Caps(
-                granted=granted_keys, shizuku=shizuku
+                granted=granted_keys, shizuku=shizuku, requestable=requestable_keys
             )
             self._notify_if_sole_gated_changed(before)
             # Record the snapshot so the permission_grants trail is the sequence of

@@ -221,11 +221,14 @@ callable(tool) = policy_enabled(tool, chat) AND capability_available(tool)
   precedence (section 4).
 - `capability_available` is true for all `executor: mac` tools, and for
   `executor: phone` tools is true only when the phone has reported the matching
-  `capability` as granted in its most recent capability handshake (section 4.3).
+  `capability` as granted, or as requestable, in its most recent capability handshake
+  (section 4.3).
 
 A tool that is policy-enabled but whose OS permission the phone has not granted
 is **not** callable. It appears in tier two instead, so the model can tell the
-user to finish granting it.
+user to finish granting it. A capability the phone lists as `requestable`
+(section 4.3) is the exception: its tool stays callable, and the phone asks for the
+permission at the point of use.
 
 The Mac applies `capability_available` once, when the turn starts, from the cached
 `caps.report` of the phone that drove the turn (its verified peer id; a turn with
@@ -569,7 +572,7 @@ code as a plain failure and reads `message`):
 | --- | --- | --- |
 | `bad_arguments` | `error` | An argument is missing or malformed, or `to` names no contact ("I couldn't find \"Mom\" in your contacts."). The model can correct itself or say so. |
 | `ambiguous` | `error` | `to` fits more than one number (two numbers on one contact, or two contacts). The message lists the choices by label only, exactly like `"Mom (mobile)", "Mom (home)"` (two labels that would read the same are numbered `"Mom (mobile, #1)", "Mom (mobile, #2)"`, by a stable sort on the number's digits), and never a phone number: the message is relayed off the phone, so any run of four or more digits (with spaces, dots, dashes, parentheses, or a plus between them) in a label or in any failure message is replaced with `[number]`, whether it came from a display name or from a platform exception that echoed a destination. The model asks the owner which one, then calls again with that label as written. With more than 5 matches the message says there are too many to list and to ask for a more specific name, naming nobody; one contact with more than 5 numbers gets "too many numbers to list, ask which kind" instead. Never guessed, and no confirmation is shown for it. |
-| `permission_missing` | `error` | `to` is a name but the phone does not hold contacts access, so it cannot be looked up. A number still works. (The same code with status `unavailable` means the tool's own OS permission is missing.) |
+| `permission_missing` | `error` | `to` is a name but the phone does not hold contacts access, so it cannot be looked up. A number still works. (The same code with status `unavailable` means the tool's own OS permission is missing.) For a capability the phone reported as `requestable` (section 4.3), the phone returns it with status `error` when the owner declines or cannot answer the permission prompt, with a relayable message; the tool is not off and stays callable. |
 | `send_failed`, `call_failed`, `execution_failed` | `error` | The platform refused or the action threw; `message` says why. |
 | `user_denied`, `confirmation_timeout` | `denied`, `timeout` | The owner declined, or no decision arrived in the 120 s window. |
 
@@ -708,12 +711,21 @@ control stream:
   "id": "msg_01HZF",
   "ts": 1751130000.0,
   "granted": ["sms", "calendar_read", "alarms", "clipboard_write"],
+  "requestable": ["phone_call"],
   "shizuku": true
 }
 ```
 
 `granted` is the list of `capability` keys the phone currently holds at the OS
-level. `shizuku` indicates whether the Shizuku bridge is authorized (gates all
+level. `requestable` is optional: the capability keys whose OS permission is not
+granted but which the phone can ask for at the point of use (for example
+`phone_call`, requested when a call is placed). `granted` stays truthful. An absent
+or malformed `requestable` means empty, so an older phone behaves as before;
+non-string entries are dropped, the Mac ignores any key it does not allow as requestable (today only `phone_call`, so `sms` can never be), and a key in both lists counts once. The Mac treats a
+requestable capability as available for the two-tier split and for the dispatch-time
+backstop, so the call round-trips and the phone asks the owner; the tool is not
+marked `(permission needed)`. Once the owner grants it, the phone reports it in
+`granted` and drops it from `requestable`, with no change in callability. `shizuku` indicates whether the Shizuku bridge is authorized (gates all
 Shizuku-backed tools). The Mac caches this per peer for one connection (the report
 is dropped when the peer's current control stream is lost, and kept when a
 reconnect merely replaces the stream, whose successor reports again) and
@@ -740,7 +752,7 @@ the tool callable and then answers `unavailable`, which is exactly what the
 two-tier split exists to avoid.
 
 Each `caps.report` the Mac receives is also appended to the `permission_grants`
-audit trail (section 7.2), so the sequence of granted-capability states is
+audit trail (section 7.2), recording `granted` only (never `requestable`), so the sequence of granted-capability states is
 auditable over time. The recording is best-effort: an audit-write fault is logged
 and swallowed rather than tearing down the control stream, since the caps cache is
 already updated and the turn's callability is unaffected.

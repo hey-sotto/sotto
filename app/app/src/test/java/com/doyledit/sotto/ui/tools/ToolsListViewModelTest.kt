@@ -6,6 +6,7 @@ package com.doyledit.sotto.ui.tools
 import com.doyledit.sotto.settings.FakePreferenceBackend
 import com.doyledit.sotto.tools.CatalogTool
 import com.doyledit.sotto.tools.InMemoryToolCatalogCache
+import com.doyledit.sotto.tools.PlaceCallToolExecutor
 import com.doyledit.sotto.tools.RecipientResolver
 import com.doyledit.sotto.tools.SmsToolExecutor
 import com.doyledit.sotto.tools.ToolCatalogClient
@@ -317,6 +318,114 @@ class ToolsListViewModelTest {
 
             assertEquals("Contacts access off, tap to allow", vm.state.value.accessNoteOf(sms))
             assertTrue(vm.allowActionFor(sms) is AllowAction.Request)
+        }
+
+    private val call = CatalogTool("place_call", "Place a call", "Call someone.", Risk.HIGH, "phone", "phone_call")
+    private val callPermission = PlaceCallToolExecutor.CALL_PHONE_PERMISSION
+    private val contactsPermission = RecipientResolver.READ_CONTACTS_PERMISSION
+
+    @Test
+    fun placeCallWithCallPermissionOffOffersToAllowItFromItsRow() =
+        runTest {
+            granted = setOf("contacts")
+            val vm = viewModel(FakeClient(everything + call))
+
+            assertEquals("Call permission off, tap to allow", vm.state.value.accessNoteOf(call))
+            assertEquals(AllowAction.Request(listOf(callPermission)), vm.allowActionFor(call))
+
+            granted = setOf("contacts", "phone_call")
+            vm.onPermissionResult()
+
+            assertNull(vm.state.value.accessNoteOf(call))
+            assertNull(vm.allowActionFor(call))
+        }
+
+    @Test
+    fun placeCallWithTheSystemNoLongerAskingSendsTheRowToSettings() =
+        runTest {
+            granted = setOf("contacts")
+            val vm = viewModel(FakeClient(everything + call))
+
+            vm.onPermissionResult(permanentlyDenied = listOf(callPermission))
+
+            assertEquals("Call permission off, open settings to allow", vm.state.value.accessNoteOf(call))
+            assertEquals(AllowAction.OpenSettings, vm.allowActionFor(call))
+        }
+
+    @Test
+    fun placeCallMissingBothAsksForBothAndNamesTheCallPermission() =
+        runTest {
+            granted = emptySet()
+            val vm = viewModel(FakeClient(everything + call))
+
+            assertEquals("Call permission off, tap to allow", vm.state.value.accessNoteOf(call))
+            assertEquals(
+                AllowAction.Request(listOf(callPermission, contactsPermission)),
+                vm.allowActionFor(call),
+            )
+        }
+
+    @Test
+    fun placeCallWithAskableCallAndBlockedContactsStillSaysTapToAllowTheCall() =
+        runTest {
+            granted = emptySet()
+            val vm = viewModel(FakeClient(everything + call))
+
+            vm.onPermissionResult(permanentlyDenied = listOf(contactsPermission))
+
+            assertEquals("Call permission off, tap to allow", vm.state.value.accessNoteOf(call))
+            assertEquals(AllowAction.Request(listOf(callPermission)), vm.allowActionFor(call))
+        }
+
+    @Test
+    fun placeCallWithBlockedCallAndAskableContactsPointsAtTheContactsDialog() =
+        runTest {
+            granted = emptySet()
+            val vm = viewModel(FakeClient(everything + call))
+
+            vm.onPermissionResult(permanentlyDenied = listOf(callPermission))
+
+            assertEquals("Contacts access off, tap to allow", vm.state.value.accessNoteOf(call))
+            assertEquals(AllowAction.Request(listOf(contactsPermission)), vm.allowActionFor(call))
+        }
+
+    @Test
+    fun placeCallWithBothBlockedSendsTheRowToSettingsNamingTheCallPermission() =
+        runTest {
+            granted = emptySet()
+            val vm = viewModel(FakeClient(everything + call))
+
+            vm.onPermissionResult(permanentlyDenied = listOf(callPermission, contactsPermission))
+
+            assertEquals("Call permission off, open settings to allow", vm.state.value.accessNoteOf(call))
+            assertEquals(AllowAction.OpenSettings, vm.allowActionFor(call))
+        }
+
+    @Test
+    fun aGrantMadeInSettingsIsReReportedWhenTheScreenComesBack() =
+        runTest {
+            granted = setOf("contacts")
+            val vm = viewModel(FakeClient(everything + call))
+            val before = capabilityPokes
+
+            vm.onResume()
+            assertEquals("nothing moved, nothing to re-report", before, capabilityPokes)
+
+            granted = setOf("contacts", "phone_call")
+            vm.onResume()
+
+            assertEquals(before + 1, capabilityPokes)
+        }
+
+    @Test
+    fun otherToolsGetNoNoteForTheirOwnPermission() =
+        runTest {
+            granted = setOf("contacts")
+            val cal = CatalogTool("calendar_read", "Read calendar", "Events.", Risk.LOW, "phone", "calendar_read")
+            val vm = viewModel(FakeClient(everything + cal))
+
+            assertNull(vm.state.value.accessNoteOf(cal))
+            assertNull(vm.allowActionFor(cal))
         }
 
     @Test

@@ -392,6 +392,54 @@ class ToolInvocationHandlerTest {
         }
 
     @Test
+    fun aRequestableCapabilityIsNotRefusedByTheCapabilityGateAndReachesPrepare() =
+        runTest {
+            val stream = FakeControlStream()
+            var prepared = 0
+            val executor =
+                object : DeviceToolExecutor {
+                    override suspend fun prepare(
+                        tool: String,
+                        arguments: JsonElement,
+                    ): ToolPreparation {
+                        prepared++
+                        return ToolPreparation.Rejected(ToolOutcome.Failed("permission_missing", "A prompt is up."))
+                    }
+
+                    override suspend fun execute(
+                        tool: String,
+                        arguments: JsonElement,
+                    ): ToolOutcome = error("never executed")
+                }
+            val snapshot = CapabilitySnapshot(emptySet(), false, requestable = setOf(Capability.PHONE_CALL))
+            val job = launch { handler(stream, snapshot = snapshot, executor = executor).run() }
+            stream.deliver(invoke("place_call", Risk.HIGH, requiresConfirmation = true))
+            stream.endInbound()
+            job.join()
+
+            assertEquals(1, prepared)
+            val result = stream.sent().results().single()
+            assertEquals(ResultStatus.ERROR, result.status)
+            assertEquals("permission_missing", result.error?.code)
+            assertEquals("A prompt is up.", result.error?.message)
+        }
+
+    @Test
+    fun aCapabilityThatIsNeitherGrantedNorRequestableStillStopsAtTheGate() =
+        runTest {
+            val stream = FakeControlStream()
+            val snapshot = CapabilitySnapshot(emptySet(), false, requestable = setOf(Capability.PHONE_CALL))
+            val job = launch { handler(stream, snapshot = snapshot).run() }
+            stream.deliver(invoke("send_sms", Risk.HIGH, requiresConfirmation = true))
+            stream.endInbound()
+            job.join()
+
+            val result = stream.sent().results().single()
+            assertEquals(ResultStatus.UNAVAILABLE, result.status)
+            assertEquals("permission_missing", result.error?.code)
+        }
+
+    @Test
     fun elevatedVetoBlocksAShizukuTool() =
         runTest {
             val stream = FakeControlStream()
