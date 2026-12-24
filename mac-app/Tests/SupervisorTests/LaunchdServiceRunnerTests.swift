@@ -56,6 +56,20 @@ final class FakeLaunchctl: LaunchctlControl, @unchecked Sendable {
     }
 }
 
+/// Records the launchctl argument lists a `SystemLaunchctl` was driven with.
+final class CallLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [[String]] = []
+
+    func add(_ arguments: [String]) {
+        lock.withLock { calls.append(arguments) }
+    }
+
+    var all: [[String]] {
+        lock.withLock { calls }
+    }
+}
+
 /// Records the delays a runner asked for instead of sleeping.
 final class RecordedSleeps: @unchecked Sendable {
     private(set) var delays: [TimeInterval] = []
@@ -105,7 +119,7 @@ final class LaunchdServiceRunnerTests: XCTestCase {
         XCTAssertEqual(env?["OLLAMA_HOST"], "http://localhost:3000/api/proxy")
     }
 
-    func testLaunchWritesThePlistAndReloadsTheAgent() throws {
+    func testLaunchWritesThePlistAndReloadsTheAgent() async throws {
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
         let agents = tmp.appendingPathComponent("LaunchAgents")
         let logs = tmp.appendingPathComponent("Logs")
@@ -121,7 +135,7 @@ final class LaunchdServiceRunnerTests: XCTestCase {
         // An absolute executable path resolves verbatim, so no trusted dir is needed.
         let spec = ServiceSpec(service: .sidecar, executable: "/usr/bin/true", arguments: ["listen"])
 
-        let handle = try runner.launch(spec)
+        let handle = try await runner.launch(spec)
 
         let plistURL = agents.appendingPathComponent("com.doyled-it.sotto.sidecar.plist")
         XCTAssertTrue(FileManager.default.fileExists(atPath: plistURL.path), "plist was not written")
@@ -133,7 +147,7 @@ final class LaunchdServiceRunnerTests: XCTestCase {
         XCTAssertEqual(handle.processIdentifier, 4242)
     }
 
-    func testRelaunchWaitsForARunningAgentToExitBeforeBootstrapping() throws {
+    func testRelaunchWaitsForARunningAgentToExitBeforeBootstrapping() async throws {
         for service in [ManagedService.recognizer, .orchestrator, .sidecar] {
             let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: tmp) }
@@ -149,7 +163,8 @@ final class LaunchdServiceRunnerTests: XCTestCase {
                 sleep: sleeps.record
             )
 
-            let handle = try runner.launch(ServiceSpec(service: service, executable: "/usr/bin/true", arguments: []))
+            let spec = ServiceSpec(service: service, executable: "/usr/bin/true", arguments: [])
+            let handle = try await runner.launch(spec)
 
             XCTAssertEqual(fake.failedBootstraps, 0, "\(service): bootstrapped while the old process was still exiting")
             XCTAssertEqual(fake.bootstrapped.count, 1)
@@ -158,7 +173,7 @@ final class LaunchdServiceRunnerTests: XCTestCase {
         }
     }
 
-    func testLaunchFailsWhenTheOldAgentNeverExits() throws {
+    func testLaunchFailsWhenTheOldAgentNeverExits() async throws {
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: tmp) }
         let fake = FakeLaunchctl()
@@ -173,9 +188,10 @@ final class LaunchdServiceRunnerTests: XCTestCase {
             sleep: sleeps.record
         )
 
-        XCTAssertThrowsError(
-            try runner.launch(ServiceSpec(service: .recognizer, executable: "/usr/bin/true", arguments: []))
-        ) { error in
+        do {
+            _ = try await runner.launch(ServiceSpec(service: .recognizer, executable: "/usr/bin/true", arguments: []))
+            XCTFail("expected the launch to throw")
+        } catch {
             XCTAssertEqual(
                 error as? LaunchdRunnerError,
                 .previousInstanceDidNotExit(label: "com.doyled-it.sotto.recognizer")
@@ -185,7 +201,7 @@ final class LaunchdServiceRunnerTests: XCTestCase {
         XCTAssertFalse(sleeps.delays.isEmpty)
     }
 
-    func testLaunchSurfacesABootstrapFailureInsteadOfReportingTheOldPid() throws {
+    func testLaunchSurfacesABootstrapFailureInsteadOfReportingTheOldPid() async throws {
         // The agent exited, but launchd still refuses the plist: the failure must reach the caller.
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -196,11 +212,39 @@ final class LaunchdServiceRunnerTests: XCTestCase {
             control: RefusingLaunchctl(),
             sleep: { _ in }
         )
-        XCTAssertThrowsError(
-            try runner.launch(ServiceSpec(service: .recognizer, executable: "/usr/bin/true", arguments: []))
-        ) { error in
+        do {
+            _ = try await runner.launch(ServiceSpec(service: .recognizer, executable: "/usr/bin/true", arguments: []))
+            XCTFail("expected the launch to throw")
+        } catch {
             XCTAssertEqual(error as? LaunchdRunnerError, .bootstrapFailed("Bootstrap failed: 5: Input/output error"))
         }
+    }
+
+    func testSystemBootstrapThrowsOnExit5EvenWhenAPidIsStillVisible() {
+        // Real launchctl: exit 5 "Input/output error" for a load over an exiting agent, and for a
+        // duplicate load. `print` still shows the old pid, which must not turn the failure into success.
+        let calls = CallLog()
+        let control = SystemLaunchctl { arguments in
+            calls.add(arguments)
+            if arguments.first == "print" {
+                return LaunchctlResult(status: 0, stdout: "\tpid = 4242\n", stderr: "")
+            }
+            return LaunchctlResult(status: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error")
+        }
+        XCTAssertThrowsError(try control.bootstrap(plistPath: "/x.plist", label: "com.doyled-it.sotto.recognizer")) {
+            XCTAssertEqual($0 as? LaunchdRunnerError, .bootstrapFailed("Bootstrap failed: 5: Input/output error"))
+        }
+        XCTAssertFalse(calls.all.contains { $0.first == "enable" }, "a failed bootstrap must not go on to enable")
+    }
+
+    func testSystemBootstrapSucceedsAndEnablesTheLabel() throws {
+        let calls = CallLog()
+        let control = SystemLaunchctl { arguments in
+            calls.add(arguments)
+            return LaunchctlResult(status: 0, stdout: "", stderr: "")
+        }
+        try control.bootstrap(plistPath: "/x.plist", label: "com.doyled-it.sotto.recognizer")
+        XCTAssertEqual(calls.all.map(\.first), ["bootstrap", "enable"])
     }
 
     func testStoppedAgentReportsNotRunningAndTerminateBootsOut() {

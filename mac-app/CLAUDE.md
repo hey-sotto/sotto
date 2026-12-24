@@ -205,10 +205,11 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - Default runner is `LaunchdServiceRunner`: each spec becomes a `com.doyled-it.sotto.<service>` LaunchAgent driven by
   `launchctl bootstrap`/`bootout`/`print`, logs in `~/Library/Logs/SOTTO/<service>.{out,err}.log` (the Services pane does
   not tail them; `ProcessServiceRunner` and `ServiceLogStore` remain for the child-process posture). Services survive an
-  app quit, and `launch` always restarts its own label (no adoption: an app update keeps the plist path, so identical
-  bytes can front a stale binary). `bootout` returns once the agent is signalled, so `launch` polls `pid(label:)` until
-  clear (30 s, then `previousInstanceDidNotExit`) before `bootstrap`, which exits 5 over a live agent (a duplicate
-  load too, never "already") and always throws.
+  app quit. `launch` always restarts its own label (no adoption: an app update keeps the plist path, so identical bytes
+  can front a stale binary; the app solely owns its labels). `bootout` returns once the agent is signalled, so `launch`
+  (`async`, on a serial queue: the supervisor actor is never blocked, launches never interleave) polls `pid(label:)`
+  until clear (30 s, then `previousInstanceDidNotExit`) before `bootstrap`, which exits 5 over a live agent (a
+  duplicate load too, never "already") and always throws. `launchOwned`: a newer start wins, a stop boots out a late agent.
 - Fleet: orchestrator, sidecar, Ollama are required; Kokoro and the recognizer are opt-in
   (`ManagedService.isRequired`), their absence is not unhealthy. The recognizer (`sotto-recognizer`,
   loopback 8001, `/health`, 180 s window) is in the fleet only while the Models switch is on
@@ -256,12 +257,11 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 
 ## Lock and panic
 
-- `LockController` (in `Supervisor`) drives `POST /v1/lock` / `/v1/unlock` and reads `/health/ready`
-  through `HTTPLockControl` (loopback, configured port). The menu-bar panel has "Lock now", a locked
-  banner with a re-unlock key field, and an indicator. The chord Control-Option-Command-L (Carbon
-  `GlobalHotKey`, `PanicHotKey.swift`) locks even when sotto is not frontmost. A `409 key_mismatch`
-  from unlock shows a Restore-the-key message (`LockController.describe`). The Mac does not unmount
-  volumes; an external script does that.
+- `LockController` (in `Supervisor`) drives `POST /v1/lock` / `/v1/unlock` and reads `/health/ready` through
+  `HTTPLockControl` (loopback, configured port). The menu-bar panel has "Lock now", a locked banner with a re-unlock
+  key field, and an indicator. The chord Control-Option-Command-L (Carbon `GlobalHotKey`, `PanicHotKey.swift`) locks
+  even when sotto is not frontmost. A `409 key_mismatch` from unlock shows a Restore-the-key message
+  (`LockController.describe`). The Mac does not unmount volumes; an external script does that.
 
 ## Accessibility
 
@@ -392,8 +392,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   made before the rename is still `Sotto.app`: the updater keeps the installed name and finds the
   new bundle in the image by a case-insensitive match (`DiskImageInstaller.imageEntry`), so it never
   relies on the volume's case rules. The data and log directories stay `SOTTO`.
-- Async tests wait on the thing itself (a task's `value`, a continuation gate, a `$published.values`
-  loop), never on a `Task.yield()` count or a sleep: loaded CI runners flake on those.
+- Async tests wait on the thing itself (a task's `value`, a continuation gate, a `$published.values` loop), never on a
+  `Task.yield()` count or a sleep: loaded CI runners flake on those.
 
 ## Keeping this file current
 

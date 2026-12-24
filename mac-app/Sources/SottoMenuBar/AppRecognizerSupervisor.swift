@@ -14,8 +14,7 @@ struct AppRecognizerSupervisor: RecognizerSupervising {
         await supervisor.reconfigure(
             specs: ServiceSpec.defaults(configuration: configuration(), macTranscription: true)
         )
-        await supervisor.start(.recognizer)
-        return await supervisor.state(of: .recognizer) == .running
+        return await supervisor.start(.recognizer) == .running
     }
 
     func stopRecognizer() async {

@@ -99,7 +99,21 @@ public struct LaunchdServiceRunner: ServiceRunner {
         self.control = control
     }
 
-    public func launch(_ spec: ServiceSpec) throws -> RunningService {
+    /// Serializes launches: a second launch of a label waits for the first one's bootout, wait and
+    /// bootstrap to finish, so two never interleave on one agent.
+    private static let launchQueue = DispatchQueue(label: "com.doyled-it.sotto.launchd-runner")
+
+    /// Runs the blocking launch on `launchQueue`, so the caller (the supervisor actor) is suspended,
+    /// not blocked, while the old agent exits.
+    public func launch(_ spec: ServiceSpec) async throws -> RunningService {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.launchQueue.async {
+                continuation.resume(with: Result { try launchBlocking(spec) })
+            }
+        }
+    }
+
+    private func launchBlocking(_ spec: ServiceSpec) throws -> RunningService {
         let executableURL = try ProcessServiceRunner.resolveExecutable(
             spec.executable, trustedDirectories: trustedDirectories
         )
@@ -229,25 +243,35 @@ public struct SystemLaunchctl: LaunchctlControl {
         "gui/\(getuid())"
     }
 
-    public init() {}
+    /// Runs one `launchctl` invocation. A seam so the failure handling is testable.
+    typealias Execute = @Sendable ([String]) -> LaunchctlResult
+    private let execute: Execute
+
+    public init() {
+        execute = Self.run
+    }
+
+    init(execute: @escaping Execute) {
+        self.execute = execute
+    }
 
     public func bootstrap(plistPath: String, label: String) throws {
-        let result = Self.run(["bootstrap", domain, plistPath])
+        let result = execute(["bootstrap", domain, plistPath])
         // Every refusal is a failure. launchctl reports a duplicate load and a load over a
         // still-exiting agent alike as exit 5 "Input/output error" (never "already"), and either
         // way a pid read afterwards belongs to the old process, so it proves nothing.
         if result.status != 0 {
             throw LaunchdRunnerError.bootstrapFailed(result.stderr.isEmpty ? "exit \(result.status)" : result.stderr)
         }
-        _ = Self.run(["enable", "\(domain)/\(label)"])
+        _ = execute(["enable", "\(domain)/\(label)"])
     }
 
     public func bootout(label: String) {
-        _ = Self.run(["bootout", "\(domain)/\(label)"])
+        _ = execute(["bootout", "\(domain)/\(label)"])
     }
 
     public func pid(label: String) -> Int32? {
-        let result = Self.run(["print", "\(domain)/\(label)"])
+        let result = execute(["print", "\(domain)/\(label)"])
         guard result.status == 0 else { return nil }
         // `launchctl print` emits a line like `\tpid = 12345`. A loaded-but-not-running
         // agent omits it, which is exactly the nil (stopped) case.
@@ -260,14 +284,7 @@ public struct SystemLaunchctl: LaunchctlControl {
         return nil
     }
 
-    /// The outcome of one `launchctl` invocation.
-    private struct Result {
-        let status: Int32
-        let stdout: String
-        let stderr: String
-    }
-
-    private static func run(_ arguments: [String]) -> Result {
+    private static func run(_ arguments: [String]) -> LaunchctlResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = arguments
@@ -278,15 +295,22 @@ public struct SystemLaunchctl: LaunchctlControl {
         do {
             try process.run()
         } catch {
-            return Result(status: -1, stdout: "", stderr: error.localizedDescription)
+            return LaunchctlResult(status: -1, stdout: "", stderr: error.localizedDescription)
         }
         let outData = out.fileHandleForReading.readDataToEndOfFile()
         let errData = err.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return Result(
+        return LaunchctlResult(
             status: process.terminationStatus,
             stdout: String(bytes: outData, encoding: .utf8) ?? "",
             stderr: String(bytes: errData, encoding: .utf8) ?? ""
         )
     }
+}
+
+/// The outcome of one `launchctl` invocation.
+struct LaunchctlResult: Sendable {
+    let status: Int32
+    let stdout: String
+    let stderr: String
 }
