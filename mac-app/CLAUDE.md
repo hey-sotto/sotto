@@ -305,7 +305,10 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - **The orchestrator folder must not live in `Contents/Helpers`.** codesign treats every entry
   there as nested code, so its data files (`.py`, `.dist-info`) fail the outer app signature.
   `ProcessServiceRunner.bundledOrchestratorDirectory` names the Resources path (first trusted
-  directory, then `Contents/MacOS`).
+  directory), then `bundledRecognizerDirectory` (the recognizer onedir, same rule), then
+  `Contents/MacOS`. A bundled onedir service whose folder is missing from that list resolves to
+  the folder itself, fails `isRunnable` and shows `failed`; `BundledOrchestratorResolutionTests`
+  pins both folders.
 - Signing order (sign phase) is inside out: every nested Mach-O (dylibs, `.so`), deepest path first, then
   `sotto-orchestrator` last (hardened runtime; only it gets `Signing/orchestrator.entitlements`), then the
   sidecar, then the app. Never sign the app first or `--deep`. `OrchestratorStagingTests` pins the order
