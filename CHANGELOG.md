@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.38] - 2026-12-24
+
+### Changed
+
+- fix(fastpath): stop business contact names vetoing quick commands (#127) (@doyled-it)
+
 ## [0.46.37] - 2026-12-24
 
 ### Changed
