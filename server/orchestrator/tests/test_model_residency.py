@@ -208,3 +208,116 @@ async def test_keepwarm_skips_a_locked_store_and_stopped_agents(
     monkeypatch.setattr(main, "_store_locked", lambda: True)
     await main._run_residency_check(CONFIG)
     assert setup["anchored"] == []
+
+
+# The runner can drop its prompt cache within a minute on a host short of free pages. Every
+# keep-warm anchor then reads the whole prompt cold (20 s or more each), holding the model while a
+# live turn waits. A drop backs the next keep-warm off; a warm answer ends the back-off.
+
+
+def _timed_anchor(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch, took: list[float]
+) -> list[float]:
+    """Make each anchor take the next duration in ``took`` on the fake clock; return start times."""
+    starts: list[float] = []
+
+    async def anchor(client: object, tag: str, *, quiet: bool = False) -> None:
+        starts.append(setup["now"])
+        setup["now"] += took.pop(0) if took else 0.5
+        main._remember_anchored(setup["key"], tag)  # stamps the clock when the read ends
+
+    monkeypatch.setattr(main, "anchor_prompt_cache", anchor)
+    monkeypatch.setattr(main, "_keepwarm_drops", 0, raising=False)
+    monkeypatch.setattr(main, "_keepwarm_tag", None, raising=False)
+    return starts
+
+
+async def _tick(setup: dict[str, Any], seconds: float) -> None:
+    setup["now"] += seconds
+    await main._run_residency_check(CONFIG)
+
+
+async def test_keepwarm_backs_off_while_the_cache_keeps_dropping(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup["client"].loaded = ["served:tag"]
+    starts = _timed_anchor(setup, monkeypatch, [20.0, 20.0, 20.0, 20.0, 20.0, 20.0])
+    await _tick(setup, 121)  # first keep-warm: due after keepwarm_s
+    assert len(starts) == 1
+    await _tick(setup, 121)  # one drop: the next is due after twice keepwarm_s
+    assert len(starts) == 1
+    await _tick(setup, 120)
+    assert len(starts) == 2
+    await _tick(setup, 241)  # two drops: four times
+    assert len(starts) == 2
+    await _tick(setup, 240)
+    assert len(starts) == 3
+    # The wait stops growing at eight times keepwarm_s.
+    for _ in range(3):
+        await _tick(setup, 8 * 120 + 1)
+    assert len(starts) == 6
+    await _tick(setup, 8 * 120 - 20 - 5)
+    assert len(starts) == 6
+    await _tick(setup, 30)
+    assert len(starts) == 7
+
+
+async def test_keepwarm_returns_to_its_interval_once_the_cache_holds(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup["client"].loaded = ["served:tag"]
+    starts = _timed_anchor(setup, monkeypatch, [20.0, 20.0, 0.8, 0.8])
+    await _tick(setup, 121)
+    await _tick(setup, 241)
+    await _tick(setup, 481)
+    assert len(starts) == 3  # third anchor found it warm (0.8 s)
+    await _tick(setup, 121)
+    assert len(starts) == 4  # back on the plain interval
+
+
+async def test_keepwarm_logs_one_content_free_line_per_back_off_decision(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    setup["client"].loaded = ["served:tag"]
+    _timed_anchor(setup, monkeypatch, [20.0, 20.0, 0.8])
+    with caplog.at_level("INFO", logger="orchestrator.main"):
+        await _tick(setup, 121)
+        await _tick(setup, 241)
+        await _tick(setup, 481)
+    lines = [r.getMessage() for r in caplog.records if "back" in r.getMessage()]
+    assert lines == [
+        "keep-warm backing off: the prompt cache was dropped 1 time in a row, next check in 240 s",
+        "keep-warm backing off: the prompt cache was dropped 2 times in a row, next check in 480 s",
+        "keep-warm back-off cleared: the prompt cache held",
+    ]
+
+
+async def test_a_failed_keepwarm_anchor_is_not_a_dropped_cache(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup["client"].loaded = ["served:tag"]
+    starts: list[float] = []
+
+    async def failing(client: object, tag: str, *, quiet: bool = False) -> None:
+        starts.append(setup["now"])
+        monkeypatch.setattr(main, "_anchored_warm_key", None)
+        setup["now"] += 30.0
+
+    monkeypatch.setattr(main, "anchor_prompt_cache", failing)
+    monkeypatch.setattr(main, "_keepwarm_drops", 0, raising=False)
+    await _tick(setup, 121)
+    await _tick(setup, 1)
+    assert len(starts) == 2  # a failure retries on the plain schedule, no back-off
+
+
+async def test_a_model_switch_clears_the_keepwarm_back_off(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup["client"].loaded = ["served:tag"]
+    _timed_anchor(setup, monkeypatch, [20.0, 20.0])
+    await _tick(setup, 121)
+    await _tick(setup, 241)
+    assert main._keepwarm_drops == 2
+    monkeypatch.setattr(main, "selected_model", lambda: "other:tag")
+    main._remember_anchored("k", "other:tag")
+    assert main._keepwarm_drops == 0

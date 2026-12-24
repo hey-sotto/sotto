@@ -144,6 +144,25 @@ class TurnReply:
     activity: list[dict[str, object]] | None = None
 
 
+@dataclass(slots=True, frozen=True)
+class PeerCaps:
+    """The last ``caps.report`` a phone sent: capability keys and the Shizuku flag only.
+
+    Kept so the first prompt after an orchestrator restart renders the same tool block the
+    phone's first turn will (see ``SidecarControlChannel.restore_caps``). It carries no contact,
+    device or account identifier, and is sealed at rest like the rest of the store.
+
+    Arguments:
+        granted: Capability keys the phone has granted.
+        requestable: Capability keys it can ask for at the point of use.
+        shizuku: Whether the Shizuku bridge was available.
+    """
+
+    granted: list[str]
+    requestable: list[str]
+    shizuku: bool
+
+
 @dataclass(slots=True)
 class TurnToolCall:
     """The recorded outcome of one tool call a turn ran (idempotent retry, #445).
@@ -1357,6 +1376,23 @@ class ChatStore(ABC):
         """
 
     @abstractmethod
+    def save_peer_caps(self, peer_id: str, caps: PeerCaps) -> None:
+        """Keep a phone's newest ``caps.report``, replacing its older one.
+
+        Arguments:
+            peer_id: The phone's verified endpoint id.
+            caps: The report's capability keys and Shizuku flag.
+        """
+
+    @abstractmethod
+    def load_peer_caps(self) -> dict[str, PeerCaps]:
+        """Read every phone's last saved ``caps.report``, keyed by peer id.
+
+        Returns:
+            The saved reports; empty when none was ever saved.
+        """
+
+    @abstractmethod
     def read_canary(self) -> str | None:
         """Read the store key canary envelope (issue #372).
 
@@ -1833,6 +1869,7 @@ class InMemoryChatStore(ChatStore):
         self._local_turns: dict[tuple[str, str], ChatId] = {}
         self._lock = threading.RLock()
         self._canary: str | None = None
+        self._peer_caps: dict[str, PeerCaps] = {}
 
     def create_project(
         self,
@@ -2493,6 +2530,16 @@ class InMemoryChatStore(ChatStore):
                 project_id = chat.project_id if chat is not None else None
             policies = list(self._tool_policies.values())
         return split_policies(policies, project_id=project_id, chat_id=chat_id)
+
+    def save_peer_caps(self, peer_id: str, caps: PeerCaps) -> None:
+        """Keep the peer's newest report. See ChatStore.save_peer_caps."""
+        with self._lock:
+            self._peer_caps[peer_id] = caps
+
+    def load_peer_caps(self) -> dict[str, PeerCaps]:
+        """Read every saved report. See ChatStore.load_peer_caps."""
+        with self._lock:
+            return dict(self._peer_caps)
 
     def read_canary(self) -> str | None:
         """Read the canary envelope. See ChatStore.read_canary."""

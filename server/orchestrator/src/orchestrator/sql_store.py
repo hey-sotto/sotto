@@ -76,6 +76,7 @@ from orchestrator.models import Base
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import LocalTurn as LocalTurnRow
 from orchestrator.models import Message as MessageRow
+from orchestrator.models import PeerCaps as PeerCapsRow
 from orchestrator.models import Project as ProjectRow
 from orchestrator.models import ProjectNote as ProjectNoteRow
 from orchestrator.models import StoreCanary as StoreCanaryRow
@@ -95,6 +96,7 @@ from orchestrator.store import (
     NotesDrop,
     NotesSwap,
     Page,
+    PeerCaps,
     Project,
     ProjectId,
     ProjectNote,
@@ -1205,6 +1207,34 @@ class SqlChatStore(ChatStore):
         return project_id, [_to_tool_policy(r) for r in rows]
 
     # --- Store key canary (issue #372) -------------------------------------
+
+    def save_peer_caps(self, peer_id: str, caps: PeerCaps) -> None:
+        """Upsert the peer's report. See ChatStore.save_peer_caps."""
+        value = {
+            "granted": list(caps.granted),
+            "requestable": list(caps.requestable),
+            "shizuku": caps.shizuku,
+        }
+        with self._session_factory() as session, session.begin():
+            _hold_sqlite_write_lock(session)
+            row = session.get(PeerCapsRow, peer_id)
+            if row is None:
+                session.add(PeerCapsRow(peer_id=peer_id, caps=value))
+            else:
+                row.caps = value
+
+    def load_peer_caps(self) -> dict[str, PeerCaps]:
+        """Read every saved report. See ChatStore.load_peer_caps."""
+        with self._session_factory() as session:
+            rows = session.execute(select(PeerCapsRow)).scalars().all()
+            return {
+                row.peer_id: PeerCaps(
+                    granted=[str(k) for k in row.caps.get("granted", [])],
+                    requestable=[str(k) for k in row.caps.get("requestable", [])],
+                    shizuku=bool(row.caps.get("shizuku")),
+                )
+                for row in rows
+            }
 
     def read_canary(self) -> str | None:
         """Read the canary envelope. See ChatStore.read_canary."""

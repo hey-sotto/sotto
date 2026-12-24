@@ -190,6 +190,7 @@ from orchestrator.store import (
     ChatOrigin,
     ChatStore,
     Message,
+    PeerCaps,
     Project,
     StoreBusy,
     TurnReply,
@@ -501,7 +502,7 @@ async def _keep_prompt_warm(client: object, tag: str, config: ResidencyConfig) -
     """
     if config.keepwarm_s <= 0 or _last_anchor is None or _last_anchor[1] != tag:
         return
-    if _warmed_at is not None and time.monotonic() - _warmed_at < config.keepwarm_s:
+    if _warmed_at is not None and time.monotonic() - _warmed_at < _keepwarm_wait(config):
         return
     key = _warm_key_for(await store_call(_anchor_context))
     if _anchored_warm_key is not None and key != _anchored_warm_key:
@@ -516,6 +517,48 @@ async def _keep_prompt_warm(client: object, tag: str, config: ResidencyConfig) -
         took,
         " (it had been dropped)" if took > _KEEPWARM_COLD_S else "",
     )
+    _note_keepwarm_result(config, dropped=took > _KEEPWARM_COLD_S)
+
+
+# Keep-warm anchors in a row that found the cache dropped. Each one read the whole prompt cold
+# (20 s or more) with the runner serial, so a host that cannot hold the cache would otherwise spend
+# a third of its time re-reading it while a live turn waits. The wait before the next one doubles
+# per drop, up to :data:`_KEEPWARM_MAX_FACTOR` times ``keepwarm_s``, and a warm answer clears it.
+_keepwarm_drops = 0
+_keepwarm_tag: str | None = None
+_KEEPWARM_MAX_FACTOR = 8
+
+
+def _keepwarm_wait(config: ResidencyConfig) -> float:
+    """The age the anchored prompt must reach before keep-warm sends it again."""
+    return config.keepwarm_s * min(2**_keepwarm_drops, _KEEPWARM_MAX_FACTOR)
+
+
+def _note_keepwarm_result(config: ResidencyConfig, *, dropped: bool) -> None:
+    """Record whether a keep-warm anchor found the cache dropped, and log a changed back-off.
+
+    A failed anchor (``_anchored_warm_key`` cleared and not set again) says nothing about the
+    runner's cache, so it leaves the count alone.
+
+    Arguments:
+        config: Supplies ``keepwarm_s``.
+        dropped: True when the anchor read the prompt cold.
+    """
+    global _keepwarm_drops
+    if _anchored_warm_key is None:
+        return
+    if dropped:
+        _keepwarm_drops += 1
+        logger.info(
+            "keep-warm backing off: the prompt cache was dropped %d time%s in a row, "
+            "next check in %.0f s",
+            _keepwarm_drops,
+            "" if _keepwarm_drops == 1 else "s",
+            _keepwarm_wait(config),
+        )
+    elif _keepwarm_drops:
+        _keepwarm_drops = 0
+        logger.info("keep-warm back-off cleared: the prompt cache held")
 
 
 # A keep-warm anchor slower than this read the prompt cold: the snapshot had been dropped.
@@ -644,10 +687,13 @@ async def _run_caps_warm() -> None:
 
 def _remember_anchored(key: str, tag: str) -> None:
     """Record ``key`` as the anchored prompt, if ``tag`` is still the model in use."""
-    global _anchored_warm_key, _warmed_at
+    global _anchored_warm_key, _warmed_at, _keepwarm_tag, _keepwarm_drops
     if selected_model() == tag:
         _anchored_warm_key = key
         _warmed_at = time.monotonic()
+        if tag != _keepwarm_tag:
+            # A switch starts a fresh cache history; an earlier model's drops say nothing about it.
+            _keepwarm_tag, _keepwarm_drops = tag, 0
 
 
 def _anchor_once_unlocked() -> None:
@@ -1334,6 +1380,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Open and migrate the durable stores now, so a bad store configuration (or a
     # SOTTO_STORE_REQUIRE_EXISTING refusal) fails startup instead of the first request.
     await run_in_threadpool(_open_stores)
+    await store_call(_restore_caps)
     warn_removed_model_env_vars()
     _log_eval_data()
     global _startup_pin_task
@@ -1754,8 +1801,59 @@ def _build_tool_channel(
         return None
     client = SidecarClient(sidecar_socket)
     return SidecarControlChannel(
-        client.attach_control, audit=audit, on_gated_change=lambda: _reanchor_for_caps()
+        client.attach_control,
+        audit=audit,
+        on_gated_change=lambda: _reanchor_for_caps(),
+        on_caps_report=lambda peer_id, caps: _persist_caps(peer_id, caps),
     )
+
+
+# Strong references to the in-flight saves of a phone's capability report.
+_caps_saves: set[asyncio.Task[None]] = set()
+
+
+def _persist_caps(peer_id: str, caps: PeerCaps) -> None:
+    """Store a phone's changed ``caps.report`` so a restart can warm the block its turns render.
+
+    The channel's report hook: it runs inside the control stream's reader, so it only starts the
+    save. A locked store (a panic, or encryption with no key yet) is skipped: the report stays in
+    memory and the next change after the unlock is stored. A failure is logged by type and never
+    reaches the stream.
+
+    Arguments:
+        peer_id: The phone's verified endpoint id.
+        caps: The report's capability keys and Shizuku flag (no contact or device identifier).
+    """
+    if _store_locked():
+        return
+    task = asyncio.get_running_loop().create_task(_save_caps(peer_id, caps))
+    _caps_saves.add(task)
+    task.add_done_callback(_caps_saves.discard)
+
+
+async def _save_caps(peer_id: str, caps: PeerCaps) -> None:
+    """Write one phone's report through the store, off the event loop."""
+    try:
+        await store_call(store.save_peer_caps, peer_id, caps)
+    except Exception as exc:
+        logger.warning("storing the phone's capability report failed: %s", type(exc).__name__)
+
+
+def _restore_caps() -> None:
+    """Give the control channel the reports a previous run stored, before the first anchor.
+
+    Blocking (one small read): startup and unlock call it through the thread pool. It does
+    nothing while the store is locked (an unlock calls it again), and a failed read only logs.
+    """
+    channel = _control_channel()
+    if channel is None or _store_locked():
+        return
+    try:
+        reports = store.load_peer_caps()
+    except Exception as exc:
+        logger.warning("reading the stored phone capability reports failed: %s", type(exc).__name__)
+        return
+    channel.restore_caps(reports)
 
 
 def _control_channel() -> SidecarControlChannel | None:
@@ -2618,6 +2716,7 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
         # The key opened the live canary, so a pre-rotation copy sealed with another key
         # has done its job (issue #468). Best effort, loud, never undoes the unlock.
         await run_in_threadpool(key_rotation.discard_copy_after_unlock, store, raw_key)
+    await store_call(_restore_caps)
     _anchor_once_unlocked()
     return JSONResponse(status_code=200, content={"status": "unlocked"})
 

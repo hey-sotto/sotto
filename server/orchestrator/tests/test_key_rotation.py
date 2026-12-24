@@ -31,6 +31,7 @@ from orchestrator import crypto, key_rotation, main, panic, unlock_check
 from orchestrator import sql_store as sql_store_module
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import Memory, PermissionGrant, SyncRecord, ToolInvocation
+from orchestrator.models import PeerCaps as PeerCapsRow
 from orchestrator.sql_store import SqlChatStore, build_store
 from orchestrator.store import InMemoryChatStore, Message, TurnToolCall
 
@@ -86,7 +87,7 @@ def _clean_state() -> Iterator[None]:
 
 
 def _seed_all(store: SqlChatStore, key: bytes) -> None:
-    """Seal one row in each of the eleven sealed columns under ``key``, hold it, add a canary."""
+    """Seal one row in each of the twelve sealed columns under ``key``, hold it, add a canary."""
     crypto.configure(enabled=True)
     crypto.unlock(key)
     project = store.create_project("p", instructions="sealed instructions")
@@ -134,6 +135,7 @@ def _seed_all(store: SqlChatStore, key: bytes) -> None:
                 id=str(uuid.uuid4()), peer_id=None, granted=["a"], shizuku=False, created_at=1.0
             )
         )
+        session.add(PeerCapsRow(peer_id="peer-a", caps={"granted": ["alarms"]}))
         session.add(
             Memory(
                 id=str(uuid.uuid4()),
@@ -220,8 +222,8 @@ async def test_rotation_reseals_every_column_and_the_canary(
     after = _raw(sql_store)
     sealed = _envelopes(after)
     assert (
-        len(sealed) == len(_envelopes(before)) == 13
-    )  # eleven columns, a second message body, and the canary
+        len(sealed) == len(_envelopes(before)) == 14
+    )  # twelve columns, a second message body, and the canary
     assert all(_opens(NEW, e) for e in sealed)
     assert not any(_opens(OLD, e) for e in sealed)
     assert {k: len(v) for k, v in after.items()} == {k: len(v) for k, v in before.items()}

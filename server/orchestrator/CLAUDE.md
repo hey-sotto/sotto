@@ -31,15 +31,13 @@ still applies. Interface detail lives in `docs/specs/`; this file records invari
   `failed` with a fixed `code` (`timeout`, `not_pulled`, `not_resident`, `unreachable`, `error`),
   never exception text, since the route is peer-exempt. Another Ollama client can evict the model
   (the next turn pays a ~9 s load plus a ~17 s cold read), so a low-priority `residency` job
-  (`main._run_residency_check`, every `SOTTO_RESIDENCY_INTERVAL_S`=60) reloads and anchors it when
-  `/api/ps` lacks it, holding off `SOTTO_RESIDENCY_HOLDOFF_S`=600 after a check first sees another model. It
-  unloads nothing and skips a locked store and autobump's agents-stopped flag. **The runner drops its whole prompt cache while idle** (Ollama's 1 s memory trim, no age rule; gone within 2 to 5 minutes on the mini), so the same job, with the model resident, anchors again once the last anchor is `SOTTO_KEEPWARM_INTERVAL_S`=60 old (`_keep_prompt_warm`; not when the tool block changed, the caps re-anchor's job). Warm it costs under 1 s; over 5 s logs a dropped cache.
+  (`main._run_residency_check`, every `SOTTO_RESIDENCY_INTERVAL_S`=60) reloads and anchors it when `/api/ps` lacks it,
+  holding off `SOTTO_RESIDENCY_HOLDOFF_S`=600 after a check first sees another model. It unloads nothing and skips a locked store and autobump's agents-stopped flag. **The runner drops its whole prompt cache while idle** (Ollama's 1 s memory trim, no age rule; gone within 2 to 5 minutes on the mini), so the same job, with the model resident, anchors again once the last anchor is `SOTTO_KEEPWARM_INTERVAL_S`=60 old (`_keep_prompt_warm`; not when the tool block changed, the caps re-anchor's job). Warm it costs under 1 s; over 5 s logs a dropped cache and doubles the next wait (cap 8x, one content-free INFO line per decision, a fast anchor resets). No setting stops the drop on the pinned engine.
 - **The LLM backend streams over Ollama's native `/api/chat`, `think: false` by default.** With
   reasoning on, Gemma 4 takes about 7 s to the first spoken word. No field on the OpenAI-compatible
   endpoint disables it; only the native `think` flag does (about 60 ms). Thinking stays off unless
   `X-Sotto-Think` (`1`, `true`, `yes`; else `400 invalid_think` before side effects; ignored with
-  `X-Sotto-Voice`) asks for it on a typed turn: the backend then sends `think: true` on every model
-  round of that turn only, and Ollama's `message.thinking` becomes `ThinkingDelta`, never reply text. Native tool calls arrive whole (arguments already an object, correlated by `tool_name`); OpenAI-shaped tool messages to `/api/chat` are `400` (agent-loop.md 4.1).
+  `X-Sotto-Voice`) asks for it on a typed turn: `think: true` goes on every model round of that turn only, and `message.thinking` becomes `ThinkingDelta`, never reply text. Native tool calls arrive whole (arguments already an object, correlated by `tool_name`); OpenAI-shaped tool messages to `/api/chat` are `400` (agent-loop.md 4.1).
 
 ## Prompt cache layout (fragile, keep it)
 
@@ -114,16 +112,18 @@ word. Rules (agent-loop.md 7.1, 7.3):
   None peer is the only attached phone.
 - **A report lasts one connection, its prompt view longer.** A lost current stream drops the strict
   `caps_report` (dispatch), but `prompt_caps_report` (the gate, `_sole_gated`) keeps the peer's last
-  report until the next, so the first turn after a flap renders the warmed tool block (else a cold
-  read, 17 s). Debug logs `anchor prefix` / `turn prefix` show the digests that must match.
-- **Trap: the tool block is part of the prompt.** The anchor and warm jobs use the sole attached
-  phone's report (no peer), so a grant change alters the block once (one cold prompt).
-  `on_gated_change` (a change in `tools.gated_tools(prompt_caps_report(None))`, never while closing) calls
-  `main._reanchor_for_caps`, a 5 s settle timer (`_CAPS_SETTLE_S`); `_run_caps_reanchor` then queues
-  the `caps-reanchor` job (`_run_caps_warm`), never a scheduled anchor, so a live turn cancels it. It
-  sends nothing with no sole report (a drop) or when `warm_key` is `_anchored_warm_key`: a cold anchor
-  of another tool block evicts the warm snapshot (a turn 3 s into one waited 23 s). `_anchor_once_unlocked`
-  owes a locked-store anchor. `tests/test_caps_gate.py` compares real routes to the anchored block.
+  report, and with no phone attached and exactly one remembered a peerless call uses it, so a flap or
+  restart warms the block the phone's first turn renders (else a cold read, 17 s). A changed report is
+  saved to the sealed `peer_caps` table (`_persist_caps`, capability keys only) and `_restore_caps`
+  reads it at startup and unlock before the first anchor; a restored one grants nothing. Debug logs
+  `anchor prefix` / `turn prefix` show the digests that must match.
+- **Trap: the tool block is part of the prompt.** The anchor and warm jobs use the sole phone's report
+  (no peer), so a grant change alters the block once (one cold prompt). `on_gated_change` (a change in
+  `tools.gated_tools(prompt_caps_report(None))`, never while closing) calls `main._reanchor_for_caps`, a
+  5 s settle timer (`_CAPS_SETTLE_S`); `_run_caps_reanchor` queues the `caps-reanchor` job
+  (`_run_caps_warm`), never a scheduled anchor, so a live turn cancels it. It sends nothing with no sole
+  report or when `warm_key` is `_anchored_warm_key` (a cold anchor of another block evicts the warm
+  snapshot). `_anchor_once_unlocked` owes a locked-store anchor. `tests/test_caps_gate.py` compares real routes to the anchored block.
 - **Template replies** (`fast_replies.py`, fast-path design sections 3 and 4): the loop ends a turn
   with one templated sentence, no second model pass, only when all hold: first model step, no text
   streamed, exactly one call to `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight` or

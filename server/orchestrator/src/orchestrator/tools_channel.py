@@ -71,7 +71,7 @@ import asyncio
 import contextlib
 import contextvars
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -80,6 +80,7 @@ from orchestrator import appctrl
 from orchestrator.audit import AuditLog, PermissionGrant
 from orchestrator.model.types import ConfirmDecision, ToolCall, ToolResult, ToolSpec
 from orchestrator.sidecar import SidecarError
+from orchestrator.store import PeerCaps
 from orchestrator.tools import REQUESTABLE_CAPABILITIES, capability_available, gated_tools
 
 _logger = logging.getLogger(__name__)
@@ -248,6 +249,10 @@ class SidecarControlChannel:
             ``caps.report`` is recorded as a :class:`PermissionGrant` snapshot so
             the granted-capability state is auditable over time (tools.md sections
             4.3 and 7.2). None leaves the grant trail unwritten.
+        on_caps_report: Optional hook called, synchronously and without awaiting anything,
+            with a peer's id and its :class:`~orchestrator.store.PeerCaps` when a report
+            differs from the last one the channel held for that peer (restored ones count),
+            so the owner can store it. A raised exception is logged and ignored.
         on_gated_change: Optional hook called, synchronously and without awaiting
             anything, when the set of tools the sole attached phone's ``caps.report``
             gates changes: a report that lifts or adds a gate, or any attach or drop
@@ -269,10 +274,12 @@ class SidecarControlChannel:
         narrator: ConfirmNarrator | None = None,
         audit: AuditLog | None = None,
         on_gated_change: Callable[[], None] | None = None,
+        on_caps_report: Callable[[str, PeerCaps], None] | None = None,
         retry_initial: float = RETRY_INITIAL_S,
         retry_max: float = RETRY_MAX_S,
     ) -> None:
         self._on_gated_change = on_gated_change
+        self._on_caps_report = on_caps_report
         self._attacher = attacher
         self._tool_timeout = tool_timeout
         self._human_timeout = human_timeout
@@ -387,6 +394,31 @@ class SidecarControlChannel:
             return None
         return caps.callable, caps.shizuku
 
+    def restore_caps(self, reports: Mapping[str, PeerCaps]) -> None:
+        """Seed the prompt's view with the reports a previous run stored.
+
+        A restarted orchestrator has no report until the phone dials in with its first turn, so
+        its anchor rendered every phone tool as callable and that turn departed from it at the
+        permission section: a cold read of the whole prompt. A restored report feeds only
+        :meth:`prompt_caps_report`. It never grants a call (:meth:`caps_report` and the dispatch
+        backstop read the live report), never replaces a report this process already holds, and
+        fires no hook (the owner anchors after restoring).
+
+        Arguments:
+            reports: Each peer's stored report.
+        """
+        for peer_node_id, report in reports.items():
+            self._last_caps.setdefault(
+                peer_node_id,
+                _Caps(
+                    granted=frozenset(report.granted),
+                    shizuku=report.shizuku,
+                    requestable=frozenset(
+                        key for key in report.requestable if key in REQUESTABLE_CAPABILITIES
+                    ),
+                ),
+            )
+
     def prompt_caps_report(self, peer_node_id: str | None = None) -> tuple[set[str], bool] | None:
         """Return the report that renders a prompt's tool block: the current one, else the last.
 
@@ -399,14 +431,19 @@ class SidecarControlChannel:
         still refused at dispatch, which reads only the current report.
 
         Arguments:
-            peer_node_id: The peer to look up, or None for the only attached phone.
+            peer_node_id: The peer to look up, or None for the only attached phone, else
+                (with none attached) the only phone that has ever reported.
 
         Returns:
             The granted capability keys and the Shizuku flag, or None when the peer has
-            never reported to this process.
+            never reported to this process (a report restored at startup counts).
         """
         if peer_node_id is None:
             peer_node_id = self._only_peer()
+        if peer_node_id is None and not self._streams and len(self._last_caps) == 1:
+            # No phone is attached (a restart, or the only phone dropped) and exactly one has
+            # ever reported: the prompt keeps the block that phone's turns will render.
+            peer_node_id = next(iter(self._last_caps))
         caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
         if caps is None and peer_node_id is not None:
             caps = self._last_caps.get(peer_node_id)
@@ -740,10 +777,12 @@ class SidecarControlChannel:
                 # connection, so it must not repopulate a cache its loss cleared.
                 return
             before = self._sole_gated()
-            self._caps[peer_node_id] = self._last_caps[peer_node_id] = _Caps(
-                granted=granted_keys, shizuku=shizuku, requestable=requestable_keys
-            )
+            report = _Caps(granted=granted_keys, shizuku=shizuku, requestable=requestable_keys)
+            changed = self._last_caps.get(peer_node_id) != report
+            self._caps[peer_node_id] = self._last_caps[peer_node_id] = report
             self._notify_if_sole_gated_changed(before)
+            if changed:
+                self._save_caps(peer_node_id, report)
             # Record the snapshot so the permission_grants trail is the sequence of
             # granted-capability states over time, not always empty (tools.md 7.2).
             # Every report appends a row; identical consecutive reports are not
@@ -896,6 +935,22 @@ class SidecarControlChannel:
         """
         if before != self._sole_gated():
             self._notify_gated_change()
+
+    def _save_caps(self, peer_node_id: str, report: _Caps) -> None:
+        """Hand a changed report to the owner's save hook; never raises."""
+        if self._on_caps_report is None:
+            return
+        try:
+            self._on_caps_report(
+                peer_node_id,
+                PeerCaps(
+                    granted=sorted(report.granted),
+                    requestable=sorted(report.requestable),
+                    shizuku=report.shizuku,
+                ),
+            )
+        except Exception as exc:
+            _logger.warning("the caps-report save hook failed: %s", type(exc).__name__)
 
     def _notify_gated_change(self) -> None:
         """Tell the owner the sole phone's gated tool set changed; never raises."""

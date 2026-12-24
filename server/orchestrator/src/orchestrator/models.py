@@ -18,6 +18,8 @@ overrides are a portable ``JSON`` column.
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -475,6 +477,20 @@ class PermissionGrant(Base):
         # Newest-first grant-snapshot list query.
         Index(None, "created_at", "id"),
     )
+
+
+class PeerCaps(Base):
+    """A phone's last ``caps.report``, kept so a restarted orchestrator warms the right prompt.
+
+    One row per peer. ``caps`` is sealed JSON (``granted``, ``requestable``, ``shizuku``) holding
+    capability keys only, never a contact, device or account identifier. It is not exposed
+    through REST and never enters the sync log.
+    """
+
+    __tablename__ = "peer_caps"
+
+    peer_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    caps: Mapped[dict[str, Any]] = mapped_column(EncryptedJSON, nullable=False)
 
 
 class StoreCanary(Base):
