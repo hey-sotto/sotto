@@ -52,6 +52,26 @@ final class MacTranscriptionModelTests: MacTranscriptionTestCase {
         XCTAssertTrue(preferences.isEnabled)
     }
 
+    func testAStartThatNeverGetsReadyShowsAsFailedNotActive() async {
+        let (model, preferences, _, supervising) = make(acknowledged: true, installed: true)
+        supervising.startSucceeds = false
+        await model.requestEnable()
+        guard case let .failed(message) = model.phase else { return XCTFail("expected failed, got \(model.phase)") }
+        XCTAssertTrue(message.contains("did not start"))
+        XCTAssertFalse(model.isOn)
+        XCTAssertTrue(preferences.isEnabled, "the owner still wants it on, so the next launch tries again")
+        supervising.startSucceeds = true
+        await model.retry()
+        XCTAssertEqual(model.phase, .active)
+    }
+
+    func testALaunchTimeStartThatFailsShowsAsFailed() async {
+        let (model, _, _, supervising) = make(enabled: true, acknowledged: true, installed: true)
+        supervising.startSucceeds = false
+        await model.resume()
+        guard case .failed = model.phase else { return XCTFail("expected failed, got \(model.phase)") }
+    }
+
     func testAFailedInstallLeavesTheServiceOffWithAPlainMessage() async {
         let (model, preferences, _, supervising) = make(failure: .checksumMismatch)
         await model.requestEnable()

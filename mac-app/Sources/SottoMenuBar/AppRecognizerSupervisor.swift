@@ -10,11 +10,12 @@ struct AppRecognizerSupervisor: RecognizerSupervising {
     let supervisor: Supervisor
     let configuration: @Sendable () -> ServiceConfiguration
 
-    func startRecognizer() async {
+    func startRecognizer() async -> Bool {
         await supervisor.reconfigure(
             specs: ServiceSpec.defaults(configuration: configuration(), macTranscription: true)
         )
         await supervisor.start(.recognizer)
+        return await supervisor.state(of: .recognizer) == .running
     }
 
     func stopRecognizer() async {

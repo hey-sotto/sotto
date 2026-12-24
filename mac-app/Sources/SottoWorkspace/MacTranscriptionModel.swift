@@ -48,8 +48,8 @@ extension RecognizerModelInstaller: RecognizerInstalling {}
 
 /// Starts and stops the recognizer service.
 public protocol RecognizerSupervising: Sendable {
-    /// Adds the service to the fleet and starts it.
-    func startRecognizer() async
+    /// Adds the service to the fleet and starts it. Returns whether it came up ready.
+    func startRecognizer() async -> Bool
     /// Stops it and takes it out of the fleet.
     func stopRecognizer() async
 }
@@ -294,9 +294,10 @@ public final class MacTranscriptionModel: ObservableObject {
     private func runStart() async {
         guard pendingDisables == 0 else { return }
         phase = .starting
-        await supervisor.startRecognizer()
+        let started = await supervisor.startRecognizer()
         guard pendingDisables == 0 else { return }
-        phase = .active
+        // The owner's choice stays on, so the next launch tries again; the phase tells the truth.
+        phase = started ? .active : .failed("The speech service did not start. Try again.")
     }
 
     private func runDisable() async {

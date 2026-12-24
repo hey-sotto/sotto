@@ -202,10 +202,13 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 
 ## Supervision
 
-- Default runner is `LaunchdServiceRunner`: each spec becomes a `com.doyled-it.sotto.<service>` LaunchAgent
-  driven by `launchctl bootstrap`/`bootout`/`print`. Services survive an app quit. launchd writes logs to
-  `~/Library/Logs/SOTTO/<service>.{out,err}.log`, so the Services log pane does not tail them live
-  (`ProcessServiceRunner` and its `ServiceLogStore` ring remain for the child-process posture).
+- Default runner is `LaunchdServiceRunner`: each spec becomes a `com.doyled-it.sotto.<service>` LaunchAgent driven by
+  `launchctl bootstrap`/`bootout`/`print`, logs in `~/Library/Logs/SOTTO/<service>.{out,err}.log` (the Services pane does
+  not tail them; `ProcessServiceRunner` and `ServiceLogStore` remain for the child-process posture). Services survive an
+  app quit, and `launch` always restarts its own label (no adoption: an app update keeps the plist path, so identical
+  bytes can front a stale binary). `bootout` returns once the agent is signalled, so `launch` polls `pid(label:)` until
+  clear (30 s, then `previousInstanceDidNotExit`) before `bootstrap`, which exits 5 over a live agent (a duplicate
+  load too, never "already") and always throws.
 - Fleet: orchestrator, sidecar, Ollama are required; Kokoro and the recognizer are opt-in
   (`ManagedService.isRequired`), their absence is not unhealthy. The recognizer (`sotto-recognizer`,
   loopback 8001, `/health`, 180 s window) is in the fleet only while the Models switch is on
@@ -215,14 +218,12 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   resume or oversized `.part` restarts at 0 once; Cancel keeps `.part` and terminates `tar`, `remove()` deletes
   it, nothing extracts after a cancel). `TarArchiveExtractor` lists first, refuses absolute or `..` paths and
   symlink targets and any entry behind a symlink; the hash is the trust anchor. Tag, pin and size live only in
-  `RecognizerModel`. `MacTranscriptionModel`: every mutation (`enable`, `disable`, `removeModel`, `resume`) is one operation on a serial queue that runs to completion before the next, so none interleave and there is no generation or disabling flag; an enable sets a non-idle phase (`.installing` or `.starting`, toggle on, no Cancel while starting) before it queues, so a double click or retry enqueues once; a queued `resume` re-checks `.off` when it runs, so it never overwrites the notice. `cancelInstall()` and the toggle's Cancel act outside the queue, cancelling the current op and showing `.stopping`, and the op then finishes its own transition (a cancelled install keeps `.part` and settles to `.off`). `disable()`/`removeModel()` cancel a running install, hold `.stopping`, then stop; while one is queued or running a counter refuses enabling, so the stop always follows the start and `removeModel` deletes only after it.
+  `RecognizerModel`. `MacTranscriptionModel`: every mutation (`enable`, `disable`, `removeModel`, `resume`) is one operation on a serial queue that runs to completion before the next, so none interleave and there is no generation or disabling flag; an enable sets a non-idle phase (`.installing` or `.starting`, toggle on, no Cancel while starting) before it queues, so a double click or retry enqueues once; a queued `resume` re-checks `.off` when it runs, so it never overwrites the notice. `startRecognizer()` returns whether the service came up `.running`; a false answer settles `.failed` (not `.active`), keeps `isEnabled` so the next launch retries, and the section offers Retry. `cancelInstall()` and the toggle's Cancel act outside the queue, cancelling the current op and showing `.stopping`, and the op then finishes its own transition (a cancelled install keeps `.part` and settles to `.off`). `disable()`/`removeModel()` cancel a running install, hold `.stopping`, then stop; while one is queued or running a counter refuses enabling, so the stop always follows the start and `removeModel` deletes only after it.
 - `adoptExternal` (only Ollama): a healthy instance already on the port is tracked as running-external, with
   no owned process (telemetry `--`, monitor re-probes the endpoint). An adopted instance keeps its own
   binary and env, so sotto's `OLLAMA_KEEP_ALIVE=-1` and MLX build guarantees do not apply. Settings -> Model
   engine "Let sotto run the model engine" (`manageModelEngine`, off by default) turns adoption off; it needs
-  no competing Ollama on the port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a
-  proxy. Bundled services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to
-  restart.
+  no competing Ollama on the port. Bundled services (orchestrator, sidecar) never adopt a foreign instance.
 - **The supervisor stands back from Ollama while an autobump lock is live** (`AutobumpLock`, injected
   into `Supervisor`): `~/.local/state/sotto-autobump/{run,switch}.lock` (names and JSON format from
   `eval/autobump/lock.py`), held while the `pid` is alive, its real start time equals `start_time`
@@ -264,9 +265,9 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 
 ## Accessibility
 
-- `SottoFont` scales each point size on its own Dynamic Type ramp via `SottoFont.textStyle(forSize:)`
-  (macOS `.footnote` is 10pt, `.subheadline` 11pt, so `.system(size: 11)` maps to `.subheadline`).
-  `SottoDesign/Accessibility.swift` has `sottoHeading()` and `SottoReadingOrder`. VoiceOver is `test:manual`.
+- `SottoFont` scales each point size on its own Dynamic Type ramp via `SottoFont.textStyle(forSize:)` (macOS `.footnote`
+  is 10pt, `.subheadline` 11pt, so `.system(size: 11)` maps to `.subheadline`). `SottoDesign/Accessibility.swift` has
+  `sottoHeading()` and `SottoReadingOrder`. VoiceOver is `test:manual`.
 
 ## Packaging, signing, release
 
@@ -396,5 +397,4 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 
 ## Keeping this file current
 
-Edit it in the same PR as the code it describes. Replace stale lines, record current behavior
-and traps (not history), and stay under 400 lines.
+Edit it in the same PR as the code it describes; the root `CLAUDE.md` has the rules. Stay under 400 lines.
