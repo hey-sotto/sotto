@@ -32,7 +32,6 @@ def upgrade() -> None:
         "peer_caps",
         sa.Column("peer_id", sa.String(length=128), nullable=False),
         sa.Column("caps", sa.JSON(), nullable=False),
-        sa.Column("updated_at", sa.Float(), nullable=False),
         sa.PrimaryKeyConstraint("peer_id", name=op.f("pk_peer_caps")),
     )
 

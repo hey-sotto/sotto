@@ -228,6 +228,7 @@ def _timed_anchor(
 
     monkeypatch.setattr(main, "anchor_prompt_cache", anchor)
     monkeypatch.setattr(main, "_keepwarm_drops", 0, raising=False)
+    monkeypatch.setattr(main, "_keepwarm_tag", None, raising=False)
     return starts
 
 
@@ -307,3 +308,16 @@ async def test_a_failed_keepwarm_anchor_is_not_a_dropped_cache(
     await _tick(setup, 121)
     await _tick(setup, 1)
     assert len(starts) == 2  # a failure retries on the plain schedule, no back-off
+
+
+async def test_a_model_switch_clears_the_keepwarm_back_off(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup["client"].loaded = ["served:tag"]
+    _timed_anchor(setup, monkeypatch, [20.0, 20.0])
+    await _tick(setup, 121)
+    await _tick(setup, 241)
+    assert main._keepwarm_drops == 2
+    monkeypatch.setattr(main, "selected_model", lambda: "other:tag")
+    main._remember_anchored("k", "other:tag")
+    assert main._keepwarm_drops == 0

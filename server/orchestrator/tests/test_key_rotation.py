@@ -135,7 +135,7 @@ def _seed_all(store: SqlChatStore, key: bytes) -> None:
                 id=str(uuid.uuid4()), peer_id=None, granted=["a"], shizuku=False, created_at=1.0
             )
         )
-        session.add(PeerCapsRow(peer_id="peer-a", caps={"granted": ["alarms"]}, updated_at=1.0))
+        session.add(PeerCapsRow(peer_id="peer-a", caps={"granted": ["alarms"]}))
         session.add(
             Memory(
                 id=str(uuid.uuid4()),

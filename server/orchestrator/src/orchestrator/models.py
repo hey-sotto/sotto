@@ -491,7 +491,6 @@ class PeerCaps(Base):
 
     peer_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     caps: Mapped[dict[str, Any]] = mapped_column(EncryptedJSON, nullable=False)
-    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 
 class StoreCanary(Base):

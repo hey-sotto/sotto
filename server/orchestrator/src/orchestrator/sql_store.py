@@ -1219,10 +1219,9 @@ class SqlChatStore(ChatStore):
             _hold_sqlite_write_lock(session)
             row = session.get(PeerCapsRow, peer_id)
             if row is None:
-                session.add(PeerCapsRow(peer_id=peer_id, caps=value, updated_at=time.time()))
+                session.add(PeerCapsRow(peer_id=peer_id, caps=value))
             else:
                 row.caps = value
-                row.updated_at = time.time()
 
     def load_peer_caps(self) -> dict[str, PeerCaps]:
         """Read every saved report. See ChatStore.load_peer_caps."""

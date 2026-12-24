@@ -525,6 +525,7 @@ async def _keep_prompt_warm(client: object, tag: str, config: ResidencyConfig) -
 # a third of its time re-reading it while a live turn waits. The wait before the next one doubles
 # per drop, up to :data:`_KEEPWARM_MAX_FACTOR` times ``keepwarm_s``, and a warm answer clears it.
 _keepwarm_drops = 0
+_keepwarm_tag: str | None = None
 _KEEPWARM_MAX_FACTOR = 8
 
 
@@ -686,10 +687,13 @@ async def _run_caps_warm() -> None:
 
 def _remember_anchored(key: str, tag: str) -> None:
     """Record ``key`` as the anchored prompt, if ``tag`` is still the model in use."""
-    global _anchored_warm_key, _warmed_at
+    global _anchored_warm_key, _warmed_at, _keepwarm_tag, _keepwarm_drops
     if selected_model() == tag:
         _anchored_warm_key = key
         _warmed_at = time.monotonic()
+        if tag != _keepwarm_tag:
+            # A switch starts a fresh cache history; an earlier model's drops say nothing about it.
+            _keepwarm_tag, _keepwarm_drops = tag, 0
 
 
 def _anchor_once_unlocked() -> None:
