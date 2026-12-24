@@ -83,7 +83,9 @@ private fun MacTranscriptionToggle(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = MinTouchTarget)
                 .toggleable(value = on, role = Role.Switch, onValueChange = onToggle)
-                .labelled(MacTranscriptionWords.toggleDescription(on)),
+                // No state in the description: `toggleable` already exposes on/off, in the
+                // system's own language, which a hardcoded English word would repeat.
+                .labelled(MacTranscriptionWords.TOGGLE_DESCRIPTION),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
