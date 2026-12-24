@@ -87,6 +87,13 @@ model's guess, and the zipformer writes numbers as words, which the grammar expe
    (`voice/bias/SpeechBias.kt`); without `READ_CONTACTS` this step has nothing to check and steps 1 and 3 still
    hold. It exists for the names that are also grammar words: with a contact called Will, "will you pause"
    still works (the prefix is stripped first) but nothing else containing "will" does.
+
+   Only short names count. Each name or nickname is read on its own: one of more than two words ("Happy Time
+   Dental", "The Home Depot") contributes no words, so a business never vetoes "what time is it". A name of one or
+   two words contributes its words minus a short list of template function words (the, a, my, for, on, it, ...)
+   that no one is named. Slot and command words (minutes, five, skip, torch, time) still decline when they come
+   from such a name. The rule is `screen.contact` in `docs/specs/fast-path.json`, and a contact decline is
+   logged as the `CONTACT` step (intent only, never the word or the name).
 3. **Grammar.** The remainder must equal one template below, whole. No wildcards, no skipped words. If two
    templates match with different results, decline.
 4. **Bounds.** Every slot must parse and land in range (below), or decline.
@@ -344,7 +351,7 @@ tests, following the `docs/specs/audio-contract.json` precedent.
 - An alarm time without AM or PM resolves to the next occurrence, and the reply always says AM or PM.
 - No timer labels, no relative alarms ("in ten minutes"), no bare "stop", no "light" or "lights", no pronouns
   ("pause it" goes to the Mac).
-- A contact-name word anywhere declines, even when it is also a grammar word.
+- A contact-name word anywhere declines, even when it is also a grammar word (names of more than two words, and function words, do not count; see step 2).
 - The fast path runs only on a paired phone, and only when the conversation's binding names no project or the
   default project; a binding to another project, with or without a chat, declines.
 - The phone honors the `tool_toggle` records in its sync mirror at global scope and at the conversation's project

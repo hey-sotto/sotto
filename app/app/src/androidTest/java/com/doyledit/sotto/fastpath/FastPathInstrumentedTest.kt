@@ -133,6 +133,16 @@ class FastPathInstrumentedTest {
     }
 
     @Test
+    fun theContactRuleHoldsOnArt() {
+        assertTrue(matcher.contactWords(listOf("Happy Time Dental", "The Home Depot", "The It")).isEmpty())
+        assertEquals(setOf("skip"), matcher.contactWords(listOf("Skip The Cat Lady", "Skip")))
+        val clock = LocalTime.of(9, 0)
+        val business = matcher.contactWords(listOf("Mom", "Happy Time Dental"))
+        assertEquals("time", matcher.match("what time is it", business, clock)?.intent)
+        assertTrue(matcher.match("what time is it", matcher.contactWords(listOf("Happy Time")), clock) == null)
+    }
+
+    @Test
     fun everyScreenVectorGivesItsOutcome() {
         val failures = mutableListOf<String>()
         for (v in contract.screenVectors) {

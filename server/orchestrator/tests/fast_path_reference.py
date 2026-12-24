@@ -433,6 +433,9 @@ class Grammar:
 
     def __init__(self, contract: dict[str, Any]) -> None:
         self.screen = Screen(contract)
+        contact = contract["screen"]["contact"]
+        self.max_name_words: int = contact["max_name_words"]
+        self.ignore_words = frozenset(contact["ignore_words"])
         grammar = contract["grammar"]
         self.clock = Clock(grammar)
         self.lights = [tuple(w.split()) for w in grammar["light_words"]]
@@ -505,6 +508,22 @@ class Grammar:
             args[argument] = intent
         return Match(intent, tool, tuple(sorted(args.items())))
 
+    def contact_words(self, names: list[str] | None) -> set[str]:
+        """The words the contact check compares against (``screen.contact`` in the contract).
+
+        Each name is normalized on its own. A name of more than ``max_name_words`` words
+        contributes nothing; a shorter one contributes its words minus ``ignore_words``.
+
+        Arguments:
+            names: Display names and nicknames from the phone's contact book.
+        """
+        words: set[str] = set()
+        for name in names or []:
+            parts = self.screen.normalize(name)
+            if len(parts) <= self.max_name_words:
+                words |= set(parts) - self.ignore_words
+        return words
+
     def match(
         self, text: str, contacts: list[str] | None = None, now: str = "09:00"
     ) -> Match | None:
@@ -513,7 +532,7 @@ class Grammar:
         if not screened.passes:
             return None
         words = (screened.remainder or "").split()
-        contact_words = {w for name in contacts or [] for w in self.screen.normalize(name)}
+        contact_words = self.contact_words(contacts)
         if contact_words & set(words):
             return None
         found: set[Match] = set()

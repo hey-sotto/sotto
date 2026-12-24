@@ -43,6 +43,7 @@ class FastPathMatcher(
 ) {
     private val numbers = FastPathNumbers(contract.grammar.numberWords)
     private val screen = FastPathScreen(contract, numbers, compile)
+    private val ignoredWords = contract.screen.contact.ignoreWords.toSet()
     private val clock = FastPathClock(contract.grammar, numbers)
     private val lights = contract.grammar.lightWords.map { it.split(" ") }.toSet()
     private val intents =
@@ -51,12 +52,20 @@ class FastPathMatcher(
     private class Compiled(val spec: FastPathContract.IntentSpec, val templates: List<List<FastPathNode>>)
 
     /**
-     * Normalize contact names into the words the contact check compares against.
+     * Normalize contact names into the words the contact check compares against (`screen.contact`
+     * in the data file). Each name or nickname is read on its own: one of more than the allowed
+     * words (a business such as "Happy Time Dental") contributes nothing, a shorter one contributes
+     * its words minus the function words no one is named.
      *
      * Arguments:
-     *   names: Display names from the phone's contact book.
+     *   names: Display names and nicknames from the phone's contact book.
      */
-    fun contactWords(names: List<String>): Set<String> = names.flatMap(screen::normalize).toSet()
+    fun contactWords(names: List<String>): Set<String> =
+        names
+            .map(screen::normalize)
+            .filter { it.size <= contract.screen.contact.maxNameWords }
+            .flatMap { it - ignoredWords }
+            .toSet()
 
     /**
      * Every literal word in the grammar's templates, light words, meridiem phrases and number
