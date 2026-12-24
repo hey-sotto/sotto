@@ -48,20 +48,33 @@ internal class ScriptedTransport(
 }
 
 /** An encoder that turns each frame into one byte, so a test can count what was offered. */
-internal class CountingEncoder : MacUploadEncoder {
+internal class CountingEncoder(
+    private val failAtFrame: Int? = null,
+    private val failOnFinish: Boolean = false,
+) : MacUploadEncoder {
     override val contentType: String = "audio/L16; rate=16000; channels=1"
+    override val choice: EncoderChoice = EncoderChoice(UploadCodec.OPUS, EncoderReason.OK)
     var frames = 0
-    var released = false
+    var releases = 0
+    val released: Boolean get() = releases > 0
+    val threads = mutableSetOf<Thread>()
+    var lastSample = -1f
 
     override fun encode(samples: FloatArray): List<ByteArray> {
+        threads += Thread.currentThread()
         frames++
+        lastSample = samples.firstOrNull() ?: 0f
+        check(failAtFrame != frames) { "encoder fault" }
         return listOf(byteArrayOf(1))
     }
 
-    override fun finish(): List<ByteArray> = emptyList()
+    override fun finish(): List<ByteArray> {
+        check(!failOnFinish) { "finish fault" }
+        return emptyList()
+    }
 
     override fun release() {
-        released = true
+        releases++
     }
 }
 

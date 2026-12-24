@@ -1,6 +1,6 @@
 # Test fixtures
 
-Both files are synthetic. No third-party speech is committed. They are Ogg Opus, 16 kHz
+All files are synthetic. No third-party speech is committed. They are Ogg Opus, 16 kHz
 mono, 20 ms frames, about 100 ms per Ogg page, 24 kbps.
 
 - `speech.opus` (about 5 KB, 1.6 s): the macOS `say` voice reading "set a timer for ten
@@ -21,3 +21,8 @@ Tests build every other stream (gaps, DTX update packets, oversize timelines) fr
 packets with `tests/oggtools.py`. A DTX update packet is a single TOC byte (`0x48`), and a
 silent gap is expressed as extra granule position between pages, the way a DTX encoder
 leaves it.
+
+`phone-framed.opus` (about 5 KB) is the packets of `speech.opus` framed by the phone's
+`OggOpusWriter` (serial `0x534F5454`, pre-skip 312, five packets a page). The phone's
+`PhoneFramedFixtureTest` rebuilds it byte for byte; `test_phone_framing.py` decodes it. Rewrite it with
+`SOTTO_REGEN_FIXTURE=1 ./gradlew :app:testDebugUnitTest --tests '*PhoneFramedFixtureTest'` in `app/`.

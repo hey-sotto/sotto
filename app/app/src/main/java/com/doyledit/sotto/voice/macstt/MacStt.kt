@@ -7,6 +7,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.os.Bundle
+import com.doyledit.sotto.diagnostics.ProcessDiagnosticsLog
 import com.doyledit.sotto.settings.PreferenceBackend
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
@@ -14,13 +15,16 @@ import com.doyledit.sotto.transport.SidecarHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * The process-wide Mac transcription graph: one policy, one link cache, one uploader, shared by
  * every surface through `VoiceEngines`. Built on first use against the application context.
  *
- * The upload format is PCM16 until a platform Opus encoder is wired behind
- * [MacUploadEncoderSelector] (`opus = null` here means the selector's documented fallback).
+ * The upload format is Ogg Opus when the platform has an Opus encoder and its self test passes,
+ * else PCM16. The self test runs once on the IO scope when the graph is built; a capture that
+ * starts before it ends uploads PCM16, and an encoder error mid capture switches later captures to
+ * PCM16 for the rest of the process. No Settings switch forces PCM16 (`preferPcm16` is unwired by design).
  */
 object MacStt {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -45,9 +49,22 @@ object MacStt {
             PreferenceMacTranscriptionPolicy(PreferenceBackend.forFile(app, PreferenceMacTranscriptionPolicy.FILE))
         val clock = { System.nanoTime() / NANOS_PER_MILLI }
         val link = MacLinkStatus(SidecarReadyProbe(connector, peers::load), clock)
-        val uploader = MacAudioUploader(TunnelingUploadTransport(connector, peers::load), scope, clock)
-        val selector = MacUploadEncoderSelector(opus = null)
-        val transcriber = UploadingMacTranscriber(stored, link, uploader, selector::create, scope, clock)
+        val diagnostics = UploadLog { event -> ProcessDiagnosticsLog.get(app).record(event) }
+        val uploader = MacAudioUploader(TunnelingUploadTransport(connector, peers::load), scope, clock, diagnostics)
+        val opus = if (MediaCodecOpusEncoder.isAvailable()) ({ MediaCodecOpusEncoder() }) else null
+        val selector = MacUploadEncoderSelector(opus = opus)
+        // The one second self test runs here, once, never on a capture thread; until it ends a capture uses PCM16.
+        scope.launch { runCatching { selector.probe() } }
+        val transcriber =
+            UploadingMacTranscriber(
+                stored,
+                link,
+                uploader,
+                selector::create,
+                scope,
+                clock,
+                selector::reportEncoderFailure,
+            )
         val refresher = MacLinkRefresher(link, stored, scope)
         // Turning the toggle on while the app is on screen starts probing at once.
         val settings =

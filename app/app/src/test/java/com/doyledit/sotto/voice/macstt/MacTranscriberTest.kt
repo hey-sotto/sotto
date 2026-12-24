@@ -248,4 +248,140 @@ class MacTranscriberTest {
             assertEquals(MacSttOutcome.SKIPPED_UNAVAILABLE, rig.speak()!!.outcome)
             assertEquals(0, rig.transport.opens)
         }
+
+    private fun TestScope.failingRig(
+        transport: ScriptedTransport = ScriptedTransport(),
+        encoder: () -> CountingEncoder,
+        failures: MutableList<Unit>,
+    ): UploadingMacTranscriber =
+        UploadingMacTranscriber(
+            policy = FakePolicy(true),
+            link = MacLinkStatus(FakeHealthProbe(LinkHealth(20, true))) { currentTime },
+            uploader = MacAudioUploader(transport, this, { currentTime }),
+            newEncoder = encoder,
+            scope = this,
+            clock = { currentTime },
+            onEncoderFailure = { failures += Unit },
+        )
+
+    @Test
+    fun offerOnlyQueuesAndNeverEncodesOnTheCallingThread() =
+        runTest {
+            val rig = rig()
+            val capture = rig.transcriber.begin(UploadCaptureKind.DICTATION)
+            repeat(10) { capture.offer(frame) }
+            assertEquals("offer must not encode", 0, rig.encoders.single().frames)
+            runCurrent()
+            assertEquals(10, rig.encoders.single().frames)
+            capture.cancel()
+        }
+
+    @Test
+    fun theWorkerCopiesTheFrameSoTheAudioThreadMayReuseItsBuffer() =
+        runTest {
+            val rig = rig()
+            val capture = rig.transcriber.begin(UploadCaptureKind.DICTATION)
+            val reused = FloatArray(1600)
+            capture.offer(reused)
+            reused.fill(0.5f)
+            runCurrent()
+            assertEquals(1, rig.encoders.single().frames)
+            assertEquals(0f, rig.encoders.single().lastSample, 0f)
+            capture.cancel()
+        }
+
+    @Test
+    fun anEncoderFailureMidCaptureFailsThatUploadAbortsAndTellsTheSelector() =
+        runTest {
+            val failures = mutableListOf<Unit>()
+            val encoders = mutableListOf<CountingEncoder>()
+            val transport = ScriptedTransport()
+            val transcriber =
+                failingRig(transport, { CountingEncoder(failAtFrame = 3).also { encoders += it } }, failures)
+            val capture = transcriber.begin(UploadCaptureKind.DICTATION)
+            repeat(10) { capture.offer(frame) }
+            capture.endOfSpeech()
+            val report = capture.await()!!
+            runCurrent()
+            assertEquals(MacSttOutcome.FAILED, report.outcome)
+            assertNull(report.text)
+            assertEquals(1, failures.size)
+            assertTrue(transport.streams.single().aborted)
+            assertFalse("a half body must not be ended as complete", transport.streams.single().finished)
+            assertEquals(3, encoders.single().frames)
+            assertEquals(1, encoders.single().releases)
+        }
+
+    @Test
+    fun aFinishFailureIsTheSameAsAnEncodeFailure() =
+        runTest {
+            val failures = mutableListOf<Unit>()
+            val transport = ScriptedTransport()
+            val transcriber = failingRig(transport, { CountingEncoder(failOnFinish = true) }, failures)
+            val capture = transcriber.begin(UploadCaptureKind.DICTATION)
+            repeat(3) { capture.offer(frame) }
+            capture.endOfSpeech()
+            assertEquals(MacSttOutcome.FAILED, capture.await()!!.outcome)
+            assertEquals(1, failures.size)
+            assertFalse(transport.streams.single().finished)
+        }
+
+    @Test
+    fun moreThanFiveSecondsWaitingFailsTheUploadAsAnOverflow() =
+        runTest {
+            val rig = rig()
+            val capture = rig.transcriber.begin(UploadCaptureKind.DICTATION)
+            // 60 frames of 100 ms with the worker never getting to run: 6 s.
+            repeat(60) { capture.offer(frame) }
+            capture.endOfSpeech()
+            assertEquals(MacSttOutcome.FAILED, capture.await()!!.outcome)
+            runCurrent()
+            assertTrue(rig.encoders.single().frames < 60)
+            assertEquals(1, rig.encoders.single().releases)
+        }
+
+    @Test
+    fun anOverflowDiscardsTheWaitingAudioAtOnce() =
+        runTest {
+            val rig = rig()
+            val capture = rig.transcriber.begin(UploadCaptureKind.DICTATION)
+            repeat(60) { capture.offer(frame) }
+            assertFalse((capture as UploadingMacTranscriber.ActiveCapture).holdsWaitingAudio)
+        }
+
+    @Test
+    fun aCancelDiscardsTheWaitingAudioAtOnce() =
+        runTest {
+            val rig = rig()
+            val capture = rig.transcriber.begin(UploadCaptureKind.DICTATION)
+            repeat(5) { capture.offer(frame) }
+            val active = capture as UploadingMacTranscriber.ActiveCapture
+            assertTrue(active.holdsWaitingAudio)
+            capture.cancel()
+            assertFalse(active.holdsWaitingAudio)
+        }
+
+    @Test
+    fun cancelStopsTheWorkerAndReleasesTheEncoderExactlyOnce() =
+        runTest {
+            val rig = rig()
+            val capture = rig.transcriber.begin(UploadCaptureKind.DICTATION)
+            repeat(5) { capture.offer(frame) }
+            capture.cancel()
+            capture.cancel()
+            runCurrent()
+            assertEquals(1, rig.encoders.single().releases)
+            assertTrue(rig.encoders.single().frames <= 5)
+            capture.offer(frame)
+            runCurrent()
+            assertTrue(rig.encoders.single().frames <= 5)
+        }
+
+    @Test
+    fun theEncoderIsOnlyEverTouchedFromTheWorker() =
+        runTest {
+            val rig = rig()
+            rig.speak()
+            assertEquals(1, rig.encoders.single().threads.size)
+        }
 }

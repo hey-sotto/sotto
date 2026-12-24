@@ -3,6 +3,9 @@
 
 package com.doyledit.sotto.voice.macstt
 
+import com.doyledit.sotto.diagnostics.DiagnosticsEvent
+import com.doyledit.sotto.diagnostics.DurationBucket
+import com.doyledit.sotto.diagnostics.MacUploadEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -14,6 +17,7 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -78,12 +82,13 @@ private class FakeTransport(
 class MacAudioUploadTest {
     private fun TestScope.uploader(
         transport: FakeTransport,
-        log: MutableList<String> = mutableListOf(),
+        log: MutableList<MacUploadEvent> = mutableListOf(),
     ) = MacAudioUploader(
         transport = transport,
         scope = this,
         clock = { currentTime },
         log = { log += it },
+        wallClock = { 1_000L + currentTime },
     )
 
     private fun chunk(n: Int) = byteArrayOf(n.toByte())
@@ -343,6 +348,46 @@ class MacAudioUploadTest {
         }
 
     @Test
+    fun aCancelDiscardsTheQueuedChunksAtOnce() =
+        runTest {
+            val upload = uploader(FakeTransport(openDelayMs = 900)).begin("x", UploadCaptureKind.DICTATION)!!
+            repeat(10) { upload.offer(chunk(it), 100) }
+            assertTrue(upload.holdsQueuedChunks)
+            upload.cancel()
+            assertFalse(upload.holdsQueuedChunks)
+        }
+
+    @Test
+    fun anOverflowDiscardsTheQueuedChunksAtOnce() =
+        runTest {
+            val upload = uploader(FakeTransport(openDelayMs = 900)).begin("x", UploadCaptureKind.DICTATION)!!
+            repeat(50) { upload.offer(chunk(it), 100) }
+            upload.offer(chunk(50), 100)
+            assertFalse(upload.holdsQueuedChunks)
+        }
+
+    @Test
+    fun anEncoderFailureDiscardsTheQueuedChunksAtOnce() =
+        runTest {
+            val upload = uploader(FakeTransport(openDelayMs = 900)).begin("x", UploadCaptureKind.DICTATION)!!
+            repeat(10) { upload.offer(chunk(it), 100) }
+            upload.failWith(UploadFailure.ENCODER_ERROR)
+            assertFalse(upload.holdsQueuedChunks)
+        }
+
+    @Test
+    fun anOverflowingUploadIsBucketedByTheAudioCapturedNotOnlyWhatWasQueued() =
+        runTest {
+            val events = mutableListOf<MacUploadEvent>()
+            val transport = FakeTransport(openDelayMs = 900)
+            val upload = uploader(transport, events).begin("x", UploadCaptureKind.DICTATION, opus)!!
+            repeat(50) { upload.offer(chunk(it), 100) }
+            // 5 s queued, then 6 s more arrive at once: over the cap, but the speaker spoke 11 s.
+            assertFalse(upload.offer(chunk(51), 6_000))
+            assertEquals(DurationBucket.OVER_10_S, events.single().durationBucket)
+        }
+
+    @Test
     fun theQueueDrainsOnceOpenSoALongCaptureIsNotAbandoned() =
         runTest {
             val transport = FakeTransport()
@@ -369,11 +414,11 @@ class MacAudioUploadTest {
     @Test
     fun theResponseLatencyRidesOnTheResultAndTheLog() =
         runTest {
-            val log = mutableListOf<String>()
+            val log = mutableListOf<MacUploadEvent>()
             val transport = FakeTransport(reply = UploadReply(200, OK_BODY, responseLatencyMillis = 42))
             val upload = uploader(transport, log).begin("x", UploadCaptureKind.DICTATION)!!
             assertEquals(UploadResult.Ok("hello world", 1.5, responseLatencyMillis = 42), upload.close())
-            assertTrue(log.toString(), log.any { "response_ms=42" in it })
+            assertEquals(42L, log.single().responseMillis)
         }
 
     @Test
@@ -388,19 +433,112 @@ class MacAudioUploadTest {
             assertEquals(0, transport.streams.size)
         }
 
+    private val opus = EncoderChoice(UploadCodec.OPUS, EncoderReason.OK)
+
     @Test
-    fun theLogCarriesCountsAndOutcomeNamesNeverTheText() =
+    fun oneEventPerUploadCarriesTheStageTimingsAndNoText() =
         runTest {
-            val log = mutableListOf<String>()
-            val transport = FakeTransport()
-            val upload = uploader(transport, log).begin("x", UploadCaptureKind.DICTATION)!!
+            val events = mutableListOf<MacUploadEvent>()
+            val transport =
+                FakeTransport(
+                    openDelayMs = 20,
+                    finishDelayMs = 300,
+                    reply = UploadReply(200, OK_BODY, responseLatencyMillis = 31),
+                )
+            val upload =
+                uploader(transport, events)
+                    .begin(OggOpusUploadEncoder.CONTENT_TYPE, UploadCaptureKind.DICTATION, opus)!!
+            advanceTimeBy(20)
+            runCurrent()
+            upload.offer(ByteArray(40), 1_500)
+            advanceTimeBy(100)
+            upload.offer(ByteArray(2), 500)
+            runCurrent()
+            upload.close()
+            val event = events.single()
+            assertEquals(
+                MacUploadEvent(
+                    atMillis = 1_000L + currentTime,
+                    encoder = UploadCodec.OPUS,
+                    encoderReason = EncoderReason.OK,
+                    bytes = 42L,
+                    durationBucket = DurationBucket.FROM_1_TO_3_S,
+                    outcome = UploadOutcome.OK,
+                    setupMillis = 20L,
+                    writeMillis = 100L,
+                    responseMillis = 31L,
+                    waitMillis = 300L,
+                    chunks = 2,
+                ),
+                event,
+            )
+            assertFalse(Json.encodeToString(DiagnosticsEvent.serializer(), event).contains("hello"))
+        }
+
+    @Test
+    fun a503WritesOneRefusedEvent() =
+        runTest {
+            val events = mutableListOf<MacUploadEvent>()
+            val transport = FakeTransport(reply = UploadReply(503, "{}", responseLatencyMillis = 7))
+            val upload = uploader(transport, events).begin("x", UploadCaptureKind.DICTATION, opus)!!
+            runCurrent()
+            upload.offer(chunk(1), 400)
+            assertEquals(UploadResult.Refused503, upload.close())
+            upload.close()
+            val event = events.single()
+            assertEquals(UploadOutcome.REFUSED_503, event.outcome)
+            assertEquals(DurationBucket.UNDER_1_S, event.durationBucket)
+            assertEquals(7L, event.responseMillis)
+            assertEquals(1, event.chunks)
+        }
+
+    @Test
+    fun anEncoderFailureAbortsTheConnectionAndWritesOneEventWithUnreachedStagesNull() =
+        runTest {
+            val events = mutableListOf<MacUploadEvent>()
+            val transport = FakeTransport(finishDelayMs = 5_000)
+            val upload = uploader(transport, events).begin("x", UploadCaptureKind.DICTATION, opus)!!
             runCurrent()
             upload.offer(chunk(1), 100)
-            upload.close()
-            assertTrue(log.toString(), log.isNotEmpty())
-            assertTrue(log.toString(), log.none { "hello" in it || "world" in it })
-            assertTrue(log.toString(), log.any { "outcome=ok" in it && "chunks=1" in it })
+            runCurrent()
+            upload.failWith(UploadFailure.ENCODER_ERROR)
+            runCurrent()
+            upload.cancel()
+            assertEquals(UploadResult.Failed(UploadFailure.ENCODER_ERROR), upload.close())
+            assertTrue(transport.streams.single().aborted)
+            assertFalse(transport.streams.single().finished)
+            val event = events.single()
+            assertEquals(UploadOutcome.FAILED_ENCODER_ERROR, event.outcome)
+            assertNull(event.writeMillis)
+            assertNull(event.waitMillis)
+            assertNull(event.responseMillis)
+            assertEquals(1, event.chunks)
         }
+
+    @Test
+    fun aCancelledUploadWritesOneEventEvenBeforeTheStreamOpened() =
+        runTest {
+            val events = mutableListOf<MacUploadEvent>()
+            val upload =
+                uploader(FakeTransport(openDelayMs = 500), events)
+                    .begin("x", UploadCaptureKind.DICTATION, opus)!!
+            runCurrent()
+            upload.cancel()
+            runCurrent()
+            upload.cancel()
+            val event = events.single()
+            assertEquals(UploadOutcome.CANCELLED, event.outcome)
+            assertNull(event.setupMillis)
+            assertEquals(0, event.chunks)
+        }
+
+    @Test
+    fun everyUploadResultMapsToOneClosedOutcome() {
+        assertEquals(UploadOutcome.FAILED_QUEUE_OVERFLOW, UploadResult.Failed(UploadFailure.QUEUE_OVERFLOW).outcome)
+        assertEquals(UploadOutcome.FAILED_OPEN_TIMEOUT, UploadResult.Failed(UploadFailure.OPEN_TIMEOUT).outcome)
+        assertEquals(UploadOutcome.FAILED_HTTP_ERROR, UploadResult.Failed(UploadFailure.HTTP_ERROR).outcome)
+        assertEquals(UploadOutcome.EMPTY, UploadResult.Empty.outcome)
+    }
 
     @Test
     fun closeTwiceReturnsTheSameResult() =

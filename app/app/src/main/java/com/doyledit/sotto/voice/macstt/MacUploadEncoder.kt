@@ -16,6 +16,9 @@ interface MacUploadEncoder {
     /** The `Content-Type` of the body this encoder produces. */
     val contentType: String
 
+    /** The format and the reason the selector gave for it, for the upload's log event. */
+    val choice: EncoderChoice
+
     /**
      * Encode one frame.
      *
@@ -43,20 +46,43 @@ enum class UploadCodec(val label: String) {
     PCM16("pcm16"),
 }
 
+/** Why the selector chose the format it did. A closed set, so the log can carry it. */
+enum class EncoderReason {
+    /** Opus is on: the platform has an encoder and the self test passed. */
+    OK,
+
+    /** PCM16 was forced through the selector's `preferPcm16` hook (nothing in the app sets it). */
+    SETTING,
+
+    /** The platform lists no Opus encoder. */
+    NO_ENCODER,
+
+    /** The one second self test produced too few packets or threw. */
+    SELF_TEST_FAILED,
+
+    /** An encoder threw during a capture earlier in this process. */
+    ENCODER_FAILED,
+
+    /** The self test has not finished yet, so this capture does not wait for it. */
+    PROBING,
+}
+
 /**
- * The probe's answer, for the outcome log.
+ * The selector's answer, for the outcome log.
  *
  * Arguments:
  *     codec: The format the phone will upload.
- *     reason: A fixed word: `ok`, `setting`, `no_encoder` or `self_test_failed`. Never free text.
+ *     reason: Why that format.
  */
-class EncoderChoice(val codec: UploadCodec, val reason: String)
+class EncoderChoice(val codec: UploadCodec, val reason: EncoderReason)
 
 /**
  * The documented fallback: `audio/L16; rate=16000; channels=1` (RFC 3551), big-endian samples, so
  * the phone byte-swaps what it captured. Section 12.8 of the audio contract.
  */
-class Pcm16Encoder : MacUploadEncoder {
+class Pcm16Encoder(
+    override val choice: EncoderChoice = EncoderChoice(UploadCodec.PCM16, EncoderReason.NO_ENCODER),
+) : MacUploadEncoder {
     override val contentType: String = CONTENT_TYPE
 
     override fun encode(samples: FloatArray): List<ByteArray> {
@@ -111,10 +137,12 @@ interface OpusPacketEncoder {
  * Arguments:
  *     packets: The raw Opus encoder.
  *     serial: The Ogg stream serial.
+ *     choice: What the selector chose, for the log.
  */
 class OggOpusUploadEncoder(
     private val packets: OpusPacketEncoder,
     private val serial: Int,
+    override val choice: EncoderChoice = EncoderChoice(UploadCodec.OPUS, EncoderReason.OK),
 ) : MacUploadEncoder {
     override val contentType: String = CONTENT_TYPE
 
@@ -158,13 +186,16 @@ class OggOpusUploadEncoder(
 
 /**
  * Picks the upload format. Opus is used when the platform has an Opus encoder and a one second
- * self-test encode produces packets; otherwise, or when the setting asks for it, PCM16. The
- * Opus self-test runs once per process (it is blocking, so call [probe] off the main thread);
- * the setting is read on every call so a toggle applies to the next capture.
+ * self-test encode produces packets; otherwise, or when the setting asks for it, PCM16.
+ *
+ * The self test is blocking and runs once per process, from [probe], which the app calls off every
+ * capture thread when it builds the graph. [create] never blocks: while the probe has not finished
+ * it picks PCM16 with [EncoderReason.PROBING]. After [reportEncoderFailure] every later capture in
+ * this process uses PCM16. The setting is read on every call so a toggle applies to the next capture.
  *
  * Arguments:
  *     opus: Builds a raw Opus encoder, or null when the platform has none.
- *     preferPcm16: Whether the owner forced PCM16 in Settings.
+ *     preferPcm16: A hook that forces PCM16 when it returns true. No Settings switch sets it.
  *     serial: Supplies the Ogg serial for each stream.
  */
 class MacUploadEncoderSelector(
@@ -172,24 +203,46 @@ class MacUploadEncoderSelector(
     private val preferPcm16: () -> Boolean = { false },
     private val serial: () -> Int = { kotlin.random.Random.nextInt() },
 ) {
-    private var opusHealth: EncoderChoice? = null
+    @Volatile private var opusHealth: EncoderChoice? = null
 
-    /** The format the next capture will use, with the reason as a fixed word for the outcome log. */
-    @Synchronized
-    fun probe(): EncoderChoice {
-        if (preferPcm16()) return EncoderChoice(UploadCodec.PCM16, "setting")
-        return opusHealth ?: selfTest().also { opusHealth = it }
-    }
+    @Volatile private var encoderFailed = false
+    private val probeLock = Any()
 
-    /** A fresh encoder for one capture, in the format [probe] chose. */
-    fun create(): MacUploadEncoder =
-        when (probe().codec) {
-            UploadCodec.OPUS -> OggOpusUploadEncoder(checkNotNull(opus)(), serial())
-            UploadCodec.PCM16 -> Pcm16Encoder()
+    /** What the next capture would use right now. Never blocks and never runs the self test. */
+    fun choice(): EncoderChoice =
+        when {
+            preferPcm16() -> EncoderChoice(UploadCodec.PCM16, EncoderReason.SETTING)
+            encoderFailed -> EncoderChoice(UploadCodec.PCM16, EncoderReason.ENCODER_FAILED)
+            opus == null -> EncoderChoice(UploadCodec.PCM16, EncoderReason.NO_ENCODER)
+            else -> opusHealth ?: EncoderChoice(UploadCodec.PCM16, EncoderReason.PROBING)
         }
 
+    /**
+     * The format after the self test, which this runs on the first call. Blocking: call it off
+     * the main thread and off every capture thread.
+     */
+    fun probe(): EncoderChoice {
+        val now = choice()
+        if (now.reason != EncoderReason.PROBING) return now
+        return synchronized(probeLock) { opusHealth ?: selfTest().also { opusHealth = it } }
+    }
+
+    /** An encoder threw mid capture: every later capture in this process uploads PCM16. */
+    fun reportEncoderFailure() {
+        encoderFailed = true
+    }
+
+    /** A fresh encoder for one capture, in the format [choice] gives now. Never blocks. */
+    fun create(): MacUploadEncoder {
+        val picked = choice()
+        return when (picked.codec) {
+            UploadCodec.OPUS -> OggOpusUploadEncoder(checkNotNull(opus)(), serial(), picked)
+            UploadCodec.PCM16 -> Pcm16Encoder(picked)
+        }
+    }
+
     private fun selfTest(): EncoderChoice {
-        val factory = opus ?: return EncoderChoice(UploadCodec.PCM16, "no_encoder")
+        val factory = opus ?: return EncoderChoice(UploadCodec.PCM16, EncoderReason.NO_ENCODER)
         val passed =
             runCatching {
                 val encoder = OggOpusUploadEncoder(factory(), serial())
@@ -202,9 +255,9 @@ class MacUploadEncoderSelector(
                 }
             }.getOrDefault(false)
         return if (passed) {
-            EncoderChoice(UploadCodec.OPUS, "ok")
+            EncoderChoice(UploadCodec.OPUS, EncoderReason.OK)
         } else {
-            EncoderChoice(UploadCodec.PCM16, "self_test_failed")
+            EncoderChoice(UploadCodec.PCM16, EncoderReason.SELF_TEST_FAILED)
         }
     }
 

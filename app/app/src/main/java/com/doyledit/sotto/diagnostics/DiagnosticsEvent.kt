@@ -3,7 +3,10 @@
 
 package com.doyledit.sotto.diagnostics
 
+import com.doyledit.sotto.voice.macstt.EncoderReason
 import com.doyledit.sotto.voice.macstt.MacSttOutcome
+import com.doyledit.sotto.voice.macstt.UploadCodec
+import com.doyledit.sotto.voice.macstt.UploadOutcome
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -148,4 +151,52 @@ enum class FastPathFaultStage { MATCHER, MATCH, CONTACTS, REPLIES }
 data class FastPathFaultEvent(
     override val atMillis: Long,
     val stage: FastPathFaultStage,
+) : DiagnosticsEvent
+
+/** How long the uploaded speech was, in four buckets. Never the exact length. */
+enum class DurationBucket {
+    UNDER_1_S,
+    FROM_1_TO_3_S,
+    FROM_3_TO_10_S,
+    OVER_10_S,
+    ;
+
+    companion object {
+        /** The bucket for [millis] of audio. */
+        fun of(millis: Long): DurationBucket =
+            when {
+                millis < ONE_S -> UNDER_1_S
+                millis < THREE_S -> FROM_1_TO_3_S
+                millis < TEN_S -> FROM_3_TO_10_S
+                else -> OVER_10_S
+            }
+
+        private const val ONE_S = 1_000L
+        private const val THREE_S = 3_000L
+        private const val TEN_S = 10_000L
+    }
+}
+
+/**
+ * One upload of speech to the Mac, written when the upload settles. Numbers and enums only: no
+ * audio, no transcript, no address. A stage the upload never reached is null, not zero.
+ *
+ * [setupMillis] is dial and open. [writeMillis] runs from the first write to the end of the body.
+ * [responseMillis] is the Mac's own response latency. [waitMillis] runs from the end of the body to
+ * the answer.
+ */
+@Serializable
+@SerialName("mac_upload")
+data class MacUploadEvent(
+    override val atMillis: Long,
+    val encoder: UploadCodec,
+    val encoderReason: EncoderReason,
+    val bytes: Long,
+    val durationBucket: DurationBucket,
+    val outcome: UploadOutcome,
+    val setupMillis: Long?,
+    val writeMillis: Long?,
+    val responseMillis: Long?,
+    val waitMillis: Long?,
+    val chunks: Int,
 ) : DiagnosticsEvent

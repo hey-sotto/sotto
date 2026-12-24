@@ -435,7 +435,7 @@ private const val PUNCT_DIR = "punct-en"
 private const val CASE_DIR = "case-en"
 
 // 100 ms frames at 16 kHz: small enough for responsive partials and a smooth level.
-private const val READ_CHUNK = 1_600
+internal const val READ_CHUNK = 1_600
 private const val CHUNK_MS = 100
 private const val BUFFERS = 4
 private const val PCM16_FULL_SCALE = 32_768f

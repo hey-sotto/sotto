@@ -142,4 +142,28 @@ class MacDictationFlowTest {
             assertEquals(MacSttOutcome.FAILED, resolution.report!!.outcome)
             assertEquals("Text Tom.", resolution.finalText)
         }
+
+    @Test
+    fun theEncoderFailingOnTheMacSideLeavesThePhoneTextInPlace() =
+        runTest {
+            val transport = ScriptedTransport()
+            val failures = mutableListOf<Unit>()
+            val transcriber =
+                UploadingMacTranscriber(
+                    policy = FakePolicy(true),
+                    link = MacLinkStatus(FakeHealthProbe(LinkHealth(20, true))) { currentTime },
+                    uploader = MacAudioUploader(transport, this, { currentTime }),
+                    newEncoder = { CountingEncoder(failAtFrame = 4) },
+                    scope = this,
+                    clock = { currentTime },
+                    onEncoderFailure = { failures += Unit },
+                )
+            val flow = MacDictationFlow(transcriber, contactBias = true)
+            val resolution = flow.speakAndResolve()
+            assertEquals(MacSttOutcome.FAILED, resolution.report!!.outcome)
+            assertEquals("Text Tom.", resolution.finalText)
+            assertEquals("TEXT TOM", resolution.rawFull)
+            assertEquals(1, failures.size)
+            assertTrue(transport.streams.single().aborted)
+        }
 }

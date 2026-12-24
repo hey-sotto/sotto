@@ -255,7 +255,7 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
   (`FileDiagnosticsLog`), JSON lines in `diagnostics.jsonl`, batched off the caller's thread (5 s or 50 events, and on
   activity stop). It never leaves the phone (no network, header, sync record or notification text). On by default; the
   switch pauses and does not clear.
-- **The schema is closed.** Events hold numbers, booleans and enums only. A String property fails
+- **The schema is closed.** Events hold numbers, booleans and enums only (`MacUploadEvent`: one per Mac upload). A String property fails
   `DiagnosticsSchemaTest`; never add one, and map failures to `LinkFailure`, never to a message. No transcripts, contact
   data, chat, turn or project ids, or the Mac's address.
 - Link events: one `LinkEventCollapser` per plane (PROBE in `ProbingLinkStatusSource`, CONTROL in `ToolLoopController`,

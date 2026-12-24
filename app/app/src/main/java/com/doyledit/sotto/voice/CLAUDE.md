@@ -217,32 +217,32 @@ answered "Okay." by the Mac with no model call (orchestrator guide).
 
 ## Mac upload (`voice/macstt/`, audio.md section 12)
 
-Wired into `OnDeviceDictation` through `MacTranscriber` (`MacStt` builds the graph for `VoiceEngines`);
-all behind small interfaces so JVM tests fake it. Raw speech leaves the phone here, so it stays in memory: no file, no cache, no
-temp file, no platform log (`MacUploadNoDiskGuardTest` scans the package; only `UploadLog` writes,
-and only counts, durations and outcome names).
+Wired into `OnDeviceDictation` through `MacTranscriber` (`MacStt` builds the graph for `VoiceEngines`), all behind
+small interfaces. Raw speech leaves the phone here, so it stays in memory: no file, cache, temp file or platform log (`MacUploadNoDiskGuardTest` scans the package; only `UploadLog` writes,
+one content-free `MacUploadEvent` per upload, off the audio thread).
 
-- `OggOpusWriter` frames raw Opus packets as Ogg pages (`OpusHead`, `OpusTags`, then 5 packets or
-  about 100 ms per page, flushed as produced, EOS on close). Android has no stream Ogg muxer
-  (`MediaMuxer` needs a file), so this is ours. Granules count 48 kHz samples read from each TOC byte.
-- `MacUploadEncoderSelector.probe()` picks Opus only if a platform `audio/opus` encoder exists and a 1 s
-  self-test makes 25 or more packets, else PCM16 (`audio/L16`, big-endian, byte-swapped here). Settings
-  can force PCM16. It blocks: call it off the main thread. **Whether GrapheneOS ships the Opus
-  encoder is unverified**, and `MediaFormat` has no DTX key, so DTX is not requested (the Mac falls
-  back to its RMS rule). `MediaCodecOpusEncoder` has a device test in `androidTest/`.
-- `MacAudioUploader.begin(contentType, kind)` returns null for a `CONFIRMATION` capture (spoken yes/no
-  never uploads; the wiring passes the real kind) and for 30 s after a `503`, else a `MacAudioUpload`. The stream must
-  open within 1 s of `begin` (`OPEN_TIMEOUT`), chunks queue in memory up to 5 s of audio, and one
-  chunk over abandons the upload (`QUEUE_OVERFLOW`, never drop-oldest: a hole decodes to wrong text).
-  A link error is `Failed` with no retry. `offer` never blocks; the worker runs on the scope given.
-- `close()` returns `Ok`, `Empty`, `Failed`, `Refused503` or `Cancelled`. Cancelling the coroutine
-  that awaits `close()` (the caller's response timeout) cancels the upload, so a late answer is
-  discarded. `cancel()` drops the connection with no terminal chunk and no wait. `lastSetupMillis` and `responseLatencyMillis` are never an RTT.
+- `OggOpusWriter` frames raw Opus packets as Ogg pages (`OpusHead`, `OpusTags`, then 5 packets or about 100 ms per
+  page, EOS on close; `MediaMuxer` needs a file). Granules count 48 kHz samples read from each TOC byte.
+- Opus is on: `MacStt.build` passes `MediaCodecOpusEncoder` when `isAvailable()` and warms `probe()` once on the IO
+  scope (1 s self-test, 25+ packets). `create()` never blocks (PCM16, reason `probing`, until then). PCM16 is `audio/L16`,
+  big-endian, byte-swapped here. No Settings switch forces PCM16 (`preferPcm16` is unwired by design). **Whether GrapheneOS ships the Opus
+  encoder is unverified**; no DTX key, so the Mac uses its RMS rule.
+- `ActiveCapture.offer` only copies the frame into a queue (5 s cap, else `QUEUE_OVERFLOW`); one worker per
+  capture encodes and uploads, so the audio thread never blocks. An encoder exception fails that upload
+  (`ENCODER_ERROR`, stream aborted, outcome FAILED, the phone's text wins) and `reportEncoderFailure()` makes later
+  captures PCM16 (`encoder_failed`): the request head is already sent. Device tests: `MacOpusUploadInstrumentedTest`.
+- `MacAudioUploader.begin(contentType, kind, encoding)` returns null for a `CONFIRMATION` capture (spoken yes/no never
+  uploads) and for 30 s after a `503`, else a `MacAudioUpload`. The stream must open within 1 s (`OPEN_TIMEOUT`),
+  chunks queue up to 5 s of audio, and one over abandons the upload (`QUEUE_OVERFLOW`, never drop-oldest: a hole decodes
+  to wrong text). A link error is `Failed`, no retry. `offer` never blocks.
+- `close()` returns `Ok`, `Empty`, `Failed`, `Refused503` or `Cancelled`. Cancelling the coroutine that awaits it (the
+  response timeout) cancels the upload, so a late answer is discarded. `cancel()` drops the connection, no terminal
+  chunk, no wait. `lastSetupMillis` and `responseLatencyMillis` are never an RTT.
 - **Dictation wiring.** `MacDictationFlow` (pure, JVM-tested) is made per capture in `captureLoop`;
-  `produceFrames` feeds it mic frames and closes the body when the mic loop ends; `decodeLoop` calls
-  `resolve`. `contactBias == false` is the CONFIRMATION kind: no upload. `begin` gates: confirmation,
-  policy, `MacLinkStatus.gate()`, uploader refusal (each a `skipped_*` or `refused`). Expiry of `MacTimeout.millis` cancels the upload
-  (`timeout`, no retry, late reply dropped). Cancel publishes nothing; every handle is closed in `captureLoop`.
+  `produceFrames` feeds it mic frames and closes the body when the mic loop ends; `decodeLoop` calls `resolve`.
+  `contactBias == false` is the CONFIRMATION kind: no upload. `begin` gates: confirmation, policy, `MacLinkStatus.gate()`,
+  uploader refusal (each `skipped_*` or `refused`). `MacTimeout.millis` expiry cancels the upload (`timeout`, no retry,
+  late reply dropped). Cancel publishes nothing; every handle is closed in `captureLoop`.
 - **RTT and availability**: `SidecarReadyProbe` times `GET /health` (the cheap route, so Mac health work is not in the RTT; it still
   includes the local sidecar handshake) and reads `stt_available` from `GET /health/ready`; `MacLinkStatus` caches it, `MacLinkRefresher` refreshes it at once and every 30 s while an activity is started and the
   policy is on, never in capture start. No sample or one over 60 s old uses 2 x 25 ms; over 150 ms skips.
