@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.36] - 2026-12-24
+
+### Changed
+
+- fix: ask for the call permission at the point of use and resolve the contact first (#123) (@doyled-it)
+
 ## [0.46.35] - 2026-12-24
 
 ### Changed
