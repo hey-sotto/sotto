@@ -168,6 +168,11 @@ public struct ProcessServiceRunner: ServiceRunner {
     /// code, so the folder's data files would fail the outer app signature.
     public static let bundledOrchestratorDirectory = "Contents/Resources/sotto-orchestrator"
 
+    /// The `Contents` subdirectory holding the recognizer's PyInstaller onedir build
+    /// (`sotto-recognizer` beside its `_internal` libraries), under Resources for the same
+    /// codesign reason as the orchestrator folder.
+    public static let bundledRecognizerDirectory = "Contents/Resources/sotto-recognizer"
+
     /// Where the official Ollama.app keeps its `ollama` binary. It is searched so a Mac that
     /// installed the app and declined its "install command line" prompt still has an engine.
     public static let ollamaAppDirectory = URL(fileURLWithPath: "/Applications/Ollama.app/Contents/Resources")
@@ -180,7 +185,7 @@ public struct ProcessServiceRunner: ServiceRunner {
     /// The trusted resolution directories for an app bundle, in priority order.
     ///
     /// The orchestrator's folder build comes first, so a stray copy elsewhere cannot
-    /// shadow it. `Contents/MacOS` (the sidecar) and `Contents/Resources` follow, then the
+    /// shadow it, then the recognizer's folder build. `Contents/MacOS` (the sidecar) and `Contents/Resources` follow, then the
     /// standard system and package-manager locations that host Ollama.
     ///
     /// - Parameters:
@@ -190,6 +195,7 @@ public struct ProcessServiceRunner: ServiceRunner {
     public static func trustedDirectories(forBundleAt bundleURL: URL, resourceURL: URL? = nil) -> [URL] {
         var directories: [URL] = [
             bundleURL.appendingPathComponent(bundledOrchestratorDirectory),
+            bundleURL.appendingPathComponent(bundledRecognizerDirectory),
             bundleURL.appendingPathComponent("Contents/MacOS"),
             resourceURL ?? bundleURL.appendingPathComponent("Contents/Resources"),
         ]

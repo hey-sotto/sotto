@@ -37,7 +37,7 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
             bundle.appendingPathComponent("Contents/Resources/sotto-orchestrator").path
         )
         XCTAssertEqual(
-            directories.dropFirst().first?.path,
+            directories.dropFirst(2).first?.path,
             bundle.appendingPathComponent("Contents/MacOS").path,
             "the sidecar still resolves from Contents/MacOS"
         )
@@ -54,6 +54,36 @@ final class BundledOrchestratorResolutionTests: XCTestCase {
             trustedDirectories: ProcessServiceRunner.trustedDirectories(forBundleAt: bundle)
         )
         XCTAssertEqual(locator.locate("sotto-orchestrator")?.path, helper.path)
+    }
+
+    func testTheBundledRecognizerFolderResolvesToItsExecutable() throws {
+        let bundle = root.appendingPathComponent("sotto.app")
+        let folder = bundle.appendingPathComponent("Contents/Resources/sotto-recognizer")
+        let binary = try makeExecutable("sotto-recognizer", in: folder)
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("_internal"), withIntermediateDirectories: true
+        )
+        let resolved = try ProcessServiceRunner.resolveExecutable(
+            "sotto-recognizer",
+            trustedDirectories: ProcessServiceRunner.trustedDirectories(forBundleAt: bundle)
+        )
+        XCTAssertEqual(resolved.path, binary.path)
+    }
+
+    func testEveryBundledOnedirServiceHasItsFolderTrusted() {
+        let bundle = root.appendingPathComponent("sotto.app")
+        let trusted = ProcessServiceRunner.trustedDirectories(forBundleAt: bundle).map(\.path)
+        for name in ["sotto-orchestrator", "sotto-recognizer"] {
+            XCTAssertTrue(
+                ServiceSpec.defaults(configuration: ServiceConfiguration(), macTranscription: true)
+                    .contains { $0.executable == name },
+                "\(name) is a managed service"
+            )
+            XCTAssertTrue(
+                trusted.contains(bundle.appendingPathComponent("Contents/Resources/\(name)").path),
+                "\(name) onedir folder is not trusted"
+            )
+        }
     }
 
     func testTheSidecarStillResolvesFromContentsMacOS() throws {
