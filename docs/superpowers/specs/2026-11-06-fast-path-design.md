@@ -89,7 +89,8 @@ model's guess, and the zipformer writes numbers as words, which the grammar expe
    still works (the prefix is stripped first) but nothing else containing "will" does.
 
    Only short names count. Each name or nickname is read on its own: one of more than two words ("Happy Time
-   Dental", "The Home Depot") contributes no words, so a business never vetoes "what time is it". A name of one or
+   Dental", "The Home Depot", or a full or titled personal name) contributes no words, so such a name never vetoes
+   "what time is it". A two-word business name still can. A name of one or
    two words contributes its words minus a short list of template function words (the, a, my, for, on, it, ...)
    that no one is named. Slot and command words (minutes, five, skip, torch, time) still decline when they come
    from such a name. The rule is `screen.contact` in `docs/specs/fast-path.json`, and a contact decline is

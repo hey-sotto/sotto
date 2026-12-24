@@ -175,7 +175,7 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
   words contributes nothing, else its words minus `ignore_words`. That veto logs `FastPathStep.CONTACT` (intent only). Execution is `ToolLoop.localRunner` (`LocalToolRunner` over `GuardedToolExecution`, the
   handler's own precheck and execute guard, through `AlertingToolExecutor`). Once attempted, a failure is answered from the failure template, never retried on the Mac. The reply carries only the local `served` item
   (header "Answered on the phone"; still not `servedOnDevice`); a media success is `ChatMessage.silent` plus `VoiceEarcon.playDone`, and the loop never speaks a silent reply.
-- `FastPathEvent` logs intent, outcome, step name and duration only, never a word or a name. A fault (matcher, match, contact read, replies; touched in `plan`) is
+- `FastPathEvent` logs intent, outcome, step name and duration only, never a word or a name. A fault (matcher, match, contact read, replies; touched in `plan` before the turn commits) is
   never silent: `FastPathFaultEvent(stage)` plus one class-name `Log.w`; the turn goes to the Mac.
 - Phone-handled exchanges reach their Mac chat through the outbox (`outbox/`): read `outbox/CLAUDE.md` first.
 

@@ -138,7 +138,7 @@ class FastPathCoordinator(
                 // A null inside the list is the contact book vetoing a request that matched without it;
                 // a null outside is a fault, already recorded.
                 val second =
-                    guarded(FastPathFaultStage.CONTACTS) { listOf(built.match(raw, contacts, now)) } ?: return null
+                    guarded(FastPathFaultStage.MATCH) { listOf(built.match(raw, contacts, now)) } ?: return null
                 second.single() ?: run {
                     // Name the intent and the step only; never the word or the contact.
                     if (record) record(intentOf(first), FastPathOutcome.DECLINED, FastPathStep.CONTACT, monotonic())
