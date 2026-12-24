@@ -425,7 +425,7 @@ shifts where the prompt departs). The report is stored (`peer_caps`) and read ba
 startup and unlock, so a restarted Mac warms the block the phone's first turn renders
 instead of departing from it at the permission section. The runner also drops its whole
 snapshot set while idle on a memory shortfall, which no `OLLAMA_*` setting prevents on
-0.40.21, so keep-warm re-sends the anchor once it is `SOTTO_KEEPWARM_INTERVAL_S` old; when
+the pinned engine, so keep-warm re-sends the anchor once it is `SOTTO_KEEPWARM_INTERVAL_S` old; when
 an anchor takes over 5 s (the cache had been dropped) the next wait doubles, up to 8 times
 the interval, one content-free info line per decision, and a fast anchor resets it.
 
