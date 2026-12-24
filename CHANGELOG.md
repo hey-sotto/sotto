@@ -12,6 +12,13 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.34] - 2026-12-24
+
+### Changed
+
+- fix(mac-app): find the bundled recognizer executable (#121) (@doyled-it)
+- fix(app): let TalkBack speak the Mac transcription switch state once (#120) (@doyled-it)
+
 ## [0.46.33] - 2026-12-22
 
 ### Changed
