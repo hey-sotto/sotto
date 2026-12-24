@@ -86,6 +86,11 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.Sotto.Translucent" />
+        <activity
+            android:name=".assist.CallPermissionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Sotto.Translucent" />
 
         <!-- Keeps the tool-control stream to the Mac attached while backgrounded so
              phone-side tool.invoke frames are answered (docs/specs/tools.md section 3). -->

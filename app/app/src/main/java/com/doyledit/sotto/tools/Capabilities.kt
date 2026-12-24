@@ -75,10 +75,13 @@ object Capability {
  * Arguments:
  *     granted: The capability keys currently held (a subset of [Capability]).
  *     shizuku: Whether the Shizuku bridge is authorized (gates the Shizuku-backed tools).
+ *     requestable: Capability keys not granted whose permission the phone can ask the owner for
+ *         at the point of use (`phone_call`). Never `sms`, which only the assistant role grants.
  */
 data class CapabilitySnapshot(
     val granted: Set<String>,
     val shizuku: Boolean,
+    val requestable: Set<String> = emptySet(),
 ) {
     /**
      * Whether a phone-side tool's capability is available in this snapshot: its mapped
@@ -90,6 +93,15 @@ data class CapabilitySnapshot(
         val key = Capability.forTool(tool)
         val hasKey = key != null && key in granted
         return hasKey && (tool !in ElevatedActionGate.SHIZUKU_BACKED_TOOLS || shizuku)
+    }
+
+    /**
+     * Whether the capability gate lets a call to [tool] through: it is [available], or its
+     * capability is [requestable] so the executor can ask the owner once it has resolved the call.
+     */
+    fun callableOrRequestable(tool: String): Boolean {
+        val key = Capability.forTool(tool)
+        return available(tool) || (key != null && key in requestable)
     }
 
     /**
@@ -110,6 +122,7 @@ data class CapabilitySnapshot(
             ts = ts,
             granted = granted.sorted(),
             shizuku = shizuku,
+            requestable = requestable.sorted(),
         )
 }
 

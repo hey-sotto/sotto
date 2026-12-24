@@ -13,8 +13,8 @@ import org.junit.Before
 import org.junit.Test
 
 /** The conversation screen's contacts prompt: when it asks, what it says, and when it clears. */
-class ContactsAccessPromptStateTest {
-    private class FakeDevice : ContactsAccessDevice {
+class PermissionPromptStateTest {
+    private class FakeDevice : PermissionDevice {
         var held = false
         var dialogLeft = false
         var allowed = 0
@@ -37,7 +37,7 @@ class ContactsAccessPromptStateTest {
     private var launches = 0
     private val store = BlockedGrantStore(FakePreferenceBackend())
     private val state =
-        ContactsAccessPromptState(device, store).also {
+        PermissionPromptState(device, store).also {
             it.launch = { launches++ }
         }
 

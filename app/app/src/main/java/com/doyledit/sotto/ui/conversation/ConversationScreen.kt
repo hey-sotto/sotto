@@ -131,7 +131,8 @@ fun ConversationScreen(
     val enterVoiceMode = rememberMicPermissionGate(session.start)
     WakeWordHandoff(session.dictation, voiceModeActive = !session.active, onWake = enterVoiceMode)
     AssistHandoff(voiceModeActive = !session.active, onVoiceAssist = enterVoiceMode)
-    val contactsPrompt = rememberContactsAccessPrompt()
+    val contactsPrompt = rememberPermissionPrompt(PermissionKind.CONTACTS)
+    val callPrompt = rememberPermissionPrompt(PermissionKind.CALL)
     val zoom = rememberChatTextZoom()
     CompositionLocalProvider(LocalChatTextScale provides zoom.scale) {
         Box(modifier = modifier.fillMaxSize()) {
@@ -154,7 +155,10 @@ fun ConversationScreen(
                         onEnterVoiceMode = enterVoiceMode,
                         showConfirmationCard = session.active,
                         showActionError = !drawer.showing,
-                        banner = { ContactsAccessBanner(contactsPrompt) },
+                        banner = {
+                            PermissionBanner(contactsPrompt)
+                            PermissionBanner(callPrompt)
+                        },
                         // Pad by the scaffold insets, mark them consumed, then imePadding adds only
                         // the keyboard above them, so the composer sits flush above the keyboard
                         // without double-counting the navigation bar.

@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -147,6 +148,25 @@ class ControlMessageConformanceTest {
         assertTrue(resultJson.containsKey("error"))
         assertTrue(resultJson["output"] is JsonNull)
         assertTrue(resultJson["error"] is JsonNull)
+    }
+
+    @Test
+    fun capsReportCarriesRequestableOnTheWireAndReadsWithoutIt() {
+        val frame =
+            ControlMessage.CapsReport(
+                id = "m",
+                ts = 1.0,
+                granted = listOf("alarms"),
+                shizuku = false,
+                requestable = listOf("phone_call"),
+            )
+        val wire = json.parseToJsonElement(ControlCodec.encode(frame).decodeToString()).jsonObject
+
+        assertEquals(listOf("phone_call"), wire.getValue("requestable").jsonArray.map { it.jsonPrimitive.content })
+
+        val old = """{"type":"caps.report","v":1,"id":"m","ts":1.0,"granted":["alarms"],"shizuku":false}"""
+        val decoded = ControlCodec.decode(old.toByteArray()) as ControlMessage.CapsReport
+        assertEquals(emptyList<String>(), decoded.requestable)
     }
 
     @Test

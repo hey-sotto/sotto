@@ -34,7 +34,7 @@ fun interface CallPlacer {
  * The on-device executor for `place_call` (docs/specs/tools.md section 6). It maps the `{to}`
  * argument onto [CallPlacer] and reports [ToolOutcome.Ok] once the call is started,
  * [ToolOutcome.Failed] on a malformed argument or a placement error, and
- * [ToolOutcome.Unavailable] when the `CALL_PHONE` runtime permission is not granted.
+ * [ToolOutcome.Unavailable] when the `CALL_PHONE` runtime permission is not granted at execution.
  *
  * `place_call` is high-risk, so [ToolInvocationHandler] routes it through per-use confirmation
  * before it reaches this executor; the permission check here is defense in depth behind the
@@ -50,25 +50,30 @@ fun interface CallPlacer {
  *         name is refused; a number never needs it.
  *     history: Counts each call that was actually placed to a contact, which ranks the names
  *         the speech recognizer is biased toward (issue #450). The default counts nothing.
+ *     onCallPermissionNeeded: Called when a call is ready but `CALL_PHONE` is off, so the app can
+ *         ask the owner (see [CallPermissionRequests]). It carries no data.
  */
 class PlaceCallToolExecutor(
     private val permissions: RuntimePermissionState,
     private val caller: CallPlacer,
     contacts: ContactResolver = ContactResolver { emptyList() },
     private val history: ContactHistory = ContactHistory.NONE,
+    private val onCallPermissionNeeded: () -> Unit = CallPermissionRequests::raise,
 ) : DeviceToolExecutor {
     private val recipients = RecipientResolver(contacts, permissions)
 
     override suspend fun prepare(
         tool: String,
         arguments: JsonElement,
-    ): ToolPreparation =
-        // A grant revoked since the last caps.report is refused here, before any card is shown.
-        if (permissions.isGranted(CALL_PHONE_PERMISSION)) {
-            recipients.prepare(arguments)
-        } else {
-            ToolPreparation.Unavailable("permission_missing")
-        }
+    ): ToolPreparation {
+        // Resolve first: an ambiguous or unknown name is put back to the model as a question, which
+        // needs no permission. The grant is asked for only once the call could really be placed.
+        val prepared = recipients.prepare(arguments)
+        if (prepared !is ToolPreparation.Ready || permissions.isGranted(CALL_PHONE_PERMISSION)) return prepared
+        onCallPermissionNeeded()
+        // status error, not unavailable: the tool is not off, the owner is being asked. No name or number.
+        return ToolPreparation.Rejected(ToolOutcome.Failed("permission_missing", PERMISSION_PROMPTED_MESSAGE))
+    }
 
     override suspend fun execute(
         tool: String,
@@ -101,6 +106,10 @@ class PlaceCallToolExecutor(
     companion object {
         /** The runtime permission `place_call` is backed by (docs/specs/tools.md section 6). */
         const val CALL_PHONE_PERMISSION: String = Manifest.permission.CALL_PHONE
+
+        /** What the model relays when the call is ready but the permission is off. Names no one. */
+        const val PERMISSION_PROMPTED_MESSAGE: String =
+            "sotto needs permission to place calls. A prompt is on the phone; allow it, then ask again."
 
         /**
          * Build the production executor from a [context], wiring the real permission check and an

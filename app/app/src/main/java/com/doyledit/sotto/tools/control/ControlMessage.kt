@@ -130,6 +130,8 @@ sealed interface ControlMessage {
         override val ts: Double,
         val granted: List<String>,
         val shizuku: Boolean,
+        // Optional on the wire: a Mac that predates it never sees it, a frame without it reads empty.
+        val requestable: List<String> = emptyList(),
     ) : ControlMessage
 }
 
