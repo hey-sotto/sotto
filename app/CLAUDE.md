@@ -145,10 +145,10 @@ Voice, wake word, overlay, spoken confirmation and the Mac upload client (`voice
 - DataStore must stay at 1.3.0 or newer (older ones froze `ToolPolicyStore.toggles`;
   `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot` pins it). Erase records an off for
   every toggle and cached tool until it syncs to the next paired Mac.
-- **`place_call` is requestable.** `caps.report` carries optional `requestable` (`phone_call` while `CALL_PHONE` is
-  off; never `sms`; `granted` stays truthful) and `precheck` lets it through. `PlaceCallToolExecutor.prepare` resolves
-  the contact first (rejects return as is), then with `CALL_PHONE` off raises `CallPermissionRequests` and rejects
-  `permission_missing` (status `error`, fixed data-free message); `execute` re-checks. Row note: `missingAccessCapabilities`.
+- **`place_call` is requestable.** `caps.report` carries optional `requestable` (`phone_call` while `CALL_PHONE` is off; never
+  `sms`) and `precheck` lets it through. `PlaceCallToolExecutor.prepare` resolves the contact first (rejects return as is, a
+  missing `to` stays `bad_arguments`), then with `CALL_PHONE` off raises `CallPermissionRequests` and rejects
+  `permission_missing` (status `error`, data-free). Tools row: `accessTarget`.
 - Open gaps: `app_control` and `set_location_mode` (Shizuku) have no executor and the probe still reports
   them granted, so an enabled one fails only at dispatch (`unavailable`). The Mac's compose-time caps gate has no live caller.
 - **No phone number reaches the Mac from the phone.** A resolved number lives only in the arguments the phone executes, the confirmation, and the card.

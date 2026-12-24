@@ -70,9 +70,17 @@ class PlaceCallToolExecutor(
         // needs no permission. The grant is asked for only once the call could really be placed.
         val prepared = recipients.prepare(arguments)
         if (prepared !is ToolPreparation.Ready || permissions.isGranted(CALL_PHONE_PERMISSION)) return prepared
-        onCallPermissionNeeded()
-        // status error, not unavailable: the tool is not off, the owner is being asked. No name or number.
-        return ToolPreparation.Rejected(ToolOutcome.Failed("permission_missing", PERMISSION_PROMPTED_MESSAGE))
+        // No usable `to`: the call is malformed, so say so instead of asking the owner for a grant.
+        // Otherwise status error, not unavailable: the tool is not off, the owner is being asked.
+        // Neither result carries a name or number.
+        val failure =
+            if (prepared.recipient == null) {
+                ToolOutcome.Failed("bad_arguments", "missing 'to'")
+            } else {
+                onCallPermissionNeeded()
+                ToolOutcome.Failed("permission_missing", PERMISSION_PROMPTED_MESSAGE)
+            }
+        return ToolPreparation.Rejected(failure)
     }
 
     override suspend fun execute(

@@ -90,6 +90,9 @@ internal class PermissionPromptState(
     internal var launch: () -> Unit = {}
     private var asking = false
 
+    // The grant as of the last look, so a flip made outside the dialog (in settings) is seen once.
+    private var lastGranted = device.granted()
+
     /** Whether the system dialog was launched and is not yet answered. */
     internal val isAsking: Boolean get() = asking
 
@@ -101,11 +104,13 @@ internal class PermissionPromptState(
 
     /** Re-read the grant when the screen comes back, so a grant made in settings clears the banner. */
     fun onResume() {
-        if (granted()) {
+        val nowGranted = granted()
+        if (nowGranted) {
             // A grant made in settings moves no signal of its own: tell the tool loop it landed.
-            if (blocked != null) device.onAllowed()
+            if (!lastGranted) device.onAllowed()
             blocked = null
         }
+        lastGranted = nowGranted
         if (kind.requests.takePending()) onNeeded()
     }
 
@@ -127,6 +132,7 @@ internal class PermissionPromptState(
         // A request raised while the dialog was up was answered by it.
         kind.requests.takePending()
         if (allowed) {
+            lastGranted = true
             blocked = null
             store.save(store.load() - kind.capability)
             device.onAllowed()

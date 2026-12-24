@@ -195,6 +195,19 @@ class PlaceCallToolExecutorTest {
         }
 
     @Test
+    fun withoutCallPhoneACallWithNoUsableToKeepsItsBadArgumentsAndAsksForNothing() =
+        runBlocking {
+            val executor = executor(granted = false)
+
+            for (args in listOf(buildJsonObject { }, buildJsonObject { put("to", JsonNull) })) {
+                val rejected = executor.prepare("place_call", args) as ToolPreparation.Rejected
+
+                assertEquals("bad_arguments", rejected.failure.code)
+            }
+            assertEquals(0, permissionRequests)
+        }
+
+    @Test
     fun withoutCallPhoneANumberRaisesTheRequestToo() =
         runBlocking {
             val rejected =

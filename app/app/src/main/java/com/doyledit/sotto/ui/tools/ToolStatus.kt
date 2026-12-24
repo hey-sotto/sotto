@@ -61,11 +61,29 @@ fun companionAccessNote(
     granted: Set<String>,
     blocked: Set<String> = emptySet(),
 ): String? {
-    val missing = missingAccessCapabilities(tool, granted)
-    val first = missing.firstOrNull() ?: return null
-    val label = OWN_PERMISSION_NOTES[first] ?: "Contacts access"
+    val target = accessTarget(tool, granted, blocked) ?: return null
+    val label = OWN_PERMISSION_NOTES[target.capability] ?: "Contacts access"
     // The system will not show its dialog again, so a tap has to go to the settings page.
-    return if (missing.any { it in blocked }) "$label off, open settings to allow" else "$label off, tap to allow"
+    return if (target.blocked) "$label off, open settings to allow" else "$label off, tap to allow"
+}
+
+/** The capability a row's note names and whether its own dialog is spent, so only settings can grant it. */
+internal data class AccessTarget(val capability: String, val blocked: Boolean)
+
+/**
+ * The grant a row should offer: the first missing one the system will still ask for, so an askable
+ * `CALL_PHONE` is never hidden behind an exhausted contacts dialog. Only when every missing grant is
+ * blocked does it name the first of them and send the owner to settings. Null when nothing is missing.
+ */
+internal fun accessTarget(
+    tool: CatalogTool,
+    granted: Set<String>,
+    blocked: Set<String>,
+): AccessTarget? {
+    val missing = missingAccessCapabilities(tool, granted)
+    val askable = missing.firstOrNull { it !in blocked }
+    val named = askable ?: missing.firstOrNull() ?: return null
+    return AccessTarget(named, blocked = askable == null)
 }
 
 private val OWN_PERMISSION_NOTES = mapOf(Capability.PHONE_CALL to "Call permission")

@@ -108,4 +108,60 @@ class CallPermissionPromptStateTest {
         assertNull(state.blocked)
         assertEquals("the Mac must hear phone_call is granted", 1, device.allowed)
     }
+
+    @Test
+    fun aGrantMadeInSettingsWithNoBannerShowingIsReReported() {
+        device.held = true
+        state.onResume()
+
+        assertEquals(1, device.allowed)
+    }
+
+    @Test
+    fun nothingPokesWhenTheGrantDidNotChange() {
+        state.onResume()
+        state.onResume()
+        assertEquals(0, device.allowed)
+
+        device.held = true
+        state.onResume()
+        state.onResume()
+        assertEquals("only the flip is reported", 1, device.allowed)
+    }
+
+    @Test
+    fun aGrantHeldFromTheStartIsNotReReported() {
+        device.held = true
+        val fresh = PermissionPromptState(device, store, PermissionKind.CALL)
+
+        fresh.onResume()
+
+        assertEquals(0, device.allowed)
+    }
+
+    @Test
+    fun aCallAnswerReopensOnlyTheCallPromptAndShowsItsOwnBannerOnReturn() {
+        // The wake popup's permission screen records "don't ask again" under its kind, flags the
+        // return on that kind's signal, and the reopened popup reads it as the overlay does.
+        store.save(setOf(Capability.PHONE_CALL))
+        CallPermissionRequests.answered()
+        val contacts = PermissionPromptState(FakeDevice(), store, PermissionKind.CONTACTS)
+
+        assertFalse("the contacts popup is not reopened by a call answer", ContactsAccessRequests.takeReturned())
+        assertTrue(CallPermissionRequests.takeReturned())
+        state.onReturned()
+        if (ContactsAccessRequests.takeReturned()) contacts.onReturned()
+
+        assertEquals(true, state.blocked)
+        assertNull(contacts.blocked)
+        assertTrue(state.message()!!.contains("open settings"))
+    }
+
+    @Test
+    fun aContactsAnswerDoesNotReopenTheCallPrompt() {
+        ContactsAccessRequests.answered()
+
+        assertFalse(CallPermissionRequests.takeReturned())
+        assertTrue(ContactsAccessRequests.takeReturned())
+    }
 }

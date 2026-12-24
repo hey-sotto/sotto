@@ -366,6 +366,42 @@ class ToolsListViewModelTest {
         }
 
     @Test
+    fun placeCallWithAskableCallAndBlockedContactsStillSaysTapToAllowTheCall() =
+        runTest {
+            granted = emptySet()
+            val vm = viewModel(FakeClient(everything + call))
+
+            vm.onPermissionResult(permanentlyDenied = listOf(contactsPermission))
+
+            assertEquals("Call permission off, tap to allow", vm.state.value.accessNoteOf(call))
+            assertEquals(AllowAction.Request(listOf(callPermission)), vm.allowActionFor(call))
+        }
+
+    @Test
+    fun placeCallWithBlockedCallAndAskableContactsPointsAtTheContactsDialog() =
+        runTest {
+            granted = emptySet()
+            val vm = viewModel(FakeClient(everything + call))
+
+            vm.onPermissionResult(permanentlyDenied = listOf(callPermission))
+
+            assertEquals("Contacts access off, tap to allow", vm.state.value.accessNoteOf(call))
+            assertEquals(AllowAction.Request(listOf(contactsPermission)), vm.allowActionFor(call))
+        }
+
+    @Test
+    fun placeCallWithBothBlockedSendsTheRowToSettingsNamingTheCallPermission() =
+        runTest {
+            granted = emptySet()
+            val vm = viewModel(FakeClient(everything + call))
+
+            vm.onPermissionResult(permanentlyDenied = listOf(callPermission, contactsPermission))
+
+            assertEquals("Call permission off, open settings to allow", vm.state.value.accessNoteOf(call))
+            assertEquals(AllowAction.OpenSettings, vm.allowActionFor(call))
+        }
+
+    @Test
     fun aGrantMadeInSettingsIsReReportedWhenTheScreenComesBack() =
         runTest {
             granted = setOf("contacts")

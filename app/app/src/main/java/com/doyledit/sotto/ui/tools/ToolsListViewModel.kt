@@ -211,8 +211,12 @@ class ToolsListViewModel(
      * The runtime permissions [tool] is missing (its own `CALL_PHONE`, then its companions), for
      * the row's "tap to allow". Empty once they are granted.
      */
-    fun missingPermissionsFor(tool: CatalogTool): List<String> =
+    fun missingPermissionsFor(
+        tool: CatalogTool,
+        blocked: Set<String> = emptySet(),
+    ): List<String> =
         missingAccessCapabilities(tool, mutableState.value.granted)
+            .filter { it !in blocked }
             .mapNotNull(CapabilityProbe.CAPABILITY_PERMISSIONS::get)
 
     /**
@@ -245,13 +249,13 @@ class ToolsListViewModel(
      * The settings page when the system has stopped asking, otherwise the request itself.
      */
     fun allowActionFor(tool: CatalogTool): AllowAction? {
-        if (!canEnable(tool)) return null
         val state = mutableState.value
-        val missing = missingAccessCapabilities(tool, state.granted)
+        val target = accessTarget(tool, state.granted, state.blocked)
         return when {
-            missing.isEmpty() -> null
-            missing.any { it in state.blocked } -> AllowAction.OpenSettings
-            else -> AllowAction.Request(missingPermissionsFor(tool))
+            !canEnable(tool) || target == null -> null
+            target.blocked -> AllowAction.OpenSettings
+            // Ask only for what the system will still show; a blocked companion would answer at once.
+            else -> AllowAction.Request(missingPermissionsFor(tool, state.blocked))
         }
     }
 
