@@ -26,13 +26,14 @@ class MacTranscriptionWordsTest {
     }
 
     @Test
-    fun theSpokenToggleCarriesTheLabelTheStateAndTheSupportingLine() {
-        val on = MacTranscriptionWords.toggleDescription(true)
-        val off = MacTranscriptionWords.toggleDescription(false)
-        assertTrue(on.startsWith("${MacTranscriptionWords.LABEL}, on."))
-        assertTrue(off.startsWith("${MacTranscriptionWords.LABEL}, off."))
-        assertTrue(on.endsWith(MacTranscriptionWords.SUPPORT))
-        assertTrue(off.endsWith(MacTranscriptionWords.SUPPORT))
+    fun theSpokenToggleCarriesTheLabelAndTheSupportingLineButNoStateWord() {
+        val spoken = MacTranscriptionWords.TOGGLE_DESCRIPTION
+        assertTrue(spoken.startsWith(MacTranscriptionWords.LABEL))
+        assertTrue(spoken.endsWith(MacTranscriptionWords.SUPPORT))
+        // `toggleable` exposes on or off in the system language; a baked-in word would be spoken twice.
+        val withoutLabelAndSupport =
+            spoken.removePrefix(MacTranscriptionWords.LABEL).removeSuffix(MacTranscriptionWords.SUPPORT)
+        assertFalse(Regex("\\b(on|off)\\b", RegexOption.IGNORE_CASE).containsMatchIn(withoutLabelAndSupport))
     }
 
     @Test

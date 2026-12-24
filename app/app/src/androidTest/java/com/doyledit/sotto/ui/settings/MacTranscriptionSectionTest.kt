@@ -68,10 +68,10 @@ class MacTranscriptionSectionTest {
     @Test
     fun theToggleIsOneSwitchNodeWithLabelAndState() {
         show()
-        val node = rule.onNodeWithContentDescription(MacTranscriptionWords.toggleDescription(true))
+        val node = rule.onNodeWithContentDescription(MacTranscriptionWords.TOGGLE_DESCRIPTION)
         node.assert(switchRole).assertIsOn()
         node.performClick()
-        rule.onNodeWithContentDescription(MacTranscriptionWords.toggleDescription(false))
+        rule.onNodeWithContentDescription(MacTranscriptionWords.TOGGLE_DESCRIPTION)
             .assert(switchRole)
             .assertIsOff()
     }
@@ -86,7 +86,7 @@ class MacTranscriptionSectionTest {
             .assertHeightIsAtLeast(48.dp)
             .performClick()
         rule.onNodeWithText(MacTranscriptionWords.NOTICE_BODY).assertDoesNotExist()
-        rule.onNodeWithContentDescription(MacTranscriptionWords.toggleDescription(true)).assertIsOn()
+        rule.onNodeWithContentDescription(MacTranscriptionWords.TOGGLE_DESCRIPTION).assertIsOn()
         assertTrue(acknowledged)
     }
 
@@ -94,6 +94,6 @@ class MacTranscriptionSectionTest {
     fun noticeAndLabelWrapAtTheLargestFontScale() {
         show(fontScale = 2f)
         rule.onNode(hasText(MacTranscriptionWords.NOTICE_BODY)).assertExists()
-        rule.onNode(hasContentDescription(MacTranscriptionWords.toggleDescription(true))).assertExists()
+        rule.onNode(hasContentDescription(MacTranscriptionWords.TOGGLE_DESCRIPTION)).assertExists()
     }
 }

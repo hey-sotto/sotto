@@ -18,6 +18,10 @@ internal object MacTranscriptionWords {
     const val GOT_IT = "Got it"
     const val GOT_IT_DESCRIPTION = "Got it, hide this notice"
 
-    /** What TalkBack reads for the toggle row: the label, the state, then what the switch does. */
-    fun toggleDescription(on: Boolean): String = "$LABEL, ${if (on) "on" else "off"}. $SUPPORT"
+    /**
+     * What TalkBack reads for the toggle row: the label, then what the switch does. No state word:
+     * `toggleable` exposes on or off in the system's own language, so a baked-in English "on" would
+     * be spoken twice.
+     */
+    const val TOGGLE_DESCRIPTION = "$LABEL. $SUPPORT"
 }
