@@ -12,8 +12,9 @@ import java.nio.ByteOrder
 
 /**
  * The platform Opus encoder (`audio/opus` through `MediaCodec`): 16 kHz mono, 24 kbps VBR, the
- * codec's own 20 ms frames. It runs in synchronous mode on the upload worker, never on the audio
- * thread.
+ * codec's own 20 ms frames. It runs in synchronous mode and blocks up to 10 ms per input buffer,
+ * so a capture drives it from its encode worker (`UploadingMacTranscriber`), never the audio thread.
+ * It throws on a codec fault; the caller treats that as a failed upload.
  *
  * Not testable on the JVM; `MediaCodecOpusEncoderInstrumentedTest` round-trips a sine on a device.
  *

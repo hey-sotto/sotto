@@ -3,11 +3,19 @@
 
 package com.doyledit.sotto.voice.macstt
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * What one capture's Mac transcription came to, for the merge and the content-free log.
@@ -27,7 +35,7 @@ class MacSttReport(
 
 /** One capture's seam to the Mac. Frames go in as the zipformer gets them; the answer comes out once. */
 interface MacCapture {
-    /** Feed one mic frame (16 kHz mono floats). Never blocks. */
+    /** Feed one mic frame (16 kHz mono floats). Only queues: never blocks, never encodes. */
     fun offer(samples: FloatArray)
 
     /** The speaker stopped (endpoint or push to talk release): close the body and start the wait. */
@@ -73,14 +81,20 @@ fun interface MacTranscriber {
  * the cached link status (skipped RTT or unavailable), then the uploader, which says no for 30 s
  * after a `503` ([MacSttOutcome.REFUSED]).
  *
+ * Encoding runs on a worker per capture, never on the audio thread: [MacCapture.offer] only
+ * queues a copy of the frame. An encoder error fails that one upload (the request head is already
+ * sent, so the format cannot change mid body) and calls [onEncoderFailure].
+ *
  * Arguments:
  *     policy: Whether the phone may upload at all.
  *     link: The cached health probe.
  *     uploader: Opens the per-capture uploads and remembers a refusal.
- *     newEncoder: A fresh encoder per capture.
- *     scope: Runs the wait. Never the audio thread.
+ *     newEncoder: A fresh encoder per capture. Must not block.
+ *     scope: Runs the workers and the wait. Never the audio thread.
  *     clock: Monotonic milliseconds.
+ *     onEncoderFailure: Told once per upload whose encoder threw, so later captures use PCM16.
  */
+@Suppress("LongParameterList")
 class UploadingMacTranscriber(
     private val policy: MacTranscriptionPolicy,
     private val link: MacLinkStatus,
@@ -88,6 +102,7 @@ class UploadingMacTranscriber(
     private val newEncoder: () -> MacUploadEncoder,
     private val scope: CoroutineScope,
     private val clock: () -> Long,
+    private val onEncoderFailure: () -> Unit = {},
 ) : MacTranscriber {
     override fun begin(kind: UploadCaptureKind): MacCapture {
         if (kind == UploadCaptureKind.CONFIRMATION) return MacCapture.None
@@ -97,7 +112,7 @@ class UploadingMacTranscriber(
 
     private fun open(kind: UploadCaptureKind): MacCapture {
         val encoder = newEncoder()
-        val upload = uploader.begin(encoder.contentType, kind)
+        val upload = uploader.begin(encoder.contentType, kind, encoder.choice)
         if (upload != null) return ActiveCapture(upload, encoder)
         encoder.release()
         return Skipped(MacSttOutcome.REFUSED)
@@ -113,6 +128,7 @@ class UploadingMacTranscriber(
         override fun cancel() = Unit
     }
 
+    @Suppress("TooManyFunctions")
     private inner class ActiveCapture(
         private val upload: MacAudioUpload,
         private val encoder: MacUploadEncoder,
@@ -120,34 +136,90 @@ class UploadingMacTranscriber(
         private val ended = AtomicBoolean(false)
         private val cancelled = AtomicBoolean(false)
         private val released = AtomicBoolean(false)
-        private var samplesSeen = 0L
+
+        @Volatile private var stopped = false
+        private val samplesSeen = AtomicLong(0)
+        private val pendingMillis = AtomicLong(0)
+        private val frames = Channel<FloatArray>(Channel.UNLIMITED)
+
+        // Touched by the worker only.
         private var unaccountedMillis = 0L
 
         @Volatile private var answer: Deferred<MacSttReport>? = null
 
-        override fun offer(samples: FloatArray) {
-            if (ended.get() || cancelled.get()) return
-            samplesSeen += samples.size
-            unaccountedMillis += samples.size * MS_PER_SECOND / SAMPLE_RATE
-            runCatching { send(encoder.encode(samples)) }
+        // ATOMIC: a capture cancelled before the worker first runs still reaches the finally block.
+        private val worker: Job = scope.launch(start = CoroutineStart.ATOMIC) { work() }
+
+        init {
+            // The encoder is released only after the worker is done with it, so one thread at a time.
+            worker.invokeOnCompletion { release() }
         }
 
-        private fun send(chunks: List<ByteArray>) {
+        override fun offer(samples: FloatArray) {
+            if (stopped || ended.get() || cancelled.get()) return
+            val millis = samples.size * MS_PER_SECOND / SAMPLE_RATE
+            samplesSeen.addAndGet(samples.size.toLong())
+            // The caller may reuse its buffer, and the worker reads this later.
+            if (pendingMillis.addAndGet(millis) > QUEUE_CAP_MS || !frames.trySend(samples.copyOf()).isSuccess) {
+                stop(UploadFailure.QUEUE_OVERFLOW)
+            }
+        }
+
+        private fun stop(reason: UploadFailure) {
+            stopped = true
+            frames.close()
+            upload.failWith(reason)
+            worker.cancel()
+        }
+
+        @Suppress("TooGenericExceptionCaught", "SwallowedException")
+        private suspend fun work() {
+            try {
+                for (frame in frames) {
+                    currentCoroutineContext().ensureActive()
+                    val millis = frame.size * MS_PER_SECOND / SAMPLE_RATE
+                    pendingMillis.addAndGet(-millis)
+                    unaccountedMillis += millis
+                    if (!send(encoder.encode(frame))) return
+                }
+                send(encoder.finish())
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                encoderFailed()
+            } finally {
+                release()
+            }
+        }
+
+        private fun encoderFailed() {
+            stopped = true
+            frames.close()
+            onEncoderFailure()
+            upload.failWith(UploadFailure.ENCODER_ERROR)
+        }
+
+        /** False once the upload takes no more chunks, so the worker stops encoding for nobody. */
+        private fun send(chunks: List<ByteArray>): Boolean {
             for (chunk in chunks) {
-                upload.offer(chunk, unaccountedMillis)
+                if (!upload.offer(chunk, unaccountedMillis)) {
+                    stopped = true
+                    return false
+                }
                 unaccountedMillis = 0
             }
+            return true
         }
 
         override fun endOfSpeech() {
             if (cancelled.get() || !ended.compareAndSet(false, true)) return
+            frames.close()
             answer = scope.async { finish() }
         }
 
         private suspend fun finish(): MacSttReport {
-            runCatching { send(encoder.finish()) }
-            release()
-            val timeout = MacTimeout.millis(samplesSeen.toDouble() / SAMPLE_RATE, link.workingRttMillis())
+            worker.join()
+            val timeout = MacTimeout.millis(samplesSeen.get().toDouble() / SAMPLE_RATE, link.workingRttMillis())
             val started = clock()
             val result = withTimeoutOrNull(timeout) { upload.close() }
             val waited = clock() - started
@@ -186,8 +258,9 @@ class UploadingMacTranscriber(
 
         override fun cancel() {
             if (!cancelled.compareAndSet(false, true)) return
+            frames.close()
             upload.cancel()
-            release()
+            worker.cancel()
         }
 
         private fun release() {
@@ -198,5 +271,6 @@ class UploadingMacTranscriber(
     private companion object {
         const val SAMPLE_RATE = 16_000L
         const val MS_PER_SECOND = 1_000L
+        const val QUEUE_CAP_MS = 5_000L
     }
 }

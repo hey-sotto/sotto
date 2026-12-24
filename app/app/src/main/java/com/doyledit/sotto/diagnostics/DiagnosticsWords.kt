@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.diagnostics
 
+import com.doyledit.sotto.voice.macstt.EncoderReason
+import com.doyledit.sotto.voice.macstt.UploadOutcome
 import java.util.Locale
 
 /**
@@ -100,7 +102,63 @@ object DiagnosticsWords {
             is TurnEvent -> describeTurn(event, spoken)
             is FastPathEvent -> describeFastPath(event, spoken)
             is FastPathFaultEvent -> "Quick commands failed to run (${event.stage.name.lowercase()})."
+            is MacUploadEvent -> describeMacUpload(event, spoken)
         }
+
+    private fun describeMacUpload(
+        event: MacUploadEvent,
+        spoken: Boolean,
+    ): String {
+        val head =
+            "Speech sent to your Mac as ${event.encoder.label}${reasonText(event.encoderReason)}, " +
+                "${audioLength(event.durationBucket)} of audio, ${kilobytes(event.bytes)}: " +
+                "${uploadOutcome(event.outcome)}."
+        val stages =
+            listOf(
+                "Set-up" to event.setupMillis,
+                "Sending" to event.writeMillis,
+                "The Mac took" to event.responseMillis,
+                "Waited" to event.waitMillis,
+            ).mapNotNull { (label, millis) -> millis?.let { "$label ${time(it, spoken)}." } }
+        return (listOf(head) + stages).joinToString(" ")
+    }
+
+    private fun reasonText(reason: EncoderReason): String =
+        when (reason) {
+            EncoderReason.OK -> ""
+            EncoderReason.SETTING -> " (set in Settings)"
+            EncoderReason.NO_ENCODER -> " (no opus encoder on this phone)"
+            EncoderReason.SELF_TEST_FAILED -> " (the opus self test failed)"
+            EncoderReason.ENCODER_FAILED -> " (the opus encoder failed earlier)"
+            EncoderReason.PROBING -> " (opus was still being checked)"
+        }
+
+    private fun audioLength(bucket: DurationBucket): String =
+        when (bucket) {
+            DurationBucket.UNDER_1_S -> "under 1 second"
+            DurationBucket.FROM_1_TO_3_S -> "1 to 3 seconds"
+            DurationBucket.FROM_3_TO_10_S -> "3 to 10 seconds"
+            DurationBucket.OVER_10_S -> "over 10 seconds"
+        }
+
+    private fun uploadOutcome(outcome: UploadOutcome): String =
+        when (outcome) {
+            UploadOutcome.OK -> "the Mac returned text"
+            UploadOutcome.EMPTY -> "the Mac heard nothing to write down"
+            UploadOutcome.REFUSED_503 -> "the Mac was busy"
+            UploadOutcome.CANCELLED -> "cancelled"
+            UploadOutcome.FAILED_OPEN_TIMEOUT -> "the link was not open in time"
+            UploadOutcome.FAILED_QUEUE_OVERFLOW -> "too much audio was waiting"
+            UploadOutcome.FAILED_LINK_ERROR -> "the link failed"
+            UploadOutcome.FAILED_HTTP_ERROR -> "the Mac answered with an error"
+            UploadOutcome.FAILED_BAD_RESPONSE -> "the Mac's answer was not readable"
+            UploadOutcome.FAILED_ENCODER_ERROR -> "the encoder failed"
+        }
+
+    private fun kilobytes(bytes: Long): String {
+        if (bytes < BYTES_PER_KB) return "$bytes bytes"
+        return "${bytes / BYTES_PER_KB} KB"
+    }
 
     private fun describeFastPath(
         event: FastPathEvent,
@@ -209,6 +267,7 @@ object DiagnosticsWords {
     }
 
     private const val PERCENT = 100f
+    private const val BYTES_PER_KB = 1_000L
     private const val MILLIS_PER_SECOND = 1_000L
     private const val TENTH_DIVISOR = 100
     private const val TENTHS = 10L

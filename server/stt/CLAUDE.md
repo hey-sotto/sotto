@@ -20,6 +20,8 @@ uv sync --extra dev
 uv run ruff format --check . && uv run ruff check . && uv run pytest
 ```
 
+`tests/fixtures/phone-framed.opus` is the phone's `OggOpusWriter` output; `test_phone_framing.py` decodes it.
+
 The tests need libopus (`apt-get install libopus0`, or `brew install opus` plus the
 `SOTTO_RECOGNIZER_LIBOPUS` path on macOS, see "Finding libopus").
 

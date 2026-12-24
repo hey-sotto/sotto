@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.voice.macstt
 
+import com.doyledit.sotto.diagnostics.DurationBucket
+import com.doyledit.sotto.diagnostics.MacUploadEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -67,10 +69,10 @@ interface UploadTransport {
     suspend fun open(contentType: String): UploadStream
 }
 
-/** Where the upload says what happened. Counts, durations and outcome names only, never audio or text. */
+/** Where an upload says what happened: one content-free [MacUploadEvent] per upload, never audio or text. */
 fun interface UploadLog {
-    /** Record [message]. */
-    fun note(message: String)
+    /** Record [event]. Must never block: it is called from whichever thread settles the upload. */
+    fun record(event: MacUploadEvent)
 
     companion object {
         /** Discards everything. */
@@ -94,6 +96,23 @@ enum class UploadFailure {
 
     /** The Mac answered 2xx with a body that is not a transcription. */
     BAD_RESPONSE,
+
+    /** The encoder threw mid capture, so the body would have a hole. The connection is aborted. */
+    ENCODER_ERROR,
+}
+
+/** How an upload ended, as one closed word for the diagnostics log. Mirrors [UploadResult]. */
+enum class UploadOutcome {
+    OK,
+    EMPTY,
+    REFUSED_503,
+    CANCELLED,
+    FAILED_OPEN_TIMEOUT,
+    FAILED_QUEUE_OVERFLOW,
+    FAILED_LINK_ERROR,
+    FAILED_HTTP_ERROR,
+    FAILED_BAD_RESPONSE,
+    FAILED_ENCODER_ERROR,
 }
 
 /** What an upload came to. */
@@ -118,14 +137,22 @@ sealed interface UploadResult {
     data object Cancelled : UploadResult
 
     /** A fixed name for the log. */
-    val outcome: String
+    val outcome: UploadOutcome
         get() =
             when (this) {
-                is Ok -> "ok"
-                Empty -> "empty"
-                is Failed -> "failed_${reason.name.lowercase()}"
-                Refused503 -> "refused_503"
-                Cancelled -> "cancelled"
+                is Ok -> UploadOutcome.OK
+                Empty -> UploadOutcome.EMPTY
+                is Failed ->
+                    when (reason) {
+                        UploadFailure.OPEN_TIMEOUT -> UploadOutcome.FAILED_OPEN_TIMEOUT
+                        UploadFailure.QUEUE_OVERFLOW -> UploadOutcome.FAILED_QUEUE_OVERFLOW
+                        UploadFailure.LINK_ERROR -> UploadOutcome.FAILED_LINK_ERROR
+                        UploadFailure.HTTP_ERROR -> UploadOutcome.FAILED_HTTP_ERROR
+                        UploadFailure.BAD_RESPONSE -> UploadOutcome.FAILED_BAD_RESPONSE
+                        UploadFailure.ENCODER_ERROR -> UploadOutcome.FAILED_ENCODER_ERROR
+                    }
+                Refused503 -> UploadOutcome.REFUSED_503
+                Cancelled -> UploadOutcome.CANCELLED
             }
 }
 
@@ -173,13 +200,15 @@ enum class UploadCaptureKind {
  *     transport: Opens the requests.
  *     scope: Runs the upload workers. Give it a background dispatcher, never the audio thread.
  *     clock: Milliseconds on a clock that never steps back (the refusal memory reads it).
- *     log: Receives counts and outcome names.
+ *     log: Receives one event per upload.
+ *     wallClock: Epoch milliseconds, for the event's timestamp.
  */
 class MacAudioUploader(
     private val transport: UploadTransport,
     private val scope: CoroutineScope,
     private val clock: () -> Long,
     private val log: UploadLog = UploadLog.None,
+    private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
     private val refusedUntil = AtomicLong(Long.MIN_VALUE)
 
@@ -192,6 +221,7 @@ class MacAudioUploader(
      * Arguments:
      *     contentType: The body's content type (from [MacUploadEncoder.contentType]).
      *     kind: What the capture is for. A [UploadCaptureKind.CONFIRMATION] never uploads.
+     *     encoding: The format and reason the selector gave, for the log event.
      *
      * Returns:
      *     The upload, or null for a confirmation capture or while a recent `503` says to skip the Mac.
@@ -199,12 +229,14 @@ class MacAudioUploader(
     fun begin(
         contentType: String,
         kind: UploadCaptureKind,
+        encoding: EncoderChoice = EncoderChoice(UploadCodec.PCM16, EncoderReason.NO_ENCODER),
     ): MacAudioUpload? {
         val skipped = kind == UploadCaptureKind.CONFIRMATION || clock() < refusedUntil.get()
         return if (skipped) {
             null
         } else {
-            MacAudioUpload(transport, scope, contentType, log) { refusedUntil.set(clock() + REFUSAL_MEMORY_MS) }
+            val hooks = UploadHooks(log, encoding, clock, wallClock)
+            MacAudioUpload(transport, scope, contentType, hooks) { refusedUntil.set(clock() + REFUSAL_MEMORY_MS) }
         }
     }
 
@@ -212,6 +244,14 @@ class MacAudioUploader(
         const val REFUSAL_MEMORY_MS = 30_000L
     }
 }
+
+/** What an upload needs besides the transport to write its one log event. */
+internal class UploadHooks(
+    val log: UploadLog,
+    val encoding: EncoderChoice,
+    val clock: () -> Long,
+    val wallClock: () -> Long,
+)
 
 /**
  * One capture's upload. It never blocks the caller: [offer] only queues, a worker writes.
@@ -221,17 +261,19 @@ class MacAudioUploader(
  * - Chunks wait in memory while the tunnel opens, at most five seconds of audio. At the cap the
  *   upload is abandoned ([UploadState.QUEUE_OVERFLOW]); the oldest chunk is never dropped, because
  *   a body with a hole in it would decode to wrong text.
- * - A link error mid-upload fails the capture. There is no retry.
+ * - A link error mid-upload fails the capture. There is no retry. So does an encoder error, which
+ *   [failWith] reports: a body with a hole must not be ended as if complete, so the connection is aborted.
  * - [close] ends the body and returns the answer; [cancel] drops the connection without waiting.
  *   A caller that stops waiting (its response timeout) cancels the upload by cancelling [close].
  *
  * Audio lives only in the queue and the stream, in memory. Nothing is written to disk or logged.
  */
+@Suppress("TooManyFunctions")
 class MacAudioUpload internal constructor(
     private val transport: UploadTransport,
     scope: CoroutineScope,
     private val contentType: String,
-    private val log: UploadLog,
+    private val hooks: UploadHooks,
     private val onRefused: () -> Unit,
 ) {
     private class Queued(val bytes: ByteArray, val audioMillis: Long)
@@ -240,8 +282,18 @@ class MacAudioUpload internal constructor(
     private val queuedMillis = AtomicLong(0)
     private val result = CompletableDeferred<UploadResult>()
     private val mutableState = MutableStateFlow(UploadState.OPENING)
-    private var chunks = 0
-    private var audioMillis = 0L
+    private val offeredMillis = AtomicLong(0)
+    private val bytes = AtomicLong(0)
+
+    @Volatile private var chunks = 0
+
+    @Volatile private var setupMillis: Long? = null
+
+    @Volatile private var writeMillis: Long? = null
+
+    @Volatile private var responseMillis: Long? = null
+
+    @Volatile private var waitMillis: Long? = null
     private val job = scope.launch { run() }
 
     /** Where the upload is. */
@@ -264,7 +316,7 @@ class MacAudioUpload internal constructor(
         if (result.isCompleted) return false
         val withinCap = queuedMillis.addAndGet(audioMillis) <= QUEUE_CAP_MS
         val queued = withinCap && queue.trySend(Queued(chunk, audioMillis)).isSuccess
-        if (!queued) queuedMillis.addAndGet(-audioMillis)
+        if (queued) offeredMillis.addAndGet(audioMillis) else queuedMillis.addAndGet(-audioMillis)
         if (!withinCap) drop(UploadResult.Failed(UploadFailure.QUEUE_OVERFLOW), UploadState.QUEUE_OVERFLOW)
         return queued
     }
@@ -286,6 +338,15 @@ class MacAudioUpload internal constructor(
     /** Drop the upload: the connection is closed without ending the body and no answer is awaited. */
     fun cancel() = drop(UploadResult.Cancelled, UploadState.CANCELLED)
 
+    /**
+     * Fail the upload from the capture side (the encoder threw, or too much audio waited before
+     * the encoder). The connection is aborted so the Mac frees its buffer; the body is not ended.
+     */
+    fun failWith(reason: UploadFailure) {
+        val state = if (reason == UploadFailure.QUEUE_OVERFLOW) UploadState.QUEUE_OVERFLOW else UploadState.FAILED
+        drop(UploadResult.Failed(reason), state)
+    }
+
     /** Settle as [outcome], stop taking chunks and stop the worker (which closes the connection). */
     private fun drop(
         outcome: UploadResult,
@@ -302,16 +363,29 @@ class MacAudioUpload internal constructor(
     ) {
         if (!result.complete(outcome)) return
         mutableState.value = state
-        val latency = (outcome as? UploadResult.Ok)?.responseLatencyMillis?.let { " response_ms=$it" }.orEmpty()
-        val counts = "chunks=$chunks audio_ms=$audioMillis$latency"
-        val summary = "outcome=${outcome.outcome} state=${state.name.lowercase()} $counts"
-        log.note("mac_stt upload $summary")
+        hooks.log.record(
+            MacUploadEvent(
+                atMillis = hooks.wallClock(),
+                encoder = hooks.encoding.codec,
+                encoderReason = hooks.encoding.reason,
+                bytes = bytes.get(),
+                durationBucket = DurationBucket.of(offeredMillis.get()),
+                outcome = outcome.outcome,
+                setupMillis = setupMillis,
+                writeMillis = writeMillis,
+                responseMillis = responseMillis,
+                waitMillis = waitMillis,
+                chunks = chunks,
+            ),
+        )
     }
 
     private suspend fun run() {
         var stream: UploadStream? = null
         try {
+            val dialStart = hooks.clock()
             stream = openStream() ?: return
+            setupMillis = hooks.clock() - dialStart
             mutableState.value = UploadState.OPEN
             transfer(stream)
         } catch (cancelled: CancellationException) {
@@ -343,15 +417,19 @@ class MacAudioUpload internal constructor(
         var finishing = false
         val reply =
             try {
+                var firstWrite: Long? = null
                 for (item in queue) {
+                    firstWrite = firstWrite ?: hooks.clock()
                     stream.write(item.bytes)
                     queuedMillis.addAndGet(-item.audioMillis)
+                    bytes.addAndGet(item.bytes.size.toLong())
                     chunks++
-                    audioMillis += item.audioMillis
                 }
+                firstWrite?.let { writeMillis = hooks.clock() - it }
                 mutableState.value = UploadState.CLOSING
                 finishing = true
-                stream.finish()
+                val finishStart = hooks.clock()
+                stream.finish().also { waitMillis = hooks.clock() - finishStart }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -375,6 +453,7 @@ class MacAudioUpload internal constructor(
     }
 
     private fun answer(reply: UploadReply) {
+        responseMillis = reply.responseLatencyMillis
         when {
             reply.status == UploadReply.NO_STATUS ->
                 settle(UploadResult.Failed(UploadFailure.LINK_ERROR), UploadState.FAILED)

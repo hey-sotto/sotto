@@ -133,7 +133,7 @@ class MacUploadEncoderSelectorTest {
     fun anOpusEncoderThatPassesTheSelfTestIsChosen() {
         val choice = selector({ FakeOpusPacketEncoder() }).probe()
         assertEquals(UploadCodec.OPUS, choice.codec)
-        assertEquals("ok", choice.reason)
+        assertEquals(EncoderReason.OK, choice.reason)
     }
 
     @Test
@@ -145,7 +145,7 @@ class MacUploadEncoderSelectorTest {
                 FakeOpusPacketEncoder()
             }, preferPcm16 = true).probe()
         assertEquals(UploadCodec.PCM16, choice.codec)
-        assertEquals("setting", choice.reason)
+        assertEquals(EncoderReason.SETTING, choice.reason)
         assertEquals(0, created)
     }
 
@@ -153,14 +153,14 @@ class MacUploadEncoderSelectorTest {
     fun noPlatformEncoderFallsBackToPcm16() {
         val choice = selector(null).probe()
         assertEquals(UploadCodec.PCM16, choice.codec)
-        assertEquals("no_encoder", choice.reason)
+        assertEquals(EncoderReason.NO_ENCODER, choice.reason)
     }
 
     @Test
     fun anEncoderThatThrowsFallsBackToPcm16() {
         val choice = selector({ FakeOpusPacketEncoder(failOnEncode = true) }).probe()
         assertEquals(UploadCodec.PCM16, choice.codec)
-        assertEquals("self_test_failed", choice.reason)
+        assertEquals(EncoderReason.SELF_TEST_FAILED, choice.reason)
     }
 
     @Test
@@ -171,7 +171,7 @@ class MacUploadEncoderSelectorTest {
             }
         val choice = selector({ silent }).probe()
         assertEquals(UploadCodec.PCM16, choice.codec)
-        assertEquals("self_test_failed", choice.reason)
+        assertEquals(EncoderReason.SELF_TEST_FAILED, choice.reason)
     }
 
     @Test
@@ -186,7 +186,9 @@ class MacUploadEncoderSelectorTest {
 
     @Test
     fun createBuildsTheChosenEncoder() {
-        assertEquals("audio/ogg; codecs=opus", selector({ FakeOpusPacketEncoder() }).create().contentType)
+        val sel = selector({ FakeOpusPacketEncoder() }).also { it.probe() }
+        assertEquals("audio/ogg; codecs=opus", sel.create().contentType)
+        assertEquals(EncoderChoice(UploadCodec.OPUS, EncoderReason.OK).reason, sel.create().choice.reason)
         assertEquals("audio/L16; rate=16000; channels=1", selector(null).create().contentType)
     }
 
@@ -197,5 +199,57 @@ class MacUploadEncoderSelectorTest {
         assertEquals(UploadCodec.OPUS, sel.probe().codec)
         pcm = true
         assertEquals(UploadCodec.PCM16, sel.probe().codec)
+    }
+
+    @Test
+    fun createBeforeTheProbeUsesPcm16WithoutRunningTheSelfTest() {
+        var created = 0
+        val sel =
+            selector({
+                created++
+                FakeOpusPacketEncoder()
+            })
+        val encoder = sel.create()
+        assertEquals(UploadCodec.PCM16, encoder.choice.codec)
+        assertEquals(EncoderReason.PROBING, encoder.choice.reason)
+        assertEquals(0, created)
+    }
+
+    @Test
+    fun createNeverWaitsForAProbeThatIsStillRunning() {
+        val inside = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val sel =
+            selector({
+                inside.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                FakeOpusPacketEncoder()
+            })
+        val prober = Thread { sel.probe() }.also { it.start() }
+        try {
+            assertTrue(inside.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(EncoderReason.PROBING, sel.create().choice.reason)
+        } finally {
+            release.countDown()
+            prober.join(5_000)
+        }
+        assertEquals(UploadCodec.OPUS, sel.create().choice.codec)
+    }
+
+    @Test
+    fun anEncoderFailureMakesEveryLaterCaptureUsePcm16() {
+        val sel = selector({ FakeOpusPacketEncoder() }).also { it.probe() }
+        sel.reportEncoderFailure()
+        val encoder = sel.create()
+        assertEquals(UploadCodec.PCM16, encoder.choice.codec)
+        assertEquals(EncoderReason.ENCODER_FAILED, encoder.choice.reason)
+        assertEquals(EncoderReason.ENCODER_FAILED, sel.probe().reason)
+    }
+
+    @Test
+    fun theSettingStillOutranksAReportedFailure() {
+        val sel = MacUploadEncoderSelector(opus = { FakeOpusPacketEncoder() }, preferPcm16 = { true }, serial = { 1 })
+        sel.reportEncoderFailure()
+        assertEquals(EncoderReason.SETTING, sel.create().choice.reason)
     }
 }

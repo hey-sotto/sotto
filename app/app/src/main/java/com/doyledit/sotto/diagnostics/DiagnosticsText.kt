@@ -35,6 +35,11 @@ object DiagnosticsText {
                     "fastpath intent=${event.intent} outcome=${event.outcome} step=${event.step.text()} " +
                         "durationMs=${event.durationMillis}"
                 is FastPathFaultEvent -> "fastpath_fault stage=${event.stage}"
+                is MacUploadEvent ->
+                    "mac_upload encoder=${event.encoder} reason=${event.encoderReason} bytes=${event.bytes} " +
+                        "audio=${event.durationBucket} outcome=${event.outcome} setupMs=${event.setupMillis.text()} " +
+                        "writeMs=${event.writeMillis.text()} responseMs=${event.responseMillis.text()} " +
+                        "waitMs=${event.waitMillis.text()} chunks=${event.chunks}"
                 is TurnEvent ->
                     "turn mode=${event.mode} servedBy=${event.servedBy} ok=${event.ok} " +
                         "failure=${event.failure.text()} wakeToMicOpen=${event.wakeToMicOpenMillis.text()} " +
