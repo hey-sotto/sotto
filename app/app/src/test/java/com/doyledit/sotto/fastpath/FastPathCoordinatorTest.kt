@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.fastpath
 
+import com.doyledit.sotto.diagnostics.DiagnosticsText
+import com.doyledit.sotto.diagnostics.DiagnosticsWords
 import com.doyledit.sotto.diagnostics.FastPathEvent
 import com.doyledit.sotto.diagnostics.FastPathIntent
 import com.doyledit.sotto.diagnostics.FastPathOutcome
@@ -234,6 +236,56 @@ class FastPathCoordinatorTest {
             host.contacts = FastPathFixture.matcher.contactWords(listOf("Mom"))
 
             assertNull(coordinator.plan("set a timer for mom", idle))
+        }
+
+    @Test
+    fun a_contact_veto_logs_the_intent_and_the_contact_step_with_no_word() =
+        runTest {
+            host.contacts = FastPathFixture.matcher.contactWords(listOf("Minutes"))
+
+            assertNull(coordinator.plan("set a timer for five minutes", idle))
+
+            assertEquals(
+                listOf(FastPathEvent(5_000L, FastPathIntent.TIMER, FastPathOutcome.DECLINED, FastPathStep.CONTACT, 7L)),
+                events(),
+            )
+        }
+
+    @Test
+    fun a_dry_contact_veto_writes_nothing() =
+        runTest {
+            host.contacts = FastPathFixture.matcher.contactWords(listOf("Minutes"))
+
+            assertNull(coordinator.plan("set a timer for five minutes", idle, record = false))
+            assertTrue(events().isEmpty())
+        }
+
+    @Test
+    fun a_business_name_does_not_veto_a_quick_command() =
+        runTest {
+            host.contacts = FastPathFixture.matcher.contactWords(listOf("Happy Time Dental", "Mom"))
+
+            val plan = coordinator.plan("what time is it", idle)
+
+            assertTrue(plan != null)
+            assertTrue(events().isEmpty())
+        }
+
+    @Test
+    fun the_contact_event_and_the_export_hold_no_contact_name_or_utterance() =
+        runTest {
+            host.contacts = FastPathFixture.matcher.contactWords(listOf("Minutes Zebediah"))
+
+            coordinator.plan("set a timer for five minutes", idle)
+
+            val exported = DiagnosticsText.render(log.events)
+            val spoken = events().joinToString { DiagnosticsWords.describe(it, spoken = true) }
+            for (text in listOf(exported, spoken, events().toString())) {
+                for (leak in listOf("zebediah", "minutes", "five")) {
+                    assertFalse("$leak in $text", text.contains(leak, ignoreCase = true))
+                }
+            }
+            assertFalse(exported.contains("set a timer for five minutes", ignoreCase = true))
         }
 
     @Test

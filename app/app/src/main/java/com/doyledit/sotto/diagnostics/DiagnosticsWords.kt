@@ -112,9 +112,15 @@ object DiagnosticsWords {
             FastPathOutcome.HANDLED -> "Quick command $what handled on this phone in $took."
             FastPathOutcome.FAILED -> "Quick command $what failed on this phone after $took."
             FastPathOutcome.DECLINED ->
-                "Quick command $what went to your Mac (${event.step.toString().lowercase().replace('_', ' ')})."
+                "Quick command $what went to your Mac (${stepWords(event.step)})."
         }
     }
+
+    private fun stepWords(step: FastPathStep?): String =
+        when (step) {
+            FastPathStep.CONTACT -> "a contact name matched"
+            else -> step.toString().lowercase().replace('_', ' ')
+        }
 
     private fun describeLink(
         event: LinkEvent,

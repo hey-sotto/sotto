@@ -135,7 +135,15 @@ class FastPathCoordinator(
             if (contacts.isEmpty()) {
                 first
             } else {
-                guarded(FastPathFaultStage.CONTACTS) { built.match(raw, contacts, now) } ?: return null
+                // A null inside the list is the contact book vetoing a request that matched without it;
+                // a null outside is a fault, already recorded.
+                val second =
+                    guarded(FastPathFaultStage.CONTACTS) { listOf(built.match(raw, contacts, now)) } ?: return null
+                second.single() ?: run {
+                    // Name the intent and the step only; never the word or the contact.
+                    if (record) record(intentOf(first), FastPathOutcome.DECLINED, FastPathStep.CONTACT, monotonic())
+                    return null
+                }
             }
         // The replies are built lazily and first read in run(), after the turn has committed to the phone,
         // so a construction fault is caught here, while the Mac can still take the turn.

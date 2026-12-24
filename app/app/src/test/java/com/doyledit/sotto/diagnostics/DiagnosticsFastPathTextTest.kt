@@ -29,4 +29,19 @@ class DiagnosticsFastPathTextTest {
         assertTrue(said, said.contains("pause", ignoreCase = true))
         assertFalse(said, DiagnosticsWords.describe(declined, spoken = true).isBlank())
     }
+
+    @Test
+    fun a_contact_decline_reads_as_a_contact_name_without_naming_one() {
+        val event =
+            FastPathEvent(0L, FastPathIntent.PAUSE, FastPathOutcome.DECLINED, FastPathStep.CONTACT, durationMillis = 2L)
+
+        assertEquals(
+            "Quick command pause went to your Mac (a contact name matched).",
+            DiagnosticsWords.describe(event, spoken = false),
+        )
+        assertEquals(
+            "1970-01-01T00:00:00Z fastpath intent=PAUSE outcome=DECLINED step=CONTACT durationMs=2\n",
+            DiagnosticsText.render(listOf(event)),
+        )
+    }
 }
