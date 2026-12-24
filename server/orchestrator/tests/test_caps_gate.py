@@ -58,8 +58,10 @@ class _Stream:
     async def aclose(self) -> None:
         self.inbound.put_nowait(None)
 
-    def report(self, granted: list[str], shizuku: bool = False) -> None:
-        body = {"type": "caps.report", "granted": granted, "shizuku": shizuku}
+    def report(self, granted: list[str], shizuku: bool = False, requestable: object = None) -> None:
+        body: dict[str, object] = {"type": "caps.report", "granted": granted, "shizuku": shizuku}
+        if requestable is not None:
+            body["requestable"] = requestable
         self.inbound.put_nowait(json.dumps(body).encode())
 
 
@@ -206,6 +208,40 @@ def test_lookup_receives_the_turns_peer() -> None:
 
     _apply(_store(), lookup, peer=_PEER_A)
     assert seen == [_PEER_A]
+
+
+async def test_requestable_capability_stays_callable_and_not_permission_needed() -> None:
+    a = _Stream(_PEER_A)
+    channel = await _channel(a)
+    try:
+        a.report(["alarms"], requestable=["sms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        ctx = _apply(_store(), channel.caps_report, peer=_PEER_A)
+        assert "send_sms" in _callable(ctx)
+        assert "send_sms" not in ctx.permission_needed
+        # The grant later lands: the phone stops reporting it as requestable.
+        a.report(["alarms", "sms"])
+        await _until(lambda: channel.caps_report(_PEER_A) == ({"alarms", "sms"}, False), "grant")
+        ctx = _apply(_store(), channel.caps_report, peer=_PEER_A)
+        assert "send_sms" in _callable(ctx)
+    finally:
+        await channel.aclose()
+
+
+async def test_absent_or_malformed_requestable_changes_nothing() -> None:
+    a = _Stream(_PEER_A)
+    channel = await _channel(a)
+    try:
+        a.report([], requestable="sms")
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        assert channel.caps_report(_PEER_A) == (set(), False)
+        ctx = _apply(_store(), channel.caps_report, peer=_PEER_A)
+        assert "send_sms" in ctx.permission_needed
+        a.report([], requestable=[3, None])
+        await asyncio.sleep(0.05)
+        assert channel.caps_report(_PEER_A) == (set(), False)
+    finally:
+        await channel.aclose()
 
 
 async def test_channel_caps_report_distinguishes_no_report_from_reported_nothing() -> None:

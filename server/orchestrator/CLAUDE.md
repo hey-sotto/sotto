@@ -108,7 +108,7 @@ word. Rules (agent-loop.md 7.1, 7.3):
 - **Caps gate** (tools.md 2.1, 4.3). `apply_turn_tools(..., caps_lookup=)` (main passes
   `main._caps_report`, over `SidecarControlChannel.prompt_caps_report(peer_id)`) reads the turn's phone
   report once at turn start. A policy-enabled phone tool whose capability is not granted moves to
-  the catalog tier and into `TurnContext.permission_needed` (`## Tools that need a permission on
+  the catalog tier and into `TurnContext.permission_needed`, unless the report lists it in `requestable` (the phone asks at use: the `_Caps` callable set is `granted | requestable`, which `caps_report`, `prompt_caps_report`, `granted_capabilities` and the `invoke` backstop all return; the `permission_grants` audit records raw `granted` only) (`## Tools that need a permission on
   the phone`, never the OFF heading). **A peer that never reported is policy-only**; the dispatch-time
   backstop in `invoke` refuses an ungranted call. A mid-turn report does not change the running
   turn; `GET /v1/tools/policy/effective` stays policy-only. A None peer is the only attached phone.
