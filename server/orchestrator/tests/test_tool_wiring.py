@@ -119,6 +119,9 @@ async def test_lifespan_shutdown_runs_every_step_when_one_raises(
         async def start(self) -> None:
             return None
 
+        def restore_caps(self, reports: object) -> None:
+            return None
+
         async def aclose(self) -> None:
             closed.append(self.name)
             raise RuntimeError(f"{self.name} would not close")

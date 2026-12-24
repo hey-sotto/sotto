@@ -24,7 +24,7 @@ from orchestrator.audio import get_stt_client, get_tts_client
 from orchestrator.main import app, get_model_client
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import TurnContext
-from orchestrator.store import InMemoryChatStore
+from orchestrator.store import InMemoryChatStore, PeerCaps
 from orchestrator.stt.testing import ScriptedSttClient
 from orchestrator.stt.types import Transcript
 from orchestrator.tools_channel import SidecarControlChannel
@@ -573,7 +573,7 @@ async def test_gated_set_change_for_the_sole_phone_fires_the_hook_once_per_chang
         await channel.aclose()
 
 
-async def test_gated_set_change_fires_the_hook_when_the_sole_phone_drops() -> None:
+async def test_a_dropped_sole_phone_keeps_its_prompt_block_so_nothing_is_re_anchored() -> None:
     fired: list[int] = []
     a = _Stream(_PEER_A)
     channel = await _channel(a, on_gated_change=lambda: fired.append(1))
@@ -581,7 +581,11 @@ async def test_gated_set_change_fires_the_hook_when_the_sole_phone_drops() -> No
         a.report(["alarms"])
         await _until(lambda: len(fired) == 1, "gating report")
         await a.aclose()
-        await _until(lambda: len(fired) == 2, "drop")
+        await _until(lambda: channel.peers == (), "drop")
+        await asyncio.sleep(0.05)
+        # The prompt view still names the last report, so the warmed block is unchanged.
+        assert channel.prompt_caps_report() == ({"alarms"}, False)
+        assert len(fired) == 1
     finally:
         await channel.aclose()
 
@@ -991,3 +995,197 @@ def test_prefix_digest_tells_apart_tool_sets_of_one_size() -> None:
     assert len(one) == len(two) == 1
     assert prefix_digest(system, one) != prefix_digest(system, two)
     assert prefix_digest(system, one) == prefix_digest(system, list(one))
+
+
+# --- The last report survives an orchestrator restart (issue #95) ---
+#
+# The anchor and keep-warm render the tool block from the sole phone's report. A restarted
+# orchestrator has none until the phone dials in with its first turn, so it warmed a prompt
+# (every phone tool callable) that turn then departed from at token 515: a cold read of the whole
+# prompt. The report is kept in the store and restored at startup.
+
+
+async def _bare_channel(
+    on_caps_report: Callable[[str, PeerCaps], None] | None = None,
+    on_gated_change: Callable[[], None] | None = None,
+    *streams: _Stream,
+) -> tuple[SidecarControlChannel, _Attacher]:
+    attacher = _Attacher(*streams)
+    channel = SidecarControlChannel(
+        attacher,  # type: ignore[arg-type]
+        on_caps_report=on_caps_report,
+        on_gated_change=on_gated_change,
+    )
+    return channel, attacher
+
+
+async def test_a_restored_report_renders_the_prompt_before_any_phone_attaches() -> None:
+    channel, _ = await _bare_channel()
+    channel.restore_caps(
+        {_PEER_A: PeerCaps(granted=["alarms"], requestable=["phone_call"], shizuku=True)}
+    )
+    assert channel.prompt_caps_report() == ({"alarms", "phone_call"}, True)
+    assert channel.prompt_caps_report(_PEER_A) == ({"alarms", "phone_call"}, True)
+    # Dispatch stays strict: a restored report grants nothing until the phone reports itself.
+    assert channel.caps_report() is None
+    assert channel.caps_report(_PEER_A) is None
+
+
+async def test_two_restored_phones_are_policy_only_for_the_peerless_anchor() -> None:
+    channel, _ = await _bare_channel()
+    channel.restore_caps(
+        {
+            _PEER_A: PeerCaps(granted=["alarms"], requestable=[], shizuku=False),
+            _PEER_B: PeerCaps(granted=["sms"], requestable=[], shizuku=False),
+        }
+    )
+    assert channel.prompt_caps_report() is None
+    assert channel.prompt_caps_report(_PEER_A) == ({"alarms"}, False)
+
+
+async def test_the_first_identical_report_after_a_restart_changes_nothing() -> None:
+    fired: list[int] = []
+    saved: list[tuple[str, PeerCaps]] = []
+    a = _Stream(_PEER_A)
+    channel, _ = await _bare_channel(lambda p, c: saved.append((p, c)), lambda: fired.append(1), a)
+    channel.restore_caps({_PEER_A: PeerCaps(granted=["alarms"], requestable=[], shizuku=False)})
+    await channel.start()
+    try:
+        await _until(lambda: channel.peers == (_PEER_A,), "attach")
+        a.report(["alarms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        assert fired == []  # the anchor already rendered this report's block
+        assert saved == []  # and it is already stored
+        a.report(["sms", "alarms", "device_status"])
+        await _until(lambda: len(fired) == 1, "a changed report")
+        assert saved == [
+            (
+                _PEER_A,
+                PeerCaps(granted=["alarms", "device_status", "sms"], requestable=[], shizuku=False),
+            )
+        ]
+    finally:
+        await channel.aclose()
+
+
+async def test_a_new_report_is_handed_to_the_save_hook_once_per_change() -> None:
+    saved: list[tuple[str, PeerCaps]] = []
+    a = _Stream(_PEER_A)
+    channel, _ = await _bare_channel(lambda p, c: saved.append((p, c)), None, a)
+    await channel.start()
+    try:
+        await _until(lambda: channel.peers == (_PEER_A,), "attach")
+        a.report(["sms", "alarms"], shizuku=True, requestable=["phone_call", "bogus"])
+        a.report(["alarms", "sms"], shizuku=True, requestable=["phone_call"])
+        a.report(["alarms"])
+        await _until(lambda: len(saved) == 2, "two changes")
+        await asyncio.sleep(0.05)
+        assert saved == [
+            (
+                _PEER_A,
+                PeerCaps(granted=["alarms", "sms"], requestable=["phone_call"], shizuku=True),
+            ),
+            (_PEER_A, PeerCaps(granted=["alarms"], requestable=[], shizuku=False)),
+        ]
+    finally:
+        await channel.aclose()
+
+
+async def test_a_failing_save_hook_does_not_stop_the_stream() -> None:
+    def boom(_peer: str, _caps: PeerCaps) -> None:
+        raise RuntimeError("disk full")
+
+    a = _Stream(_PEER_A)
+    channel, _ = await _bare_channel(boom, None, a)
+    await channel.start()
+    try:
+        await _until(lambda: channel.peers == (_PEER_A,), "attach")
+        a.report(["alarms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        a.report(["alarms", "sms"])
+        await _until(lambda: channel.caps_report(_PEER_A) == ({"alarms", "sms"}, False), "again")
+    finally:
+        await channel.aclose()
+
+
+async def test_a_voice_turn_after_a_restart_matches_the_warmed_prompt(
+    http: httpx.AsyncClient, wired: InMemoryChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warm after a restart is the voice turn's own prompt, phone report included."""
+    first = _Stream(_PEER_A)
+    saved: dict[str, PeerCaps] = {}
+    old, _ = await _bare_channel(lambda peer, caps: saved.__setitem__(peer, caps), None, first)
+    await old.start()
+    stt = ScriptedSttClient(
+        [Transcript(text="set a timer", duration=1.0, model="parakeet-tdt-0.6b-v2")]
+    )
+    tts = ScriptedTtsClient([b"OpusHead", b"OpusTags", b"audio"])
+    model = ScriptedModelClient(matcher=lambda _r: ScriptedStep(text="Done."))
+    app.dependency_overrides[get_stt_client] = lambda: stt
+    app.dependency_overrides[get_tts_client] = lambda: tts
+    app.dependency_overrides[voice.get_model_client] = lambda: model
+    try:
+        # Life before the restart: the phone reports once and the report is stored.
+        first.report(["alarms", "device_status"], requestable=["phone_call"])
+        await _until(lambda: saved, "the report to be saved")
+        await old.aclose()
+
+        # The restart: a new channel with nothing attached, then the stored report restored.
+        second = _Stream(_PEER_A)
+        fresh, _ = await _bare_channel(None, None, second)
+        monkeypatch.setattr(main, "_control_channel", lambda: fresh)
+        for peer, caps in saved.items():
+            wired.save_peer_caps(peer, caps)
+        main._restore_caps()
+        warm_system, warm_tools = PromptAssembler().build_system(main._anchor_context())
+        assert "send_sms" not in {t.name for t in warm_tools}
+
+        # The phone dials in, reports the same thing, and speaks.
+        await fresh.start()
+        second.report(["alarms", "device_status"], requestable=["phone_call"])
+        await _until(lambda: fresh.caps_report(_PEER_A) is not None, "the phone's report")
+        post, _audio, _events = await run_turn(
+            http, "caps-voice-restart", extra_headers={"X-Sotto-Peer": _PEER_A}
+        )
+        assert post.status_code == 200
+        request = model.calls[0]
+        assert request.tools == warm_tools
+        assert request.messages[0].content == warm_system.content
+        await fresh.aclose()
+    finally:
+        app.dependency_overrides.pop(get_stt_client, None)
+        app.dependency_overrides.pop(get_tts_client, None)
+        app.dependency_overrides.pop(voice.get_model_client, None)
+
+
+async def test_a_changed_report_is_stored_and_a_locked_store_is_left_alone(
+    wired: InMemoryChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caps = PeerCaps(granted=["alarms"], requestable=["phone_call"], shizuku=False)
+    monkeypatch.setattr(main, "_store_locked", lambda: True)
+    main._persist_caps(_PEER_A, caps)
+    await asyncio.sleep(0.05)
+    assert wired.load_peer_caps() == {}
+    monkeypatch.setattr(main, "_store_locked", lambda: False)
+    main._persist_caps(_PEER_A, caps)
+    await _until(lambda: wired.load_peer_caps() == {_PEER_A: caps}, "the report to be stored")
+
+
+async def test_a_store_that_fails_to_save_or_load_never_raises(
+    wired: InMemoryChatStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def boom(*_a: object) -> None:
+        raise OSError("disk detail that must not be logged")
+
+    monkeypatch.setattr(wired, "save_peer_caps", boom)
+    monkeypatch.setattr(wired, "load_peer_caps", boom)
+    channel, _ = await _bare_channel()
+    monkeypatch.setattr(main, "_control_channel", lambda: channel)
+    with caplog.at_level("WARNING", logger="orchestrator.main"):
+        main._persist_caps(_PEER_A, PeerCaps(granted=[], requestable=[], shizuku=False))
+        await asyncio.sleep(0.05)
+        main._restore_caps()
+    assert channel.prompt_caps_report(_PEER_A) is None
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "OSError" in text
+    assert "disk detail" not in text

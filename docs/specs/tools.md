@@ -237,7 +237,13 @@ applies no capability gate). A phone that has never reported is not gated:
 exposure is policy-only until its first report, and the dispatch-time check
 (Appendix B) refuses an ungranted call. A phone that reconnects keeps its last
 report for this gate until it reports again, so the prompt stays the one already
-cached. A report that arrives mid-turn does not
+cached. The Mac also stores each changed report (capability keys and the Shizuku
+flag only, sealed under store encryption) and reads it back at startup and after an
+unlock, so a restarted Mac warms the same tool block the phone's first turn will
+render. With no phone attached and exactly one remembered, a peerless prompt (the
+anchor and keep-warm jobs) uses that phone's report. A restored report is a prompt
+view only: it grants no call, and the dispatch-time check still waits for the
+phone's own report. A report that arrives mid-turn does not
 change the running turn. `GET /v1/tools/policy/effective` stays policy-only.
 
 ### 2.2 Tier two: disabled tools as visible-only catalog

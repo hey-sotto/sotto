@@ -618,6 +618,7 @@ def test_every_sealed_column_is_probed() -> None:
         "memory.content",
         "sync_records.fields",
         "permission_grants.granted",
+        "peer_caps.caps",
         "turn_tool_calls.outcome",
     }
 

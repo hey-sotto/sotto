@@ -419,6 +419,16 @@ text. The anchor is best-effort and bounded:
 - Its duration is logged at info, and its requests set `ModelRequest.expect_cold`, since
   the first read is cold by design.
 
+The anchor and the keep-warm job render the tool block from the phone's last `caps.report`
+(permissions the phone has not granted move to a "needs a permission" section, which
+shifts where the prompt departs). The report is stored (`peer_caps`) and read back at
+startup and unlock, so a restarted Mac warms the block the phone's first turn renders
+instead of departing from it at the permission section. The runner also drops its whole
+snapshot set while idle on a memory shortfall, which no `OLLAMA_*` setting prevents on
+0.40.21, so keep-warm re-sends the anchor once it is `SOTTO_KEEPWARM_INTERVAL_S` old; when
+an anchor takes over 5 s (the cache had been dropped) the next wait doubles, up to 8 times
+the interval, one content-free info line per decision, and a fast anchor resets it.
+
 Every other model call whose final `/api/chat` chunk reports `prompt_eval_count` above 500
 and `prompt_eval_duration` of 3 s or more is logged at warning as a cold prompt, with both
 values and the model tag. The duration test is needed because the MLX runner reports the
