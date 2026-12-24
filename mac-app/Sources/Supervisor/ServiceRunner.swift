@@ -30,7 +30,10 @@ public protocol ServiceRunner: Sendable {
     /// - Parameter spec: The service to launch.
     /// - Returns: A handle to the launched process.
     /// - Throws: If the process could not be spawned.
-    func launch(_ spec: ServiceSpec) throws -> RunningService
+    ///
+    /// `async` because a relaunch of a service that is still exiting waits for it, and that wait must
+    /// not hold the supervisor actor.
+    func launch(_ spec: ServiceSpec) async throws -> RunningService
 }
 
 /// A `Foundation.Process`-backed running service.

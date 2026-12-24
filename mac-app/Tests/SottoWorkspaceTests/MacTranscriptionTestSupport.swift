@@ -161,6 +161,8 @@ final class FakeSupervising: RecognizerSupervising {
     var gateStart = false
     /// Holds `stopRecognizer()` until `releaseStop()`.
     var gateStop = false
+    /// Whether `startRecognizer()` reports the service up. False models a start that never got ready.
+    var startSucceeds = true
 
     private var startReleased = false
     private var stopReleased = false
@@ -205,7 +207,7 @@ final class FakeSupervising: RecognizerSupervising {
         await withCheckedContinuation { stopEnteredWaiters.append((count, $0)) }
     }
 
-    func startRecognizer() async {
+    func startRecognizer() async -> Bool {
         events.append("start")
         startEntries += 1
         startEnteredWaiters.removeAll { entry in
@@ -216,6 +218,7 @@ final class FakeSupervising: RecognizerSupervising {
         if gateStart, !startReleased {
             await withCheckedContinuation { startWaiters.append($0) }
         }
+        return startSucceeds
     }
 
     func stopRecognizer() async {

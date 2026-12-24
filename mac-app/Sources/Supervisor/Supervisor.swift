@@ -32,6 +32,9 @@ public actor Supervisor {
     private var states: [ManagedService: ServiceState] = [:]
     private var processes: [ManagedService: RunningService] = [:]
     private var restartCounts: [ManagedService: Int] = [:]
+    /// Names the newest launch of each service, so a launch that a stop or a newer start overtook
+    /// while it was awaiting the runner can tell and leave the service alone.
+    private var launchTokens: [ManagedService: Int] = [:]
     private var surfacedRestarts: [ManagedService: Int] = [:]
     private var records: [ManagedService: TelemetryRecord] = [:]
     /// Services adopted as already-running rather than launched here: an externally
@@ -169,8 +172,11 @@ public actor Supervisor {
     /// This is operator-initiated, so it resets the service's restart budget.
     ///
     /// - Parameter service: The service to start.
-    public func start(_ service: ManagedService) async {
+    /// - Returns: The state the start left the service in, read with no suspension after the start.
+    @discardableResult
+    public func start(_ service: ManagedService) async -> ServiceState {
         await start(service, resetBudget: true)
+        return states[service] ?? .stopped
     }
 
     /// Stops a service and tears down its process.
@@ -321,15 +327,10 @@ public actor Supervisor {
         }
         external.remove(service)
 
-        let process: RunningService
         let launchedAt = now()
-        do {
-            process = try runner.launch(spec)
-        } catch {
-            states[service] = .failed
+        guard let process = await launchOwned(service, spec: spec) else {
             return
         }
-        processes[service] = process
 
         let ready = await waitUntilReady(service, spec: spec)
         // A concurrent stop() or a newer start()/restart() during the readiness await
@@ -353,6 +354,38 @@ public actor Supervisor {
             states[service] = .failed
             records[service] = nil
         }
+    }
+
+    /// Launches a service and returns the handle this launch now owns, or nil when it failed or was
+    /// overtaken.
+    ///
+    /// The launch awaits the runner (a relaunch waits for the old agent to exit), so a stop() or a
+    /// newer start() may run meanwhile. A newer start owns the label; after a plain stop nothing does,
+    /// so the agent this launch just loaded is booted out rather than left running.
+    private func launchOwned(_ service: ManagedService, spec: ServiceSpec) async -> RunningService? {
+        let token = (launchTokens[service] ?? 0) + 1
+        launchTokens[service] = token
+        let process: RunningService
+        do {
+            process = try await runner.launch(spec)
+        } catch {
+            if launchTokens[service] == token, states[service] == .starting {
+                states[service] = .failed
+            }
+            return nil
+        }
+        // Not terminated: this relies on the overtaking launch replacing the same underlying resource
+        // (the launchd label, whose next bootout tears this agent down). A runner that hands out a
+        // distinct process per launch and truly suspends here would strand it, so it must clean up itself.
+        guard launchTokens[service] == token else {
+            return nil
+        }
+        guard states[service] == .starting else {
+            process.terminate()
+            return nil
+        }
+        processes[service] = process
+        return process
     }
 
     /// Reads one service's process and folds the reading into its telemetry record.

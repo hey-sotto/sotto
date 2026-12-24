@@ -21,6 +21,8 @@ public enum LaunchdRunnerError: Error, Equatable {
     case bootstrapFailed(String)
     /// The rendered plist could not be written to the LaunchAgents directory.
     case plistWriteFailed(String)
+    /// The previous instance of the agent was still running after `bootout` and the wait ran out.
+    case previousInstanceDidNotExit(label: String)
 }
 
 /// A running service backed by a launchd agent rather than a child process.
@@ -71,6 +73,7 @@ public struct LaunchdServiceRunner: ServiceRunner {
     private let launchAgentsDirectory: URL
     private let logDirectory: URL
     private let control: LaunchctlControl
+    private let sleep: @Sendable (TimeInterval) -> Void
 
     /// Creates a launchd runner.
     ///
@@ -86,15 +89,31 @@ public struct LaunchdServiceRunner: ServiceRunner {
         trustedDirectories: [URL] = ProcessServiceRunner.defaultTrustedDirectories,
         launchAgentsDirectory: URL = LaunchdServiceRunner.defaultLaunchAgentsDirectory,
         logDirectory: URL = LaunchdServiceRunner.defaultLogDirectory,
-        control: LaunchctlControl = SystemLaunchctl()
+        control: LaunchctlControl = SystemLaunchctl(),
+        sleep: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     ) {
+        self.sleep = sleep
         self.trustedDirectories = trustedDirectories
         self.launchAgentsDirectory = launchAgentsDirectory
         self.logDirectory = logDirectory
         self.control = control
     }
 
-    public func launch(_ spec: ServiceSpec) throws -> RunningService {
+    /// Serializes launches: a second launch of a label waits for the first one's bootout, wait and
+    /// bootstrap to finish, so two never interleave on one agent.
+    private static let launchQueue = DispatchQueue(label: "com.doyled-it.sotto.launchd-runner")
+
+    /// Runs the blocking launch on `launchQueue`, so the caller (the supervisor actor) is suspended,
+    /// not blocked, while the old agent exits.
+    public func launch(_ spec: ServiceSpec) async throws -> RunningService {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.launchQueue.async {
+                continuation.resume(with: Result { try launchBlocking(spec) })
+            }
+        }
+    }
+
+    private func launchBlocking(_ spec: ServiceSpec) throws -> RunningService {
         let executableURL = try ProcessServiceRunner.resolveExecutable(
             spec.executable, trustedDirectories: trustedDirectories
         )
@@ -131,12 +150,36 @@ public struct LaunchdServiceRunner: ServiceRunner {
             throw LaunchdRunnerError.plistWriteFailed(error.localizedDescription)
         }
 
-        // Reload cleanly: drop any stale instance first (ignored if absent), then load.
+        // Reload cleanly: drop any stale instance first (ignored if absent), then load. `bootout`
+        // returns as soon as the agent is signalled, not when it has exited, and a `bootstrap`
+        // while the old process is still shutting down fails (exit 5). A service that survived an
+        // app quit is exactly this case, so wait for the old process to go before loading.
         control.bootout(label: label)
+        try waitForExit(label: label)
         try control.bootstrap(plistPath: plistURL.path, label: label)
 
         return LaunchdRunningService(label: label, control: control)
     }
+
+    /// Blocks until `label` has no running pid, polling every `exitPollInterval`.
+    ///
+    /// A well-behaved service exits within a second or two of SIGTERM, and launchd kills a stuck one
+    /// after its 20 s exit timeout, so `exitWait` outlasts that.
+    private func waitForExit(label: String) throws {
+        var waited: TimeInterval = 0
+        while control.pid(label: label) != nil {
+            guard waited < Self.exitWait else {
+                throw LaunchdRunnerError.previousInstanceDidNotExit(label: label)
+            }
+            sleep(Self.exitPollInterval)
+            waited += Self.exitPollInterval
+        }
+    }
+
+    /// How often `waitForExit` re-reads the agent's pid.
+    static let exitPollInterval: TimeInterval = 0.1
+    /// How long `waitForExit` waits for a booted-out agent to exit.
+    static let exitWait: TimeInterval = 30
 
     /// Deletes a service's LaunchAgent plist, so an opt-in service that was switched off does
     /// not come back at the next login. Stopping alone only boots the agent out.
@@ -200,24 +243,35 @@ public struct SystemLaunchctl: LaunchctlControl {
         "gui/\(getuid())"
     }
 
-    public init() {}
+    /// Runs one `launchctl` invocation. A seam so the failure handling is testable.
+    typealias Execute = @Sendable ([String]) -> LaunchctlResult
+    private let execute: Execute
+
+    public init() {
+        execute = Self.run
+    }
+
+    init(execute: @escaping Execute) {
+        self.execute = execute
+    }
 
     public func bootstrap(plistPath: String, label: String) throws {
-        let result = Self.run(["bootstrap", domain, plistPath])
-        // A benign race: another path already loaded it. Treat an already-bootstrapped
-        // label as success rather than failing the launch.
-        if result.status != 0, !result.stderr.contains("already"), pid(label: label) == nil {
+        let result = execute(["bootstrap", domain, plistPath])
+        // Every refusal is a failure. launchctl reports a duplicate load and a load over a
+        // still-exiting agent alike as exit 5 "Input/output error" (never "already"), and either
+        // way a pid read afterwards belongs to the old process, so it proves nothing.
+        if result.status != 0 {
             throw LaunchdRunnerError.bootstrapFailed(result.stderr.isEmpty ? "exit \(result.status)" : result.stderr)
         }
-        _ = Self.run(["enable", "\(domain)/\(label)"])
+        _ = execute(["enable", "\(domain)/\(label)"])
     }
 
     public func bootout(label: String) {
-        _ = Self.run(["bootout", "\(domain)/\(label)"])
+        _ = execute(["bootout", "\(domain)/\(label)"])
     }
 
     public func pid(label: String) -> Int32? {
-        let result = Self.run(["print", "\(domain)/\(label)"])
+        let result = execute(["print", "\(domain)/\(label)"])
         guard result.status == 0 else { return nil }
         // `launchctl print` emits a line like `\tpid = 12345`. A loaded-but-not-running
         // agent omits it, which is exactly the nil (stopped) case.
@@ -230,14 +284,7 @@ public struct SystemLaunchctl: LaunchctlControl {
         return nil
     }
 
-    /// The outcome of one `launchctl` invocation.
-    private struct Result {
-        let status: Int32
-        let stdout: String
-        let stderr: String
-    }
-
-    private static func run(_ arguments: [String]) -> Result {
+    private static func run(_ arguments: [String]) -> LaunchctlResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = arguments
@@ -248,15 +295,22 @@ public struct SystemLaunchctl: LaunchctlControl {
         do {
             try process.run()
         } catch {
-            return Result(status: -1, stdout: "", stderr: error.localizedDescription)
+            return LaunchctlResult(status: -1, stdout: "", stderr: error.localizedDescription)
         }
         let outData = out.fileHandleForReading.readDataToEndOfFile()
         let errData = err.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return Result(
+        return LaunchctlResult(
             status: process.terminationStatus,
             stdout: String(bytes: outData, encoding: .utf8) ?? "",
             stderr: String(bytes: errData, encoding: .utf8) ?? ""
         )
     }
+}
+
+/// The outcome of one `launchctl` invocation.
+struct LaunchctlResult: Sendable {
+    let status: Int32
+    let stdout: String
+    let stderr: String
 }
