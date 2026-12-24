@@ -51,7 +51,7 @@ enum class EncoderReason {
     /** Opus is on: the platform has an encoder and the self test passed. */
     OK,
 
-    /** The owner forced PCM16 in Settings. */
+    /** PCM16 was forced through the selector's `preferPcm16` hook (nothing in the app sets it). */
     SETTING,
 
     /** The platform lists no Opus encoder. */
@@ -195,7 +195,7 @@ class OggOpusUploadEncoder(
  *
  * Arguments:
  *     opus: Builds a raw Opus encoder, or null when the platform has none.
- *     preferPcm16: Whether the owner forced PCM16.
+ *     preferPcm16: A hook that forces PCM16 when it returns true. No Settings switch sets it.
  *     serial: Supplies the Ogg serial for each stream.
  */
 class MacUploadEncoderSelector(

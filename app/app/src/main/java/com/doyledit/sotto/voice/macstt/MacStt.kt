@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
  * The upload format is Ogg Opus when the platform has an Opus encoder and its self test passes,
  * else PCM16. The self test runs once on the IO scope when the graph is built; a capture that
  * starts before it ends uploads PCM16, and an encoder error mid capture switches later captures to
- * PCM16 for the rest of the process. There is no Settings switch for PCM16 yet (`preferPcm16`).
+ * PCM16 for the rest of the process. No Settings switch forces PCM16 (`preferPcm16` is unwired by design).
  */
 object MacStt {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
