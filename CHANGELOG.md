@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.37] - 2026-12-24
+
+### Changed
+
+- fix(mac-app): relaunching the app no longer stops a running recognizer (#125) (@doyled-it)
+
 ## [0.46.36] - 2026-12-24
 
 ### Changed
