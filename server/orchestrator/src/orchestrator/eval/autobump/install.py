@@ -122,12 +122,13 @@ class _Response(Protocol):
 class Opener(Protocol):
     """Opens a request (the seam tests replace)."""
 
-    def open(self, request: urllib.request.Request, timeout: float) -> _Response:
+    def open(self, request: urllib.request.Request, *, timeout: float) -> _Response:
         """Open a request.
 
         Arguments:
             request: The request to send.
-            timeout: Per-socket timeout in seconds.
+            timeout: Per-socket timeout in seconds. Keyword only: `OpenerDirector.open` takes
+                `data` second, so a positional float would become the request body.
         """
         ...
 
@@ -212,7 +213,7 @@ def urllib_fetcher(
     started = clock()
     request = urllib.request.Request(url, headers={"User-Agent": "autobump"})
     try:
-        response = (opener or _build_opener()).open(request, _FETCH_TIMEOUT_SECONDS)
+        response = (opener or _build_opener()).open(request, timeout=_FETCH_TIMEOUT_SECONDS)
         try:
             if urlsplit(response.geturl() or url).scheme.lower() != "https":
                 raise InstallError("download ended on a non-https URL")
@@ -247,13 +248,22 @@ def _sha256(path: Path) -> str:
 
 
 def _target_name(name: str) -> str:
-    """Map an archive path to its place in the install (top-level `ollama` goes to `bin/`)."""
+    """Map an archive path to its place in the install: everything lives under `bin/`.
+
+    The darwin archive is flat (the binary, `lib*.dylib`, `llama-server`, `mlx_metal_v*/`), and
+    Ollama looks for its libraries beside itself in `bin/`, never at the version root. A name
+    already under `bin/` is kept, so an archive laid out that way is not nested twice.
+    """
     name = posixpath.normpath(name)
-    return "bin/ollama" if name == "ollama" else name
+    if name == ".":
+        return "bin"
+    if name == "bin" or name.startswith("bin/"):
+        return name
+    return f"bin/{name}"
 
 
 def _member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
-    """Remap the top-level binary, then apply the strict `data` filter.
+    """Move the member under `bin/`, then apply the strict `data` filter.
 
     The `data` filter rejects names that leave the destination, links that leave it and device
     files, and clears setuid, setgid and sticky bits. Absolute names and `..` are rejected here
@@ -264,12 +274,19 @@ def _member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None
         dest: The extraction directory.
 
     Returns:
-        The member to extract, renamed where needed.
+        The member to extract, moved under `bin/`.
     """
     name = member.name.removeprefix("./")
     if name.startswith("/") or ".." in Path(name).parts:
         raise tarfile.OutsideDestinationError(member, dest)
-    linkname = _target_name(member.linkname) if member.islnk() else member.linkname
+    linkname = member.linkname
+    if member.islnk():
+        # A hard link names another member from the archive root, so it follows the same mapping,
+        # and the same absolute and `..` refusal, as a member name.
+        target = linkname.removeprefix("./")
+        if target.startswith("/") or ".." in Path(target).parts:
+            raise tarfile.LinkOutsideDestinationError(member, dest)
+        linkname = _target_name(target)
     renamed = member.replace(name=_target_name(name), linkname=linkname, deep=False)
     return tarfile.data_filter(renamed, dest)
 

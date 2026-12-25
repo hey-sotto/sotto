@@ -9,6 +9,7 @@ import hashlib
 import io
 import tarfile
 import urllib.request
+import urllib.response
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,10 +68,20 @@ def _add_file(tf: tarfile.TarFile, name: str, data: bytes, mode: int = 0o755) ->
     tf.addfile(info, io.BytesIO(data))
 
 
+def _add_dir(tf: tarfile.TarFile, name: str) -> None:
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.DIRTYPE
+    info.mode = 0o755
+    tf.addfile(info)
+
+
 def good_archive(version: str = VERSION) -> bytes:
     def build(tf: tarfile.TarFile) -> None:
+        # The real darwin archive is flat: binary, libraries and Metal directories at its root.
         _add_file(tf, "ollama", _stub(version))
-        _add_file(tf, "lib/ollama/libggml.dylib", b"lib", 0o644)
+        _add_file(tf, "libggml-base.dylib", b"lib", 0o644)
+        _add_dir(tf, "mlx_metal_v4")
+        _add_file(tf, "mlx_metal_v4/x.dylib", b"mlx", 0o644)
 
     return _tgz(build)
 
@@ -158,9 +169,38 @@ def test_happy_path_installs_final_dir(tmp_path: Path) -> None:
     final = tmp_path / f"ollama-{VERSION}"
     assert result.path == final
     assert (final / "bin" / "ollama").is_file()
-    assert (final / "lib" / "ollama" / "libggml.dylib").is_file()
     assert not (tmp_path / f"ollama-staging-{VERSION}").exists()
     assert result.signature_state == "ad-hoc"
+
+
+def test_every_member_lands_under_bin_beside_the_binary(tmp_path: Path) -> None:
+    """Ollama searches `bin/`, never the version root, for its libraries (#128)."""
+    final = _install(tmp_path).path
+    assert (final / "bin" / "libggml-base.dylib").read_bytes() == b"lib"
+    assert (final / "bin" / "mlx_metal_v4").is_dir()
+    assert (final / "bin" / "mlx_metal_v4" / "x.dylib").read_bytes() == b"mlx"
+    assert sorted(p.name for p in final.iterdir()) == ["bin"]
+
+
+def test_dot_root_member_and_dot_prefixed_names_land_under_bin(tmp_path: Path) -> None:
+    def build(tf: tarfile.TarFile) -> None:
+        _add_dir(tf, ".")
+        _add_file(tf, "./ollama", _stub(VERSION))
+        _add_file(tf, "./libllama.dylib", b"lib", 0o644)
+
+    final = _install(tmp_path, _tgz(build)).path
+    assert (final / "bin" / "libllama.dylib").is_file()
+    assert sorted(p.name for p in final.iterdir()) == ["bin"]
+
+
+def test_archive_already_laid_out_under_bin_is_not_nested(tmp_path: Path) -> None:
+    def build(tf: tarfile.TarFile) -> None:
+        _add_file(tf, "bin/ollama", _stub(VERSION))
+        _add_file(tf, "bin/libllama.dylib", b"lib", 0o644)
+
+    final = _install(tmp_path, _tgz(build)).path
+    assert (final / "bin" / "libllama.dylib").is_file()
+    assert not (final / "bin" / "bin").exists()
 
 
 def test_checksum_mismatch_aborts(tmp_path: Path) -> None:
@@ -403,10 +443,10 @@ def test_symlinked_staging_path_is_replaced(tmp_path: Path) -> None:
 def test_hardlink_to_toplevel_ollama_is_remapped(tmp_path: Path) -> None:
     def build(tf: tarfile.TarFile) -> None:
         _add_file(tf, "ollama", _stub(VERSION))
-        _link(tf, "lib/ollama-copy", "ollama", tarfile.LNKTYPE)
+        _link(tf, "ollama-copy", "ollama", tarfile.LNKTYPE)
 
     result = _install(tmp_path, _tgz(build))
-    assert (result.path / "lib" / "ollama-copy").read_bytes() == _stub(VERSION)
+    assert (result.path / "bin" / "ollama-copy").read_bytes() == _stub(VERSION)
 
 
 def test_duplicate_member_names_rejected(tmp_path: Path) -> None:
@@ -463,7 +503,7 @@ class FakeOpener:
         self.response = response
         self.requests: list[urllib.request.Request] = []
 
-    def open(self, request: urllib.request.Request, timeout: float) -> FakeResponse:
+    def open(self, request: urllib.request.Request, *, timeout: float) -> FakeResponse:
         self.requests.append(request)
         return self.response
 
@@ -477,6 +517,27 @@ def test_fetcher_downloads_over_https(tmp_path: Path) -> None:
     assert (tmp_path / "a").read_bytes() == b"abc"
     sent = {k.lower() for k in opener.requests[0].headers}
     assert "authorization" not in sent and "cookie" not in sent
+
+
+def test_fetcher_with_the_real_opener_sends_timeout_as_timeout_not_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`OpenerDirector.open(url, data, timeout)`: a positional float becomes the body (#128)."""
+    seen: list[urllib.request.Request] = []
+
+    def https_open(_self: object, req: urllib.request.Request) -> urllib.response.addinfourl:
+        seen.append(req)
+        response = urllib.response.addinfourl(io.BytesIO(b"payload"), {}, req.full_url, 200)
+        response.msg = "OK"  # type: ignore[attr-defined]
+        return response
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", https_open)
+    dest = tmp_path / "a"
+    urllib_fetcher(URL, dest)
+    assert dest.read_bytes() == b"payload"
+    assert len(seen) == 1
+    assert seen[0].data is None
+    assert seen[0].timeout == 60.0
 
 
 @pytest.mark.parametrize(
@@ -529,7 +590,7 @@ def test_fetcher_wall_clock_deadline(tmp_path: Path) -> None:
 
 def test_fetcher_maps_os_errors(tmp_path: Path) -> None:
     class Boom:
-        def open(self, request: urllib.request.Request, timeout: float) -> FakeResponse:
+        def open(self, request: urllib.request.Request, *, timeout: float) -> FakeResponse:
             raise OSError("down")
 
     with pytest.raises(InstallError):
