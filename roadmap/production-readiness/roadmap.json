@@ -1,7 +1,7 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 25",
-  "date": "2026-12-24",
+  "version": "Version 26",
+  "date": "2026-12-25",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
@@ -2637,11 +2637,19 @@
       "link": "https://github.com/hey-sotto/sotto/issues/128",
       "detail": "urllib_fetcher passes its timeout as the request body, so every download fails, and _target_name leaves the MLX libraries outside bin/, so an installed engine cannot load MLX. Found during the 0.40.25 latency trial. Added by the owner on 2026-12-24.",
       "epic": "reliability",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [],
       "gates": [
-        "R",
-        "M"
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/132"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/132"
+        }
       ],
       "merge_requests": [],
       "release": "v1.1"
@@ -3141,6 +3149,20 @@
           "author": "claude",
           "title": "Disk freed for the trial",
           "text": "The owner approved deleting the unused model qwen4:35b-a3b, freeing about 30 GiB on the mini."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-25",
+      "author": "claude",
+      "title": "Autobump installer fixed (#128, Version 26)",
+      "text": "PR #132 merged: the download timeout is passed by keyword, and every engine member installs under bin, with a refusal for symlinks that climb above the archive root. The weekly autobump can install a candidate again. The mini's sotto-autobump is reinstalled from main. #130 options are measured and wait for the owner's pick.",
+      "children": [
+        {
+          "date": "2026-12-25",
+          "author": "claude",
+          "title": "Orca outage",
+          "text": "Orca refused commands from about 16:30 PST on 2026-12-24 until the next morning, which held up the #128 re-review and the #130 options report."
         }
       ]
     }
