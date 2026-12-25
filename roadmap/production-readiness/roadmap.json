@@ -1,7 +1,7 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 24",
-  "date": "2026-12-21",
+  "version": "Version 25",
+  "date": "2026-12-24",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
@@ -2614,6 +2614,37 @@
       ],
       "merge_requests": [],
       "release": "v1.0"
+    },
+    {
+      "id": "voice-tool-set",
+      "title": "Voice turns: a smaller tool set to cut the cold prompt read",
+      "link": "https://github.com/hey-sotto/sotto/issues/130",
+      "detail": "On Ollama 0.40.21 the MLX runner drops the prompt cache within 1 to 2 minutes idle, so a voice turn after a pause re-reads about 1,600 tokens cold (about 20 s to first word); 1,100 of them are tool declarations. Design 2 or 3 smaller voice tool sets with measured cold-read times for the owner to choose; no behaviour change until the owner picks one (owner, 2026-12-24).",
+      "epic": "reliability",
+      "status": "in_progress",
+      "depends_on": [],
+      "gates": [
+        "D",
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "autobump-install",
+      "title": "Autobump installer downloads and lays out a working engine",
+      "link": "https://github.com/hey-sotto/sotto/issues/128",
+      "detail": "urllib_fetcher passes its timeout as the request body, so every download fails, and _target_name leaves the MLX libraries outside bin/, so an installed engine cannot load MLX. Found during the 0.40.25 latency trial. Added by the owner on 2026-12-24.",
+      "epic": "reliability",
+      "status": "in_progress",
+      "depends_on": [],
+      "gates": [
+        "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.1"
     }
   ],
   "timeline": [
@@ -3098,6 +3129,20 @@
       "author": "claude",
       "title": "Mac transcription: eight issues done, settings in progress (Version 24)",
       "text": "Merged and done: stt-docs (#106), stt-link (#107), stt-service (#108), stt-phone-upload (#109), stt-recognizer-libopus (#110, a new issue the owner approved on 2026-12-21 to drop PyAV and its GPL libraries) and stt-orchestrator (#112). stt-mac-app (#111) and stt-phone-wiring (#113) are merged and wait on the owner's screen checks. stt-threads and stt-name-hints finished as measurements with no code: the phone keeps up as shipped, and the owner chose that no contact names go to the Mac in v1.0. stt-mac-app now also depends on stt-recognizer-libopus, which the app bundles. stt-settings (on by default with a one-time notice) is in progress under its own lead, and a fresh lead is fixing a packaging failure in stt-mac-app that the first real build of the app found. stt-acceptance now also covers a real relay upload. The owner set two token rules: a fresh lead per issue, and at most 2 Opus review rounds per issue (3 for security and privacy)."
+    },
+    {
+      "date": "2026-12-24",
+      "author": "claude",
+      "title": "Ollama 0.40.25 trial failed; two issues added (Version 25)",
+      "text": "The owner approved a trial of Ollama 0.40.25 for voice latency (#95). Its disk checkpoints never committed on the mini, so a voice turn after idle still reads the prompt cold (about 20 s); the mini is back on the pinned 0.40.21. The owner added voice-tool-set (#130, design options first, D open) and autobump-install (#128, found during the trial). PRs #126 (Opus upload) and #129 (caps persisted, keep-warm back-off) merged; recording #115 to #129 in full waits for the stt-acceptance run.",
+      "children": [
+        {
+          "date": "2026-12-24",
+          "author": "claude",
+          "title": "Disk freed for the trial",
+          "text": "The owner approved deleting the unused model qwen4:35b-a3b, freeing about 30 GiB on the mini."
+        }
+      ]
     }
   ],
   "agreed_by": "the owner",
