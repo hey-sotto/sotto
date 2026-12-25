@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.41] - 2026-12-25
+
+### Changed
+
+- docs(roadmap): Ollama 0.40.25 trial and two new issues (Version 25) (#131) (@doyled-it)
+
 ## [0.46.40] - 2026-12-24
 
 ### Changed
