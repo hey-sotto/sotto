@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.43] - 2026-12-25
+
+### Changed
+
+- docs(roadmap): autobump installer fix done (Version 26) (#133) (@doyled-it)
+
 ## [0.46.42] - 2026-12-25
 
 ### Changed
