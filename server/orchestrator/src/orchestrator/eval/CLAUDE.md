@@ -145,6 +145,9 @@ Package layout (`src/orchestrator/eval/autobump/`):
 - Thin I/O: `install`, `services`, `github`, `pr`, `merge`, `token`, `state`, `lock`, `env`, `attention`,
   `runner`, `suite_runner`, `probe`.
 - Orchestration: `window`, `recover`, `weekly`, `tend`, `switcher`, `cli` (the `sotto-autobump` command).
+- **`install` puts every archive member under `bin/`** (`_target_name`): the darwin archive is flat and Ollama
+  searches `bin/`, never the version root, for `libggml*`, `llama-server` and `mlx_metal_v*/`, else the server logs
+  "MLX runtime is not available". `Opener.open` takes `timeout` by keyword (a positional float becomes the body).
 
 ## Honesty and prompt context
 
