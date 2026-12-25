@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.42] - 2026-12-25
+
+### Changed
+
+- fix(orchestrator): autobump install download timeout and engine layout (#132) (@doyled-it)
+
 ## [0.46.41] - 2026-12-25
 
 ### Changed
