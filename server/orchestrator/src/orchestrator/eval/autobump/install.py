@@ -287,6 +287,12 @@ def _member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None
         if target.startswith("/") or ".." in Path(target).parts:
             raise tarfile.LinkOutsideDestinationError(member, dest)
         linkname = _target_name(target)
+    if member.issym():
+        # The filter sees the post-remap path, one directory deeper, so check the target against
+        # the archive's own layout first: a symlink must not climb above the archive root.
+        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
+        if resolved.startswith("/") or resolved == ".." or resolved.startswith("../"):
+            raise tarfile.LinkOutsideDestinationError(member, dest)
     renamed = member.replace(name=_target_name(name), linkname=linkname, deep=False)
     return tarfile.data_filter(renamed, dest)
 

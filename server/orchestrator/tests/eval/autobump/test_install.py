@@ -373,11 +373,26 @@ def _device(tf: tarfile.TarFile) -> None:
         lambda tf: _add_file(tf, "lib/../../escape", b"x"),
         lambda tf: _link(tf, "lnk", "/etc/passwd", tarfile.SYMTYPE),
         lambda tf: _link(tf, "lnk", "../../outside", tarfile.SYMTYPE),
+        lambda tf: _link(tf, "lnk", "../outside", tarfile.SYMTYPE),
+        lambda tf: _link(tf, "lnk", "..", tarfile.SYMTYPE),
+        lambda tf: _link(tf, "mlx/lnk", "../../outside", tarfile.SYMTYPE),
         lambda tf: _link(tf, "hard", "/etc/passwd", tarfile.LNKTYPE),
         lambda tf: _link(tf, "hard", "../outside", tarfile.LNKTYPE),
         _device,
     ],
-    ids=["dotdot", "absolute", "nested-dotdot", "sym-abs", "sym-up", "hard-abs", "hard-up", "dev"],
+    ids=[
+        "dotdot",
+        "absolute",
+        "nested-dotdot",
+        "sym-abs",
+        "sym-up",
+        "sym-up-one",
+        "sym-parent",
+        "sym-nested-up",
+        "hard-abs",
+        "hard-up",
+        "dev",
+    ],
 )
 def test_hostile_archive_rejected(tmp_path: Path, add: Callable[[tarfile.TarFile], None]) -> None:
     data = _hostile(add)
