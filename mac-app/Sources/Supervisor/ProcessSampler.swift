@@ -37,6 +37,15 @@ public protocol ProcessSampler: Sendable {
     /// - Returns: The reading, or nil when the process cannot be read (it exited, or it
     ///   is not ours to inspect).
     func sample(pid: Int32) -> ProcessSample?
+
+    /// When the process started, or nil when unknown. Gives an adopted process its real uptime.
+    func startDate(pid: Int32) -> Date?
+}
+
+public extension ProcessSampler {
+    func startDate(pid _: Int32) -> Date? {
+        nil
+    }
 }
 
 /// The production sampler, over `proc_pid_rusage`.
@@ -70,6 +79,14 @@ public struct LibprocSampler: ProcessSampler {
             cpuSeconds: ticks * Self.nanosecondsPerTick / 1_000_000_000,
             residentBytes: info.ri_resident_size
         )
+    }
+
+    public func startDate(pid: Int32) -> Date? {
+        guard let info = AutobumpLock.kernelBSDInfo(pid) else {
+            return nil
+        }
+        let seconds = TimeInterval(info.pbi_start_tvsec) + TimeInterval(info.pbi_start_tvusec) / 1_000_000
+        return Date(timeIntervalSince1970: seconds)
     }
 
     /// Nanoseconds per mach absolute time unit, read once (the timebase is fixed for the
