@@ -152,7 +152,8 @@ struct SlateDimUsageTests {
         }
         #expect(uses > 0, "the scan found nothing, so it is not reading the sources")
         #expect(decorativeUses <= 1)
-        #expect(offenders.isEmpty, "use SottoColor.slate:\n\(offenders.joined(separator: "\n"))")
+        let advice = "use SottoColor.slate, or add a real outline to `outlined` (one stroke a file)"
+        #expect(offenders.isEmpty, "\(advice):\n\(offenders.joined(separator: "\n"))")
     }
 }
 
