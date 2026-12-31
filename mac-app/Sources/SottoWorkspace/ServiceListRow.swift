@@ -8,19 +8,23 @@ import SwiftUI
 /// Controls live in the detail column, so the row stays glanceable and selectable.
 public struct ServiceListRow: View {
     private let service: PanelService
+    private let isSelected: Bool
 
     /// Creates a row.
     ///
-    /// - Parameter service: The service to render.
-    public init(service: PanelService) {
+    /// - Parameters:
+    ///   - service: The service to render.
+    ///   - isSelected: Whether the row is the selected one, which makes its name heavier.
+    public init(service: PanelService, isSelected: Bool = false) {
         self.service = service
+        self.isSelected = isSelected
     }
 
     public var body: some View {
         HStack(spacing: 10) {
             LevelMeter(state: service.state, cpuPercent: service.telemetry?.cpuPercent)
             Text(service.name)
-                .font(SottoFont.body(size: 13))
+                .font(SottoFont.body(size: 13, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(SottoColor.mint)
             Spacer(minLength: 8)
             Text(service.state.label)

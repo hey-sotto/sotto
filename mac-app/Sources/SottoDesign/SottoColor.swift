@@ -47,4 +47,12 @@ public enum SottoColor {
     public static let slate = Color(hex: 0x97A0AB)
     /// Hairlines and outlines only: 1.5:1 on the canvas, so never text or a status dot (use `slate`).
     public static let slateDim = Color(hex: 0x2A323D)
+
+    /// The fill behind a selected list or sidebar row. Faint enough that `slate` still reads at
+    /// 4.5:1 on it, so the row also needs a heavier title.
+    public static let selectionFill = amber.opacity(0.2)
+    /// The fill behind a badge, a light wash of the badge's own text color.
+    public static func badgeFill(_ color: Color) -> Color {
+        color.opacity(0.16)
+    }
 }

@@ -142,7 +142,7 @@ public struct ProjectsPane: View {
         .buttonStyle(.plain)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? SottoColor.amber.opacity(0.3) : Color.clear)
+                .fill(isSelected ? SottoColor.selectionFill : Color.clear)
         )
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {

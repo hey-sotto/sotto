@@ -15,8 +15,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - `Sources/OrchestratorClient`: HTTP/SSE client for the orchestrator (REST and completions).
 - `Sources/SottoWorkspace`: the panes (Chats, Projects, Memory, Models, Services, Devices,
   Settings), each as a `*Service` seam, a `*Model`, and views. First run is `OnboardingModel`.
-- `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness checks,
-  telemetry, `LockController`.
+- `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness checks, telemetry, `LockController`.
 - `Sources/TransportClient`: sidecar control-socket client (pairing, trust, identity).
 - Pair window (`Sources/Pairing`): `PairingState.confirming` is the waiting phase ("Confirmed on this device. ...")
   while `driver.confirm(match: true)` is in flight. It has no Cancel: `pair.cancel` after `pair.confirm` retracts nothing (both sides still commit if the peer
@@ -61,8 +60,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   never shown as a project, never in the move menu or Memory scope pickers. The server data is
   untouched. The Projects pane refuses to create or rename a project to `default`.
 - A move always names a project id. "No project" names the real default project
-  (`Project.isDefault`). With none known, re-read projects; if still none, error, never send a null
-  project.
+  (`Project.isDefault`). With none known, re-read projects; if still none, error, never send a null project.
 - `load()` auto-opens the newest listed chat, never a hidden one. Opening a hidden chat sends no
   `PATCH`; only Keep (`"hidden": false`) promotes. Pin on a hidden chat sends `pinned: true` and
   `hidden: false` in one patch, since a pin on a hidden chat shows nowhere.
@@ -268,6 +266,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   `sottoHeading()` and `SottoReadingOrder`. VoiceOver is `test:manual`.
 - `slateDim` is 1.5:1 on the canvas: lines and outlines only, text and status dots use `slate`. `ContrastTests`
   computes the ratios and scans `Sources`; the one exception is `SectionPlaceholder`'s symbol, hidden from VoiceOver.
+- A selected row is `SottoColor.selectionFill` (never a local amber opacity) plus a semibold title; badges use
+  `badgeFill`. Rows sit on `surface0`; before moving a list to another surface, add it to `ContrastTests`.
 
 ## Packaging, signing, release
 

@@ -13,6 +13,22 @@ private func contrast(_ first: Color, _ second: Color) -> Double {
     return (lighter + 0.05) / (darker + 0.05)
 }
 
+/// A translucent fill as it lands on an opaque background, blended in sRGB as the screen does.
+private func composite(_ fill: Color, over background: Color) -> Color {
+    let top = fill.resolve(in: EnvironmentValues())
+    let bottom = background.resolve(in: EnvironmentValues())
+    let alpha = Double(top.opacity)
+    func blend(_ upper: Float, _ lower: Float) -> Double {
+        alpha * Double(upper) + (1 - alpha) * Double(lower)
+    }
+    return Color(
+        .sRGB,
+        red: blend(top.red, bottom.red),
+        green: blend(top.green, bottom.green),
+        blue: blend(top.blue, bottom.blue)
+    )
+}
+
 private func luminance(_ color: Color) -> Double {
     let resolved = color.resolve(in: EnvironmentValues())
     return 0.2126 * Double(resolved.linearRed)
@@ -39,6 +55,27 @@ struct ContrastTests {
             #expect(contrast(token, surface) >= 4.5)
         }
     }
+
+    /// Every selected row sits on `surface0`. `surface1` is margin for a list moved onto a card.
+    private static let selectedRowSurfaces = [SottoColor.surface0, SottoColor.surface1]
+
+    @Test(
+        "every text token reads at 4.5:1 on a selected row",
+        arguments: [SottoColor.mint, SottoColor.slate, SottoColor.amber, SottoColor.teal, SottoColor.peach]
+    )
+    func selectedRows(token: Color) {
+        for surface in Self.selectedRowSurfaces {
+            #expect(contrast(token, composite(SottoColor.selectionFill, over: surface)) >= 4.5)
+        }
+    }
+
+    @Test("the model badges read at 4.5:1 on a selected row", arguments: [SottoColor.teal, SottoColor.amber])
+    func selectedRowBadges(color: Color) {
+        for surface in Self.selectedRowSurfaces {
+            let row = composite(SottoColor.selectionFill, over: surface)
+            #expect(contrast(color, composite(SottoColor.badgeFill(color), over: row)) >= 4.5)
+        }
+    }
 }
 
 /// `slateDim` is 1.5:1 on the canvas: a line color, never a text or status color.
@@ -57,16 +94,10 @@ struct SlateDimUsageTests {
 
     @Test("no source uses slateDim for anything but a line")
     func sources() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources")
-        let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
         var uses = 0
         var decorativeUses = 0
         var offenders: [String] = []
-        for case let file as URL in files where file.pathExtension == "swift" {
+        for file in try swiftSources() {
             let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
             for (index, line) in lines.enumerated() {
                 let code = line.trimmingCharacters(in: .whitespaces)
@@ -85,4 +116,40 @@ struct SlateDimUsageTests {
         #expect(decorativeUses <= 1)
         #expect(offenders.isEmpty, "use SottoColor.slate:\n\(offenders.joined(separator: "\n"))")
     }
+}
+
+/// A selected row is one fill token, and the fill is never the only cue.
+@Suite("Selected rows")
+struct SelectedRowTests {
+    @Test("no list spells its own selection fill")
+    func oneToken() throws {
+        for file in try swiftSources() {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            #expect(!source.contains("isSelected ? SottoColor.amber.opacity"), "\(file.lastPathComponent)")
+        }
+    }
+
+    @Test(
+        "the selected title is heavier in every list and in the sidebar",
+        arguments: [
+            "ChatListRow", "DeviceListRow", "MemoryListRow", "ModelListRow",
+            "ProjectListRow", "ServiceListRow", "WorkspaceSidebar",
+        ]
+    )
+    func heavierTitle(view: String) throws {
+        let file = try #require(try swiftSources().first { $0.lastPathComponent == "\(view).swift" })
+        let source = try String(contentsOf: file, encoding: .utf8)
+        #expect(source.contains("weight: isSelected ? .semibold : .regular"))
+    }
+}
+
+/// Every Swift file under `mac-app/Sources`.
+private func swiftSources() throws -> [URL] {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Sources")
+    let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+    return files.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
 }

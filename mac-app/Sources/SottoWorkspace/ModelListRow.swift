@@ -154,7 +154,7 @@ struct ModelBadges: View {
             .padding(.vertical, 1)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(color.opacity(0.16))
+                    .fill(SottoColor.badgeFill(color))
             )
     }
 }
