@@ -5,18 +5,22 @@
 
 Ollama's MLX runner cannot rewind its cache for a model with sliding-window layers
 (Gemma 4) once the prompt is longer than the window. It can only resume from a
-snapshot taken exactly where a new prompt departs from an earlier one, so a turn
-whose prompt departs somewhere no snapshot exists re-reads all ~1,600 tokens (about
-20 s on the mini). Every real turn of a project departs from the others right after
-the system turn, at the first token of the user's own message, so a snapshot there
-makes every such turn warm (docs/specs/agent-loop.md section 7.3).
+checkpoint, so a turn whose prompt departs somewhere no checkpoint exists re-reads all
+~1,600 tokens (about 20 s on the mini). Every real turn of a project departs from the
+others right after the system turn, so a turn can resume from a checkpoint there for as long
+as it exists (docs/specs/agent-loop.md section 7.3).
 
-The runner keeps a snapshot at the point where a prompt departs from an earlier one.
-So the anchor sends the shared system message followed by a one-token user message,
-twice, with a different token each time: the second request departs from the first
-exactly at the boundary, and the runner keeps a snapshot there. When a path with the
-same system message is already cached, the first request leaves that snapshot and
-the second one is read warm, in well under a second.
+The runner keeps a checkpoint at a prompt's end minus four tokens and does not merge it
+away when the next request extends past it. So when the client offers ``anchor_boundary``
+(Ollama's does), the anchor is one raw request whose end minus four tokens is the end of
+the system turn: one full read when cold, no second request, and a turn right after it
+resumes from the checkpoint. The engine's memory trim can still remove the checkpoint, so
+under memory pressure a turn can land cold.
+
+A client without it, or a backend that refuses it, gets the older two requests: the shared
+system message followed by a one-token user message, twice, with a different token each
+time, so the second departs from the first at the boundary. That checkpoint is not
+protected: the next request that departs there destroys it.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from contextlib import aclosing
 
 from orchestrator.agent import PromptAssembler, prefix_digest
 from orchestrator.model.types import (
+    AnchorBoundaryUnsupportedError,
     Completed,
     ModelClient,
     ModelMessage,
@@ -41,6 +46,10 @@ logger = logging.getLogger(__name__)
 # Two different one-token user messages: the second departs from the first exactly at
 # the system/user boundary.
 ANCHOR_TOKENS: tuple[str, ...] = ("a", "b")
+
+# Set once the one-request anchor has been reported unsupported, so the warning is logged
+# once per process rather than once per anchor.
+_warned_unsupported = False
 
 
 def warm_key(system: ModelMessage, tools: list[ToolSpec]) -> str:
@@ -72,10 +81,11 @@ class AnchorFailedError(RuntimeError):
 async def anchor_prompt_cache(
     client: ModelClient, model: str, ctx: TurnContext, *, assembler: PromptAssembler
 ) -> None:
-    """Send the anchor requests for one turn context's system message.
+    """Send the anchor for one turn context's system message.
 
-    Each request asks for a single token (``num_predict: 1``), so it costs the
-    prompt read and nothing more.
+    One raw request through the client's ``anchor_boundary`` when it has one, else (or
+    when the backend refuses it) two templated requests. Each asks for a single token
+    (``num_predict: 1``), so it costs the prompt read and nothing more.
 
     Arguments:
         client: The model client to send the requests through.
@@ -86,12 +96,17 @@ async def anchor_prompt_cache(
             message is theirs byte for byte.
 
     Raises:
-        AnchorFailedError: If the backend answers a request with an error.
+        AnchorFailedError: If the backend answers a two-request anchor with an error.
+        ModelBackendError: From the one-request path: a transient failure (any non-2xx
+            other than 400), an ``error`` chunk, or a stream with no ``done`` chunk. It
+            does not fall back, and it does not spend the unsupported warning.
+        httpx.HTTPError: From the one-request path, on a transport failure.
     """
+    global _warned_unsupported
     system, tools = assembler.build_system(ctx, model=model)
     logger.debug("anchor prefix %s", prefix_digest(system, tools))
-    for token in ANCHOR_TOKENS:
-        request = ModelRequest(
+    requests = [
+        ModelRequest(
             model=model,
             messages=[system, ModelMessage(role="user", content=token)],
             tools=tools,
@@ -99,6 +114,27 @@ async def anchor_prompt_cache(
             # The first read is cold by design; it is not a cache miss to warn about.
             expect_cold=True,
         )
+        for token in ANCHOR_TOKENS
+    ]
+    anchor_boundary = getattr(client, "anchor_boundary", None)
+    if anchor_boundary is not None:
+        try:
+            await anchor_boundary(requests[0])
+        except AnchorBoundaryUnsupportedError as exc:
+            if not _warned_unsupported:
+                _warned_unsupported = True
+                logger.warning(
+                    "the one-request prompt-cache anchor is unsupported (%s); "
+                    "sending two requests instead",
+                    exc.reason,
+                )
+            else:
+                logger.debug(
+                    "one-request anchor unsupported (%s); sending two requests", exc.reason
+                )
+        else:
+            return
+    for request in requests:
         async with aclosing(client.stream(request)) as stream:
             async for event in stream:
                 if isinstance(event, Completed) and event.finish_reason == "error":

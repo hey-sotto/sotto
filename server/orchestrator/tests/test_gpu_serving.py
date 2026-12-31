@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import functools
 import os
+import time
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -165,3 +167,41 @@ async def test_conformance_no_tool_ordering(make_client) -> None:
     terminal = events[-1]
     assert isinstance(terminal, Completed)
     assert terminal.finish_reason in {"stop", "length"}
+
+
+async def test_the_boundary_anchor_makes_the_next_templated_turn_warm(
+    live_client: OllamaModelClient,
+) -> None:
+    """One cold anchor, then one templated chat request that resumes from its checkpoint.
+
+    The system message starts with a random nonce, so nothing cached can match it and the
+    anchor reads the whole prompt. Asserts nothing about a second conversation: the engine's
+    memory trim can remove the checkpoint, so it does not survive that.
+    """
+    nonce = uuid.uuid4().hex
+    filler = " ".join(f"fact{n} is noted for the record." for n in range(250))
+    system = ModelMessage(role="system", content=f"{nonce} You are a terse assistant. {filler}")
+
+    def request(user: str, max_tokens: int) -> ModelRequest:
+        return ModelRequest(
+            model=_model_tag(),
+            messages=[system, ModelMessage(role="user", content=user)],
+            tools=[],
+            temperature=0.0,
+            max_tokens=max_tokens,
+            expect_cold=True,
+        )
+
+    started = time.monotonic()
+    await live_client.anchor_boundary(request("a", 1))
+    cold = time.monotonic() - started
+
+    started = time.monotonic()
+    events = [event async for event in live_client.stream(request("Say hi.", 1))]
+    warm = time.monotonic() - started
+
+    assert isinstance(events[-1], Completed)
+    assert events[-1].finish_reason in {"stop", "length"}
+    assert warm < cold / 3, (
+        f"the turn after the anchor took {warm:.1f}s, the cold anchor {cold:.1f}s"
+    )

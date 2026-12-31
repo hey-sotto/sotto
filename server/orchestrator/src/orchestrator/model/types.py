@@ -342,6 +342,23 @@ class ActivityUpdate:
 type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted | ActivityUpdate
 
 
+class AnchorBoundaryUnsupportedError(RuntimeError):
+    """The backend cannot take the one-request prompt-cache anchor.
+
+    Raised by a client's ``anchor_boundary`` when its render call is refused or
+    unreadable, the rendered prompt has no system/user boundary, or the raw request is
+    refused. The caller falls back to the two-request anchor. ``reason`` is a fixed
+    sentence that never holds prompt text, a response body or any owner data.
+
+    Arguments:
+        reason: Why the anchor is unsupported, safe to log.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class ModelClient(Protocol):
     """The mockable boundary every backend implements.
 

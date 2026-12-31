@@ -32,7 +32,7 @@ still applies. Interface detail lives in `docs/specs/`; this file records invari
   never exception text, since the route is peer-exempt. Another Ollama client can evict the model
   (the next turn pays a ~9 s load plus a ~17 s cold read), so a low-priority `residency` job
   (`main._run_residency_check`, every `SOTTO_RESIDENCY_INTERVAL_S`=60) reloads and anchors it when `/api/ps` lacks it,
-  holding off `SOTTO_RESIDENCY_HOLDOFF_S`=600 after a check first sees another model. It unloads nothing and skips a locked store and autobump's agents-stopped flag. **The runner drops its whole prompt cache while idle** (Ollama's 1 s memory trim, no age rule; gone within 2 to 5 minutes on the mini), so the same job, with the model resident, anchors again once the last anchor is `SOTTO_KEEPWARM_INTERVAL_S`=60 old (`_keep_prompt_warm`; not when the tool block changed, the caps re-anchor's job). Warm it costs under 1 s; over 5 s logs a dropped cache and doubles the next wait (cap 8x, one content-free INFO line per decision, a fast anchor resets). No setting stops the drop on the pinned engine.
+  holding off `SOTTO_RESIDENCY_HOLDOFF_S`=600 after a check first sees another model. It unloads nothing and skips a locked store and autobump's agents-stopped flag. **The runner drops its whole prompt cache while idle** (Ollama's 1 s memory trim, no age rule; gone within 2 to 5 minutes on the mini), so the same job, with the model resident, anchors again once the last anchor is `SOTTO_KEEPWARM_INTERVAL_S`=60 old, judged at the nearest 60 s tick (wait minus half the interval; `_keep_prompt_warm`; not when the tool block changed, the caps re-anchor's job). Warm it costs under 1 s; over 5 s logs a dropped cache and doubles the next wait (cap 8x, one content-free INFO line per decision, a fast anchor resets). No setting stops the drop on the pinned engine.
 - **The LLM backend streams over Ollama's native `/api/chat`, `think: false` by default.** With
   reasoning on, Gemma 4 takes about 7 s to the first spoken word. No field on the OpenAI-compatible
   endpoint disables it; only the native `think` flag does (about 60 ms). Thinking stays off unless
@@ -42,10 +42,10 @@ still applies. Interface detail lives in `docs/specs/`; this file records invari
 ## Prompt cache layout (fragile, keep it)
 
 On the mini, Ollama's MLX runner cannot rewind its KV cache for `gemma4:31b-mlx`. It resumes only
-from a snapshot taken exactly where a new prompt departs from an earlier one, keeps at most 8 GiB
-of them (3 to 5 turns), and renders about 1,100 tokens of tool declarations after all the system
-text. A turn that departs where no snapshot exists re-reads about 1,600 tokens, about 20 s to first
-word. Rules (agent-loop.md 7.1, 7.3):
+from a snapshot where a new prompt departs from an earlier one, or from its checkpoint at a
+prompt's end minus 4 tokens; keeps at most 8 GiB (3 to 5 turns); and renders about 1,100 tokens of
+tool declarations after the system text. A turn that departs where no snapshot exists re-reads
+about 1,600 tokens, about 20 s to first word. Rules (agent-loop.md 7.1, 7.3):
 
 - **The system message is byte-identical across modes and turns.** One shared persona
   (`agent.SYSTEM_PROMPT`); nothing per turn or per mode goes in it (two personas evict each other's tool blocks).
@@ -65,13 +65,13 @@ word. Rules (agent-loop.md 7.1, 7.3):
   (`main.forget_memory_notes` over `agent.forget_turn_notes`); a create never does. Each clear bumps
   a generation and a turn remembers notes only under the one it read before recall
   (`TurnContext.memo_generation`), so a racing delete cannot be written back. A future sync applier for memory records must clear it too.
-- `prompt_anchor.py` sends two one-token requests after the startup pin, a model switch, and a
-  deferred unlock, so the runner keeps a snapshot at the system/user boundary. Every anchor goes
-  through `models_rest.schedule_anchor` (a newer anchor or switch cancels the one in flight; 120 s
-  bound). It uses the default project's tools; a project with its own instructions or overrides is a
-  separate cache family. The notes block is per session, so extraction never changes an open chat's
-  system message. `prompt_eval_count` > 500 and `prompt_eval_duration` >= 3 s logs a "cold prompt"
-  warning (both: MLX reports the full count even on a hit).
+- `prompt_anchor.py` sends one raw request after the startup pin, a switch, and a deferred unlock
+  (`OllamaModelClient.anchor_boundary`: render, cut at the last system/user marker, add 4 filler
+  tokens, so the runner's end-minus-4 checkpoint is the system turn's end; a memory trim can still
+  remove it). A refusing backend falls back to two one-token requests (one warning); never log or
+  raise rendered text. Anchors go through `models_rest.schedule_anchor` (a newer one cancels it;
+  120 s bound) and use the default project's tools (another project is its own cache family).
+  `prompt_eval_count` > 500 and `prompt_eval_duration` >= 3 s logs a "cold prompt" warning (MLX reports the full count on a hit).
 
 ## Tools
 
