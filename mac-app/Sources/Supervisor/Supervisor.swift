@@ -44,6 +44,9 @@ public actor Supervisor {
     /// for these (not our pid) and re-probes the endpoint rather than a process on
     /// each monitor tick.
     private var external: Set<ManagedService> = []
+    /// Services the operator stopped. The monitor tick never adopts these back; only an explicit
+    /// start clears the mark. A crash or an unhealthy restart does not set it.
+    private var userStopped: Set<ManagedService> = []
 
     /// What the supervisor remembers about one running process between samples.
     ///
@@ -188,6 +191,7 @@ public actor Supervisor {
             states[service] = .heldByAutobump
             return
         }
+        userStopped.insert(service)
         processes[service]?.terminate()
         processes[service] = nil
         // An adopted external service has no process here to terminate; dropping the
@@ -238,7 +242,13 @@ public actor Supervisor {
     /// A service that exhausts its restart budget is left `failed` and no longer
     /// retried by this tick.
     public func checkHealth() async {
-        for service in services where states[service] == .running || states[service] == .heldByAutobump {
+        // Services settled by the passes below were just probed and sampled: this tick leaves them be,
+        // so the adopting tick neither re-probes (a flaky second answer could boot out a service just
+        // confirmed healthy) nor takes a second, near-zero-interval CPU reading.
+        let settled = await adoptRunningAgents().union(recoverRetainedAgents())
+        for service in services
+            where !settled.contains(service) && (states[service] == .running || states[service] == .heldByAutobump)
+        {
             if await standBackForAutobump(service) {
                 continue
             }
@@ -286,10 +296,17 @@ public actor Supervisor {
 
     // MARK: - Internals
 
+    private func nextLaunchToken(_ service: ManagedService) -> Int {
+        let token = (launchTokens[service] ?? 0) + 1
+        launchTokens[service] = token
+        return token
+    }
+
     private func start(_ service: ManagedService, resetBudget: Bool) async {
         guard let spec = specs[service] else {
             return
         }
+        userStopped.remove(service)
         if resetBudget {
             // An operator action is a new baseline for both counters: the consecutive
             // failure budget, and the count the dashboard shows.
@@ -328,7 +345,7 @@ public actor Supervisor {
         external.remove(service)
 
         let launchedAt = now()
-        guard let process = await launchOwned(service, spec: spec) else {
+        guard let (process, adopted) = await launchOwned(service, spec: spec) else {
             return
         }
 
@@ -346,8 +363,15 @@ public actor Supervisor {
             // service that took 15 seconds to come up has been up for those 15 seconds.
             // The first sample lands here so the next monitor tick has a previous
             // reading to compute a rate against.
-            records[service] = TelemetryRecord(startedAt: launchedAt)
+            // An adopted process has been up since the kernel says it started.
+            let startedAt = adopted ? sampler.startDate(pid: process.processIdentifier) ?? launchedAt : launchedAt
+            records[service] = TelemetryRecord(startedAt: startedAt)
             sampleTelemetry(service)
+        } else if process.isDurable, process.isLoaded {
+            // A launchd agent still loaded is slow, not dead: leave it, report failed, and let a
+            // later healthy tick promote it. Booting it out would undo a start that was working.
+            states[service] = .failed
+            records[service] = nil
         } else {
             process.terminate()
             processes[service] = nil
@@ -362,17 +386,25 @@ public actor Supervisor {
     /// The launch awaits the runner (a relaunch waits for the old agent to exit), so a stop() or a
     /// newer start() may run meanwhile. A newer start owns the label; after a plain stop nothing does,
     /// so the agent this launch just loaded is booted out rather than left running.
-    private func launchOwned(_ service: ManagedService, spec: ServiceSpec) async -> RunningService? {
-        let token = (launchTokens[service] ?? 0) + 1
-        launchTokens[service] = token
+    private func launchOwned(
+        _ service: ManagedService, spec: ServiceSpec
+    ) async -> (process: RunningService, adopted: Bool)? {
+        let token = nextLaunchToken(service)
         let process: RunningService
-        do {
-            process = try await runner.launch(spec)
-        } catch {
-            if launchTokens[service] == token, states[service] == .starting {
-                states[service] = .failed
+        var adopted = false
+        if let existing = await runner.adopt(spec) {
+            // An agent already running with the plist a launch would write: keep it, no reload.
+            process = existing
+            adopted = true
+        } else {
+            do {
+                process = try await runner.launch(spec)
+            } catch {
+                if launchTokens[service] == token, states[service] == .starting {
+                    states[service] = .failed
+                }
+                return nil
             }
-            return nil
         }
         // Not terminated: this relies on the overtaking launch replacing the same underlying resource
         // (the launchd label, whose next bootout tears this agent down). A runner that hands out a
@@ -385,7 +417,7 @@ public actor Supervisor {
             return nil
         }
         processes[service] = process
-        return process
+        return (process, adopted)
     }
 
     /// Reads one service's process and folds the reading into its telemetry record.
@@ -419,15 +451,18 @@ public actor Supervisor {
     private func waitUntilReady(_ service: ManagedService, spec: ServiceSpec) async -> Bool {
         let attempts = readinessPolls(for: spec)
         for attempt in 0 ..< attempts {
-            guard let process = processes[service], process.isRunning else {
+            // Gone means launchd no longer knows the agent. A loaded agent with no pid yet is still
+            // starting (the login domain spawns on demand), so keep polling.
+            guard let process = processes[service], process.isLoaded else {
                 return false
             }
             if spec.readiness == .liveness {
                 // No readiness surface: an alive process is ready, and the probe is not
                 // consulted at all rather than asked a question with one legal answer.
-                return true
-            }
-            if await probe.isHealthy(spec.readiness) {
+                if process.isRunning {
+                    return true
+                }
+            } else if await probe.isHealthy(spec.readiness) {
                 return true
             }
             if attempt < attempts - 1 {
@@ -509,5 +544,78 @@ public actor Supervisor {
         // must not be computed against the dead process's counter.
         records[service] = nil
         await start(service, resetBudget: false)
+    }
+}
+
+// MARK: - Adoption and recovery (monitor tick)
+
+extension Supervisor {
+    /// Takes over agents that are already running under a sotto label (a service that outlived the
+    /// app, or one launchd started at login) so the status is honest and "Start all" does not reboot
+    /// a healthy agent. Touches only stopped services the operator did not stop, never boots
+    /// anything out, and leaves the service stopped until the agent is ready. Returns the services it
+    /// took over.
+    private func adoptRunningAgents() async -> Set<ManagedService> {
+        var adopted: Set<ManagedService> = []
+        for service in services {
+            guard (states[service] ?? .stopped) == .stopped,
+                  !userStopped.contains(service),
+                  let spec = specs[service],
+                  !isHeldByAutobump(service)
+            else {
+                continue
+            }
+            let token = nextLaunchToken(service)
+            guard let handle = await runner.adopt(spec), canFinishAdoption(service, token: token) else {
+                continue
+            }
+            let healthy = spec.readiness == .liveness ? handle.isRunning : await probe.isHealthy(spec.readiness)
+            guard healthy, canFinishAdoption(service, token: token) else {
+                continue
+            }
+            processes[service] = handle
+            external.remove(service)
+            states[service] = .running
+            records[service] = TelemetryRecord(startedAt: sampler.startDate(pid: handle.processIdentifier) ?? now())
+            sampleTelemetry(service)
+            adopted.insert(service)
+        }
+        return adopted
+    }
+
+    private func canFinishAdoption(_ service: ManagedService, token: Int) -> Bool {
+        launchTokens[service] == token
+            && (states[service] ?? .stopped) == .stopped
+            && !userStopped.contains(service)
+            && !isHeldByAutobump(service)
+    }
+
+    /// A durable agent whose readiness window ran out is kept loaded (`.failed`). Once it answers
+    /// its probe, the next tick promotes it to running. Returns the services it promoted.
+    private func recoverRetainedAgents() async -> Set<ManagedService> {
+        var recovered: Set<ManagedService> = []
+        for service in services where states[service] == .failed {
+            guard let process = processes[service], !isHeldByAutobump(service) else {
+                continue
+            }
+            guard process.isLoaded else {
+                processes[service] = nil
+                continue
+            }
+            let healthy: Bool = if let check = specs[service]?.readiness, check != .liveness {
+                await probe.isHealthy(check)
+            } else {
+                process.isRunning
+            }
+            guard healthy, states[service] == .failed, processes[service] === process else {
+                continue
+            }
+            restartCounts[service] = 0
+            states[service] = .running
+            records[service] = TelemetryRecord(startedAt: sampler.startDate(pid: process.processIdentifier) ?? now())
+            sampleTelemetry(service)
+            recovered.insert(service)
+        }
+        return recovered
     }
 }

@@ -18,6 +18,25 @@ public protocol RunningService: AnyObject, Sendable {
 
     /// Requests termination of the process.
     func terminate()
+
+    /// Whether the service still exists, running or not yet running. A launchd agent that is
+    /// loaded with no pid is starting, not gone. Defaults to `isRunning`.
+    var isLoaded: Bool { get }
+
+    /// Whether the process outlives the app and something other than the supervisor restarts
+    /// it (a launchd agent). Such a service is never booted out just because a readiness
+    /// window ran out. Defaults to false.
+    var isDurable: Bool { get }
+}
+
+public extension RunningService {
+    var isLoaded: Bool {
+        isRunning
+    }
+
+    var isDurable: Bool {
+        false
+    }
 }
 
 /// Launches a service process from its spec.
@@ -34,6 +53,16 @@ public protocol ServiceRunner: Sendable {
     /// `async` because a relaunch of a service that is still exiting waits for it, and that wait must
     /// not hold the supervisor actor.
     func launch(_ spec: ServiceSpec) async throws -> RunningService
+
+    /// Takes over a service that is already running exactly as `launch` would have set it up,
+    /// without writing, stopping or starting anything. Nil when there is nothing to take over.
+    func adopt(_ spec: ServiceSpec) async -> RunningService?
+}
+
+public extension ServiceRunner {
+    func adopt(_: ServiceSpec) async -> RunningService? {
+        nil
+    }
 }
 
 /// A `Foundation.Process`-backed running service.

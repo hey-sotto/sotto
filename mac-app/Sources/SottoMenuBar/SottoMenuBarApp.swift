@@ -92,13 +92,22 @@ struct SottoMenuBarApp: App {
     /// it as the model in use, so the two surfaces never disagree.
     private static let servedModels = ServedModels()
 
+    /// The app's version and build, folded into each agent's plist so an update restarts a running
+    /// agent rather than adopting one that fronts the old binary. Nil when the bundle has neither.
+    private static let buildIdentity: String? = {
+        let parts = ["CFBundleShortVersionString", "CFBundleVersion"].compactMap {
+            Bundle.main.object(forInfoDictionaryKey: $0) as? String
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "|")
+    }()
+
     /// The one supervisor the app drives, launched with the saved configuration.
     ///
     /// Shared with the settings applier: a save reconfigures the actor itself, and
     /// `SupervisorModel` is only a main-actor snapshot of it.
     private static let supervisor = Supervisor(
         specs: ServiceSpec.defaults(configuration: settingsStore.load().serviceConfiguration),
-        runner: LaunchdServiceRunner(), // durable launchd agents; app is their controller
+        runner: LaunchdServiceRunner(buildIdentity: buildIdentity), // durable launchd agents; app is their controller
         autobumpLock: AutobumpLock() // stand back from Ollama while engine autobump holds a lock
     )
 

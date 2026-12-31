@@ -12,32 +12,65 @@ enum FakeRunnerError: Error {
 }
 
 final class FakeRunningService: RunningService, @unchecked Sendable {
-    private(set) var isRunning: Bool
+    private var alive: Bool
+    private var pendingPolls: Int
+    private(set) var isLoaded: Bool
     private(set) var terminateCount = 0
     let processIdentifier: Int32
+    let isDurable: Bool
 
-    init(isRunning: Bool = true, processIdentifier: Int32 = 4242) {
-        self.isRunning = isRunning
+    /// `isRunning` reads false (loaded, no pid yet) for the first `runningAfterPolls` reads.
+    init(
+        isRunning: Bool = true,
+        processIdentifier: Int32 = 4242,
+        isDurable: Bool = false,
+        runningAfterPolls: Int = 0
+    ) {
+        alive = isRunning || runningAfterPolls > 0
+        isLoaded = alive
+        pendingPolls = runningAfterPolls
         self.processIdentifier = processIdentifier
+        self.isDurable = isDurable
+    }
+
+    var isRunning: Bool {
+        if pendingPolls > 0 {
+            pendingPolls -= 1
+            return false
+        }
+        return alive
     }
 
     func terminate() {
         terminateCount += 1
-        isRunning = false
+        alive = false
+        isLoaded = false
     }
 
     func simulateCrash() {
-        isRunning = false
+        alive = false
+        isLoaded = false
     }
 }
 
 final class FakeServiceRunner: ServiceRunner, @unchecked Sendable {
     private(set) var launchCount = 0
     private(set) var launched: [ManagedService] = []
+    private(set) var adoptCount = 0
     var throwOnLaunch = false
+    /// Handles `adopt` offers, by service. A service with none is not adoptable.
+    var adoptable: [ManagedService: FakeRunningService] = [:]
+    /// Launched handles are durable (launchd-like) and read not running for this many polls.
+    var launchDurable = false
+    var launchRunningAfterPolls = 0
 
     private var processes: [ManagedService: FakeRunningService] = [:]
     private var specs: [ManagedService: ServiceSpec] = [:]
+
+    func adopt(_ spec: ServiceSpec) async -> RunningService? {
+        adoptCount += 1
+        return adoptable[spec.service]
+    }
 
     func launch(_ spec: ServiceSpec) throws -> RunningService {
         if throwOnLaunch {
@@ -46,7 +79,7 @@ final class FakeServiceRunner: ServiceRunner, @unchecked Sendable {
         launchCount += 1
         launched.append(spec.service)
         specs[spec.service] = spec
-        let process = FakeRunningService()
+        let process = FakeRunningService(isDurable: launchDurable, runningAfterPolls: launchRunningAfterPolls)
         processes[spec.service] = process
         return process
     }
@@ -103,10 +136,16 @@ final class FakeProcessSampler: ProcessSampler, @unchecked Sendable {
     var cpuSeconds: TimeInterval?
     var residentBytes: UInt64?
     private(set) var sampledPIDs: [Int32] = []
+    /// Start dates by pid, for `startDate(pid:)`.
+    var startDates: [Int32: Date] = [:]
 
     init(cpuSeconds: TimeInterval? = nil, residentBytes: UInt64? = nil) {
         self.cpuSeconds = cpuSeconds
         self.residentBytes = residentBytes
+    }
+
+    func startDate(pid: Int32) -> Date? {
+        startDates[pid]
     }
 
     func sample(pid: Int32) -> ProcessSample? {

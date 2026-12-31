@@ -13,6 +13,9 @@ public protocol LaunchctlControl: Sendable {
     /// The running pid for `label`, or nil when the agent is loaded-but-not-running or
     /// not loaded at all.
     func pid(label: String) -> Int32?
+    /// Whether launchd knows the label (loaded), running or not. A loaded agent with no pid is
+    /// starting: the login domain is on-demand-only, so a spawn can trail the bootstrap.
+    func isLoaded(label: String) -> Bool
 }
 
 /// An error rendering or loading a launchd agent.
@@ -42,6 +45,15 @@ final class LaunchdRunningService: RunningService, @unchecked Sendable {
 
     var isRunning: Bool {
         control.pid(label: label) != nil
+    }
+
+    var isLoaded: Bool {
+        control.isLoaded(label: label)
+    }
+
+    /// The agent outlives the app, and launchd (not the supervisor) restarts it.
+    var isDurable: Bool {
+        true
     }
 
     var processIdentifier: Int32 {
@@ -74,6 +86,7 @@ public struct LaunchdServiceRunner: ServiceRunner {
     private let logDirectory: URL
     private let control: LaunchctlControl
     private let sleep: @Sendable (TimeInterval) -> Void
+    private let buildIdentity: String?
 
     /// Creates a launchd runner.
     ///
@@ -85,14 +98,18 @@ public struct LaunchdServiceRunner: ServiceRunner {
     ///   - logDirectory: Where each service's stdout/stderr is written. Defaults to
     ///     `~/Library/Logs/SOTTO`.
     ///   - control: The launchctl seam. Defaults to the real system launchctl.
+    ///   - buildIdentity: The app's version and build, folded into the plist's executable stamp so an
+    ///     app update restarts a running agent instead of adopting it. Defaults to none.
     public init(
         trustedDirectories: [URL] = ProcessServiceRunner.defaultTrustedDirectories,
         launchAgentsDirectory: URL = LaunchdServiceRunner.defaultLaunchAgentsDirectory,
         logDirectory: URL = LaunchdServiceRunner.defaultLogDirectory,
         control: LaunchctlControl = SystemLaunchctl(),
-        sleep: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+        sleep: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+        buildIdentity: String? = nil
     ) {
         self.sleep = sleep
+        self.buildIdentity = buildIdentity
         self.trustedDirectories = trustedDirectories
         self.launchAgentsDirectory = launchAgentsDirectory
         self.logDirectory = logDirectory
@@ -113,7 +130,42 @@ public struct LaunchdServiceRunner: ServiceRunner {
         }
     }
 
-    private func launchBlocking(_ spec: ServiceSpec) throws -> RunningService {
+    /// Takes over an agent that is already running with exactly the plist `launch` would write.
+    ///
+    /// Runs on `launchQueue`, so it never interleaves with a launch, and writes nothing: no
+    /// directory, no plist, no bootout, no bootstrap. Returns nil when the plist is missing,
+    /// differs (including the executable stamp, so an app update restarts instead of fronting a
+    /// stale binary), or the agent has no pid yet.
+    public func adopt(_ spec: ServiceSpec) async -> RunningService? {
+        await withCheckedContinuation { continuation in
+            Self.launchQueue.async {
+                continuation.resume(returning: adoptBlocking(spec))
+            }
+        }
+    }
+
+    private func adoptBlocking(_ spec: ServiceSpec) -> RunningService? {
+        guard let prepared = try? prepare(spec),
+              let onDisk = try? Data(contentsOf: prepared.plistURL),
+              let diskPlist = try? PropertyListSerialization.propertyList(from: onDisk, format: nil),
+              let wantedPlist = try? PropertyListSerialization.propertyList(from: prepared.plistData, format: nil),
+              (diskPlist as? NSDictionary)?.isEqual(wantedPlist as? NSDictionary) == true,
+              control.pid(label: prepared.label) != nil
+        else {
+            return nil
+        }
+        return LaunchdRunningService(label: prepared.label, control: control)
+    }
+
+    /// Everything `launch` and `adopt` share: the resolved executable, label, rendered plist and
+    /// where it lives. One function, so the two can never disagree about what a launch would write.
+    private struct Prepared {
+        let label: String
+        let plistData: Data
+        let plistURL: URL
+    }
+
+    private func prepare(_ spec: ServiceSpec) throws -> Prepared {
         let executableURL = try ProcessServiceRunner.resolveExecutable(
             spec.executable, trustedDirectories: trustedDirectories
         )
@@ -133,8 +185,54 @@ public struct LaunchdServiceRunner: ServiceRunner {
             executablePath: executableURL.path,
             arguments: spec.arguments,
             environment: environment,
-            logPaths: (out: outPath, err: errPath)
+            logPaths: (out: outPath, err: errPath),
+            executableStamp: executableStamp(for: executableURL)
         )
+        return Prepared(
+            label: label,
+            plistData: plistData,
+            plistURL: launchAgentsDirectory.appendingPathComponent("\(label).plist")
+        )
+    }
+
+    /// Identifies the executable file (modification time in whole seconds, size), a PyInstaller onedir's
+    /// `_internal` payload when one sits beside it, and the app build.
+    private func executableStamp(for url: URL) -> String? {
+        var parts: [String] = []
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) {
+            let mtime = (attributes[.modificationDate] as? Date).map { Int($0.timeIntervalSince1970) } ?? 0
+            let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            parts.append("\(mtime):\(size)")
+        }
+        if let payload = Self.onedirPayloadStamp(besides: url) {
+            parts.append(payload)
+        }
+        if let buildIdentity {
+            parts.append(buildIdentity)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "|")
+    }
+
+    /// The newest modification time and the entry count of the top level of `_internal` next to a
+    /// onedir launcher, or nil when there is none. A rebuild rewrites those entries, while the small
+    /// launcher can come out the same size in the same second. Shallow on purpose: this runs on every
+    /// monitor tick for a stopped service, and the top level is enough to see a rebuild.
+    private static func onedirPayloadStamp(besides executable: URL) -> String? {
+        let directory = executable.deletingLastPathComponent().appendingPathComponent("_internal", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else {
+            return nil
+        }
+        let newest = entries.compactMap {
+            try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        }.max()
+        return "\(entries.count):\(Int(newest?.timeIntervalSince1970 ?? 0))"
+    }
+
+    private func launchBlocking(_ spec: ServiceSpec) throws -> RunningService {
+        let prepared = try prepare(spec)
+        let label = prepared.label
 
         do {
             try FileManager.default.createDirectory(at: launchAgentsDirectory, withIntermediateDirectories: true)
@@ -143,9 +241,8 @@ public struct LaunchdServiceRunner: ServiceRunner {
             throw LaunchdRunnerError.plistWriteFailed(error.localizedDescription)
         }
 
-        let plistURL = launchAgentsDirectory.appendingPathComponent("\(label).plist")
         do {
-            try plistData.write(to: plistURL, options: .atomic)
+            try prepared.plistData.write(to: prepared.plistURL, options: .atomic)
         } catch {
             throw LaunchdRunnerError.plistWriteFailed(error.localizedDescription)
         }
@@ -153,10 +250,25 @@ public struct LaunchdServiceRunner: ServiceRunner {
         // Reload cleanly: drop any stale instance first (ignored if absent), then load. `bootout`
         // returns as soon as the agent is signalled, not when it has exited, and a `bootstrap`
         // while the old process is still shutting down fails (exit 5). A service that survived an
-        // app quit is exactly this case, so wait for the old process to go before loading.
+        // app quit is exactly this case, so wait for the old process to go before loading. A
+        // bootstrap that still fails is retried a few times (the exit can trail the pid clearing).
         control.bootout(label: label)
         try waitForExit(label: label)
-        try control.bootstrap(plistPath: plistURL.path, label: label)
+        var attempt = 1
+        while true {
+            do {
+                try control.bootstrap(plistPath: prepared.plistURL.path, label: label)
+                break
+            } catch let error as LaunchdRunnerError {
+                guard case .bootstrapFailed = error, attempt < Self.bootstrapAttempts else {
+                    throw error
+                }
+                attempt += 1
+                sleep(Self.bootstrapRetryInterval)
+                control.bootout(label: label)
+                try waitForExit(label: label)
+            }
+        }
 
         return LaunchdRunningService(label: label, control: control)
     }
@@ -180,6 +292,10 @@ public struct LaunchdServiceRunner: ServiceRunner {
     static let exitPollInterval: TimeInterval = 0.1
     /// How long `waitForExit` waits for a booted-out agent to exit.
     static let exitWait: TimeInterval = 30
+    /// Total `bootstrap` attempts per launch (the first plus retries after exit 5).
+    static let bootstrapAttempts = 5
+    /// Pause before each bootstrap retry.
+    static let bootstrapRetryInterval: TimeInterval = 1.0
 
     /// Deletes a service's LaunchAgent plist, so an opt-in service that was switched off does
     /// not come back at the next login. Stopping alone only boots the agent out.
@@ -209,9 +325,10 @@ public struct LaunchdServiceRunner: ServiceRunner {
         executablePath: String,
         arguments: [String],
         environment: [String: String],
-        logPaths: (out: String, err: String)
+        logPaths: (out: String, err: String),
+        executableStamp: String? = nil
     ) throws -> Data {
-        let plist: [String: Any] = [
+        var plist: [String: Any] = [
             "Label": label,
             "ProgramArguments": [executablePath] + arguments,
             "RunAtLoad": true,
@@ -221,6 +338,11 @@ public struct LaunchdServiceRunner: ServiceRunner {
             "StandardOutPath": logPaths.out,
             "StandardErrorPath": logPaths.err,
         ]
+        // launchd ignores unknown keys. The stamp makes an updated binary at the same path read as
+        // a different plist, so it is restarted rather than adopted.
+        if let executableStamp {
+            plist["SottoExecutableStamp"] = executableStamp
+        }
         return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     }
 
@@ -268,6 +390,10 @@ public struct SystemLaunchctl: LaunchctlControl {
 
     public func bootout(label: String) {
         _ = execute(["bootout", "\(domain)/\(label)"])
+    }
+
+    public func isLoaded(label: String) -> Bool {
+        execute(["print", "\(domain)/\(label)"]).status == 0
     }
 
     public func pid(label: String) -> Int32? {

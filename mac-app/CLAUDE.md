@@ -205,8 +205,12 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - Default runner is `LaunchdServiceRunner`: each spec becomes a `com.doyled-it.sotto.<service>` LaunchAgent driven by
   `launchctl bootstrap`/`bootout`/`print`, logs in `~/Library/Logs/SOTTO/<service>.{out,err}.log` (the Services pane does
   not tail them; `ProcessServiceRunner` and `ServiceLogStore` remain for the child-process posture). Services survive an
-  app quit. `launch` always restarts its own label (no adoption: an app update keeps the plist path, so identical bytes
-  can front a stale binary; the app solely owns its labels). `bootout` returns once the agent is signalled, so `launch`
+  app quit. `launch` rewrites the plist and reloads the label (retrying `bootstrap` up to 5 times, 1 s apart). `adopt` (tried first by the supervisor, and each monitor tick for
+  stopped services the operator did not stop) takes over a running agent whose parsed plist equals what `launch`
+  would write, including `SottoExecutableStamp` (executable mtime and size, the top level of a onedir's `_internal`, and the app build), so an update restarts
+  instead of fronting a stale binary; it writes nothing. A loaded agent with no pid is starting, not gone (the login
+  domain is on-demand-only), so readiness keeps polling, and a timeout of a durable agent keeps it loaded (`.failed`
+  with Retry, promoted by the next healthy tick). `bootout` returns once the agent is signalled, so `launch`
   (`async`, on a serial queue: the supervisor actor is never blocked, launches never interleave) polls `pid(label:)`
   until clear (30 s, then `previousInstanceDidNotExit`) before `bootstrap`, which exits 5 over a live agent (a
   duplicate load too, never "already") and always throws. `launchOwned`: a newer start wins, a stop boots out a late agent.
@@ -232,19 +236,15 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   state `.heldByAutobump`, no restart, no bootout, no plist rewrite, and `start`, `stop` and `restart`
   refuse (the UI disables the controls), budget untouched. On release a start made during the hold is
   honored (adopt or launch). An unreadable or malformed lock is not held (logged). Only `.ollama`.
-- Engine check: `EngineChecker` compares the engine with the pin and yields an
-  `EngineStatus` (`matches`, `differs`, `differsInstalled`, `absent`, `unknown`, `unpinned`). The
-  pin is only `pinned_engine` in the bundled `comparison.json` (`EnginePin`, the suite named by
-  `suite_version`, read through the same helper as `ModelRecommendation`); never write a version
-  into Swift, tests (use a fake like `9.9.9`), or docs. A dev build has no pin and shows nothing. An adopted engine is read from `GET /api/version`, one sotto
-  launches from `ollama --version` run with `OLLAMA_HOST` set to sotto's authority (the command
-  asks a server, so without it a foreign Ollama answers; the `client version is` line wins), first
-  run tries the API then the binary. No model route is ever called, and unreadable is `unknown`,
-  never an error. MLX capability is inferred from the version match only (no direct probe).
-  Any difference, older or newer, is an amber `EngineNote` ("is running" for an API answer, "is
-  installed" for a binary) with a button to the `releases/tag/v<pin>` page. It shows on the Ollama
-  detail and the first-run dependency row, never blocks or turns coral, and stays outside a
-  combined accessibility element or its button is unreachable.
+- Engine check: `EngineChecker` compares the engine with the pin and yields an `EngineStatus` (`matches`, `differs`,
+  `differsInstalled`, `absent`, `unknown`, `unpinned`). The pin is only `pinned_engine` in the bundled `comparison.json`
+  (`EnginePin`, read like `ModelRecommendation`); never write a version into Swift, tests (use `9.9.9`), or docs. A dev
+  build has no pin and shows nothing. An adopted engine is read from `GET /api/version`; one sotto launches from
+  `ollama --version` run with `OLLAMA_HOST` set to sotto's authority (the `client version is` line wins); first run
+  tries the API then the binary. No model route is called, and unreadable is `unknown`, never an error. MLX capability
+  is inferred from the version match only. Any difference is an amber `EngineNote` ("is running" for an API answer,
+  "is installed" for a binary) linking `releases/tag/v<pin>`. It shows on the Ollama detail and the first-run
+  dependency row, never blocks or turns coral, and stays outside a combined accessibility element.
 - Readiness is `ReadinessCheck` (`.liveness` / `.http` / `.control`). Orchestrator probes
   `GET /health`, **not** `/health/ready`: that calls the model backend, so a down Ollama would
   restart the wrong service in a loop. Sidecar uses the control-socket `status` and passes only

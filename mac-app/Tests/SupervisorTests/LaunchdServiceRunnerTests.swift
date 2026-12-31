@@ -22,19 +22,45 @@ final class FakeLaunchctl: LaunchctlControl, @unchecked Sendable {
     /// Whether a booted-out agent ever exits. False models a service that ignores SIGTERM.
     var exitsAfterBootout = true
 
+    /// After a `bootstrap`, `pid(label:)` reads nil this many times before the agent shows a pid,
+    /// modelling launchd's on-demand-only login domain (`pending spawn`): loaded, no pid yet.
+    var spawnDelayPolls = 0
+    /// How many `bootstrap` calls still fail with exit 5 before one succeeds.
+    var failBootstrapsBeforeSuccess = 0
+    private(set) var loaded = false
+
     private var remainingPolls: Int?
+    private var spawnRemaining: Int?
+
+    func isLoaded(label _: String) -> Bool {
+        loaded || runningPid != nil
+    }
 
     func bootstrap(plistPath: String, label: String) throws {
+        if failBootstrapsBeforeSuccess > 0 {
+            failBootstrapsBeforeSuccess -= 1
+            failedBootstraps += 1
+            throw LaunchdRunnerError.bootstrapFailed("Bootstrap failed: 5: Input/output error")
+        }
         if runningPid != nil {
             failedBootstraps += 1
             throw LaunchdRunnerError.bootstrapFailed("Bootstrap failed: 5: Input/output error")
         }
         bootstrapped.append((plistPath, label))
-        runningPid = nextPid
+        loaded = true
+        if spawnDelayPolls > 0 {
+            spawnRemaining = spawnDelayPolls
+        } else {
+            runningPid = nextPid
+        }
     }
 
     func bootout(label: String) {
         bootedOut.append(label)
+        if runningPid == nil {
+            loaded = false
+            spawnRemaining = nil
+        }
         guard runningPid != nil, exitsAfterBootout else { return }
         if dyingPolls == 0 {
             runningPid = nil
@@ -44,9 +70,18 @@ final class FakeLaunchctl: LaunchctlControl, @unchecked Sendable {
     }
 
     func pid(label _: String) -> Int32? {
+        if let spawn = spawnRemaining {
+            if spawn <= 0 {
+                runningPid = nextPid
+                spawnRemaining = nil
+            } else {
+                spawnRemaining = spawn - 1
+            }
+        }
         if let remaining = remainingPolls, runningPid != nil {
             if remaining <= 0 {
                 runningPid = nil
+                loaded = false
                 remainingPolls = nil
             } else {
                 remainingPolls = remaining - 1
@@ -88,6 +123,10 @@ struct RefusingLaunchctl: LaunchctlControl {
     func bootout(label _: String) {}
     func pid(label _: String) -> Int32? {
         nil
+    }
+
+    func isLoaded(label _: String) -> Bool {
+        false
     }
 }
 
@@ -257,6 +296,193 @@ final class LaunchdServiceRunnerTests: XCTestCase {
         XCTAssertEqual(fake.bootedOut, ["com.doyled-it.sotto.orchestrator"])
     }
 
+    // MARK: - Adoption, cold boot, bootstrap retry
+
+    private struct Rig {
+        let tmp: URL
+        let agents: URL
+        let fake: FakeLaunchctl
+        let sleeps: RecordedSleeps
+        let runner: LaunchdServiceRunner
+        var plistURL: URL {
+            agents.appendingPathComponent("com.doyled-it.sotto.sidecar.plist")
+        }
+    }
+
+    private func makeRig(
+        buildIdentity: String? = nil, fake: FakeLaunchctl = FakeLaunchctl(), agentsName: String = "LaunchAgents"
+    ) -> Rig {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        let agents = tmp.appendingPathComponent(agentsName)
+        let sleeps = RecordedSleeps()
+        let runner = LaunchdServiceRunner(
+            trustedDirectories: [],
+            launchAgentsDirectory: agents,
+            logDirectory: tmp.appendingPathComponent("Logs"),
+            control: fake,
+            sleep: sleeps.record,
+            buildIdentity: buildIdentity
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: tmp) }
+        return Rig(tmp: tmp, agents: agents, fake: fake, sleeps: sleeps, runner: runner)
+    }
+
+    private func sidecarSpec(
+        executable: String = "/usr/bin/true", environment: [String: String] = [:]
+    ) -> ServiceSpec {
+        ServiceSpec(service: .sidecar, executable: executable, arguments: ["listen"], environment: environment)
+    }
+
+    private func modificationDate(_ url: URL) throws -> Date {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
+    }
+
+    func testAdoptTakesOverARunningAgentWhoseRenderedPlistMatchesWithoutWriting() async throws {
+        let rig = makeRig()
+        let spec = sidecarSpec()
+        _ = try await rig.runner.launch(spec)
+        // Pin the plist's mtime in the past: a rewrite by adopt would move it to now.
+        let pinned = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: pinned], ofItemAtPath: rig.plistURL.path)
+        let before = try modificationDate(rig.plistURL)
+        XCTAssertEqual(before, pinned)
+        let bootouts = rig.fake.bootedOut.count
+        let bootstraps = rig.fake.bootstrapped.count
+
+        let handle = await rig.runner.adopt(spec)
+
+        let adopted = try XCTUnwrap(handle)
+        XCTAssertEqual(adopted.processIdentifier, 4242)
+        XCTAssertTrue(adopted.isDurable)
+        XCTAssertEqual(rig.fake.bootedOut.count, bootouts)
+        XCTAssertEqual(rig.fake.bootstrapped.count, bootstraps)
+        XCTAssertEqual(try modificationDate(rig.plistURL), before)
+    }
+
+    func testAdoptWritesNothingWhenThereIsNoPlist() async {
+        let rig = makeRig()
+        rig.fake.runningPid = 99
+        let handle = await rig.runner.adopt(sidecarSpec())
+        XCTAssertNil(handle)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rig.agents.path), "adopt must create no directory")
+    }
+
+    func testAdoptRefusesADifferingPlist() async throws {
+        let rig = makeRig()
+        _ = try await rig.runner.launch(sidecarSpec(environment: ["A": "1"]))
+        let handle = await rig.runner.adopt(sidecarSpec(environment: ["A": "2"]))
+        XCTAssertNil(handle)
+    }
+
+    func testAdoptRefusesALoadedAgentWithNoPid() async throws {
+        let rig = makeRig(fake: FakeLaunchctl())
+        let spec = sidecarSpec()
+        _ = try await rig.runner.launch(spec)
+        rig.fake.runningPid = nil
+        let handle = await rig.runner.adopt(spec)
+        XCTAssertNil(handle)
+    }
+
+    func testAdoptRefusesAnUnresolvableExecutable() async {
+        let rig = makeRig()
+        rig.fake.runningPid = 99
+        let spec = ServiceSpec(service: .sidecar, executable: "no-such-binary")
+        let handle = await rig.runner.adopt(spec)
+        XCTAssertNil(handle)
+    }
+
+    func testAdoptRefusesAnExecutableTouchedAfterThePlistWasWritten() async throws {
+        let rig = makeRig()
+        let binary = rig.tmp.appendingPathComponent("sotto-sidecar")
+        try FileManager.default.createDirectory(at: rig.tmp, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: binary)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
+                                              ofItemAtPath: binary.path)
+        let spec = sidecarSpec(executable: binary.path)
+        _ = try await rig.runner.launch(spec)
+        let sameBinary = await rig.runner.adopt(spec)
+        XCTAssertNotNil(sameBinary)
+
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_800_000_000)],
+                                              ofItemAtPath: binary.path)
+        let updated = await rig.runner.adopt(spec)
+        XCTAssertNil(updated, "an updated binary at the same path must restart, not be adopted")
+    }
+
+    func testAdoptRefusesADifferentBuildIdentity() async throws {
+        let old = makeRig(buildIdentity: "1.0|1")
+        let spec = sidecarSpec()
+        _ = try await old.runner.launch(spec)
+        let newer = LaunchdServiceRunner(
+            trustedDirectories: [],
+            launchAgentsDirectory: old.agents,
+            logDirectory: old.tmp.appendingPathComponent("Logs"),
+            control: old.fake,
+            sleep: { _ in },
+            buildIdentity: "1.1|2"
+        )
+        let handle = await newer.adopt(spec)
+        XCTAssertNil(handle)
+        let same = await old.runner.adopt(spec)
+        XCTAssertNotNil(same)
+    }
+
+    func testAdoptComparesThePlistSemanticallyNotByBytes() async throws {
+        let rig = makeRig()
+        let spec = sidecarSpec(environment: ["A": "1", "B": "2"])
+        _ = try await rig.runner.launch(spec)
+        let data = try Data(contentsOf: rig.plistURL)
+        let parsed = try PropertyListSerialization.propertyList(from: data, format: nil)
+        let binary = try PropertyListSerialization.data(fromPropertyList: parsed, format: .binary, options: 0)
+        try binary.write(to: rig.plistURL)
+        let handle = await rig.runner.adopt(spec)
+        XCTAssertNotNil(handle)
+    }
+
+    func testBootstrapIsRetriedAfterExit5() async throws {
+        let fake = FakeLaunchctl()
+        fake.failBootstrapsBeforeSuccess = 2
+        let rig = makeRig(fake: fake)
+        let handle = try await rig.runner.launch(sidecarSpec())
+        XCTAssertEqual(handle.processIdentifier, 4242)
+        XCTAssertEqual(fake.failedBootstraps, 2)
+        XCTAssertEqual(fake.bootstrapped.count, 1)
+        XCTAssertEqual(fake.bootedOut.count, 3, "the first bootout plus one before each retry")
+        XCTAssertEqual(rig.sleeps.delays, [LaunchdServiceRunner.bootstrapRetryInterval,
+                                           LaunchdServiceRunner.bootstrapRetryInterval])
+    }
+
+    func testBootstrapGivesUpAfterTheLastAttemptAndThrowsTheLastError() async {
+        let fake = FakeLaunchctl()
+        fake.failBootstrapsBeforeSuccess = 100
+        let rig = makeRig(fake: fake)
+        do {
+            _ = try await rig.runner.launch(sidecarSpec())
+            XCTFail("expected a throw")
+        } catch {
+            XCTAssertEqual(error as? LaunchdRunnerError, .bootstrapFailed("Bootstrap failed: 5: Input/output error"))
+        }
+        XCTAssertEqual(fake.failedBootstraps, LaunchdServiceRunner.bootstrapAttempts)
+    }
+
+    func testLaunchOverAPendingSpawnReportsLoadedButNotRunningUntilThePollsElapse() async throws {
+        let fake = FakeLaunchctl()
+        fake.spawnDelayPolls = 2
+        let rig = makeRig(fake: fake)
+        let handle = try await rig.runner.launch(sidecarSpec())
+        XCTAssertTrue(handle.isLoaded)
+        XCTAssertFalse(handle.isRunning)
+        XCTAssertFalse(handle.isRunning)
+        XCTAssertTrue(handle.isRunning)
+    }
+
+    func testSystemIsLoadedFollowsPrintExitStatus() {
+        let loaded = SystemLaunchctl { _ in LaunchctlResult(status: 0, stdout: "", stderr: "") }
+        let missing = SystemLaunchctl { _ in LaunchctlResult(status: 113, stdout: "", stderr: "") }
+        XCTAssertTrue(loaded.isLoaded(label: "x"))
+        XCTAssertFalse(missing.isLoaded(label: "x"))
+    }
+
     func testOrchestratorRoutesThroughTheProxyOverrideWithKey() {
         let configuration = ServiceConfiguration(
             ollamaHostOverride: "http://localhost:3000/api/proxy",
@@ -282,5 +508,34 @@ final class LaunchdServiceRunnerTests: XCTestCase {
         XCTAssertEqual(configuration.ollamaHostOverride, "")
         XCTAssertEqual(configuration.ollamaApiKey, "")
         XCTAssertEqual(configuration.orchestratorPort, 8000)
+    }
+}
+
+extension LaunchdServiceRunnerTests {
+    func testAdoptRefusesAnOnedirWhoseInternalFolderWasRebuilt() async throws {
+        // A PyInstaller onedir keeps its payload in `_internal` beside a small launcher: a rebuild
+        // that leaves the launcher's mtime and size alone must still read as a different plist.
+        let rig = makeRig()
+        let folder = rig.tmp.appendingPathComponent("onedir")
+        let internalDirectory = folder.appendingPathComponent("_internal")
+        try FileManager.default.createDirectory(at: internalDirectory, withIntermediateDirectories: true)
+        let binary = folder.appendingPathComponent("launcher")
+        let payload = internalDirectory.appendingPathComponent("base_library.zip")
+        for url in [binary, payload] {
+            try Data("one".utf8).write(to: url)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: url.path
+            )
+        }
+        let spec = sidecarSpec(executable: binary.path)
+        _ = try await rig.runner.launch(spec)
+        let same = await rig.runner.adopt(spec)
+        XCTAssertNotNil(same)
+
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1_800_000_000)], ofItemAtPath: payload.path
+        )
+        let rebuilt = await rig.runner.adopt(spec)
+        XCTAssertNil(rebuilt, "a rebuilt `_internal` behind an unchanged launcher must restart, not be adopted")
     }
 }

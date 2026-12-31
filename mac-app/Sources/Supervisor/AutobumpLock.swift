@@ -144,12 +144,18 @@ public struct AutobumpLock: Sendable {
     /// The pid's start time in epoch seconds (text), read from the kernel; nil when unreadable.
     @Sendable
     public static func kernelStartTime(_ pid: Int32) -> String? {
+        kernelBSDInfo(pid).map { String($0.pbi_start_tvsec) }
+    }
+
+    /// The kernel's BSD info for a pid (start time among it); nil when unreadable. Shared with
+    /// `LibprocSampler.startDate`.
+    static func kernelBSDInfo(_ pid: Int32) -> proc_bsdinfo? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else {
             return nil
         }
-        return String(info.pbi_start_tvsec)
+        return info
     }
 
     /// Writes a lock problem to the unified log.
