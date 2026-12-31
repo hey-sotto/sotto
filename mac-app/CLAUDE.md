@@ -207,7 +207,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   not tail them; `ProcessServiceRunner` and `ServiceLogStore` remain for the child-process posture). Services survive an
   app quit. `launch` rewrites the plist and reloads the label (retrying `bootstrap` up to 5 times, 1 s apart). `adopt` (tried first by the supervisor, and each monitor tick for
   stopped services the operator did not stop) takes over a running agent whose parsed plist equals what `launch`
-  would write, including `SottoExecutableStamp` (executable mtime and size plus the app build), so an update restarts
+  would write, including `SottoExecutableStamp` (executable mtime and size, the top level of a onedir's `_internal`, and the app build), so an update restarts
   instead of fronting a stale binary; it writes nothing. A loaded agent with no pid is starting, not gone (the login
   domain is on-demand-only), so readiness keeps polling, and a timeout of a durable agent keeps it loaded (`.failed`
   with Retry, promoted by the next healthy tick). `bootout` returns once the agent is signalled, so `launch`

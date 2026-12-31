@@ -341,10 +341,13 @@ final class LaunchdServiceRunnerTests: XCTestCase {
         let rig = makeRig()
         let spec = sidecarSpec()
         _ = try await rig.runner.launch(spec)
+        // Pin the plist's mtime in the past: a rewrite by adopt would move it to now.
+        let pinned = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: pinned], ofItemAtPath: rig.plistURL.path)
         let before = try modificationDate(rig.plistURL)
+        XCTAssertEqual(before, pinned)
         let bootouts = rig.fake.bootedOut.count
         let bootstraps = rig.fake.bootstrapped.count
-        Thread.sleep(forTimeInterval: 1.1)
 
         let handle = await rig.runner.adopt(spec)
 
@@ -505,5 +508,34 @@ final class LaunchdServiceRunnerTests: XCTestCase {
         XCTAssertEqual(configuration.ollamaHostOverride, "")
         XCTAssertEqual(configuration.ollamaApiKey, "")
         XCTAssertEqual(configuration.orchestratorPort, 8000)
+    }
+}
+
+extension LaunchdServiceRunnerTests {
+    func testAdoptRefusesAnOnedirWhoseInternalFolderWasRebuilt() async throws {
+        // A PyInstaller onedir keeps its payload in `_internal` beside a small launcher: a rebuild
+        // that leaves the launcher's mtime and size alone must still read as a different plist.
+        let rig = makeRig()
+        let folder = rig.tmp.appendingPathComponent("onedir")
+        let internalDirectory = folder.appendingPathComponent("_internal")
+        try FileManager.default.createDirectory(at: internalDirectory, withIntermediateDirectories: true)
+        let binary = folder.appendingPathComponent("launcher")
+        let payload = internalDirectory.appendingPathComponent("base_library.zip")
+        for url in [binary, payload] {
+            try Data("one".utf8).write(to: url)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: url.path
+            )
+        }
+        let spec = sidecarSpec(executable: binary.path)
+        _ = try await rig.runner.launch(spec)
+        let same = await rig.runner.adopt(spec)
+        XCTAssertNotNil(same)
+
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1_800_000_000)], ofItemAtPath: payload.path
+        )
+        let rebuilt = await rig.runner.adopt(spec)
+        XCTAssertNil(rebuilt, "a rebuilt `_internal` behind an unchanged launcher must restart, not be adopted")
     }
 }

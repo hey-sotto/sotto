@@ -242,9 +242,13 @@ public actor Supervisor {
     /// A service that exhausts its restart budget is left `failed` and no longer
     /// retried by this tick.
     public func checkHealth() async {
-        await adoptRunningAgents()
-        await recoverRetainedAgents()
-        for service in services where states[service] == .running || states[service] == .heldByAutobump {
+        // Services settled by the passes below were just probed and sampled: this tick leaves them be,
+        // so the adopting tick neither re-probes (a flaky second answer could boot out a service just
+        // confirmed healthy) nor takes a second, near-zero-interval CPU reading.
+        let settled = await adoptRunningAgents().union(recoverRetainedAgents())
+        for service in services
+            where !settled.contains(service) && (states[service] == .running || states[service] == .heldByAutobump)
+        {
             if await standBackForAutobump(service) {
                 continue
             }
@@ -549,8 +553,10 @@ extension Supervisor {
     /// Takes over agents that are already running under a sotto label (a service that outlived the
     /// app, or one launchd started at login) so the status is honest and "Start all" does not reboot
     /// a healthy agent. Touches only stopped services the operator did not stop, never boots
-    /// anything out, and leaves the service stopped until the agent is ready.
-    private func adoptRunningAgents() async {
+    /// anything out, and leaves the service stopped until the agent is ready. Returns the services it
+    /// took over.
+    private func adoptRunningAgents() async -> Set<ManagedService> {
+        var adopted: Set<ManagedService> = []
         for service in services {
             guard (states[service] ?? .stopped) == .stopped,
                   !userStopped.contains(service),
@@ -572,7 +578,9 @@ extension Supervisor {
             states[service] = .running
             records[service] = TelemetryRecord(startedAt: sampler.startDate(pid: handle.processIdentifier) ?? now())
             sampleTelemetry(service)
+            adopted.insert(service)
         }
+        return adopted
     }
 
     private func canFinishAdoption(_ service: ManagedService, token: Int) -> Bool {
@@ -583,8 +591,9 @@ extension Supervisor {
     }
 
     /// A durable agent whose readiness window ran out is kept loaded (`.failed`). Once it answers
-    /// its probe, the next tick promotes it to running.
-    private func recoverRetainedAgents() async {
+    /// its probe, the next tick promotes it to running. Returns the services it promoted.
+    private func recoverRetainedAgents() async -> Set<ManagedService> {
+        var recovered: Set<ManagedService> = []
         for service in services where states[service] == .failed {
             guard let process = processes[service], !isHeldByAutobump(service) else {
                 continue
@@ -605,6 +614,8 @@ extension Supervisor {
             states[service] = .running
             records[service] = TelemetryRecord(startedAt: sampler.startDate(pid: process.processIdentifier) ?? now())
             sampleTelemetry(service)
+            recovered.insert(service)
         }
+        return recovered
     }
 }

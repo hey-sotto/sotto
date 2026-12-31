@@ -207,6 +207,21 @@ final class SupervisorAdoptionTests: XCTestCase {
         }
     }
 
+    func testTheAdoptingTickProbesAndSamplesOnceNotTwice() async {
+        let runner = FakeServiceRunner()
+        runner.adoptable[.orchestrator] = FakeRunningService(processIdentifier: 321)
+        let probe = StubHealthProbe(healthy: true)
+        let sampler = FakeProcessSampler(cpuSeconds: 1, residentBytes: 2)
+        let supervisor = makeSupervisor(runner, probe: probe, sampler: sampler)
+
+        await supervisor.checkHealth()
+
+        XCTAssertEqual(probe.calls, 1, "the main loop must not re-probe a service this tick just adopted")
+        XCTAssertEqual(sampler.sampledPIDs, [321], "one sample, not a second near-zero-interval reading")
+        await supervisor.checkHealth()
+        XCTAssertEqual(probe.calls, 2, "the next tick probes it as usual")
+    }
+
     func testTickDoesNotAdoptOllamaWhileAutobumpHoldsIt() async throws {
         let formatter = ISO8601DateFormatter()
         let deadline = formatter.string(from: clockNow.addingTimeInterval(3600))

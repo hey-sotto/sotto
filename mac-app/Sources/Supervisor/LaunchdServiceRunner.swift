@@ -195,7 +195,8 @@ public struct LaunchdServiceRunner: ServiceRunner {
         )
     }
 
-    /// Identifies the executable file (modification time in whole seconds, size) plus the app build.
+    /// Identifies the executable file (modification time in whole seconds, size), a PyInstaller onedir's
+    /// `_internal` payload when one sits beside it, and the app build.
     private func executableStamp(for url: URL) -> String? {
         var parts: [String] = []
         if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) {
@@ -203,10 +204,30 @@ public struct LaunchdServiceRunner: ServiceRunner {
             let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
             parts.append("\(mtime):\(size)")
         }
+        if let payload = Self.onedirPayloadStamp(besides: url) {
+            parts.append(payload)
+        }
         if let buildIdentity {
             parts.append(buildIdentity)
         }
         return parts.isEmpty ? nil : parts.joined(separator: "|")
+    }
+
+    /// The newest modification time and the entry count of the top level of `_internal` next to a
+    /// onedir launcher, or nil when there is none. A rebuild rewrites those entries, while the small
+    /// launcher can come out the same size in the same second. Shallow on purpose: this runs on every
+    /// monitor tick for a stopped service, and the top level is enough to see a rebuild.
+    private static func onedirPayloadStamp(besides executable: URL) -> String? {
+        let directory = executable.deletingLastPathComponent().appendingPathComponent("_internal", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else {
+            return nil
+        }
+        let newest = entries.compactMap {
+            try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        }.max()
+        return "\(entries.count):\(Int(newest?.timeIntervalSince1970 ?? 0))"
     }
 
     private func launchBlocking(_ spec: ServiceSpec) throws -> RunningService {
