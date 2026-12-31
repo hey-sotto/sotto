@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.47] - 2026-12-31
+
+### Changed
+
+- fix(mac-app): make dimmed text and status dots readable (#139) (@doyled-it)
+
 ## [0.46.46] - 2026-12-31
 
 ### Changed
