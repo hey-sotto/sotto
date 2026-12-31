@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.46] - 2026-12-31
+
+### Changed
+
+- docs(roadmap): voice tool decision and Mac text contrast (Version 28) (#138) (@doyled-it)
+
 ## [0.46.45] - 2026-12-31
 
 ### Changed
