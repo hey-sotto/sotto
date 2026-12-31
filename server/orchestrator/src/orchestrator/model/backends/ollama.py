@@ -26,6 +26,7 @@ import httpx
 
 from orchestrator.model.tags import canonical_tag
 from orchestrator.model.types import (
+    AnchorBoundaryUnsupportedError,
     Completed,
     ModelEvent,
     ModelMessage,
@@ -38,6 +39,13 @@ from orchestrator.model.types import (
 from orchestrator.schemas import Usage
 
 logger = logging.getLogger(__name__)
+
+# Where Gemma 4's template ends the system turn and opens the user's. The anchor cuts the
+# rendered prompt at the last one. Never log text cut with it: it holds the persona.
+_BOUNDARY_MARKER = "<turn|>\n<|turn>user\n"
+# Four tokens after the system text. The runner keeps a cache checkpoint at a prompt's end
+# minus four tokens, so a prompt ending in these has one at the end of the system turn.
+_BOUNDARY_PAD = "<|turn>" * 4
 
 _MODELS_PATH = "/v1/models"
 # Ollama's native (non-OpenAI) endpoints. These live at the host root, not under
@@ -378,6 +386,88 @@ class OllamaModelClient:
             return
 
         yield Completed(finish_reason, usage)
+
+    async def anchor_boundary(self, request: ModelRequest) -> None:
+        """Warm the prompt cache with a checkpoint at the system/user boundary.
+
+        Ollama's MLX runner keeps a cache checkpoint at a prompt's end minus four
+        tokens, and does not merge it away when the next request extends past it. So
+        this renders ``request`` through the chat template (``_debug_render_only``),
+        cuts the text at the last system/user boundary, and sends it as one raw
+        ``/api/generate`` request ending in four filler tokens. That costs one full
+        read of the system turn, and a templated turn sent right after resumes from the
+        checkpoint. The engine's memory trim can still remove the checkpoint, so a turn
+        after a memory squeeze can land cold.
+
+        The rendered text holds the persona and may hold owner data, so it is never
+        logged and never put in an exception message.
+
+        Arguments:
+            request: The anchor's templated request, whose last message is the
+                placeholder user turn. Its options and ``keep_alive`` carry over to
+                the raw request, so the runner loads the same way.
+
+        Raises:
+            AnchorBoundaryUnsupportedError: If the render call is not 2xx, is not
+                JSON, carries no rendered text, has no boundary in it, or the raw
+                request is refused with a 4xx or 5xx.
+            ModelBackendError: If the raw stream carries an ``error`` chunk, is
+                malformed, or ends without a ``done`` chunk.
+            httpx.HTTPError: On a transport failure.
+        """
+        body = _build_body(request)
+        render_body = {**body, "stream": False, "_debug_render_only": True}
+        response = await self._client.post(self._url(_CHAT_PATH), json=render_body)
+        if not response.is_success:
+            raise AnchorBoundaryUnsupportedError(
+                f"the render call was refused (HTTP {response.status_code})"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise AnchorBoundaryUnsupportedError(
+                "the render call did not answer with JSON"
+            ) from None
+        info = payload.get("_debug_info") if isinstance(payload, dict) else None
+        rendered = info.get("rendered_template") if isinstance(info, dict) else None
+        if not isinstance(rendered, str) or not rendered:
+            raise AnchorBoundaryUnsupportedError("the render call returned no rendered prompt")
+        index = rendered.rfind(_BOUNDARY_MARKER)
+        if index < 0:
+            raise AnchorBoundaryUnsupportedError("the rendered prompt has no system/user boundary")
+        raw_body: dict[str, Any] = {
+            "model": body["model"],
+            "prompt": rendered[:index] + _BOUNDARY_PAD,
+            "raw": True,
+            "stream": True,
+            "options": body["options"],
+        }
+        if "keep_alive" in body:
+            raw_body["keep_alive"] = body["keep_alive"]
+        saw_done = False
+        async with self._client.stream("POST", self._url(_GENERATE_PATH), json=raw_body) as resp:
+            if resp.status_code >= 400:
+                await resp.aread()
+                raise AnchorBoundaryUnsupportedError(
+                    f"the raw request was refused (HTTP {resp.status_code})"
+                )
+            async for raw_line in resp.aiter_lines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError:
+                    raise ModelBackendError("the anchor stream was malformed") from None
+                if not isinstance(data, dict):
+                    raise ModelBackendError("the anchor stream was malformed")
+                if data.get("error"):
+                    raise ModelBackendError("the model backend failed the anchor")
+                if data.get("done"):
+                    saw_done = True
+                    break
+        if not saw_done:
+            raise ModelBackendError("the anchor stream ended without a done chunk")
 
     async def health(self) -> bool:
         """Return True if the backend's models endpoint is reachable (200)."""

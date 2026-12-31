@@ -398,12 +398,21 @@ mini's ~78 tokens/s. So:
   grows and departs from the cached one after the previous turn.
 
 The orchestrator anchors the cache at the system/user boundary after the startup pin and
-after `POST /v1/models/active` pins a new model (`prompt_anchor.py`): it sends the shared
-system message with the default project's tool exposure followed by a one-token user
-message, `num_predict: 1`, twice with a different token, under the model's lease. The
-second request departs from the first exactly at the boundary, so the runner keeps a
-snapshot there, and every single-message turn of the default project then reads only its
-own user message. One system message serves both modes, so one anchor covers voice and
+after `POST /v1/models/active` pins a new model (`prompt_anchor.py`), under the model's
+lease. The runner keeps a checkpoint at a prompt's end minus four tokens and does not
+merge it away when the next request extends past it. So the anchor is one raw request:
+`OllamaModelClient.anchor_boundary` renders the default project's system message and tool
+exposure through the chat template (`_debug_render_only`), cuts the text at the last
+`<turn|>\n<|turn>user\n`, appends four filler tokens and sends it to `/api/generate`
+(`raw`, `num_predict: 1`, the chat request's options and `keep_alive`). Its end minus four
+tokens is the end of the system turn. A cold anchor costs one full read, and a turn right
+after it resumes from the checkpoint. The checkpoint is not protected: the engine's memory
+trim can still remove it, so under memory pressure a turn can land cold. If the render or
+raw call is unsupported (not 2xx, no rendered text, no boundary, raw refused), the anchor
+logs one warning per process (never prompt text) and sends the older two templated requests,
+a one-token user message with a different token each, whose second departs from the first at
+the boundary; that checkpoint is destroyed by the next request that departs there. A client
+without `anchor_boundary` sends the two requests. One system message serves both modes, so one anchor covers voice and
 text. The anchor is best-effort and bounded:
 
 - Every anchor (from the startup pin, a switch, or an unlock) runs through one registry
@@ -425,7 +434,9 @@ shifts where the prompt departs). The report is stored (`peer_caps`) and read ba
 startup and unlock, so a restarted Mac warms the block the phone's first turn renders
 instead of departing from it at the permission section. The runner also drops its whole
 snapshot set while idle on a memory shortfall, which no `OLLAMA_*` setting prevents on
-the pinned engine, so keep-warm re-sends the anchor once it is `SOTTO_KEEPWARM_INTERVAL_S` old; when
+the pinned engine, so keep-warm re-sends the anchor once it is `SOTTO_KEEPWARM_INTERVAL_S` old, judged at the
+nearest residency tick (the wait minus half the tick interval, because an anchor stamps its
+age when it ends), so the default 60 s means a send every 60 s; when
 an anchor takes over 5 s (the cache had been dropped) the next wait doubles, up to 8 times
 the interval, one content-free info line per decision, and a fast anchor resets it.
 
@@ -521,7 +532,7 @@ The job rebuilds the context when it runs, since the model, the notes, or the ch
 change while it waits. It reads the store on a worker thread, off the loop that serves
 live turns, then reads `selected_model()` and takes that model's lease in one step. A
 moved chat warms in its new project, and a chat or project deleted meanwhile sends
-nothing. The job sends the same two anchor requests as section 7.3
+nothing. The job sends the same anchor as section 7.3
 (`main.anchor_chat_prompt`, over `prompt_anchor.anchor_prompt_cache`), bounded by the
 same 120 s (`_ANCHOR_TIMEOUT_S`); a timeout is a warning. Like every background job it is
 cancelled by a live turn and runs again afterwards. Queuing is best-effort: a warm that
