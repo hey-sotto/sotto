@@ -38,6 +38,11 @@ private func luminance(_ color: Color) -> Double {
 
 @Suite("Text contrast")
 struct ContrastTests {
+    static let textColors = [
+        SottoColor.mint, SottoColor.slate, SottoColor.amber,
+        SottoColor.amberTint, SottoColor.teal, SottoColor.peach,
+    ]
+
     private static let surfaces = [SottoColor.surface0, SottoColor.surface1, SottoColor.surface2, SottoColor.surface3]
 
     @Test("the calculator agrees with known ratios")
@@ -48,7 +53,7 @@ struct ContrastTests {
 
     @Test(
         "every text token reads at 4.5:1 on every surface",
-        arguments: [SottoColor.mint, SottoColor.slate, SottoColor.amber, SottoColor.teal, SottoColor.peach]
+        arguments: ContrastTests.textColors
     )
     func textTokens(token: Color) {
         for surface in Self.surfaces {
@@ -61,7 +66,7 @@ struct ContrastTests {
 
     @Test(
         "every text token reads at 4.5:1 on a selected row",
-        arguments: [SottoColor.mint, SottoColor.slate, SottoColor.amber, SottoColor.teal, SottoColor.peach]
+        arguments: ContrastTests.textColors
     )
     func selectedRows(token: Color) {
         for surface in Self.selectedRowSurfaces {
@@ -76,6 +81,25 @@ struct ContrastTests {
             #expect(contrast(color, composite(SottoColor.badgeFill(color), over: row)) >= 4.5)
         }
     }
+
+    @Test("the label on a coral button reads at 4.5:1")
+    func coralButtonLabel() {
+        #expect(contrast(SottoColor.onPeach, SottoColor.peach) >= 4.5)
+    }
+
+    /// macOS draws a white label on a coral fill (2.3:1), and only the label itself can override it.
+    @Test("every coral button sets its label color")
+    func coralButtons() throws {
+        var buttons = 0
+        for file in try swiftSources() {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let coral = source.components(separatedBy: ".tint(SottoColor.peach)").count - 1
+            let labelled = source.components(separatedBy: ".sottoOnPeachLabel()").count - 1
+            buttons += coral
+            #expect(labelled == coral, "\(file.lastPathComponent)")
+        }
+        #expect(buttons > 0, "the scan found no coral button, so it is not testing anything")
+    }
 }
 
 /// `slateDim` is 1.5:1 on the canvas: a line color, never a text or status color.
@@ -88,15 +112,19 @@ struct SlateDimUsageTests {
     private static let lineShapes = [
         "Divider().overlay(SottoColor.slateDim",
         "Rectangle().fill(SottoColor.slateDim",
-        ".stroke(",
         "static let slateDim",
     ]
+
+    /// The outlines, one per file: the chat tag capsule, the reply bubble and the composer field.
+    /// Listed by file so that a stroked status dot elsewhere does not pass as a line.
+    private static let outlined: Set = ["ChatListRow.swift", "ChatTranscriptView.swift", "ChatComposer.swift"]
 
     @Test("no source uses slateDim for anything but a line")
     func sources() throws {
         var uses = 0
         var decorativeUses = 0
         var offenders: [String] = []
+        var strokes: [String: Int] = [:]
         for file in try swiftSources() {
             let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
             for (index, line) in lines.enumerated() {
@@ -105,10 +133,20 @@ struct SlateDimUsageTests {
                     continue
                 }
                 uses += 1
-                if file.lastPathComponent == Self.decorative, code == ".foregroundStyle(SottoColor.slateDim)" {
+                let name = file.lastPathComponent
+                let next = index + 1 < lines.count ? lines[index + 1].trimmingCharacters(in: .whitespaces) : ""
+                let decorated = code == ".foregroundStyle(SottoColor.slateDim)" && next == ".accessibilityHidden(true)"
+                if name == Self.decorative, decorated {
                     decorativeUses += 1
-                } else if code.contains("foreground") || !Self.lineShapes.contains(where: code.contains) {
-                    offenders.append("\(file.lastPathComponent):\(index + 1): \(code)")
+                    continue
+                }
+                var isLine = Self.lineShapes.contains(where: code.contains)
+                if code.contains(".stroke("), Self.outlined.contains(name) {
+                    strokes[name, default: 0] += 1
+                    isLine = strokes[name] == 1
+                }
+                if code.contains("foreground") || !isLine {
+                    offenders.append("\(name):\(index + 1): \(code)")
                 }
             }
         }
@@ -121,12 +159,17 @@ struct SlateDimUsageTests {
 /// A selected row is one fill token, and the fill is never the only cue.
 @Suite("Selected rows")
 struct SelectedRowTests {
-    @Test("no list spells its own selection fill")
-    func oneToken() throws {
-        for file in try swiftSources() {
-            let source = try String(contentsOf: file, encoding: .utf8)
-            #expect(!source.contains("isSelected ? SottoColor.amber.opacity"), "\(file.lastPathComponent)")
-        }
+    @Test(
+        "every list and the sidebar fill the selected row with the token",
+        arguments: [
+            "ChatsPane", "DevicesPane", "MemoriesPane", "ModelsPane",
+            "ProjectsPane", "WorkspaceSidebar", "WorkspaceWindow",
+        ]
+    )
+    func oneToken(view: String) throws {
+        let file = try #require(try swiftSources().first { $0.lastPathComponent == "\(view).swift" })
+        let source = try String(contentsOf: file, encoding: .utf8)
+        #expect(source.contains("isSelected ? SottoColor.selectionFill"))
     }
 
     @Test(

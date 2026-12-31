@@ -15,7 +15,7 @@ public struct ServiceListRow: View {
     /// - Parameters:
     ///   - service: The service to render.
     ///   - isSelected: Whether the row is the selected one, which makes its name heavier.
-    public init(service: PanelService, isSelected: Bool = false) {
+    public init(service: PanelService, isSelected: Bool) {
         self.service = service
         self.isSelected = isSelected
     }
@@ -40,8 +40,14 @@ public struct ServiceListRow: View {
 
 #Preview {
     List {
-        ServiceListRow(service: PanelService(id: "ollama", name: "Model engine (Ollama)", state: .running))
-        ServiceListRow(service: PanelService(id: "kokoro", name: "Text to speech (Kokoro)", state: .stopped))
+        ServiceListRow(
+            service: PanelService(id: "ollama", name: "Model engine (Ollama)", state: .running),
+            isSelected: true
+        )
+        ServiceListRow(
+            service: PanelService(id: "kokoro", name: "Text to speech (Kokoro)", state: .stopped),
+            isSelected: false
+        )
     }
     .frame(width: 260, height: 200)
 }

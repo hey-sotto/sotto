@@ -96,8 +96,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - A notes `404` with code `not_found` means the project is gone: reload the project list. A
   `404` without it is a brain that lacks the route: show the "older brain" notice. A note edit or
   delete `404` re-reads the notes and keeps the error. Any other failure leaves the list alone.
-- A note group's chat title, and each project chat row, open that chat through
-  `ProjectsPane(onOpenChat:)`.
+- A note group's chat title, and each project chat row, open that chat through `ProjectsPane(onOpenChat:)`.
 
 ## Memory
 
@@ -268,6 +267,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   computes the ratios and scans `Sources`; the one exception is `SectionPlaceholder`'s symbol, hidden from VoiceOver.
 - A selected row is `SottoColor.selectionFill` (never a local amber opacity) plus a semibold title; badges use
   `badgeFill`. Rows sit on `surface0`; before moving a list to another surface, add it to `ContrastTests`.
+- A coral filled button puts `sottoOnPeachLabel()` on its label: macOS draws white there (2.3:1).
 
 ## Packaging, signing, release
 

@@ -44,11 +44,13 @@ struct ChatComposer: View {
 
     @ViewBuilder private var button: some View {
         if isStreaming {
-            Button("Stop", systemImage: "stop.fill", action: onStop)
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderedProminent)
-                .tint(SottoColor.peach)
-                .controlSize(.large)
+            Button(action: onStop) {
+                Label("Stop", systemImage: "stop.fill").sottoOnPeachLabel()
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderedProminent)
+            .tint(SottoColor.peach)
+            .controlSize(.large)
         } else {
             Button("Send", systemImage: "arrow.up", action: onSend)
                 .labelStyle(.iconOnly)
