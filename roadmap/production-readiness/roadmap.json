@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 27",
+  "version": "Version 28",
   "date": "2026-12-31",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -2617,15 +2617,44 @@
     },
     {
       "id": "voice-tool-set",
-      "title": "Voice turns: a smaller tool set to cut the cold prompt read",
+      "title": "Voice turns: fewer and shorter cold prompt reads",
       "link": "https://github.com/hey-sotto/sotto/issues/130",
-      "detail": "On Ollama 0.40.21 the MLX runner drops the prompt cache within 1 to 2 minutes idle, so a voice turn after a pause re-reads about 1,600 tokens cold (about 20 s to first word); 1,100 of them are tool declarations. Design 2 or 3 smaller voice tool sets with measured cold-read times for the owner to choose; no behaviour change until the owner picks one (owner, 2026-12-24).",
+      "detail": "On Ollama 0.40.21 the MLX runner can drop the cached prompt, so a voice turn after a pause re-reads about 1,500 tokens (about 20 s). The owner decided on 2026-12-31 that all 15 tools stay callable by voice, so the work moved from a smaller tool set to the cache: one anchor request that leaves a checkpoint the runner keeps, in place of two, and a true 60 s keep-warm interval. A live check of at most 6 requests comes before the code.",
       "epic": "reliability",
       "status": "in_progress",
       "depends_on": [],
       "gates": [
-        "D",
+        {
+          "gate": "D",
+          "passed": true,
+          "approved_by": "the owner",
+          "approved_on": "2026-12-31",
+          "evidence": "https://github.com/hey-sotto/sotto/issues/130"
+        },
         "R",
+        "M"
+      ],
+      "merge_requests": [],
+      "release": "v1.0"
+    },
+    {
+      "id": "mac-text-contrast",
+      "title": "Mac app: readable secondary text",
+      "link": "https://github.com/hey-sotto/sotto/issues/137",
+      "detail": "The Mac app uses its divider colour for some text, including the license names (1.5:1 contrast) and labels on the Chats, Projects, Memory, Models and Devices screens. Give text at least 4.5:1 and meaningful icons 3:1; dividers stay as they are. The stt-mac-app screen gate waits for it (owner agreed, 2026-12-31).",
+      "epic": "reliability",
+      "status": "in_progress",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "approved_by": "the owner",
+          "approved_on": "2026-12-31",
+          "evidence": "https://github.com/hey-sotto/sotto/issues/137"
+        },
+        "R",
+        "S",
         "M"
       ],
       "merge_requests": [],
@@ -3171,6 +3200,12 @@
       "author": "claude",
       "title": "Level 1 and lead models updated (Version 27)",
       "text": "The owner moved level 1 to Opus 5.6 and epic leads to Sonnet 5.6, both at high effort. Implementers stay on Sonnet 5.5 and reviewers on Opus 4.8. No issue status or gate changes."
+    },
+    {
+      "date": "2026-12-31",
+      "author": "claude",
+      "title": "All 15 voice tools stay; Mac text contrast added (Version 28)",
+      "text": "The owner kept every tool callable by voice, so #130 now makes cold prompt reads rarer and shorter. The license screen check found text at 1.5:1 contrast; the owner added a fix across the Mac app (#137) to v1.0, and the stt-mac-app screen gate waits for it. Reviewers moved to Opus 5.6. No screen gate has passed yet."
     }
   ],
   "agreed_by": "the owner",
@@ -3196,9 +3231,9 @@
           "note": "brief holds the exact code, or same-shape edits"
         },
         "reviewer": {
-          "model": "claude-opus-4-8",
+          "model": "claude-opus-5-6",
           "effort": "medium",
-          "note": "tight budget, prepared diff package, findings only; run as a nested Orca worker, never claude -p (owner, 2026-12-21) (the Agent tool's opus alias is blocked); owner, 2026-12-11; review cap (owner, 2026-12-21): at most 2 Opus 4.8 rounds per issue, the first review plus one re-review, later rounds Sonnet or Haiku"
+          "note": "tight budget, prepared diff package, findings only; run as a nested Orca worker, never claude -p (owner, 2026-12-21) (the Agent tool's opus alias is blocked); owner, 2026-12-11; review cap (owner, 2026-12-21): at most 2 Opus rounds per issue, the first review plus one re-review, later rounds Sonnet or Haiku; Opus 5.6 replaces Opus 4.8 (owner, 2026-12-31)"
         },
         "re_reviewer": {
           "model": "claude-sonnet-5-5",
@@ -3206,14 +3241,14 @@
           "note": "Haiku for a one-file fix"
         },
         "final_reviewer": {
-          "model": "claude-opus-4-8",
+          "model": "claude-opus-5-6",
           "effort": "high",
           "note": "once per epic, on packaged diffs, high effort"
         },
         "security_reviewer": {
-          "model": "claude-opus-4-8",
+          "model": "claude-opus-5-6",
           "effort": "high",
-          "note": "security, credential and privacy reviews; security, credential and privacy issues may take a third Opus 4.8 round (owner, 2026-12-21)"
+          "note": "security, credential and privacy reviews; security, credential and privacy issues may take a third Opus round (owner, 2026-12-21)"
         }
       },
       "parallel_epics": 2,
