@@ -38,6 +38,7 @@ public struct SectionPlaceholder: View {
             Image(systemName: systemImage)
                 .font(.system(size: 40))
                 .foregroundStyle(SottoColor.slateDim)
+                .accessibilityHidden(true)
             Text(title)
                 .font(SottoFont.heading(size: 24))
                 .foregroundStyle(SottoColor.mint)

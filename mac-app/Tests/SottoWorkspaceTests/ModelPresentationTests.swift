@@ -61,7 +61,8 @@ struct ModelPresentationTests {
     func stateTints() {
         #expect(ModelListRow.stateTint(isActive: true, isResident: true) == SottoColor.amber)
         #expect(ModelListRow.stateTint(isActive: false, isResident: true) == SottoColor.teal)
-        #expect(ModelListRow.stateTint(isActive: false, isResident: false) == SottoColor.slateDim)
+        // Slate, not slateDim: a status dot needs 3:1 against the row and slateDim is 1.5:1.
+        #expect(ModelListRow.stateTint(isActive: false, isResident: false) == SottoColor.slate)
     }
 
     @Test("verdict tints follow the palette")

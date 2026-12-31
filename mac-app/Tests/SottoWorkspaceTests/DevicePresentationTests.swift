@@ -2,6 +2,7 @@
 // Copyright (C) 2026 SOTTO contributors
 
 import Foundation
+import SottoDesign
 @testable import SottoWorkspace
 import Testing
 import TransportClient
@@ -30,6 +31,14 @@ struct DevicePresentationTests {
         // The stamp comes from the Mac's own clock, but an NTP step or a restored
         // backup can leave one slightly ahead; "in 2 minutes" would read as a bug.
         #expect(DeviceListRow.lastSeenLabel(1_782_940_120, now: now) == "Seen just now")
+    }
+
+    @Test("a device out of use has a visible dot that is not the live teal")
+    func seenTints() {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        #expect(DeviceListRow.seenTint(2_000_000_000 - 60, now: now) == SottoColor.teal)
+        #expect(DeviceListRow.seenTint(2_000_000_000 - 30 * 24 * 60 * 60, now: now) == SottoColor.slate)
+        #expect(DeviceListRow.seenTint(nil, now: now) == SottoColor.slate)
     }
 
     @Test("a role is named for what the device does, not for its transport role")

@@ -121,7 +121,7 @@ public struct ProjectsPane: View {
                 .foregroundStyle(SottoColor.slate)
             Text("A project gives a group of chats their own instructions and tool rules.")
                 .font(SottoFont.body(size: 11))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -142,7 +142,7 @@ public struct ProjectsPane: View {
         .buttonStyle(.plain)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? SottoColor.amber.opacity(0.3) : Color.clear)
+                .fill(isSelected ? SottoColor.selectionFill : Color.clear)
         )
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {

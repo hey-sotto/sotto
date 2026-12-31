@@ -151,7 +151,7 @@ public struct ModelsPane: View {
                 .foregroundStyle(SottoColor.slate)
             Text("Download one to give the brain something to think with.")
                 .font(SottoFont.body(size: 11))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -177,7 +177,7 @@ public struct ModelsPane: View {
         .onTapGesture { model.select(modelRow.tag) }
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? SottoColor.amber.opacity(0.3) : Color.clear)
+                .fill(isSelected ? SottoColor.selectionFill : Color.clear)
         )
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])

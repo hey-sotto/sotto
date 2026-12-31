@@ -106,8 +106,10 @@ struct DeviceDetailView: View {
             .font(SottoFont.body(size: 11))
             .foregroundStyle(SottoColor.slate)
             .fixedSize(horizontal: false, vertical: true)
-            Button("Unpair this device") {
+            Button {
                 isConfirmingRevoke = true
+            } label: {
+                Text("Unpair this device").sottoOnPeachLabel()
             }
             .buttonStyle(.borderedProminent)
             .tint(SottoColor.peach)

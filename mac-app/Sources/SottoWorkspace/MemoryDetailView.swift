@@ -81,7 +81,7 @@ struct MemoryDetailView: View {
             HStack {
                 Text("Saving re-embeds this memory, so it changes what recall can find.")
                     .font(SottoFont.body(size: 11))
-                    .foregroundStyle(SottoColor.slateDim)
+                    .foregroundStyle(SottoColor.slate)
                 Spacer()
                 // Enabled only on a real change: a memory is read into later, unrelated
                 // turns, so an always-live Save invites writing a half-typed one.

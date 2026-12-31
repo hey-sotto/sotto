@@ -152,7 +152,7 @@ public struct ChatsPane: View {
                 .foregroundStyle(SottoColor.slate)
             Text("Say something below to start one.")
                 .font(SottoFont.body(size: 11))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -173,7 +173,7 @@ public struct ChatsPane: View {
         .buttonStyle(.plain)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? SottoColor.amber.opacity(0.3) : Color.clear)
+                .fill(isSelected ? SottoColor.selectionFill : Color.clear)
         )
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {

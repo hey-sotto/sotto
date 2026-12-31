@@ -33,13 +33,13 @@ struct ToolOverrideRow: View {
                 if tool.executor == "phone" {
                     Text(ToolOverrideRow.phoneToolNote)
                         .font(SottoFont.body(size: 10))
-                        .foregroundStyle(SottoColor.slateDim)
+                        .foregroundStyle(SottoColor.slate)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let note = ToolOverrideRow.unavailableNote(tool) {
                     Text(note)
                         .font(SottoFont.body(size: 10))
-                        .foregroundStyle(SottoColor.slateDim)
+                        .foregroundStyle(SottoColor.slate)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

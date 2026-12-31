@@ -46,7 +46,7 @@ public struct WorkspaceSidebar: View {
         }
     }
 
-    /// One sidebar row as a button, so the selection highlight is the brand teal (macOS
+    /// One sidebar row as a button, so the selection highlight is the brand amber (macOS
     /// does not tint `List` selection) and the whole row width is clickable.
     private func row(for item: SidebarItem) -> some View {
         let isSelected = selection == item
@@ -54,14 +54,14 @@ public struct WorkspaceSidebar: View {
             selection = item
         } label: {
             Label(item.title, systemImage: item.systemImage)
-                .font(SottoFont.body(size: 13))
+                .font(SottoFont.body(size: 13, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? SottoColor.amber : SottoColor.mint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .listRowBackground(
-            isSelected ? SottoColor.amber.opacity(0.3) : Color.clear
+            isSelected ? SottoColor.selectionFill : Color.clear
         )
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }

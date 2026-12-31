@@ -189,7 +189,7 @@ public struct WorkspaceWindow: View {
         return Button {
             selectedServiceID = service.id
         } label: {
-            ServiceListRow(service: service)
+            ServiceListRow(service: service, isSelected: isSelected)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,7 +198,7 @@ public struct WorkspaceWindow: View {
         .buttonStyle(.plain)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? SottoColor.amber.opacity(0.3) : Color.clear)
+                .fill(isSelected ? SottoColor.selectionFill : Color.clear)
         )
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }

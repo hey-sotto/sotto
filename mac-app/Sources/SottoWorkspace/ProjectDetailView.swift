@@ -123,7 +123,7 @@ struct ProjectDetailView: View {
             if model.tools.isEmpty {
                 Text("The tool catalog is not available.")
                     .font(SottoFont.body(size: 12))
-                    .foregroundStyle(SottoColor.slateDim)
+                    .foregroundStyle(SottoColor.slate)
             } else {
                 VStack(spacing: 0) {
                     ForEach(model.tools) { tool in
@@ -153,7 +153,7 @@ struct ProjectDetailView: View {
             if model.chats.isEmpty {
                 Text("No chats yet.")
                     .font(SottoFont.body(size: 12))
-                    .foregroundStyle(SottoColor.slateDim)
+                    .foregroundStyle(SottoColor.slate)
             } else {
                 VStack(spacing: 2) {
                     ForEach(model.chats) { chat in

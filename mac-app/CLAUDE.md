@@ -15,8 +15,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - `Sources/OrchestratorClient`: HTTP/SSE client for the orchestrator (REST and completions).
 - `Sources/SottoWorkspace`: the panes (Chats, Projects, Memory, Models, Services, Devices,
   Settings), each as a `*Service` seam, a `*Model`, and views. First run is `OnboardingModel`.
-- `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness checks,
-  telemetry, `LockController`.
+- `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness checks, telemetry, `LockController`.
 - `Sources/TransportClient`: sidecar control-socket client (pairing, trust, identity).
 - Pair window (`Sources/Pairing`): `PairingState.confirming` is the waiting phase ("Confirmed on this device. ...")
   while `driver.confirm(match: true)` is in flight. It has no Cancel: `pair.cancel` after `pair.confirm` retracts nothing (both sides still commit if the peer
@@ -61,8 +60,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   never shown as a project, never in the move menu or Memory scope pickers. The server data is
   untouched. The Projects pane refuses to create or rename a project to `default`.
 - A move always names a project id. "No project" names the real default project
-  (`Project.isDefault`). With none known, re-read projects; if still none, error, never send a null
-  project.
+  (`Project.isDefault`). With none known, re-read projects; if still none, error, never send a null project.
 - `load()` auto-opens the newest listed chat, never a hidden one. Opening a hidden chat sends no
   `PATCH`; only Keep (`"hidden": false`) promotes. Pin on a hidden chat sends `pinned: true` and
   `hidden: false` in one patch, since a pin on a hidden chat shows nowhere.
@@ -98,8 +96,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - A notes `404` with code `not_found` means the project is gone: reload the project list. A
   `404` without it is a brain that lacks the route: show the "older brain" notice. A note edit or
   delete `404` re-reads the notes and keeps the error. Any other failure leaves the list alone.
-- A note group's chat title, and each project chat row, open that chat through
-  `ProjectsPane(onOpenChat:)`.
+- A note group's chat title, and each project chat row, open that chat through `ProjectsPane(onOpenChat:)`.
 
 ## Memory
 
@@ -108,8 +105,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   "unchanged", so a two-step move can strand a row in an invalid pairing.
 - "Unsaved" is measured against the last text seeded from the store, not the current row, or a phone
   edit makes an untouched draft look typed-in and Save overwrites the newer edit with stale text.
-- The pane shows a memory whose project is gone (the delete cascade is not atomic across both
-  stores). Scope pickers omit the default project and its leftovers (`MemoriesModel.scopeProjects`).
+- The pane shows a memory whose project is gone (the delete cascade is not atomic across both stores). Scope pickers omit the default project and its leftovers (`MemoriesModel.scopeProjects`).
 
 ## Models
 
@@ -131,8 +127,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - Control plane, not data plane: the trust store lives in the sidecar, so `SidecarDevicesService`
   rides the local NDJSON socket (`TrustDriver`), not `OrchestratorClient`. It uses `trust.list`,
   `trust.rename`, and `trust.revoke` (transport.md 5.5) and shows the `torn_down` count.
-- Not optimistic: re-read after a rename or revoke (that file is the allowlist). Open gap: no pane
-  polls, so a change made elsewhere shows at the next refresh.
+- Not optimistic: re-read after a rename or revoke (that file is the allowlist). Open gap: no pane polls, so a change made elsewhere shows at the next refresh.
 
 ## Settings and first run
 
@@ -268,6 +263,11 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - `SottoFont` scales each point size on its own Dynamic Type ramp via `SottoFont.textStyle(forSize:)` (macOS `.footnote`
   is 10pt, `.subheadline` 11pt, so `.system(size: 11)` maps to `.subheadline`). `SottoDesign/Accessibility.swift` has
   `sottoHeading()` and `SottoReadingOrder`. VoiceOver is `test:manual`.
+- `slateDim` is 1.5:1 on the canvas: lines and outlines only, text and status dots use `slate`. `ContrastTests`
+  computes the ratios and scans `Sources`; the one exception is `SectionPlaceholder`'s symbol, hidden from VoiceOver.
+- A selected row is `SottoColor.selectionFill` (never a local amber opacity) plus a semibold title; badges use
+  `badgeFill`. Rows sit on `surface0`; before moving a list to another surface, add it to `ContrastTests`.
+- A coral filled button puts `sottoOnPeachLabel()` on its label: macOS draws white there (2.3:1).
 
 ## Packaging, signing, release
 

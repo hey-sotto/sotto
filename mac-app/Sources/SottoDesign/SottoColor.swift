@@ -25,7 +25,7 @@ public enum SottoColor {
     public static let surface0 = Color(hex: 0x0B0D10)
     /// A raised row or card (Ink1).
     public static let surface1 = Color(hex: 0x11151B)
-    /// A hovered or selected row (Ink2).
+    /// A hovered row (Ink2). A selected row is `selectionFill`.
     public static let surface2 = Color(hex: 0x161C25)
     /// An accent container (Ink3).
     public static let surface3 = Color(hex: 0x1D2531)
@@ -45,6 +45,34 @@ public enum SottoColor {
     public static let mint = Color(hex: 0xE9E5D9)
     /// Muted secondary text.
     public static let slate = Color(hex: 0x97A0AB)
-    /// Hairlines, outlines, and the flat (stopped) meter.
+    /// Hairlines and outlines only: 1.5:1 on the canvas, so never text or a status dot (use `slate`).
     public static let slateDim = Color(hex: 0x2A323D)
+
+    /// The label on a coral filled button, applied with `sottoOnPeachLabel()`.
+    public static let onPeach = surface0
+
+    /// The fill behind a selected list or sidebar row. Faint enough that `slate` still reads at
+    /// 4.5:1 on it, so the row also needs a heavier title.
+    public static let selectionFill = amber.opacity(0.2)
+    /// The fill behind a badge, a light wash of the badge's own text color.
+    public static func badgeFill(_ color: Color) -> Color {
+        color.opacity(0.16)
+    }
+}
+
+public extension View {
+    /// Colors the label of a coral filled button. macOS draws it white, 2.3:1, and ignores a
+    /// style set on the button itself, so this goes on the label.
+    func sottoOnPeachLabel() -> some View {
+        modifier(OnPeachLabel())
+    }
+}
+
+/// Dark on the bright fill. A disabled fill is dim, so the light text reads there instead.
+private struct OnPeachLabel: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(isEnabled ? SottoColor.onPeach : SottoColor.mint)
+    }
 }
