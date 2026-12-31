@@ -502,7 +502,11 @@ async def _keep_prompt_warm(client: object, tag: str, config: ResidencyConfig) -
     """
     if config.keepwarm_s <= 0 or _last_anchor is None or _last_anchor[1] != tag:
         return
-    if _warmed_at is not None and time.monotonic() - _warmed_at < _keepwarm_wait(config):
+    # An anchor stamps ``_warmed_at`` when it ends, so at the next tick the prompt is the interval
+    # minus the anchor's duration old. Half an interval of slack picks the nearest tick, so the wait
+    # means what it says (60 s apart, not 120 s) and a back-off of n intervals lands on tick n.
+    due_age = _keepwarm_wait(config) - config.interval_s / 2
+    if _warmed_at is not None and time.monotonic() - _warmed_at < due_age:
         return
     key = _warm_key_for(await store_call(_anchor_context))
     if _anchored_warm_key is not None and key != _anchored_warm_key:

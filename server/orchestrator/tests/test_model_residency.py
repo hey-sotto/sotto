@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -151,9 +152,10 @@ async def test_a_resident_model_is_anchored_again_once_the_warmth_is_old(
     setup: dict[str, Any],
 ) -> None:
     setup["client"].loaded = ["served:tag"]
-    setup["now"] += 119
+    # Due at the nearest tick: keepwarm_s minus half the 60 s interval.
+    setup["now"] += 89
     await main._run_residency_check(CONFIG)
-    assert setup["anchored"] == []  # warmed 119 s ago: still fresh
+    assert setup["anchored"] == []  # warmed 89 s ago: still fresh
     setup["now"] += 2
     await main._run_residency_check(CONFIG)
     assert setup["anchored"] == ["served:tag"]
@@ -242,21 +244,21 @@ async def test_keepwarm_backs_off_while_the_cache_keeps_dropping(
 ) -> None:
     setup["client"].loaded = ["served:tag"]
     starts = _timed_anchor(setup, monkeypatch, [20.0, 20.0, 20.0, 20.0, 20.0, 20.0])
-    await _tick(setup, 121)  # first keep-warm: due after keepwarm_s
+    await _tick(setup, 91)  # first keep-warm: due at keepwarm_s minus half an interval
     assert len(starts) == 1
-    await _tick(setup, 121)  # one drop: the next is due after twice keepwarm_s
+    await _tick(setup, 121)  # one drop: the next is due near twice keepwarm_s
     assert len(starts) == 1
-    await _tick(setup, 120)
+    await _tick(setup, 90)
     assert len(starts) == 2
-    await _tick(setup, 241)  # two drops: four times
+    await _tick(setup, 441)  # two drops: four times
     assert len(starts) == 2
-    await _tick(setup, 240)
+    await _tick(setup, 10)
     assert len(starts) == 3
     # The wait stops growing at eight times keepwarm_s.
     for _ in range(3):
-        await _tick(setup, 8 * 120 + 1)
+        await _tick(setup, 8 * 120 - 29)
     assert len(starts) == 6
-    await _tick(setup, 8 * 120 - 20 - 5)
+    await _tick(setup, 8 * 120 - 30 - 20 - 5)
     assert len(starts) == 6
     await _tick(setup, 30)
     assert len(starts) == 7
@@ -267,11 +269,11 @@ async def test_keepwarm_returns_to_its_interval_once_the_cache_holds(
 ) -> None:
     setup["client"].loaded = ["served:tag"]
     starts = _timed_anchor(setup, monkeypatch, [20.0, 20.0, 0.8, 0.8])
-    await _tick(setup, 121)
-    await _tick(setup, 241)
-    await _tick(setup, 481)
+    await _tick(setup, 91)
+    await _tick(setup, 211)
+    await _tick(setup, 451)
     assert len(starts) == 3  # third anchor found it warm (0.8 s)
-    await _tick(setup, 121)
+    await _tick(setup, 91)
     assert len(starts) == 4  # back on the plain interval
 
 
@@ -281,9 +283,9 @@ async def test_keepwarm_logs_one_content_free_line_per_back_off_decision(
     setup["client"].loaded = ["served:tag"]
     _timed_anchor(setup, monkeypatch, [20.0, 20.0, 0.8])
     with caplog.at_level("INFO", logger="orchestrator.main"):
-        await _tick(setup, 121)
-        await _tick(setup, 241)
-        await _tick(setup, 481)
+        await _tick(setup, 91)
+        await _tick(setup, 211)
+        await _tick(setup, 451)
     lines = [r.getMessage() for r in caplog.records if "back" in r.getMessage()]
     assert lines == [
         "keep-warm backing off: the prompt cache was dropped 1 time in a row, next check in 240 s",
@@ -321,3 +323,43 @@ async def test_a_model_switch_clears_the_keepwarm_back_off(
     monkeypatch.setattr(main, "selected_model", lambda: "other:tag")
     main._remember_anchored("k", "other:tag")
     assert main._keepwarm_drops == 0
+
+
+# The shipped cadence: a residency tick every 60 s and a keep-warm interval of 60 s. An anchor
+# stamps ``_warmed_at`` when it ends, so at the next tick the prompt is 60 s minus the anchor's
+# duration old. Keep-warm compares against the nearest tick (the wait minus half an interval).
+
+TICK = ResidencyConfig(interval_s=60.0, holdoff_s=600.0, keepwarm_s=60.0)
+
+
+async def _run_ticks(setup: dict[str, Any], ticks: int) -> None:
+    """Run ``ticks`` residency checks on a fixed 60 s grid, whatever the anchors cost."""
+    start = setup["now"]
+    for n in range(1, ticks + 1):
+        setup["now"] = start + n * TICK.interval_s
+        await main._run_residency_check(TICK)
+
+
+def _gaps(starts: list[float]) -> list[float]:
+    return [round(b - a) for a, b in pairwise(starts)]
+
+
+async def test_a_warm_anchor_is_repeated_every_60_seconds(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup["client"].loaded = ["served:tag"]
+    starts = _timed_anchor(setup, monkeypatch, [0.9] * 10)
+    await _run_ticks(setup, 6)
+    assert len(starts) == 6
+    assert _gaps(starts) == [60] * 5
+
+
+async def test_a_cold_anchor_backs_off_to_the_cap_and_a_fast_one_resets_it(
+    setup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup["client"].loaded = ["served:tag"]
+    starts = _timed_anchor(setup, monkeypatch, [20.0] * 5 + [0.9] * 10)
+    await _run_ticks(setup, 60)
+    # Cold reads: twice, four times, then eight times the interval, which is the cap.
+    assert _gaps(starts)[:5] == [120, 240, 480, 480, 480]
+    assert _gaps(starts)[5:8] == [60, 60, 60]
