@@ -408,19 +408,25 @@ class OllamaModelClient:
                 the raw request, so the runner loads the same way.
 
         Raises:
-            AnchorBoundaryUnsupportedError: If the render call is not 2xx, is not
-                JSON, carries no rendered text, has no boundary in it, or the raw
-                request is refused with a 4xx or 5xx.
-            ModelBackendError: If the raw stream carries an ``error`` chunk, is
-                malformed, or ends without a ``done`` chunk.
+            AnchorBoundaryUnsupportedError: If the render or raw call is refused with
+                HTTP 400 (the backend does not take the option), or the render call is
+                2xx but is not JSON, carries no rendered text, or has no boundary in it.
+            ModelBackendError: If either call answers any other non-2xx status (a
+                transient failure, so the caller must not fall back or spend its one
+                warning; ``status_code`` is set and no body text is kept), or the raw
+                stream carries an ``error`` chunk, is malformed, or ends without a
+                ``done`` chunk.
             httpx.HTTPError: On a transport failure.
         """
         body = _build_body(request)
         render_body = {**body, "stream": False, "_debug_render_only": True}
         response = await self._client.post(self._url(_CHAT_PATH), json=render_body)
+        if response.status_code == 400:
+            raise AnchorBoundaryUnsupportedError("the render call was refused (HTTP 400)")
         if not response.is_success:
-            raise AnchorBoundaryUnsupportedError(
-                f"the render call was refused (HTTP {response.status_code})"
+            raise ModelBackendError(
+                f"the anchor render call failed (HTTP {response.status_code})",
+                status_code=response.status_code,
             )
         try:
             payload = response.json()
@@ -446,10 +452,14 @@ class OllamaModelClient:
             raw_body["keep_alive"] = body["keep_alive"]
         saw_done = False
         async with self._client.stream("POST", self._url(_GENERATE_PATH), json=raw_body) as resp:
+            if resp.status_code == 400:
+                await resp.aread()
+                raise AnchorBoundaryUnsupportedError("the raw request was refused (HTTP 400)")
             if resp.status_code >= 400:
                 await resp.aread()
-                raise AnchorBoundaryUnsupportedError(
-                    f"the raw request was refused (HTTP {resp.status_code})"
+                raise ModelBackendError(
+                    f"the anchor raw request failed (HTTP {resp.status_code})",
+                    status_code=resp.status_code,
                 )
             async for raw_line in resp.aiter_lines():
                 line = raw_line.strip()

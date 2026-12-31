@@ -490,8 +490,9 @@ async def _keep_prompt_warm(client: object, tag: str, config: ResidencyConfig) -
     Ollama's MLX runner frees its whole prompt-cache trie while idle when the host is
     short of memory (measured: gone within 5 minutes on the mini, same runner), so the
     first turn after a quiet spell read all ~1,500 tokens cold (17 s). The anchor is
-    cheap when the snapshot survived (two warm reads, under a second) and restores it
-    when it did not, in the background, where a live turn cancels it. It only repeats the
+    cheap when the snapshot survived (one warm read, under a second; two on the
+    two-request fallback) and restores it when it did not, in the background, where a live
+    turn cancels it. It only repeats the
     prompt the last anchor sent: a changed tool block is the caps re-anchor's to send (a cold
     read of another block would evict the snapshot turns resume from).
 
@@ -504,7 +505,9 @@ async def _keep_prompt_warm(client: object, tag: str, config: ResidencyConfig) -
         return
     # An anchor stamps ``_warmed_at`` when it ends, so at the next tick the prompt is the interval
     # minus the anchor's duration old. Half an interval of slack picks the nearest tick, so the wait
-    # means what it says (60 s apart, not 120 s) and a back-off of n intervals lands on tick n.
+    # means what it says (60 s apart, not 120 s). A back-off of n intervals lands on tick n only
+    # when the anchor takes at most half an interval (30 s); a longer one lands a tick or more
+    # later.
     due_age = _keepwarm_wait(config) - config.interval_s / 2
     if _warmed_at is not None and time.monotonic() - _warmed_at < due_age:
         return
@@ -568,9 +571,9 @@ def _note_keepwarm_result(config: ResidencyConfig, *, dropped: bool) -> None:
 # A keep-warm anchor slower than this read the prompt cold: the snapshot had been dropped.
 _KEEPWARM_COLD_S = 5.0
 
-# Two cold reads of the ~1,600-token prompt take about 40 s on the mini. The bound
-# leaves headroom while making sure a hung backend cannot hold the model's lease (and so
-# defer a switch's unload of it) for long.
+# One cold read of the ~1,600-token prompt takes about 20 s on the mini, two (the
+# two-request fallback) about 40 s. The bound leaves headroom while making sure a hung backend
+# cannot hold the model's lease (and so defer a switch's unload of it) for long.
 _ANCHOR_TIMEOUT_S = 120.0
 
 # The client and tag the last anchor ran on, so a change in the sole phone's gated tools

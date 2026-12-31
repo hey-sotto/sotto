@@ -383,7 +383,8 @@ This is a hard rule and a tested invariant:
 On the mini, Ollama's MLX runner serves `gemma4:31b-mlx`, whose sliding-window layers mean
 the runner cannot rewind its KV cache once a prompt is longer than the 1,024-token window.
 It can resume only from a snapshot taken exactly where a new prompt departs from an
-earlier one, it keeps at most 8 GiB of snapshots (about 3 to 5 turns), and it renders the
+earlier one, or from the checkpoint it keeps at a prompt's end minus four tokens (which
+the one-request anchor below uses), it keeps at most 8 GiB of snapshots (about 3 to 5 turns), and it renders the
 tool declarations (about 1,100 of the prompt's ~1,600 tokens) after all the system text.
 A turn that departs where no snapshot exists re-reads the whole prompt, about 20 s at the
 mini's ~78 tokens/s. So:

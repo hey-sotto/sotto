@@ -42,10 +42,10 @@ still applies. Interface detail lives in `docs/specs/`; this file records invari
 ## Prompt cache layout (fragile, keep it)
 
 On the mini, Ollama's MLX runner cannot rewind its KV cache for `gemma4:31b-mlx`. It resumes only
-from a snapshot taken exactly where a new prompt departs from an earlier one, keeps at most 8 GiB
-of them (3 to 5 turns), and renders about 1,100 tokens of tool declarations after all the system
-text. A turn that departs where no snapshot exists re-reads about 1,600 tokens, about 20 s to first
-word. Rules (agent-loop.md 7.1, 7.3):
+from a snapshot where a new prompt departs from an earlier one, or from its checkpoint at a
+prompt's end minus 4 tokens; keeps at most 8 GiB (3 to 5 turns); and renders about 1,100 tokens of
+tool declarations after the system text. A turn that departs where no snapshot exists re-reads
+about 1,600 tokens, about 20 s to first word. Rules (agent-loop.md 7.1, 7.3):
 
 - **The system message is byte-identical across modes and turns.** One shared persona
   (`agent.SYSTEM_PROMPT`); nothing per turn or per mode goes in it (two personas evict each other's tool blocks).

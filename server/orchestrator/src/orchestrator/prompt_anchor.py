@@ -7,8 +7,8 @@ Ollama's MLX runner cannot rewind its cache for a model with sliding-window laye
 (Gemma 4) once the prompt is longer than the window. It can only resume from a
 checkpoint, so a turn whose prompt departs somewhere no checkpoint exists re-reads all
 ~1,600 tokens (about 20 s on the mini). Every real turn of a project departs from the
-others right after the system turn, so a checkpoint there makes every such turn warm
-(docs/specs/agent-loop.md section 7.3).
+others right after the system turn, so a turn can resume from a checkpoint there for as long
+as it exists (docs/specs/agent-loop.md section 7.3).
 
 The runner keeps a checkpoint at a prompt's end minus four tokens and does not merge it
 away when the next request extends past it. So when the client offers ``anchor_boundary``
@@ -96,7 +96,11 @@ async def anchor_prompt_cache(
             message is theirs byte for byte.
 
     Raises:
-        AnchorFailedError: If the backend answers a request with an error.
+        AnchorFailedError: If the backend answers a two-request anchor with an error.
+        ModelBackendError: From the one-request path: a transient failure (any non-2xx
+            other than 400), an ``error`` chunk, or a stream with no ``done`` chunk. It
+            does not fall back, and it does not spend the unsupported warning.
+        httpx.HTTPError: From the one-request path, on a transport failure.
     """
     global _warned_unsupported
     system, tools = assembler.build_system(ctx, model=model)
@@ -123,6 +127,10 @@ async def anchor_prompt_cache(
                     "the one-request prompt-cache anchor is unsupported (%s); "
                     "sending two requests instead",
                     exc.reason,
+                )
+            else:
+                logger.debug(
+                    "one-request anchor unsupported (%s); sending two requests", exc.reason
                 )
         else:
             return
