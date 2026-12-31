@@ -1,7 +1,7 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 26",
-  "date": "2026-12-25",
+  "version": "Version 27",
+  "date": "2026-12-31",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
   "rule": "We work only from this roadmap. No issue may need a large model to build or verify. Any scope or dependency change needs the owner's agreement first. Updates come when an issue is done or a gate result arrives.",
@@ -3165,17 +3165,23 @@
           "text": "Orca refused commands from about 16:30 PST on 2026-12-24 until the next morning, which held up the #128 re-review and the #130 options report."
         }
       ]
+    },
+    {
+      "date": "2026-12-31",
+      "author": "claude",
+      "title": "Level 1 and lead models updated (Version 27)",
+      "text": "The owner moved level 1 to Opus 5.6 and epic leads to Sonnet 5.6, both at high effort. Implementers stay on Sonnet 5.5 and reviewers on Opus 4.8. No issue status or gate changes."
     }
   ],
   "agreed_by": "the owner",
   "orchestration": {
     "levels": {
       "program": {
-        "model": "claude-opus-5-5",
+        "model": "claude-opus-5-6",
         "effort": "high"
       },
       "epic": {
-        "model": "claude-sonnet-5-5",
+        "model": "claude-sonnet-5-6",
         "effort": "high",
         "note": "Fresh lead per issue (owner, 2026-12-21): a new lead session for each issue, closed when that issue is done; state lives in this roadmap and the report files. Sub-sessions run as nested Orca workers."
       },
