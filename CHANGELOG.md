@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.48] - 2026-12-31
+
+### Changed
+
+- fix(orchestrator): anchor the prompt cache with one request and keep it warm every 60 s (#140) (@doyled-it)
+
 ## [0.46.47] - 2026-12-31
 
 ### Changed
