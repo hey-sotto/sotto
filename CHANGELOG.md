@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.44] - 2026-12-31
+
+### Changed
+
+- fix(mac-app): adopt running launchd agents and survive the on-demand login domain (#135) (@doyled-it)
+
 ## [0.46.43] - 2026-12-25
 
 ### Changed
