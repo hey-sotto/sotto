@@ -45,6 +45,6 @@ public enum SottoColor {
     public static let mint = Color(hex: 0xE9E5D9)
     /// Muted secondary text.
     public static let slate = Color(hex: 0x97A0AB)
-    /// Hairlines, outlines, and the flat (stopped) meter.
+    /// Hairlines and outlines only: 1.5:1 on the canvas, so never text or a status dot (use `slate`).
     public static let slateDim = Color(hex: 0x2A323D)
 }

@@ -151,7 +151,7 @@ public struct ModelsPane: View {
                 .foregroundStyle(SottoColor.slate)
             Text("Download one to give the brain something to think with.")
                 .font(SottoFont.body(size: 11))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -28,7 +28,7 @@ struct DeviceListRow: View {
                     .lineLimit(1)
                 Text("·")
                     .font(SottoFont.body(size: 10))
-                    .foregroundStyle(SottoColor.slateDim)
+                    .foregroundStyle(SottoColor.slate)
                 Text(DeviceListRow.roleLabel(device.role))
                     .font(SottoFont.body(size: 10))
                     .foregroundStyle(SottoColor.slate)
@@ -68,15 +68,15 @@ struct DeviceListRow: View {
         return "Seen \(formatter.localizedString(for: seen, relativeTo: now))"
     }
 
-    /// The dot beside the last-seen line: warm for a device in use, dim otherwise.
+    /// The dot beside the last-seen line: teal for a device in use, grey otherwise.
     static func seenTint(_ lastSeen: Int?, now: Date = Date()) -> Color {
         guard let lastSeen else {
-            return SottoColor.slateDim
+            return SottoColor.slate
         }
         let age = now.timeIntervalSince1970 - TimeInterval(lastSeen)
         // A week: long enough to cover a phone left at home over a trip, short enough
         // that a device genuinely out of use stops looking current.
-        return age < 7 * 24 * 60 * 60 ? SottoColor.teal : SottoColor.slateDim
+        return age < 7 * 24 * 60 * 60 ? SottoColor.teal : SottoColor.slate
     }
 
     /// The peer's role, named for what the device is rather than for how it dials.

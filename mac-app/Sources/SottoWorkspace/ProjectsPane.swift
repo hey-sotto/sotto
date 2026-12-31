@@ -121,7 +121,7 @@ public struct ProjectsPane: View {
                 .foregroundStyle(SottoColor.slate)
             Text("A project gives a group of chats their own instructions and tool rules.")
                 .font(SottoFont.body(size: 11))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

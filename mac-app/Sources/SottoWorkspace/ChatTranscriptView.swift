@@ -99,7 +99,7 @@ struct ChatTranscriptView: View {
         HStack(alignment: .top, spacing: 8) {
             Text(entry.author.label.uppercased())
                 .font(SottoFont.body(size: 10, weight: .semibold))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
                 .frame(width: 52, alignment: .leading)
             Text(entry.text)
                 .font(SottoFont.body(size: 12))

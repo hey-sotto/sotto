@@ -133,7 +133,7 @@ public struct MemoriesPane: View {
                 .foregroundStyle(SottoColor.slate)
             Text("A memory is one durable fact sotto may recall in a later, unrelated chat.")
                 .font(SottoFont.body(size: 11))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

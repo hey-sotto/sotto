@@ -108,8 +108,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
   "unchanged", so a two-step move can strand a row in an invalid pairing.
 - "Unsaved" is measured against the last text seeded from the store, not the current row, or a phone
   edit makes an untouched draft look typed-in and Save overwrites the newer edit with stale text.
-- The pane shows a memory whose project is gone (the delete cascade is not atomic across both
-  stores). Scope pickers omit the default project and its leftovers (`MemoriesModel.scopeProjects`).
+- The pane shows a memory whose project is gone (the delete cascade is not atomic across both stores). Scope pickers omit the default project and its leftovers (`MemoriesModel.scopeProjects`).
 
 ## Models
 
@@ -131,8 +130,7 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - Control plane, not data plane: the trust store lives in the sidecar, so `SidecarDevicesService`
   rides the local NDJSON socket (`TrustDriver`), not `OrchestratorClient`. It uses `trust.list`,
   `trust.rename`, and `trust.revoke` (transport.md 5.5) and shows the `torn_down` count.
-- Not optimistic: re-read after a rename or revoke (that file is the allowlist). Open gap: no pane
-  polls, so a change made elsewhere shows at the next refresh.
+- Not optimistic: re-read after a rename or revoke (that file is the allowlist). Open gap: no pane polls, so a change made elsewhere shows at the next refresh.
 
 ## Settings and first run
 
@@ -268,6 +266,8 @@ bodies with `swift build -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies
 - `SottoFont` scales each point size on its own Dynamic Type ramp via `SottoFont.textStyle(forSize:)` (macOS `.footnote`
   is 10pt, `.subheadline` 11pt, so `.system(size: 11)` maps to `.subheadline`). `SottoDesign/Accessibility.swift` has
   `sottoHeading()` and `SottoReadingOrder`. VoiceOver is `test:manual`.
+- `slateDim` is 1.5:1 on the canvas: lines and outlines only, text and status dots use `slate`. `ContrastTests`
+  computes the ratios and scans `Sources`; the one exception is `SectionPlaceholder`'s symbol, hidden from VoiceOver.
 
 ## Packaging, signing, release
 

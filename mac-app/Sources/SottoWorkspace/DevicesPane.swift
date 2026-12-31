@@ -80,7 +80,7 @@ public struct DevicesPane: View {
             // pane says so rather than reading like something failed to load.
             Text("Nothing can reach this Mac yet. Pair your phone to change that.")
                 .font(SottoFont.body(size: 11))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -79,7 +79,7 @@ struct ServiceLogView: View {
         let appearance = LogStreamAppearance(for: line.stream)
         return HStack(alignment: .top, spacing: 8) {
             Text(ServiceLogStore.timestamp(line.timestamp))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
             Text(line.text)
                 .foregroundStyle(appearance.color)
                 .textSelection(.enabled)

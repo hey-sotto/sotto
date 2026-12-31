@@ -49,7 +49,7 @@ struct ProjectNotesSection: View {
             } else if model.noteGroups.isEmpty {
                 Text("No notes yet. Notes come from the chats marked shared below.")
                     .font(SottoFont.body(size: 12))
-                    .foregroundStyle(SottoColor.slateDim)
+                    .foregroundStyle(SottoColor.slate)
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(model.noteGroups) { group in

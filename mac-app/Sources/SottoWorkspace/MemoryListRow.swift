@@ -45,7 +45,7 @@ struct MemoryListRow: View {
                     .lineLimit(1)
                 Text("·")
                     .font(SottoFont.body(size: 10))
-                    .foregroundStyle(SottoColor.slateDim)
+                    .foregroundStyle(SottoColor.slate)
                 Text(MemoryListRow.usageSummary(memory))
                     .font(SottoFont.body(size: 10))
                     .foregroundStyle(SottoColor.slate)

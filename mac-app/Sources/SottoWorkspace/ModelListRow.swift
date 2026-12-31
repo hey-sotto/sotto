@@ -48,7 +48,7 @@ struct ModelListRow: View {
                     if let size = ModelListRow.sizeLabel(installed.size) {
                         Text("·")
                             .font(SottoFont.body(size: 10))
-                            .foregroundStyle(SottoColor.slateDim)
+                            .foregroundStyle(SottoColor.slate)
                         Text(size)
                             .font(SottoFont.body(size: 10))
                             .foregroundStyle(SottoColor.slate)
@@ -111,12 +111,12 @@ struct ModelListRow: View {
     }
 
     /// The dot color: amber for the model every turn runs on, teal (the connected/safe
-    /// secondary) for one that is merely warm, dim for the rest.
+    /// secondary) for one that is merely warm, grey for the rest.
     static func stateTint(isActive: Bool, isResident: Bool) -> Color {
         if isActive {
             return SottoColor.amber
         }
-        return isResident ? SottoColor.teal : SottoColor.slateDim
+        return isResident ? SottoColor.teal : SottoColor.slate
     }
 }
 

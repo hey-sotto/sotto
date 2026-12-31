@@ -29,7 +29,7 @@ struct LicensesSection: View {
                         Spacer(minLength: 0)
                         Text(notice.license)
                             .font(SottoFont.body(size: 11))
-                            .foregroundStyle(SottoColor.slateDim)
+                            .foregroundStyle(SottoColor.slate)
                     }
                 }
             }

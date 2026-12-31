@@ -152,7 +152,7 @@ public struct ChatsPane: View {
                 .foregroundStyle(SottoColor.slate)
             Text("Say something below to start one.")
                 .font(SottoFont.body(size: 11))
-                .foregroundStyle(SottoColor.slateDim)
+                .foregroundStyle(SottoColor.slate)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
