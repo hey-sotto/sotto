@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.46.49] - 2027-01-01
+
+### Changed
+
+- docs(roadmap): record contrast and keep-warm results (Version 29) (#141) (@doyled-it)
+
 ## [0.46.48] - 2026-12-31
 
 ### Changed
