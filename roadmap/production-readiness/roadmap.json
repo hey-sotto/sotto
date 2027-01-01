@@ -1,6 +1,6 @@
 {
   "title": "sotto production readiness",
-  "version": "Version 28",
+  "version": "Version 29",
   "date": "2026-12-31",
   "agreed": true,
   "goal": "The owner uses sotto every day and it is reliable, its security holds up, and someone else can install a signed release, all without loading a large model on the mini while the owner works.",
@@ -2619,9 +2619,9 @@
       "id": "voice-tool-set",
       "title": "Voice turns: fewer and shorter cold prompt reads",
       "link": "https://github.com/hey-sotto/sotto/issues/130",
-      "detail": "On Ollama 0.40.21 the MLX runner can drop the cached prompt, so a voice turn after a pause re-reads about 1,500 tokens (about 20 s). The owner decided on 2026-12-31 that all 15 tools stay callable by voice, so the work moved from a smaller tool set to the cache: one anchor request that leaves a checkpoint the runner keeps, in place of two, and a true 60 s keep-warm interval. A live check of at most 6 requests comes before the code.",
+      "detail": "On Ollama 0.40.21 the MLX runner can drop the cached prompt, so a voice turn after a pause re-reads about 1,500 tokens (about 20 s). The owner decided on 2026-12-31 that all 15 tools stay callable by voice, so the work moved from a smaller tool set to the cache: one anchor request that leaves a checkpoint the runner keeps, in place of two, and a true 60 s keep-warm interval. The live check showed the checkpoint can still be dropped when memory is short, so the change makes cold reads shorter and may not prevent them. M waits for a comparison over hours of normal use; level 1 reverts the change if it is no better.",
       "epic": "reliability",
-      "status": "in_progress",
+      "status": "in_review",
       "depends_on": [],
       "gates": [
         {
@@ -2631,10 +2631,23 @@
           "approved_on": "2026-12-31",
           "evidence": "https://github.com/hey-sotto/sotto/issues/130"
         },
-        "R",
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/140"
+        },
         "M"
       ],
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#140",
+          "url": "https://github.com/hey-sotto/sotto/pull/140",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
@@ -2643,7 +2656,7 @@
       "link": "https://github.com/hey-sotto/sotto/issues/137",
       "detail": "The Mac app uses its divider colour for some text, including the license names (1.5:1 contrast) and labels on the Chats, Projects, Memory, Models and Devices screens. Give text at least 4.5:1 and meaningful icons 3:1; dividers stay as they are. The stt-mac-app screen gate waits for it (owner agreed, 2026-12-31).",
       "epic": "reliability",
-      "status": "in_progress",
+      "status": "in_review",
       "depends_on": [],
       "gates": [
         {
@@ -2653,11 +2666,28 @@
           "approved_on": "2026-12-31",
           "evidence": "https://github.com/hey-sotto/sotto/issues/137"
         },
-        "R",
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/139"
+        },
         "S",
-        "M"
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/hey-sotto/sotto/pull/139"
+        }
       ],
-      "merge_requests": [],
+      "merge_requests": [
+        {
+          "ref": "hey-sotto/sotto#139",
+          "url": "https://github.com/hey-sotto/sotto/pull/139",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ],
       "release": "v1.0"
     },
     {
@@ -3206,6 +3236,12 @@
       "author": "claude",
       "title": "All 15 voice tools stay; Mac text contrast added (Version 28)",
       "text": "The owner kept every tool callable by voice, so #130 now makes cold prompt reads rarer and shorter. The license screen check found text at 1.5:1 contrast; the owner added a fix across the Mac app (#137) to v1.0, and the stt-mac-app screen gate waits for it. Reviewers moved to Opus 5.6. No screen gate has passed yet."
+    },
+    {
+      "date": "2026-12-31",
+      "author": "claude",
+      "title": "Mac text contrast and the single keep-warm request are live (Version 29)",
+      "text": "Both changes are merged and running on the mini (PRs 139 and 140). Since the deploy, 9 of 145 keep-warm requests read the prompt cold, at about 19 s each; earlier the same day it was 31 of 109, at up to 42 s. The Mac was idle for most of the later hours, so the M gate on #130 stays open until there are hours of normal use to compare. The screen gates for #137 and the Mac app are still open."
     }
   ],
   "agreed_by": "the owner",
